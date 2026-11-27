@@ -19,6 +19,7 @@
 #include "dds/ddsrt/heap.h"
 #include "dds/ddsrt/io.h"
 #include "dds/ddsrt/sockets.h"
+#include "dds/ddsrt/static_assert.h"
 #include "dds/ddsrt/string.h"
 #include "dds/ddsi/ddsi_config.h"
 #include "dds/ddsi/ddsi_domaingv.h"
@@ -26,8 +27,11 @@
 #include "dds/ddsi/ddsi_thread.h"
 #include "ddsi__entity_index.h"
 #include "ddsi__fakenet.h"
+#include "ddsi__protocol.h"
 #include "ddsi__tran.h"
+#include "ddsi__vendor.h"
 #include "dds__entity.h"
+#include "Space.h"
 #include "test_util.h"
 
 struct conn_expect {
@@ -489,6 +493,8 @@ CU_Theory((const struct participant_case *tc), ddsc_fakeudp_ports, participant_p
     {
       CU_ASSERT_NEQ_FATAL (pp->m_conn, NULL);
       ppconn[i] = pp->m_conn;
+      CU_ASSERT_MEMEQ (&ppconn[i]->m_dst_prefix, sizeof (ppconn[i]->m_dst_prefix),
+                       &pp->e.guid.prefix, sizeof (pp->e.guid.prefix));
       assert_locator (what, &pp->m_locator, tc->participant[i].addr, tc->participant[i].port);
     }
     else
@@ -513,6 +519,99 @@ CU_Theory((const struct participant_case *tc), ddsc_fakeudp_ports, participant_p
   }
 
   CU_ASSERT_EQ_FATAL (dds_delete (domain), DDS_RETCODE_OK);
+  ddsi_fakenet_clear ();
+}
+
+static ddsi_guid_t wire_guid (dds_entity_t entity)
+{
+  union { dds_guid_t guid; ddsi_guid_t wire; } u;
+  CU_ASSERT_EQ_FATAL (dds_get_guid (entity, &u.guid), DDS_RETCODE_OK);
+  return u.wire;
+}
+
+static void send_private_acknack (dds_entity_t reader, dds_entity_t writer, uint32_t seq, ddsi_count_t count)
+{
+  const ddsi_guid_t src = wire_guid (reader);
+  struct {
+    ddsi_rtps_header_t hdr;
+    ddsi_rtps_submessage_header_t sm;
+    ddsi_entityid_t reader_id, writer_id;
+    ddsi_sequence_number_set_header_t sns;
+    ddsi_count_t count;
+  } packet = {
+    .hdr = { .protocol = {{ 'R', 'T', 'P', 'S' }}, .version = { DDSI_RTPS_MAJOR, DDSI_RTPS_MINOR_LATEST },
+             .vendorid = DDSI_VENDORID_INIT (ECLIPSE), .guid_prefix = src.prefix },
+    .sm = { .submessageId = DDSI_RTPS_SMID_ACKNACK,
+            .flags = DDSI_ACKNACK_FLAG_FINAL | (DDSRT_ENDIAN == DDSRT_LITTLE_ENDIAN ? DDSI_RTPS_SUBMESSAGE_FLAG_ENDIANNESS : 0),
+            .octetsToNextHeader = DDSI_ACKNACK_SIZE (0) - DDSI_RTPS_SUBMESSAGE_HEADER_SIZE },
+    .reader_id = src.entityid, .writer_id = wire_guid (writer).entityid,
+    .sns = { .bitmap_base = { .low = seq + 1 } }, .count = count
+  };
+  DDSRT_STATIC_ASSERT (sizeof (packet) == DDSI_RTPS_MESSAGE_HEADER_SIZE + DDSI_ACKNACK_SIZE (0));
+  const struct ddsi_participant *pp = get_ddsi_participant (dds_get_participant (writer), get_domaingv (writer));
+  DDSI_DECL_CONST_TRAN_WRITE_MSGFRAGS_PTR (mf, ((ddsrt_iovec_t) { .iov_base = &packet, .iov_len = sizeof (packet) }));
+  size_t written;
+  CU_ASSERT_EQ_FATAL (ddsi_conn_write (get_domaingv (reader)->xmit_conns_data[0], &pp->m_locator, mf, 0, &written), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (written, sizeof (packet));
+}
+
+static dds_entity_t private_port_writer (dds_entity_t pp, const dds_qos_t *qos)
+{
+  const dds_entity_t tp = dds_create_topic (pp, &Space_Type1_desc, "private_port_acknack", qos, NULL);
+  CU_ASSERT_GT_FATAL (tp, 0);
+  const dds_entity_t wr = dds_create_writer (pp, tp, NULL, NULL);
+  CU_ASSERT_GT_FATAL (wr, 0);
+  return wr;
+}
+
+CU_Test(ddsc_fakeudp_ports, acknack_without_info_dst, .timeout = 30)
+{
+  ddsi_fakenet_clear ();
+  const dds_entity_t pubdom = create_domain (0, &one_pi0_many_mc, 0);
+  CU_ASSERT_GT_FATAL (pubdom, 0);
+  const dds_entity_t subdom = create_domain (1, &one_default_single_mc, 0);
+  CU_ASSERT_GT_FATAL (subdom, 0);
+  dds_qos_t *qos = dds_create_qos ();
+  dds_qset_reliability (qos, DDS_RELIABILITY_RELIABLE, DDS_SECS (5));
+  const dds_entity_t sub = dds_create_participant (1, NULL, NULL);
+  CU_ASSERT_GT_FATAL (sub, 0);
+  const dds_entity_t tp = dds_create_topic (sub, &Space_Type1_desc, "private_port_acknack", qos, NULL);
+  CU_ASSERT_GT_FATAL (tp, 0);
+  const dds_entity_t rd = dds_create_reader (sub, tp, NULL, NULL);
+  CU_ASSERT_GT_FATAL (rd, 0);
+  const dds_entity_t first = dds_create_participant (0, NULL, NULL);
+  CU_ASSERT_GT_FATAL (first, 0);
+  const dds_entity_t wr0 = private_port_writer (first, qos);
+  sync_reader_writer (sub, rd, first, wr0);
+
+  // Keep the first writer across rounds and replace the participant at the other port.
+  for (uint32_t round = 0; round < 2; round++)
+  {
+    const dds_entity_t second = dds_create_participant (0, NULL, NULL);
+    CU_ASSERT_GT_FATAL (second, 0);
+    const dds_entity_t wr1 = private_port_writer (second, qos);
+    sync_reader_writer (sub, rd, second, wr1);
+    CU_ASSERT_EQ_FATAL (wire_guid (wr0).entityid.u, wire_guid (wr1).entityid.u);
+
+    // Suppress the reader's automatic ACKNACKs. Only our datagrams can acknowledge these writes.
+    CU_ASSERT_EQ_FATAL (dds_domain_set_deafmute (subdom, false, true, DDS_INFINITY), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_write (wr0, &(Space_Type1) { 0 }), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_write (wr1, &(Space_Type1) { .long_1 = 1 }), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_wait_for_acks (wr0, 0), DDS_RETCODE_TIMEOUT);
+    CU_ASSERT_EQ_FATAL (dds_wait_for_acks (wr1, 0), DDS_RETCODE_TIMEOUT);
+
+    // Both destinations have the same writer entity ID. Only the private port selects the writer.
+    send_private_acknack (rd, wr1, 1, 1000);
+    CU_ASSERT_EQ_FATAL (dds_wait_for_acks (wr1, DDS_SECS (5)), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_wait_for_acks (wr0, 0), DDS_RETCODE_TIMEOUT);
+    send_private_acknack (rd, wr0, round + 1, 1000 + round);
+    CU_ASSERT_EQ_FATAL (dds_wait_for_acks (wr0, DDS_SECS (5)), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_domain_set_deafmute (subdom, false, false, DDS_INFINITY), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_delete (second), DDS_RETCODE_OK);
+  }
+  dds_delete_qos (qos);
+  CU_ASSERT_EQ_FATAL (dds_delete (subdom), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_delete (pubdom), DDS_RETCODE_OK);
   ddsi_fakenet_clear ();
 }
 

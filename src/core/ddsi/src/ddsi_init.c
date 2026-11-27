@@ -1015,6 +1015,11 @@ static int setup_and_start_recv_threads (struct ddsi_domaingv *gv)
         GVERROR ("rtps_init: can't allocate sock waitset for thread %s\n", gv->recv_threads[i].name);
         return -1;
       }
+      if (!ddsi_register_recv_conns (gv, gv->recv_threads[i].arg.u.many.ws))
+      {
+        GVERROR ("rtps_init: can't register domain sockets for thread %s\n", gv->recv_threads[i].name);
+        return -1;
+      }
     }
     if (ddsi_create_thread (&gv->recv_threads[i].thrst, gv, gv->recv_threads[i].name, ddsi_recv_thread, &gv->recv_threads[i].arg) != DDS_RETCODE_OK)
     {

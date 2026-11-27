@@ -391,7 +391,7 @@ static ddsi_tcp_conn_t ddsi_tcp_cache_find (struct ddsi_tran_factory_tcp *fact, 
 
   ddsrt_mutex_lock (&fact->ddsi_tcp_cache_lock_g);
   node = ddsrt_avl_lookup_ipath (&ddsi_tcp_treedef, &fact->ddsi_tcp_cache_g, &key, &path);
-  if (node && !node->m_conn->m_base.m_closed)
+  if (node && !ddsrt_atomic_ld32 (&node->m_conn->m_base.m_closed))
     ret = node->m_conn;
   else
   {
@@ -752,7 +752,7 @@ static dds_return_t ddsi_tcp_conn_write_msg (ddsi_tcp_conn_t conn, ddsrt_msghdr_
       break;
     }
     default:
-      if (!conn->m_base.m_closed) {
+      if (!ddsrt_atomic_ld32 (&conn->m_base.m_closed)) {
         struct ddsi_domaingv * const gv = conn->m_base.m_factory->gv;
         GVWARNING ("tcp write failed on socket %"PRIdSOCK" with errno %"PRId32"\n", conn->m_sock, rc);
       }
