@@ -14,8 +14,12 @@
 
 #include "dds/ddsrt/heap.h"
 #include "dds/ddsrt/io.h"
+#include "dds/ddsi/ddsi_entity_index.h"
+#include "dds/ddsi/ddsi_protocol.h"
 #include "dds/ddsi/ddsi_proxy_participant.h"
+#include "dds/ddsi/ddsi_thread.h"
 #include "dds__guid.h"
+#include "ddsi__addrset.h"
 #include "ddsi__tran.h"
 #include "test_common.h"
 #include "tcp_test.h"
@@ -136,6 +140,183 @@ CU_Test (ddsc_tcp, tls_connect_timeout, .timeout = 10)
   }
   CU_ASSERT_EQ (dds_delete (domain), DDS_RETCODE_OK);
   CU_ASSERT_EQ (ddsrt_close (listener), DDS_RETCODE_OK);
+}
+
+struct duplex_writer {
+  ddsi_xlocator_t peer;
+  ddsrt_atomic_uint32_t *ready;
+};
+
+static uint32_t write_tls_frames (void *arg)
+{
+  struct duplex_writer *wr = arg;
+  /* A maximal RTPS frame spanning four TLS records, consisting entirely of
+     PAD after the length submessage. The wire length is big endian. */
+  unsigned char *frame = ddsrt_calloc (1, 65536);
+  const unsigned char hdr[] = {
+    'R','T','P','S', 2,3, 1,16, 0,0,0,0, 0,0,0,0, 0,0,0,0,
+    DDSI_RTPS_SMID_ADLINK_MSG_LEN, 0,0,4, 0,1,0,0, DDSI_RTPS_SMID_PAD, 0,0,0
+  };
+  memcpy (frame, hdr, sizeof (hdr));
+  DDSI_DECL_CONST_TRAN_WRITE_MSGFRAGS_PTR (msg, ((ddsrt_iovec_t){ .iov_base = frame, .iov_len = 65536 }));
+  ddsrt_atomic_inc32 (wr->ready);
+  while (ddsrt_atomic_ld32 (wr->ready) != 2)
+    dds_sleepfor (DDS_MSECS (1));
+  uint32_t sent = 0;
+  while (sent < 128)
+  {
+    size_t n;
+    if (ddsi_conn_write (wr->peer.conn, &wr->peer.c, msg, DDSI_TRAN_NO_CONNECT, &n) != DDS_RETCODE_OK || n != 65536)
+      break;
+    sent++;
+  }
+  ddsrt_free (frame);
+  return sent;
+}
+
+static void transfer_both_directions (dds_entity_t rd, dds_entity_t wr, void *arg)
+{
+  (void) arg;
+  struct ddsi_domaingv *server = get_domaingv (wr);
+  struct ddsi_domaingv *client = get_domaingv (rd);
+  dds_guid_t guid;
+  CU_ASSERT_EQ_FATAL (dds_get_guid (dds_get_participant (rd), &guid), DDS_RETCODE_OK);
+  const ddsi_guid_t client_guid = dds_guid_to_ddsi_guid (guid);
+  ddsrt_atomic_uint32_t ready = DDSRT_ATOMIC_UINT32_INIT (0);
+  struct duplex_writer dirs[2] = {
+    { .peer = { .conn = client->xmit_conns_meta[0], .c = server->loc_meta_uc }, .ready = &ready },
+    { .ready = &ready }
+  };
+  struct ddsi_thread_state *thrst = ddsi_lookup_thread_state ();
+  ddsi_thread_state_awake (thrst, server);
+  struct ddsi_proxy_participant *pp = ddsi_entidx_lookup_proxy_participant_guid (server->entity_index, &client_guid);
+  if (pp)
+    ddsi_addrset_any_uc (pp->as_default, &dirs[1].peer);
+  ddsi_thread_state_asleep (thrst);
+  CU_ASSERT_NEQ_FATAL (dirs[1].peer.conn, NULL);
+  ddsrt_threadattr_t attr;
+  ddsrt_threadattr_init (&attr);
+  ddsrt_thread_t other;
+  CU_ASSERT_EQ_FATAL (ddsrt_thread_create (&other, "tls-writer", &attr, write_tls_frames, &dirs[0]), DDS_RETCODE_OK);
+  uint32_t count = write_tls_frames (&dirs[1]);
+  CU_ASSERT_EQ (count, 128);
+  CU_ASSERT_EQ_FATAL (ddsrt_thread_join (other, &count), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (count, 128);
+  tcp_test_basic_write (rd, wr, NULL);
+}
+
+CU_Test (ddsc_tcp, tls_bidirectional, .timeout = 30)
+{
+  tcp_test_run_config (TLS_TEST_OPTIONS, transfer_both_directions, NULL);
+}
+
+struct tls_frame_turns {
+  ddsrt_atomic_uintptr_t accepted_socket;
+  ddsrt_atomic_uint32_t warmed, a_frames, release_a, b_after;
+};
+
+static bool wait_for_frame_count (const ddsrt_atomic_uint32_t *count, uint32_t expected)
+{
+  const dds_time_t deadline = dds_time () + DDS_SECS (3);
+  while (ddsrt_atomic_ld32 (count) < expected && dds_time () < deadline)
+    dds_sleepfor (DDS_MSECS (1));
+  return ddsrt_atomic_ld32 (count) >= expected;
+}
+
+static void trace_tls_frame_turns (void *arg, const dds_log_data_t *data)
+{
+  struct tls_frame_turns * const turns = arg;
+  if (data->domid != 0)
+    return;
+  const char *accepted = strstr (data->message, "tcp accept new socket ");
+  uintptr_t sock;
+  if (accepted && sscanf (accepted, "tcp accept new socket %"SCNuPTR, &sock) == 1)
+    ddsrt_atomic_stptr (&turns->accepted_socket, sock);
+  else if (strstr (data->message, "HDR(cccccccc:cccccccc:cccccccc "))
+    ddsrt_atomic_st32 (&turns->warmed, 1);
+  else if (strstr (data->message, "HDR(aaaaaaaa:aaaaaaaa:aaaaaaaa "))
+  {
+    if (ddsrt_atomic_inc32_nv (&turns->a_frames) == 1)
+      while (!ddsrt_atomic_ld32 (&turns->release_a))
+        dds_sleepfor (DDS_MSECS (1));
+  }
+  else if (strstr (data->message, "HDR(bbbbbbbb:bbbbbbbb:bbbbbbbb "))
+    ddsrt_atomic_st32 (&turns->b_after, ddsrt_atomic_ld32 (&turns->a_frames));
+}
+
+static bool write_tls_frames_once_ready (struct ddsi_domaingv *gv, const ddsi_locator_t *dst, unsigned char *frames, ddsrt_iov_len_t size)
+{
+  DDSI_DECL_CONST_TRAN_WRITE_MSGFRAGS_PTR (msg, ((ddsrt_iovec_t){ .iov_base = frames, .iov_len = size }));
+  const dds_time_t deadline = dds_time () + DDS_SECS (3);
+  size_t written;
+  dds_return_t rc;
+  while ((rc = ddsi_conn_write (gv->xmit_conns_meta[0], dst, msg, 0, &written)) == DDS_RETCODE_TRY_AGAIN && dds_time () < deadline)
+    dds_sleepfor (DDS_MSECS (1));
+  return rc == DDS_RETCODE_OK && written == size;
+}
+
+static bool tls_record_ready (ddsrt_socket_t sock)
+{
+  /* Observe the small application record on the receiver's socket without
+     consuming it. A successful send alone cannot establish its arrival. */
+  unsigned char record[256];
+  const dds_time_t deadline = dds_time () + DDS_SECS (3);
+  do {
+    size_t n;
+    const dds_return_t rc = ddsrt_recv (sock, record, sizeof (record), MSG_PEEK, &n);
+    if (rc == DDS_RETCODE_OK && n >= 5 && n >= 5u + ((unsigned) record[3] << 8) + record[4])
+      return true;
+    if (rc != DDS_RETCODE_OK && rc != DDS_RETCODE_TRY_AGAIN && rc != DDS_RETCODE_INTERRUPTED)
+      return false;
+    dds_sleepfor (DDS_MSECS (1));
+  } while (dds_time () < deadline);
+  return false;
+}
+
+CU_Test (ddsc_tcp, tls_buffered_frame_turns, .timeout = 30)
+{
+  const dds_entity_t server = tcp_test_create_isolated_domain (0, 0, "2 s", TLS_TEST_OPTIONS
+    "<Tracing><Category>tcp,trace</Category><OutputFile>stdout</OutputFile></Tracing>");
+  const dds_entity_t a = tcp_test_create_isolated_domain (1, -1, "2 s", TLS_TEST_OPTIONS);
+  const dds_entity_t b = tcp_test_create_isolated_domain (2, -1, "2 s", TLS_TEST_OPTIONS);
+  CU_ASSERT_GT_FATAL (server, 0);
+  CU_ASSERT_GT_FATAL (a, 0);
+  CU_ASSERT_GT_FATAL (b, 0);
+  const ddsi_locator_t * const dst = &get_domaingv (server)->loc_meta_uc;
+  unsigned char frame[] = {
+    'R','T','P','S', 2,3, 1,16, 0,0,0,0, 0,0,0,0, 0,0,0,0,
+    DDSI_RTPS_SMID_ADLINK_MSG_LEN, 0,0,4, 0,0,0,32, DDSI_RTPS_SMID_PAD, 0,0,0
+  };
+  enum { nframes = 8 };
+  unsigned char burst[nframes * sizeof (frame)];
+  struct tls_frame_turns turns = { .accepted_socket = DDSRT_ATOMIC_UINTPTR_INIT ((uintptr_t) DDSRT_INVALID_SOCKET) };
+  dds_set_trace_sink (trace_tls_frame_turns, &turns);
+
+  /* Warm up B so that it is already registered when A's first frame pauses
+     the receiver. There are no participants to generate unrelated traffic. */
+  memset (frame + 8, 0xcc, 12);
+  const bool warmed = write_tls_frames_once_ready (get_domaingv (b), dst, frame, sizeof (frame)) && wait_for_frame_count (&turns.warmed, 1);
+  const ddsrt_socket_t b_sock = (ddsrt_socket_t) ddsrt_atomic_ldptr (&turns.accepted_socket);
+  memset (frame + 8, 0xaa, 12);
+  for (size_t i = 0; i < nframes; i++)
+    memcpy (burst + i * sizeof (frame), frame, sizeof (frame));
+  /* One TLS write puts all A frames in a single record. No more bytes will
+     arrive on A to wake the receiver for its remaining plaintext. */
+  const bool paused = warmed && write_tls_frames_once_ready (get_domaingv (a), dst, burst, sizeof (burst)) && wait_for_frame_count (&turns.a_frames, 1);
+  memset (frame + 8, 0xbb, 12);
+  const bool ready = paused && b_sock != DDSRT_INVALID_SOCKET && write_tls_frames_once_ready (get_domaingv (b), dst, frame, sizeof (frame)) && tls_record_ready (b_sock);
+  ddsrt_atomic_st32 (&turns.release_a, 1);
+  const bool completed = wait_for_frame_count (&turns.a_frames, nframes) && wait_for_frame_count (&turns.b_after, 1);
+  dds_set_trace_sink (NULL, NULL);
+  CU_ASSERT (warmed);
+  CU_ASSERT (paused);
+  CU_ASSERT (ready);
+  CU_ASSERT (completed);
+  CU_ASSERT_EQ (ddsrt_atomic_ld32 (&turns.a_frames), nframes);
+  CU_ASSERT_EQ (ddsrt_atomic_ld32 (&turns.b_after), 1);
+  CU_ASSERT_EQ (dds_delete (b), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (dds_delete (a), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (dds_delete (server), DDS_RETCODE_OK);
 }
 
 CU_Test (ddsc_tcp, tls_parallel_connect_spdp, .timeout = 20)
