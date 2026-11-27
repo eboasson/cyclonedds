@@ -597,7 +597,10 @@ void ddsi_spdp_unref_locator (struct spdp_admin *adm, const ddsi_xlocator_t *xlo
       // FIXME: for those learnt along the way, an appropriate configuration setting needs to be added (here 10 times/10 minutes)
       // the idea is to ping at least several (10) times and keep trying for at least several (10) minutes
       const dds_duration_t base_intv = adm->gv->config.spdp_interval.isdefault ? DDS_SECS (30) : adm->gv->config.spdp_interval.value;
-      ddsrt_mtime_t tprune = ddsrt_mtime_add_duration (tnow, gv->config.spdp_prune_delay_discovered);
+      /* A discovered TCP source may be an ephemeral client port. A configured
+         listener, on the other hand, can be dialed after the stream is lost. */
+      const dds_duration_t prune_delay = n->c.discovered && n->c.xloc.conn->m_stream ? 0 : gv->config.spdp_prune_delay_discovered;
+      ddsrt_mtime_t tprune = ddsrt_mtime_add_duration (tnow, prune_delay);
       if (tprune.v > n->c.tprune.v)
         n->c.tprune = tprune;
       n->aging.tsched = ddsrt_mtime_add_duration (tnow, base_intv);

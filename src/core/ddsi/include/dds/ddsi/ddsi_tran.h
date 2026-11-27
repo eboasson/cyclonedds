@@ -13,6 +13,7 @@
 
 /* DDSI Transport module */
 
+#include <stdint.h>
 #include "dds/ddsrt/ifaddrs.h"
 #include "dds/ddsrt/atomics.h"
 #include "dds/ddsi/ddsi_locator.h"
@@ -27,6 +28,11 @@ struct ddsi_tran_conn;
 struct ddsi_tran_listener;
 struct ddsi_tran_factory;
 struct ddsi_tran_qos;
+
+/* Process-local stream identity. Zero denotes the absence of a stream. */
+typedef struct ddsi_conn_id {
+  uint64_t v;
+} ddsi_conn_id_t;
 
 /*  8 for transport/
     1 for [

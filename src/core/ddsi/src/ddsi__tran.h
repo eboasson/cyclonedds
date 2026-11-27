@@ -214,14 +214,13 @@ struct ddsi_tran_conn
   uint32_t m_waitset_slot; /* registration in the domain receiver, protected by its waitset lock */
   ddsi_guid_prefix_t m_dst_prefix; /* many-unicast participant, zero on shared sockets */
   ddsrt_atomic_uint32_t m_closed;
+  ddsi_conn_id_t m_conn_id;
   ddsrt_atomic_uint32_t m_count;
 
   /* Relationships */
 
   const struct ddsi_network_interface *m_interf;
   struct ddsi_tran_factory * m_factory;
-  struct ddsi_tran_listener * m_listener;
-  struct ddsi_tran_conn * m_conn;
 };
 
 struct ddsi_tran_listener
@@ -234,7 +233,6 @@ struct ddsi_tran_listener
   ddsi_tran_locator_fn_t m_locator_fn;
 
   /* Relationships */
-  struct ddsi_tran_conn * m_connections;
   struct ddsi_tran_factory * m_factory;
   struct ddsi_tran_listener * m_listener;
 };

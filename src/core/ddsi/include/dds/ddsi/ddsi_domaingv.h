@@ -163,6 +163,7 @@ struct ddsi_domaingv {
      participants, but also during shutdown to determine when it is
      safe to stop the GC thread. */
   ddsrt_mutex_t participant_set_lock;
+  ddsrt_avl_tree_t spdp_connections; /* proxy participant memberships by stream id, under participant_set_lock */
   ddsrt_cond_t participant_set_cond;
   uint32_t nparticipants;
 

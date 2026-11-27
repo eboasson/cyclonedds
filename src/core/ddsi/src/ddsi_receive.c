@@ -58,6 +58,9 @@
 #include "ddsi__vendor.h"
 #include "ddsi__hbcontrol.h"
 #include "ddsi__sockwaitset.h"
+#ifdef DDS_HAS_TCP
+#include "ddsi__tcp.h"
+#endif
 
 #include "dds/cdr/dds_cdrstream.h"
 #include "dds__whc.h"
@@ -2999,7 +3002,7 @@ static int handle_submsg_sequence
 (
   struct ddsi_thread_state * const thrst,
   struct ddsi_domaingv *gv,
-  struct ddsi_tran_conn * conn,
+  ddsi_conn_id_t conn_id,
   const struct ddsi_network_packet_info *pktinfo,
   ddsrt_wctime_t tnowWC,
   ddsrt_etime_t tnowE,
@@ -3028,7 +3031,7 @@ static int handle_submsg_sequence
      submessage (for now, only Data(Frag)). */
   rst = ddsi_rmsg_alloc (rmsg, sizeof (*rst));
   memset (rst, 0, sizeof (*rst));
-  rst->conn = conn;
+  rst->conn_id = conn_id;
   rst->src_guid_prefix = *src_prefix;
   if (dst_prefix)
   {
@@ -3299,7 +3302,7 @@ static void handle_rtps_message (struct ddsi_thread_state * const thrst, struct 
     ddsi_rtps_msg_state_t res = ddsi_security_decode_rtps_message (thrst, gv, &rmsg, &hdr, &msg, &sz, rbpool, conn->m_stream);
     if (res != DDSI_RTPS_MSG_STATE_ERROR)
     {
-      handle_submsg_sequence (thrst, gv, conn, pktinfo, ddsrt_time_wallclock (), ddsrt_time_elapsed (), &hdr->guid_prefix, guidprefix, msg, (size_t) sz, msg + DDSI_RTPS_MESSAGE_HEADER_SIZE, rmsg, res == DDSI_RTPS_MSG_STATE_ENCODED);
+      handle_submsg_sequence (thrst, gv, conn->m_conn_id, pktinfo, ddsrt_time_wallclock (), ddsrt_time_elapsed (), &hdr->guid_prefix, guidprefix, msg, (size_t) sz, msg + DDSI_RTPS_MESSAGE_HEADER_SIZE, rmsg, res == DDSI_RTPS_MSG_STATE_ENCODED);
     }
   }
 }
@@ -3378,8 +3381,8 @@ static bool do_packet (struct ddsi_thread_state * const thrst, struct ddsi_domai
     rc = read_packet_from_stream (gv, conn, rmsg, maxsz, &pktinfo, &sz);
   if (rc == DDS_RETCODE_TRY_AGAIN)
   {
-    rc = DDS_RETCODE_OK;
-    sz = 0;
+    ddsi_rmsg_commit (rmsg);
+    return true;
   }
   if (rc == DDS_RETCODE_OK && sz > 0 && !gv->deaf)
   {
@@ -3403,11 +3406,21 @@ uint32_t ddsi_listen_thread (void *vlistener)
     conn = ddsi_listener_accept (listener);
     if (conn)
     {
-      ddsi_sock_waitset_add (gv->recv_threads[0].arg.u.many.ws, conn);
-      ddsi_sock_waitset_trigger (gv->recv_threads[0].arg.u.many.ws);
+      if (ddsi_sock_waitset_add (gv->recv_threads[0].arg.u.many.ws, conn) < 0)
+        ddsi_conn_free (conn);
+      else
+        ddsi_sock_waitset_trigger (gv->recv_threads[0].arg.u.many.ws);
     }
   }
   return 0;
+}
+
+/* Both readiness sources hand dispatch an owned reference. */
+static void dispatch_conn (struct ddsi_thread_state *thrst, struct ddsi_domaingv *gv, struct ddsi_tran_conn *conn, struct ddsi_rbufpool *rbpool)
+{
+  if (!do_packet (thrst, gv, conn, &conn->m_dst_prefix, rbpool) && !conn->m_connless)
+    ddsi_conn_free (conn); /* drop the stream receiver's reference */
+  ddsi_conn_unref (conn);
 }
 
 static int recv_thread_waitset_add_conn (struct ddsi_sock_waitset * ws, struct ddsi_tran_conn * conn)
@@ -3498,17 +3511,28 @@ uint32_t ddsi_recv_thread (void *vrecv_thread_arg)
     while (ddsrt_atomic_ld32 (&gv->rtps_keepgoing))
     {
       LOG_THREAD_CPUTIME (&gv->logconfig, next_thread_cputime);
-      struct ddsi_sock_waitset_ctx *ctx = ddsi_sock_waitset_wait (waitset);
+      struct ddsi_tran_conn *due = NULL;
+      ddsrt_mtime_t deadline = DDSRT_MTIME_NEVER;
+#ifdef DDS_HAS_TCP
+      if (gv->m_factory->m_stream)
+        deadline = ddsi_tcp_next_read_deadline (gv->m_factory, &due);
+#endif
+      /* An already due read makes this a poll. Give the other ready sockets
+         a turn before it, even when TLS keeps producing buffered frames. */
+      struct ddsi_sock_waitset_ctx *ctx = ddsi_sock_waitset_wait_until (waitset, deadline);
       if (ctx != NULL)
       {
         struct ddsi_tran_conn *conn;
         while (ddsi_sock_waitset_next_event (ctx, &conn) >= 0)
         {
-          if (!do_packet (thrst, gv, conn, &conn->m_dst_prefix, rbpool) && !conn->m_connless)
-            ddsi_conn_free (conn);
-          ddsi_conn_unref (conn);
+          if (conn == due)
+            ddsi_conn_unref (conn); /* the timer already owns this turn */
+          else
+            dispatch_conn (thrst, gv, conn, rbpool);
         }
       }
+      if (due)
+        dispatch_conn (thrst, gv, due, rbpool);
     }
   }
 
