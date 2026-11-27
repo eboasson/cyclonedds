@@ -9,6 +9,7 @@
 // SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
 
 #include <ctype.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "dds/dds.h"
@@ -63,7 +64,7 @@ static socklen_t sockaddr_len (const struct sockaddr_storage *addr)
   }
 }
 
-static void read_debmon_response (const ddsi_locator_t *loc, struct bytebuf *response)
+static ddsrt_socket_t read_debmon_response (const ddsi_locator_t *loc, const char *request, struct bytebuf *response)
 {
   struct sockaddr_storage addr;
   ddsi_ipaddr_from_loc (&addr, loc);
@@ -75,17 +76,36 @@ static void read_debmon_response (const ddsi_locator_t *loc, struct bytebuf *res
   rc = ddsrt_connect (sock, (const struct sockaddr *) &addr, sockaddr_len (&addr));
   CU_ASSERT_EQ_FATAL (rc, DDS_RETCODE_OK);
 
-  char chunk[1024];
-  size_t n;
-  do {
-    rc = ddsrt_recv (sock, chunk, sizeof (chunk), 0, &n);
-    CU_ASSERT (rc == DDS_RETCODE_OK || rc == DDS_RETCODE_NO_CONNECTION);
-    if (rc == DDS_RETCODE_OK && n > 0)
-      bytebuf_append (response, chunk, n);
-  } while (rc == DDS_RETCODE_OK && n > 0);
+  if (request)
+  {
+    size_t remaining = strlen (request);
+    while (remaining > 0)
+    {
+      size_t n;
+      rc = ddsrt_send (sock, request, remaining, 0, &n);
+      if (rc == DDS_RETCODE_INTERRUPTED)
+        continue;
+      CU_ASSERT_EQ_FATAL (rc, DDS_RETCODE_OK);
+      CU_ASSERT_GT_FATAL (n, 0);
+      request += n;
+      remaining -= n;
+    }
+  }
 
-  rc = ddsrt_close (sock);
-  CU_ASSERT_EQ_FATAL (rc, DDS_RETCODE_OK);
+  for (;;)
+  {
+    char chunk[1024];
+    size_t n;
+    rc = ddsrt_recv (sock, chunk, sizeof (chunk), 0, &n);
+    if (rc == DDS_RETCODE_INTERRUPTED)
+      continue;
+    CU_ASSERT_EQ (rc, DDS_RETCODE_OK);
+    if (rc != DDS_RETCODE_OK || n == 0)
+      break;
+    bytebuf_append (response, chunk, n);
+  }
+
+  return sock;
 }
 
 static unsigned hexval (char c)
@@ -118,10 +138,14 @@ static void dechunk_response_body (const char *body, size_t size, struct bytebuf
     CU_ASSERT_FATAL (body[off] == '\r' && body[off + 1] == '\n');
     off += 2;
 
+    if (chunk_size == 0)
+    {
+      CU_ASSERT_EQ_FATAL (size - off, 2);
+      CU_ASSERT_FATAL (body[off] == '\r' && body[off + 1] == '\n');
+      return;
+    }
     if (off + 1 < size && body[off] == '\r' && body[off + 1] == '\n')
       off += 2;
-    if (chunk_size == 0)
-      return;
 
     CU_ASSERT_LEQ_FATAL (chunk_size, size - off);
     bytebuf_append (dechunked, body + off, chunk_size);
@@ -304,6 +328,22 @@ static struct debmon_entities create_entities (dds_domainid_t domainid, const ch
   return ents;
 }
 
+static void check_debmon_response (const struct bytebuf *response)
+{
+  CU_ASSERT_NEQ_FATAL (response->data, NULL);
+
+  // The contents of the header does not have to remain this simple
+  static const char header[] = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+  const size_t header_len = sizeof (header) - 1;
+  CU_ASSERT_EQ_FATAL (strncmp (response->data, header, header_len), 0);
+
+  struct bytebuf body = { 0 };
+  dechunk_response_body (response->data + header_len, response->size - header_len, &body);
+  CU_ASSERT_NEQ_FATAL (body.data, NULL);
+  CU_ASSERT_FATAL (looks_like_json (body.data));
+  bytebuf_fini (&body);
+}
+
 CU_Test (ddsc_debmon, smell)
 {
   if (test_config_inherits_fakeudp ())
@@ -337,20 +377,9 @@ CU_Test (ddsc_debmon, smell)
   for (size_t i = 0; i < sizeof (locs) / sizeof (locs[0]); i++)
   {
     struct bytebuf response = { 0 };
-    struct bytebuf body = { 0 };
-    read_debmon_response (&locs[i], &response);
-
-    CU_ASSERT_NEQ_FATAL (response.data, NULL);
-
-    // The contents of the header does not have to remain this simple
-    static const char header[] = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
-    const size_t header_len = strlen (header);
-    CU_ASSERT_EQ_FATAL (strncmp (response.data, header, header_len), 0);
-
-    dechunk_response_body (response.data + header_len, response.size - header_len, &body);
-    CU_ASSERT_FATAL (looks_like_json (body.data));
-
-    bytebuf_fini (&body);
+    const ddsrt_socket_t sock = read_debmon_response (&locs[i], NULL, &response);
+    CU_ASSERT_EQ_FATAL (ddsrt_close (sock), DDS_RETCODE_OK);
+    check_debmon_response (&response);
     bytebuf_fini (&response);
   }
 
@@ -359,4 +388,65 @@ CU_Test (ddsc_debmon, smell)
   CU_ASSERT_EQ_FATAL (rc, DDS_RETCODE_OK);
   rc = dds_delete (dom0);
   CU_ASSERT_EQ_FATAL (rc, DDS_RETCODE_OK);
+}
+
+static dds_entity_t create_loopback_domain (const char *transport, const char *address, int32_t kind, ddsi_locator_t *loc)
+{
+  char config[256];
+  (void) snprintf (config, sizeof (config),
+    "<General><Transport>%s</Transport><Interfaces><NetworkInterface address=\"%s\"/>"
+    "</Interfaces><AllowMulticast>false</AllowMulticast></General>"
+    "<Internal><MonitorPort>0</MonitorPort></Internal>", transport, address);
+  const dds_entity_t dom = dds_create_domain (0, config);
+  CU_ASSERT_GT_FATAL (dom, 0);
+  CU_ASSERT_FATAL (ddsi_get_debug_monitor_locator (get_domaingv (dom)->debmon, loc));
+  CU_ASSERT_EQ_FATAL (loc->kind, kind);
+  return dom;
+}
+
+CU_Test (ddsc_debmon, graceful_close_with_request, .timeout = 10)
+{
+  ddsi_locator_t loc;
+  const dds_entity_t dom = create_loopback_domain ("udp", "127.0.0.1", DDSI_LOCATOR_KIND_TCPv4, &loc);
+  CU_ASSERT_GT_FATAL (dds_create_participant (0, NULL, NULL), 0);
+  /* The monitor writes its response without reading the HTTP request. */
+  static const char request[] = "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+  struct bytebuf response = { 0 };
+  const ddsrt_socket_t sock = read_debmon_response (&loc, request, &response);
+  CU_ASSERT_EQ_FATAL (ddsrt_close (sock), DDS_RETCODE_OK);
+  check_debmon_response (&response);
+  bytebuf_fini (&response);
+  CU_ASSERT_EQ (dds_delete (dom), DDS_RETCODE_OK);
+}
+
+static void check_shutdown_with_open_client (const char *transport, const char *address, int32_t kind)
+{
+  ddsi_locator_t loc;
+  const dds_entity_t dom = create_loopback_domain (transport, address, kind, &loc);
+
+  /* The server has sent EOF, but this client keeps its write side open
+     while the domain stops. The monitor must finish its drain or cancel it. */
+  struct bytebuf response = { 0 };
+  const ddsrt_socket_t sock = read_debmon_response (&loc, NULL, &response);
+  CU_ASSERT_GT (response.size, 0);
+  bytebuf_fini (&response);
+  CU_ASSERT_EQ (dds_delete (dom), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (ddsrt_close (sock), DDS_RETCODE_OK);
+}
+
+CU_Test (ddsc_debmon, shutdown_with_open_client, .timeout = 10)
+{
+  check_shutdown_with_open_client ("udp", "127.0.0.1", DDSI_LOCATOR_KIND_TCPv4);
+#if DDSRT_HAVE_IPV6
+  /* Some hosts enable IPv6 at build time without configuring ::1. */
+  struct sockaddr_in6 addr = { .sin6_family = AF_INET6, .sin6_addr = ddsrt_in6addr_loopback };
+  ddsrt_socket_t sock;
+  if (ddsrt_socket (&sock, AF_INET6, SOCK_STREAM, 0) == DDS_RETCODE_OK)
+  {
+    const dds_return_t rc = ddsrt_bind (sock, (const struct sockaddr *) &addr, sizeof (addr));
+    CU_ASSERT_EQ_FATAL (ddsrt_close (sock), DDS_RETCODE_OK);
+    if (rc == DDS_RETCODE_OK)
+      check_shutdown_with_open_client ("udp6", "::1", DDSI_LOCATOR_KIND_TCPv6);
+  }
+#endif
 }

@@ -766,6 +766,8 @@ static void ddsi_term_prep (struct ddsi_domaingv *gv)
   {
     ddsrt_atomic_st32 (&gv->rtps_keepgoing, 0); /* so threads will stop once they get round to checking */
     ddsrt_atomic_fence ();
+    if (gv->listen_ts)
+      ddsi_listener_unblock (gv->listener);
     /* can't wake up throttle_writer, currently, but it'll check every few seconds */
     ddsi_trigger_recv_threads (gv);
   }
@@ -1924,7 +1926,6 @@ void ddsi_stop (struct ddsi_domaingv *gv)
      up a failed registration using the receive threads' waitsets. */
   if (gv->listen_ts)
   {
-    ddsi_listener_unblock (gv->listener);
     ddsi_join_thread (gv->listen_ts);
     gv->listen_ts = NULL;
   }
