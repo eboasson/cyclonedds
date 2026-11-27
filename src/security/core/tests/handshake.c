@@ -37,6 +37,7 @@
 static const char *config =
     "${CYCLONEDDS_URI}${CYCLONEDDS_URI:+,}"
     "<Domain id=\"any\">"
+    "  ${THREADS}"
     "  <Discovery>"
     "    <ExternalDomainId>0</ExternalDomainId>"
     "    <Tag>\\${CYCLONEDDS_PID}</Tag>"
@@ -72,19 +73,26 @@ static dds_entity_t g_participant2 = 0;
 static uint32_t g_topic_nr = 0;
 static dds_entity_t g_pub = 0, g_pub_tp = 0, g_wr = 0, g_sub = 0, g_sub_tp = 0, g_rd = 0;
 
-static void handshake_init(const char * auth_init, const char * auth_fini, const char * crypto_init, const char * crypto_fini)
+static char *handshake_config (const char *auth_init, const char *auth_fini, const char *crypto_init, const char *crypto_fini, const char *threads)
 {
   struct kvp config_vars[] = {
     { "AUTH_INIT", auth_init, 1},
     { "AUTH_FINI", auth_fini, 1},
     { "CRYPTO_INIT", crypto_init, 1 },
     { "CRYPTO_FINI", crypto_fini, 1 },
+    { "THREADS", threads, 1 },
     { NULL, NULL, 0 }
   };
 
   char *conf = ddsrt_expand_vars_sh (config, &expand_lookup_vars_env, config_vars);
   int32_t unmatched = expand_lookup_unmatched (config_vars);
   CU_ASSERT_EQ_FATAL (unmatched, 0);
+  return conf;
+}
+
+static void handshake_init(const char * auth_init, const char * auth_fini, const char * crypto_init, const char * crypto_fini)
+{
+  char *conf = handshake_config (auth_init, auth_fini, crypto_init, crypto_fini, "");
   g_domain1 = dds_create_domain (DDS_DOMAINID1, conf);
   g_domain2 = dds_create_domain (DDS_DOMAINID2, conf);
   dds_free (conf);
@@ -101,6 +109,24 @@ static void handshake_fini(void)
   CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
   ret = dds_delete (g_domain2);
   CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+}
+
+CU_Test(ddssec_handshake, worker_startup_failure)
+{
+  char *conf = handshake_config (
+    "init_test_authentication_wrapped", "finalize_test_authentication_wrapped",
+    "init_test_cryptography_wrapped", "finalize_test_cryptography_wrapped",
+    "<Threads><Thread Name=\"fsm\"><Scheduling><Affinity>4294967295</Affinity></Scheduling></Thread></Threads>");
+  const dds_entity_t domain = dds_create_domain (DDS_DOMAINID1, conf);
+  dds_free (conf);
+  CU_ASSERT_GT_FATAL (domain, 0);
+  /* Neither attempt may publish a participant without a handshake worker. */
+  for (int i = 0; i < 2; i++)
+  {
+    CU_ASSERT_LT (dds_create_participant (DDS_DOMAINID1, NULL, NULL), 0);
+    CU_ASSERT_EQ (dds_lookup_participant (DDS_DOMAINID1, NULL, 0), 0);
+  }
+  CU_ASSERT_EQ (dds_delete (domain), DDS_RETCODE_OK);
 }
 
 /* Happy-day test for the security handshake, that tests succesfull handshake for

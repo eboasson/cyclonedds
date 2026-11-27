@@ -2740,7 +2740,7 @@ bool ddsi_dqueue_start (struct ddsi_dqueue *q)
   char *thrname;
   size_t thrnamesz;
   thrnamesz = 3 + strlen (q->name) + 1;
-  if ((thrname = ddsrt_malloc (thrnamesz)) == NULL)
+  if ((thrname = ddsrt_malloc_s (thrnamesz)) == NULL)
     return false;
   (void) snprintf (thrname, thrnamesz, "dq.%s", q->name);
   dds_return_t ret = ddsi_create_thread (&q->thrst, q->gv, thrname, dqueue_thread, q);

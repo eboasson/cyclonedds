@@ -997,7 +997,6 @@ static struct ddsi_handshake * ddsi_handshake_create(struct ddsi_participant *pp
   const struct ddsi_domaingv * gv = pp->e.gv;
   struct ddsi_hsadmin *hsadmin = pp->e.gv->hsadmin;
   struct ddsi_handshake *handshake;
-  dds_return_t rc;
   ddsi_octetseq_t pdata;
 
   TRACE_FUNC(NULL);
@@ -1021,17 +1020,6 @@ static struct ddsi_handshake * ddsi_handshake_create(struct ddsi_participant *pp
   handshake->end_cb = callback;
 
   handshake->state = STATE_HANDSHAKE_IN_PROGRESS;
-  if (!hsadmin->fsm_control)
-  {
-    hsadmin->fsm_control = dds_security_fsm_control_create(pp->e.gv);
-    rc = dds_security_fsm_control_start(hsadmin->fsm_control, NULL);
-    if (rc < 0)
-    {
-      GVERROR("Failed to create FSM control");
-      goto fsm_control_failed;
-    }
-  }
-
   handshake->fsm = dds_security_fsm_create(hsadmin->fsm_control, handshake_transistions, sizeof(handshake_transistions)/sizeof(handshake_transistions[0]), handshake);
   if (!handshake->fsm)
   {
@@ -1048,7 +1036,8 @@ static struct ddsi_handshake * ddsi_handshake_create(struct ddsi_participant *pp
   return handshake;
 
 fsm_failed:
-fsm_control_failed:
+  DDS_Security_OctetSeq_deinit (&handshake->pdata);
+  ddsrt_mutex_destroy (&handshake->lock);
   ddsrt_free(handshake);
   return NULL;
 }
@@ -1266,6 +1255,23 @@ void ddsi_handshake_admin_init(struct ddsi_domaingv *gv)
 {
   assert(gv);
   gv->hsadmin = ddsi_handshake_admin_create();
+}
+
+dds_return_t ddsi_handshake_admin_start (struct ddsi_domaingv *gv)
+{
+  struct ddsi_hsadmin *hsadmin = gv->hsadmin;
+  dds_return_t rc = DDS_RETCODE_OK;
+  ddsrt_mutex_lock (&hsadmin->lock);
+  if (!hsadmin->fsm_control)
+  {
+    struct dds_security_fsm_control *control = dds_security_fsm_control_create (gv);
+    if ((rc = dds_security_fsm_control_start (control, NULL)) == DDS_RETCODE_OK)
+      hsadmin->fsm_control = control;
+    else
+      dds_security_fsm_control_free (control);
+  }
+  ddsrt_mutex_unlock (&hsadmin->lock);
+  return rc;
 }
 
 void ddsi_handshake_admin_deinit(struct ddsi_domaingv *gv)

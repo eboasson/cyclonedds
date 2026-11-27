@@ -1056,6 +1056,11 @@ dds_return_t ddsi_omg_security_check_create_participant (struct ddsi_participant
   if (!sc)
     return DDS_RETCODE_OK;
 
+  /* A published secure participant must be ready to authenticate any peer. */
+  const dds_return_t rc = ddsi_handshake_admin_start (gv);
+  if (rc != DDS_RETCODE_OK)
+    return rc;
+
   /* Validate local identity */
   ETRACE (pp, "validate_local_identity: candidate_guid: "PGUIDFMT" ", PGUID (pp->e.guid));
 

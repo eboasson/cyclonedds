@@ -163,6 +163,10 @@ struct ddsi_handshake * ddsi_handshake_find(struct ddsi_participant *pp, struct 
  */
 void ddsi_handshake_admin_init(struct ddsi_domaingv *gv);
 
+/** @brief Start the shared handshake worker on the first secure participant.
+ * @component security_handshake */
+dds_return_t ddsi_handshake_admin_start (struct ddsi_domaingv *gv);
+
 /**
  * @brief Stop handshake background processing.
  * @component security_handshake
