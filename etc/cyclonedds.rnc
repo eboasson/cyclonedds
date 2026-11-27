@@ -1337,6 +1337,14 @@ MIIEpAIBAAKCAQEA3HIh...AOBaaqSV37XBUJg==<br>
           xsd:boolean
         }?
         & [ a:documentation [ xml:lang="en" """
+<p>Maximum time for an outgoing TCP connection attempt, including time waiting for a connection slot and its TLS handshake when enabled. The same limit applies to an incoming TLS handshake from the time of accept.</p>
+<p>Outgoing connections are established asynchronously. Cyclone DDS drops outgoing DDSI messages for that peer during setup, including the message that starts the connection. Once connected, Cyclone DDS sends the current SPDP announcement for each local participant to the peer.</p>
+<p>The unit must be specified explicitly. Recognised units: ns, us, ms, s, min, hr, day.</p>
+<p>The default value is: <code>2 s</code></p>""" ] ]
+        element ConnectTimeout {
+          duration
+        }?
+        & [ a:documentation [ xml:lang="en" """
 <p>This element enables the optional TCP transport - deprecated, use General/Transport instead.</p>
 <p>The default value is: <code>default</code></p>""" ] ]
         element Enable {
@@ -1383,6 +1391,8 @@ MIIEpAIBAAKCAQEA3HIh...AOBaaqSV37XBUJg==<br>
 <li><i>dq.builtins</i>: delivery thread for DDSI-builtin data, primarily for discovery;</li>
 <li><i>lease</i>: DDSI liveliness monitoring;</li>
 <li><i>tev</i>: general timed-event handling, retransmits and discovery;</li>
+<li><i>sendq</i> transmits packets for asynchronous writers.</li>
+<li><i>tcp.connect</i> establishes outgoing TCP connections and handles incoming and outgoing TLS handshakes.</li>
 <li><i>fsm</i>: finite state machine thread for handling security handshake;</li>
 <li><i>xmit.CHAN</i>: transmit thread for channel CHAN;</li>
 <li><i>dq.CHAN</i>: delivery thread for channel CHAN;</li>
@@ -1503,9 +1513,9 @@ MIIEpAIBAAKCAQEA3HIh...AOBaaqSV37XBUJg==<br>
   memsize = xsd:token { pattern = "0|(\d+(\.\d*)?([Ee][\-+]?\d+)?|\.\d+([Ee][\-+]?\d+)?) *([kMG]i?)?B" }
   maybe_memsize = xsd:token { pattern = "default|0|(\d+(\.\d*)?([Ee][\-+]?\d+)?|\.\d+([Ee][\-+]?\d+)?) *([kMG]i?)?B" }
 }
-# generated from ddsi_config.h[f030ce6633c76cc2a90d7fa3a2461256478dcabd]
+# generated from ddsi_config.h[a43cd8e6d8e92aad3c9ae6871dbe89eb4a006f98]
 # generated from ddsi_config.c[a225dc7d8f3108dac476b4fa75d6c39983ccb172]
-# generated from ddsi__cfgelems.h[cf7bdaca00f2442c307753ccf2f856afebcef128]
+# generated from ddsi__cfgelems.h[041cd6450790636037d481213c12c60a7ba9f75d]
 # generated from cfgunits.h[05f093223fce107d24dd157ebaafa351dc9df752]
 # generated from _confgen.h[6ce9b333d9f9482b592e5c3ee8363dcb8aa96978]
 # generated from _confgen.c[f0cb14b75abca03c52b29273a2ef42ec1cf6f46d]

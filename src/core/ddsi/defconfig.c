@@ -97,6 +97,7 @@ void ddsi_config_init_default (struct ddsi_config *cfg)
   cfg->max_frags_in_rexmit_of_sample = UINT32_C (1);
   cfg->tcp_nodelay = INT32_C (1);
   cfg->tcp_port = INT32_C (-1);
+  cfg->tcp_connect_timeout = INT64_C (2000000000);
   cfg->tcp_read_timeout = INT64_C (2000000000);
   cfg->tcp_write_timeout = INT64_C (2000000000);
 #ifdef DDS_HAS_TCP_TLS
@@ -111,9 +112,9 @@ void ddsi_config_init_default (struct ddsi_config *cfg)
   cfg->ssl_min_version.minor = 3;
 #endif /* DDS_HAS_TCP_TLS */
 }
-/* generated from ddsi_config.h[f030ce6633c76cc2a90d7fa3a2461256478dcabd] */
+/* generated from ddsi_config.h[a43cd8e6d8e92aad3c9ae6871dbe89eb4a006f98] */
 /* generated from ddsi_config.c[a225dc7d8f3108dac476b4fa75d6c39983ccb172] */
-/* generated from ddsi__cfgelems.h[cf7bdaca00f2442c307753ccf2f856afebcef128] */
+/* generated from ddsi__cfgelems.h[041cd6450790636037d481213c12c60a7ba9f75d] */
 /* generated from cfgunits.h[05f093223fce107d24dd157ebaafa351dc9df752] */
 /* generated from _confgen.h[6ce9b333d9f9482b592e5c3ee8363dcb8aa96978] */
 /* generated from _confgen.c[f0cb14b75abca03c52b29273a2ef42ec1cf6f46d] */
