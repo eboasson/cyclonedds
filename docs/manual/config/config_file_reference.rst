@@ -2138,7 +2138,7 @@ The default value is: ``<empty>``
 //CycloneDDS/Domain/SSL
 =======================
 
-Children: :ref:`CertificateVerification<//CycloneDDS/Domain/SSL/CertificateVerification>`, :ref:`Ciphers<//CycloneDDS/Domain/SSL/Ciphers>`, :ref:`Enable<//CycloneDDS/Domain/SSL/Enable>`, :ref:`EntropyFile<//CycloneDDS/Domain/SSL/EntropyFile>`, :ref:`KeyPassphrase<//CycloneDDS/Domain/SSL/KeyPassphrase>`, :ref:`KeystoreFile<//CycloneDDS/Domain/SSL/KeystoreFile>`, :ref:`MinimumTLSVersion<//CycloneDDS/Domain/SSL/MinimumTLSVersion>`, :ref:`SelfSignedCertificates<//CycloneDDS/Domain/SSL/SelfSignedCertificates>`, :ref:`VerifyClient<//CycloneDDS/Domain/SSL/VerifyClient>`
+Children: :ref:`CertificateVerification<//CycloneDDS/Domain/SSL/CertificateVerification>`, :ref:`CipherSuites<//CycloneDDS/Domain/SSL/CipherSuites>`, :ref:`Ciphers<//CycloneDDS/Domain/SSL/Ciphers>`, :ref:`Enable<//CycloneDDS/Domain/SSL/Enable>`, :ref:`EntropyFile<//CycloneDDS/Domain/SSL/EntropyFile>`, :ref:`KeyPassphrase<//CycloneDDS/Domain/SSL/KeyPassphrase>`, :ref:`KeystoreFile<//CycloneDDS/Domain/SSL/KeystoreFile>`, :ref:`MinimumTLSVersion<//CycloneDDS/Domain/SSL/MinimumTLSVersion>`, :ref:`SelfSignedCertificates<//CycloneDDS/Domain/SSL/SelfSignedCertificates>`, :ref:`VerifyClient<//CycloneDDS/Domain/SSL/VerifyClient>`
 
 The SSL element allows specifying various parameters related to using SSL/TLS for DDSI over TCP.
 
@@ -2155,6 +2155,18 @@ If disabled this allows SSL connections to occur even if an X509 certificate fai
 The default value is: ``true``
 
 
+.. _`//CycloneDDS/Domain/SSL/CipherSuites`:
+
+//CycloneDDS/Domain/SSL/CipherSuites
+------------------------------------
+
+Text
+
+The colon-separated OpenSSL cipher suites for TLS 1.3. An empty value uses the OpenSSL defaults.
+
+The default value is: ``<empty>``
+
+
 .. _`//CycloneDDS/Domain/SSL/Ciphers`:
 
 //CycloneDDS/Domain/SSL/Ciphers
@@ -2162,7 +2174,7 @@ The default value is: ``true``
 
 Text
 
-The set of ciphers used by SSL/TLS
+The OpenSSL cipher list for TLS 1.2.
 
 The default value is: ``ALL:!ADH:!LOW:!EXP:!MD5:@STRENGTH``
 
@@ -3074,9 +3086,9 @@ The categorisation of tracing output is incomplete and hence most of the verbosi
 The default value is: ``none``
 
 ..
-   generated from ddsi_config.h[a4ddbd10351819055243b76225db4045efaf6971]
+   generated from ddsi_config.h[f030ce6633c76cc2a90d7fa3a2461256478dcabd]
    generated from ddsi_config.c[a225dc7d8f3108dac476b4fa75d6c39983ccb172]
-   generated from ddsi__cfgelems.h[d3532591e404b69ad12716aed595795c7eb73bc6]
+   generated from ddsi__cfgelems.h[cf7bdaca00f2442c307753ccf2f856afebcef128]
    generated from cfgunits.h[05f093223fce107d24dd157ebaafa351dc9df752]
    generated from _confgen.h[6ce9b333d9f9482b592e5c3ee8363dcb8aa96978]
    generated from _confgen.c[f0cb14b75abca03c52b29273a2ef42ec1cf6f46d]

@@ -1475,7 +1475,7 @@ The default value is: `<empty>`
 
 
 ### //CycloneDDS/Domain/SSL
-Children: [CertificateVerification](#cycloneddsdomainsslcertificateverification), [Ciphers](#cycloneddsdomainsslciphers), [Enable](#cycloneddsdomainsslenable), [EntropyFile](#cycloneddsdomainsslentropyfile), [KeyPassphrase](#cycloneddsdomainsslkeypassphrase), [KeystoreFile](#cycloneddsdomainsslkeystorefile), [MinimumTLSVersion](#cycloneddsdomainsslminimumtlsversion), [SelfSignedCertificates](#cycloneddsdomainsslselfsignedcertificates), [VerifyClient](#cycloneddsdomainsslverifyclient)
+Children: [CertificateVerification](#cycloneddsdomainsslcertificateverification), [CipherSuites](#cycloneddsdomainsslciphersuites), [Ciphers](#cycloneddsdomainsslciphers), [Enable](#cycloneddsdomainsslenable), [EntropyFile](#cycloneddsdomainsslentropyfile), [KeyPassphrase](#cycloneddsdomainsslkeypassphrase), [KeystoreFile](#cycloneddsdomainsslkeystorefile), [MinimumTLSVersion](#cycloneddsdomainsslminimumtlsversion), [SelfSignedCertificates](#cycloneddsdomainsslselfsignedcertificates), [VerifyClient](#cycloneddsdomainsslverifyclient)
 
 The SSL element allows specifying various parameters related to using SSL/TLS for DDSI over TCP.
 
@@ -1488,10 +1488,18 @@ If disabled this allows SSL connections to occur even if an X509 certificate fai
 The default value is: `true`
 
 
+#### //CycloneDDS/Domain/SSL/CipherSuites
+Text
+
+The colon-separated OpenSSL cipher suites for TLS 1.3. An empty value uses the OpenSSL defaults.
+
+The default value is: `<empty>`
+
+
 #### //CycloneDDS/Domain/SSL/Ciphers
 Text
 
-The set of ciphers used by SSL/TLS
+The OpenSSL cipher list for TLS 1.2.
 
 The default value is: `ALL:!ADH:!LOW:!EXP:!MD5:@STRENGTH`
 
@@ -2166,9 +2174,9 @@ While none prevents any message from being written to a DDSI2 log file.
 The categorisation of tracing output is incomplete and hence most of the verbosity levels and categories are not of much use in the current release. This is an ongoing process and here we describe the target situation rather than the current situation. Currently, the most useful verbosity levels are config, fine and finest.
 
 The default value is: `none`
-<!--- generated from ddsi_config.h[a4ddbd10351819055243b76225db4045efaf6971] -->
+<!--- generated from ddsi_config.h[f030ce6633c76cc2a90d7fa3a2461256478dcabd] -->
 <!--- generated from ddsi_config.c[a225dc7d8f3108dac476b4fa75d6c39983ccb172] -->
-<!--- generated from ddsi__cfgelems.h[d3532591e404b69ad12716aed595795c7eb73bc6] -->
+<!--- generated from ddsi__cfgelems.h[cf7bdaca00f2442c307753ccf2f856afebcef128] -->
 <!--- generated from cfgunits.h[05f093223fce107d24dd157ebaafa351dc9df752] -->
 <!--- generated from _confgen.h[6ce9b333d9f9482b592e5c3ee8363dcb8aa96978] -->
 <!--- generated from _confgen.c[f0cb14b75abca03c52b29273a2ef42ec1cf6f46d] -->
