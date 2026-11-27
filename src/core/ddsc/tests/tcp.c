@@ -14,10 +14,12 @@
 #include "dds/ddsrt/io.h"
 #include "dds/ddsi/ddsi_entity_index.h"
 #include "dds/ddsi/ddsi_iid.h"
+#include "dds/ddsi/ddsi_plist.h"
 #include "dds/ddsi/ddsi_proxy_participant.h"
 #include "dds/ddsi/ddsi_thread.h"
 #include "dds__guid.h"
 #include "ddsi__addrset.h"
+#include "ddsi__discovery_addrset.h"
 #include "ddsi__proxy_participant.h"
 #include "ddsi__radmin.h"
 #include "ddsi__tran.h"
@@ -324,4 +326,44 @@ static void check_disconnect (dds_entity_t rd, dds_entity_t wr, void *arg)
 CU_Test (ddsc_tcp, prune_disconnected_peer, .timeout = 30)
 {
   do_tcp (check_disconnect, NULL);
+}
+
+static void check_endpoint_listener (dds_entity_t rd, dds_entity_t wr, void *arg)
+{
+  (void) arg;
+  const dds_entity_t endpoints[] = { wr, rd };
+  for (size_t i = 0; i < 2; i++)
+  {
+    struct ddsi_domaingv *gv = get_domaingv (endpoints[i]);
+    dds_guid_t guid;
+    CU_ASSERT_EQ_FATAL (dds_get_guid (dds_get_participant (endpoints[1 - i]), &guid), DDS_RETCODE_OK);
+    const ddsi_guid_t remote = dds_guid_to_ddsi_guid (guid);
+    struct ddsi_thread_state *thrst = ddsi_lookup_thread_state ();
+    ddsi_thread_state_awake (thrst, gv);
+    const struct ddsi_proxy_participant *pp = ddsi_entidx_lookup_proxy_participant_guid (gv->entity_index, &remote);
+    CU_ASSERT_NEQ_FATAL (pp, NULL);
+    const ddsi_conn_id_t id = pp->source_route_conn_id;
+    const ddsi_locator_t src = pp->source_route;
+    ddsi_thread_state_asleep (thrst);
+
+    struct ddsi_locators_one meta = { .loc = src }, ep = { .loc = src };
+    const ddsi_locators_t listeners = { .n = 1, .first = &meta, .last = &meta };
+    const ddsi_locators_t destinations = { .n = 1, .first = &ep, .last = &ep };
+    meta.loc.port = src.port == 7400 ? 7401 : 7400;
+    ep.loc.port = src.port == 7500 ? 7501 : 7500;
+    CU_ASSERT (!ddsi_use_tcp_return_path (gv, id, &src, &destinations, &listeners));
+    ep.loc.port = meta.loc.port;
+    /* Only the accepting side can have observed an ephemeral client port. */
+    CU_ASSERT_EQ (ddsi_use_tcp_return_path (gv, id, &src, &destinations, &listeners), i == 0);
+    CU_ASSERT_EQ (ddsi_use_tcp_return_path (gv, id, &src, &listeners, &listeners), i == 0);
+    ep.loc.address[15] = 2;
+    CU_ASSERT (!ddsi_use_tcp_return_path (gv, id, &src, &destinations, &listeners));
+    ep.loc = src;
+    CU_ASSERT (ddsi_use_tcp_return_path (gv, id, &src, &destinations, NULL));
+  }
+}
+
+CU_Test (ddsc_tcp, preserve_endpoint_listener, .timeout = 20)
+{
+  do_tcp (check_endpoint_listener, NULL);
 }

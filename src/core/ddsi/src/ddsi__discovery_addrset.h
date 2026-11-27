@@ -12,12 +12,17 @@
 #define DDSI__DISCOVERY_ADDRSET_H
 
 #include "dds/ddsi/ddsi_domaingv.h" // FIXME: MAX_XMIT_CONNS
+#include "dds/ddsi/ddsi_tran.h"
 
 #if defined (__cplusplus)
 extern "C" {
 #endif
 
 struct ddsi_network_packet_info;
+struct ddsi_locators;
+
+/** @component discovery */
+bool ddsi_use_tcp_return_path (struct ddsi_domaingv *gv, ddsi_conn_id_t id, const ddsi_locator_t *src, const struct ddsi_locators *destinations, const struct ddsi_locators *listeners);
 
 typedef struct ddsi_interface_set {
   bool xs[MAX_XMIT_CONNS];

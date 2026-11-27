@@ -155,8 +155,17 @@ struct handle_locators_xevent_arg {
   struct spdp_admin *adm;
 };
 
-static int compare_xlocators_vwrap (const void *va, const void *vb) {
-  return ddsi_compare_xlocators (va, vb);
+static int compare_spdp_xlocators (const void *va, const void *vb)
+{
+  const ddsi_xlocator_t *a = va, *b = vb;
+  const int c = ddsi_compare_locators (&a->c, &b->c);
+  if (c || a->conn == b->conn)
+    return c;
+  /* A configured TCP peer and a return path to the same address share one
+     schedule. Promoting the initial entry retains its permission to dial. */
+  const uintptr_t ac = (uintptr_t) (a->conn->m_return_conn ? a->conn->m_return_conn : a->conn);
+  const uintptr_t bc = (uintptr_t) (b->conn->m_return_conn ? b->conn->m_return_conn : b->conn);
+  return (ac == bc) ? 0 : (ac < bc) ? -1 : 1;
 }
 
 static int compare_spdp_pp (const void *va, const void *vb) {
@@ -165,7 +174,7 @@ static int compare_spdp_pp (const void *va, const void *vb) {
   return ddsi_compare_guid (&a->pp->e.guid, &b->pp->e.guid);
 }
 
-static const ddsrt_avl_treedef_t spdp_loc_td = DDSRT_AVL_TREEDEF_INITIALIZER(offsetof (union spdp_loc_union, c.avlnode), offsetof (union spdp_loc_union, c.xloc), compare_xlocators_vwrap, NULL);
+static const ddsrt_avl_treedef_t spdp_loc_td = DDSRT_AVL_TREEDEF_INITIALIZER(offsetof (union spdp_loc_union, c.avlnode), offsetof (union spdp_loc_union, c.xloc), compare_spdp_xlocators, NULL);
 static const ddsrt_avl_treedef_t spdp_pp_td = DDSRT_AVL_TREEDEF_INITIALIZER(offsetof (struct spdp_pp, avlnode), 0, compare_spdp_pp, NULL);
 
 static void ddsi_spdp_handle_aging_locators_xevent_cb (struct ddsi_domaingv *gv, struct ddsi_xevent *xev, struct ddsi_xpack *xp, void *varg, ddsrt_mtime_t tnow)

@@ -43,6 +43,10 @@ bool ddsi_proxy_participant_note_connection (struct ddsi_proxy_participant *prox
 /** @component ddsi_proxy_participant */
 bool ddsi_proxy_participant_has_connection (const struct ddsi_proxy_participant *pp, ddsi_conn_id_t id);
 
+/** @brief Check on the discovery queue that every user of old_id has moved to keep_id.
+ * @component ddsi_proxy_participant */
+bool ddsi_proxy_participants_can_drop_connection (struct ddsi_domaingv *gv, ddsi_conn_id_t old_id, ddsi_conn_id_t keep_id);
+
 /** @component ddsi_proxy_participant */
 void ddsi_purge_proxy_participants (struct ddsi_domaingv *gv, ddsi_conn_id_t conn_id);
 
