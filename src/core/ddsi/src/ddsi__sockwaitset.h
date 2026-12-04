@@ -43,6 +43,10 @@ static inline bool ddsi_socket_is_selectable (ddsrt_socket_t fd)
  * may process events from the wait set using the Wait and NextEvent functions
  * in a single handling loop.
  *
+ * Each registration holds a reference to its connection. Removing it does
+ * not release that reference: the receiving thread does so when it next
+ * waits, after it has finished with the connections of the previous wait.
+ *
  * @return struct ddsi_sock_waitset*
  */
 struct ddsi_sock_waitset * ddsi_sock_waitset_new (void);
@@ -51,7 +55,9 @@ struct ddsi_sock_waitset * ddsi_sock_waitset_new (void);
  * @brief Frees the waitset
  * @component socket_waitset
  *
- * The caller retains ownership of registered connections.
+ * Releases the references of all registrations, including removed ones
+ * that no wait has released yet. Their transport factories must still
+ * exist. No thread may be using the waitset.
  *
  * @param ws    The socket waitset
  */
@@ -73,12 +79,11 @@ void ddsi_sock_waitset_trigger (struct ddsi_sock_waitset * ws);
 /**
  * @component socket_waitset
  *
- * A connection may be associated with only one waitset at any time, and
- * may be added to the waitset only once.  Failure to comply with this
- * restriction results in undefined behaviour.
+ * A connection may be associated with only one waitset at any time.
+ * Failure to comply with this restriction results in undefined behaviour.
  *
- * Closing a connection associated with a waitset is handled gracefully:
- * no operations will signal errors because of it.
+ * A new registration takes a reference to the connection. Adding a
+ * connection that is already registered changes nothing.
  *
  * @param ws    The socket waitset
  * @param conn  Connection
@@ -124,7 +129,9 @@ struct ddsi_sock_waitset_ctx *ddsi_sock_waitset_wait_until (struct ddsi_sock_wai
  * called again.
  *
  * If the return value is >= 0, *conn contains the connection on which data is
- * available. The caller owns a reference and must call ddsi_conn_unref after dispatch.
+ * available. It remains valid until the next wait on this waitset, even if
+ * it is removed meanwhile, because the registration's reference is only
+ * released then.
  *
  * @param ctx   Socket waitset context
  * @param conn  Connection
@@ -135,6 +142,11 @@ int ddsi_sock_waitset_next_event (struct ddsi_sock_waitset_ctx * ctx, struct dds
 /**
  * @brief Remove connection
  * @component socket_waitset
+ *
+ * Callable from any thread. Stops reporting events for the connection and
+ * wakes the receiving thread, which releases the registration's reference
+ * when it next waits. Removing a connection that is not registered changes
+ * nothing.
  *
  * @param ws    The socket waitset
  * @param conn  Connection

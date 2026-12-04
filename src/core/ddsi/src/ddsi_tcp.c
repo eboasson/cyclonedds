@@ -728,10 +728,9 @@ void ddsi_tcp_connect_done (ddsi_tcp_conn_t conn, dds_return_t rc, ddsrt_socket_
 #ifdef DDS_HAS_TCP_TLS
     conn->m_ssl = ssl;
 #endif
-    ddsi_conn_add_ref (&conn->m_base); /* receive thread */
+    /* The registration is the receiver's reference. */
     if (ddsi_sock_waitset_add (ws, &conn->m_base) < 0)
     {
-      ddsi_conn_unref (&conn->m_base);
       ddsi_tcp_conn_set_socket (conn, DDSRT_INVALID_SOCKET);
 #ifdef DDS_HAS_TCP_TLS
       conn->m_ssl = NULL;
@@ -808,7 +807,6 @@ ddsrt_mtime_t ddsi_tcp_next_read_deadline (struct ddsi_tran_factory *factory, st
   {
     (void) ddsrt_fibheap_extract_min (&read_timer_fhdef, &fact->read_timers);
     conn->m_read_timer = DDSRT_MTIME_NEVER;
-    ddsi_conn_add_ref (&conn->m_base);
     *due = &conn->m_base;
   }
   return deadline;
@@ -1419,8 +1417,9 @@ struct ddsi_tran_conn *ddsi_tcp_accept_stream (struct ddsi_tran_listener *listen
 
 static void register_accepted (struct ddsi_tran_factory_tcp *fact, ddsi_tcp_conn_t tcp)
 {
-  /* The accept caller owns the initial reference. Track it for shutdown
-     and publish a separate cache reference for bidirectional writes. */
+  /* The accept caller owns the initial reference until the waitset
+     registration takes over. Track the stream for shutdown and publish a
+     separate cache reference for bidirectional writes. */
   ddsrt_mutex_lock (&fact->ddsi_tcp_cache_lock_g);
   ddsrt_circlist_append (&fact->recv_conns, &tcp->m_recv_link);
   ddsi_tcp_conn_t old = ddsi_tcp_cache_add (fact, tcp, NULL);
@@ -1450,7 +1449,10 @@ void ddsi_tcp_accept_done (ddsi_tcp_conn_t tcp, dds_return_t rc, ddsrt_socket_t 
   if (ddsi_sock_waitset_add (ws, &tcp->m_base) < 0)
     ddsi_conn_free (&tcp->m_base);
   else
+  {
     ddsi_sock_waitset_trigger (ws);
+    ddsi_conn_unref (&tcp->m_base);
+  }
 }
 #endif
 
@@ -1649,6 +1651,9 @@ static void ddsi_tcp_prune_closed (void *arg)
   ddsrt_free (closed);
 }
 
+/* Called by the receive thread, or once it has stopped: it owns the read
+   timers, and a stream with a pending timer must stay valid until its next
+   wait (see ddsi_tcp_next_read_deadline). Other threads retire streams. */
 static void ddsi_tcp_close_conn (struct ddsi_tran_conn *tc)
 {
   struct ddsi_tran_factory_tcp * const fact = (struct ddsi_tran_factory_tcp *) tc->m_factory;
@@ -1706,19 +1711,27 @@ static void ddsi_tcp_release_listener (struct ddsi_tran_listener * listener)
   ddsrt_free (tl);
 }
 
+void ddsi_tcp_close_streams (struct ddsi_tran_factory *factory)
+{
+  struct ddsi_tran_factory_tcp * const fact = (struct ddsi_tran_factory_tcp *) factory;
+  /* The receiver and the connector have stopped, so nothing can add to the
+     list. Closing a stream removes it from the list, and leaves releasing
+     the receiver's reference to freeing the waitset. That includes streams
+     displaced from the cache that the waitset alone keeps alive. */
+  while (!ddsrt_circlist_isempty (&fact->recv_conns))
+  {
+    struct ddsrt_circlist_elem *link = ddsrt_circlist_oldest (&fact->recv_conns);
+    ddsi_tcp_conn_t conn = (ddsi_tcp_conn_t) ((char *) link - offsetof (struct ddsi_tcp_conn, m_recv_link));
+    ddsi_conn_close (&conn->m_base);
+  }
+}
+
 static void ddsi_tcp_release_factory (struct ddsi_tran_factory *fact_cmn)
 {
   struct ddsi_tran_factory_tcp * const fact = (struct ddsi_tran_factory_tcp *) fact_cmn;
   struct ddsi_domaingv const * const gv = fact->fact.gv;
   ddsi_tcp_connector_free (fact->connector);
-  /* The receiver has stopped. Release its remaining socket references,
-     including connections displaced from the cache before shutdown. */
-  while (!ddsrt_circlist_isempty (&fact->recv_conns))
-  {
-    struct ddsrt_circlist_elem *link = ddsrt_circlist_oldest (&fact->recv_conns);
-    ddsi_tcp_conn_t conn = (ddsi_tcp_conn_t) ((char *) link - offsetof (struct ddsi_tcp_conn, m_recv_link));
-    ddsi_conn_free (&conn->m_base);
-  }
+  assert (ddsrt_circlist_isempty (&fact->recv_conns));
   ddsrt_avl_free (&ddsi_tcp_treedef, &fact->ddsi_tcp_cache_g, ddsi_tcp_node_free);
   ddsrt_mutex_destroy (&fact->ddsi_tcp_cache_lock_g);
 #ifdef DDS_HAS_TCP_TLS

@@ -2097,6 +2097,19 @@ void ddsi_fini (struct ddsi_domaingv *gv)
   for (int i = 0; i < gv->n_interfaces; i++)
     gv->intf_xlocators[i].conn = NULL;
   free_conns (gv);
+  /* The receive threads have stopped. Their waitsets hold a reference to
+     each registered connection, which may be the last one, so free them
+     after closing the connections and before freeing the transports. */
+  if (transport_selector_is_tcp (gv->config.transport_selector))
+    ddsi_tcp_close_streams (gv->m_factory);
+  for (uint32_t i = 0; i < gv->n_recv_threads; i++)
+  {
+    if (gv->recv_threads[i].arg.mode == DDSI_RTM_MANY && gv->recv_threads[i].arg.u.many.ws)
+    {
+      ddsi_sock_waitset_free (gv->recv_threads[i].arg.u.many.ws);
+      gv->recv_threads[i].arg.u.many.ws = NULL;
+    }
+  }
   ddsi_free_mcgroup_membership(gv->mship);
   ddsi_tran_factories_fini (gv);
 
@@ -2114,8 +2127,6 @@ void ddsi_fini (struct ddsi_domaingv *gv)
      queues been drained.  I.e., until very late in the game. */
   for (uint32_t i = 0; i < gv->n_recv_threads; i++)
   {
-    if (gv->recv_threads[i].arg.mode == DDSI_RTM_MANY && gv->recv_threads[i].arg.u.many.ws)
-      ddsi_sock_waitset_free (gv->recv_threads[i].arg.u.many.ws);
     if (gv->recv_threads[i].arg.rbpool)
       ddsi_rbufpool_free (gv->recv_threads[i].arg.rbpool);
   }

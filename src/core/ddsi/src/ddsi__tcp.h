@@ -46,9 +46,18 @@ bool ddsi_tcp_start_connector (struct ddsi_tran_factory *factory);
 /** @component tcp_transport */
 void ddsi_tcp_stop_connector (struct ddsi_tran_factory *factory);
 
+/** @brief Close all streams registered with the receive thread.
+ * Called after the receive thread and the connector have stopped and before
+ * the waitset that keeps the streams alive is freed.
+ * @component tcp_transport */
+void ddsi_tcp_close_streams (struct ddsi_tran_factory *factory);
+
 /** @brief Return the first receive deadline and take the corresponding timer if it is due.
- * Called only by the domain's TCP receiver. A non-null output transfers a
- * reference to the caller, just like a connection returned by the waitset.
+ * Called only by the domain's TCP receiver. Only that thread closes streams
+ * with a pending timer, and a stream's waitset registration keeps it alive
+ * until that thread's next wait after closing it. So, like a connection
+ * returned by the waitset, a due stream remains valid until the wait that
+ * follows the one this deadline is for.
  * @component tcp_transport */
 ddsrt_mtime_t ddsi_tcp_next_read_deadline (struct ddsi_tran_factory *factory, struct ddsi_tran_conn **due);
 

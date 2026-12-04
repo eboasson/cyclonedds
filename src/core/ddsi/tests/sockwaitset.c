@@ -47,7 +47,6 @@ CU_Test (ddsi_sockwaitset, registration_during_enumeration, .timeout = 10)
   struct ddsi_tran_conn *conn;
   CU_ASSERT_EQ_FATAL (ddsi_sock_waitset_next_event (ctx, &conn), 0);
   CU_ASSERT_EQ (conn, &pipes[0].conn);
-  ddsi_conn_unref (conn);
   CU_ASSERT_EQ (ddsi_sock_waitset_next_event (ctx, &conn), -1);
 
   /* Re-register the same readable descriptor. Its old registration's event
@@ -62,12 +61,13 @@ CU_Test (ddsi_sockwaitset, registration_during_enumeration, .timeout = 10)
   CU_ASSERT_NEQ_FATAL (ctx, NULL);
   CU_ASSERT_GEQ_FATAL (ddsi_sock_waitset_next_event (ctx, &conn), 0);
   CU_ASSERT_EQ (conn, &pipes[0].conn);
-  ddsi_conn_unref (conn);
   CU_ASSERT_EQ (ddsi_sock_waitset_next_event (ctx, &conn), -1);
 
+  /* Freeing releases every registration, active or removed. */
   ddsi_sock_waitset_free (ws);
   for (size_t i = 0; i < 16; i++)
   {
+    CU_ASSERT_EQ (ddsrt_atomic_ld32 (&pipes[i].conn.m_count), 1);
     CU_ASSERT_EQ (close (pipes[i].fds[0]), 0);
     CU_ASSERT_EQ (close (pipes[i].fds[1]), 0);
   }
@@ -108,10 +108,7 @@ CU_Test (ddsi_sockwaitset, coalesced_triggers, .timeout = 10)
   const int idx = ddsi_sock_waitset_next_event (ctx, &conn);
   CU_ASSERT_EQ (idx, 0);
   if (idx >= 0)
-  {
     CU_ASSERT_EQ (conn, &pc.conn);
-    ddsi_conn_unref (conn);
-  }
   CU_ASSERT_EQ (ddsi_sock_waitset_next_event (ctx, &conn), -1);
   uint32_t ret;
   CU_ASSERT_EQ_FATAL (ddsrt_thread_join (writer, &ret), 0);
@@ -128,14 +125,85 @@ CU_Test (ddsi_sockwaitset, coalesced_triggers, .timeout = 10)
   CU_ASSERT_EQ (close (pc.fds[1]), 0);
 }
 
+static void init_pipe_conn (struct pipe_conn *pc)
+{
+  pc->conn.m_base.m_handle_fn = pipe_handle;
+  ddsrt_atomic_st32 (&pc->conn.m_count, 1);
+  CU_ASSERT_EQ_FATAL (pipe (pc->fds), 0);
+}
+
+static void fini_pipe_conn (struct pipe_conn *pc)
+{
+  CU_ASSERT_EQ (ddsrt_atomic_ld32 (&pc->conn.m_count), 1);
+  CU_ASSERT_EQ (close (pc->fds[0]), 0);
+  CU_ASSERT_EQ (close (pc->fds[1]), 0);
+}
+
+/* Poll once: releases removed registrations, then enumerates what is ready. */
+static int poll_waitset (struct ddsi_sock_waitset *ws)
+{
+  struct ddsi_sock_waitset_ctx *ctx = ddsi_sock_waitset_wait_until (ws, ddsrt_time_monotonic ());
+  struct ddsi_tran_conn *conn;
+  int n = 0;
+  if (ctx)
+    while (ddsi_sock_waitset_next_event (ctx, &conn) >= 0)
+      n++;
+  return n;
+}
+
+CU_Test (ddsi_sockwaitset, registration_holds_reference, .timeout = 5)
+{
+  struct pipe_conn pc = { 0 };
+  init_pipe_conn (&pc);
+  struct ddsi_sock_waitset *ws = ddsi_sock_waitset_new ();
+  CU_ASSERT_NEQ_FATAL (ws, NULL);
+  CU_ASSERT_EQ_FATAL (ddsi_sock_waitset_add (ws, &pc.conn), 1);
+  CU_ASSERT_EQ (ddsrt_atomic_ld32 (&pc.conn.m_count), 2);
+  CU_ASSERT_EQ (ddsi_sock_waitset_add (ws, &pc.conn), 0);
+  CU_ASSERT_EQ (ddsrt_atomic_ld32 (&pc.conn.m_count), 2);
+  /* Removal defers the release to the next wait, and does so only once. */
+  ddsi_sock_waitset_remove (ws, &pc.conn);
+  ddsi_sock_waitset_remove (ws, &pc.conn);
+  CU_ASSERT_EQ (ddsrt_atomic_ld32 (&pc.conn.m_count), 2);
+  CU_ASSERT_EQ (poll_waitset (ws), 0);
+  CU_ASSERT_EQ (ddsrt_atomic_ld32 (&pc.conn.m_count), 1);
+  CU_ASSERT_EQ (poll_waitset (ws), 0);
+  CU_ASSERT_EQ (ddsrt_atomic_ld32 (&pc.conn.m_count), 1);
+  /* Removed registrations not yet released by a wait are released on free. */
+  CU_ASSERT_EQ_FATAL (ddsi_sock_waitset_add (ws, &pc.conn), 1);
+  ddsi_sock_waitset_remove (ws, &pc.conn);
+  CU_ASSERT_EQ (ddsrt_atomic_ld32 (&pc.conn.m_count), 2);
+  ddsi_sock_waitset_free (ws);
+  fini_pipe_conn (&pc);
+}
+
+struct remover_arg {
+  struct ddsi_sock_waitset *ws;
+  struct ddsi_tran_conn *conn;
+  dds_duration_t delay;
+};
+
+static uint32_t remover (void *varg)
+{
+  struct remover_arg const * const arg = varg;
+  dds_sleepfor (arg->delay);
+  ddsi_sock_waitset_remove (arg->ws, arg->conn);
+  return 0;
+}
+
+static void remove_in_thread (struct remover_arg *arg, ddsrt_thread_t *tid)
+{
+  ddsrt_threadattr_t attr;
+  ddsrt_threadattr_init (&attr);
+  CU_ASSERT_EQ_FATAL (ddsrt_thread_create (tid, "waitset-remover", &attr, remover, arg), 0);
+}
+
 CU_Test (ddsi_sockwaitset, removed_connection_alive_during_dispatch, .timeout = 5)
 {
   struct pipe_conn pc = { 0 };
-  pc.conn.m_base.m_handle_fn = pipe_handle;
-  ddsrt_atomic_st32 (&pc.conn.m_count, 1);
+  init_pipe_conn (&pc);
   struct ddsi_sock_waitset *ws = ddsi_sock_waitset_new ();
   CU_ASSERT_NEQ_FATAL (ws, NULL);
-  CU_ASSERT_EQ_FATAL (pipe (pc.fds), 0);
   CU_ASSERT_EQ_FATAL (ddsi_sock_waitset_add (ws, &pc.conn), 1);
   CU_ASSERT_EQ_FATAL (write (pc.fds[1], "x", 1), 1);
   struct ddsi_sock_waitset_ctx *ctx = ddsi_sock_waitset_wait (ws);
@@ -143,16 +211,46 @@ CU_Test (ddsi_sockwaitset, removed_connection_alive_during_dispatch, .timeout = 
   CU_ASSERT_NEQ_FATAL (ctx, NULL);
   CU_ASSERT_EQ_FATAL (ddsi_sock_waitset_next_event (ctx, &conn), 0);
   CU_ASSERT_EQ_FATAL (conn, &pc.conn);
-  ddsi_sock_waitset_remove (ws, conn);
-  /* The participant owner may now release the connection. Dispatch still
-     owns one reference until it finishes reading the pending frame. */
-  CU_ASSERT_EQ_FATAL (ddsrt_atomic_ld32 (&pc.conn.m_count), 2);
-  ddsi_conn_unref (conn);
-  CU_ASSERT_EQ (ddsrt_atomic_ld32 (&pc.conn.m_count), 1);
+  /* Another thread, such as one deleting a participant, removes the
+     connection while it is being dispatched. The registration keeps the
+     connection alive until the receiver waits again. */
+  struct remover_arg arg = { .ws = ws, .conn = conn, .delay = 0 };
+  ddsrt_thread_t tid;
+  remove_in_thread (&arg, &tid);
+  CU_ASSERT_EQ_FATAL (ddsrt_thread_join (tid, NULL), 0);
+  CU_ASSERT_EQ (ddsrt_atomic_ld32 (&pc.conn.m_count), 2);
+  char byte;
+  CU_ASSERT_EQ (read (pc.fds[0], &byte, 1), 1);
   CU_ASSERT_EQ (ddsi_sock_waitset_next_event (ctx, &conn), -1);
+  CU_ASSERT_EQ (ddsrt_atomic_ld32 (&pc.conn.m_count), 2);
+  CU_ASSERT_EQ (poll_waitset (ws), 0);
+  CU_ASSERT_EQ (ddsrt_atomic_ld32 (&pc.conn.m_count), 1);
   ddsi_sock_waitset_free (ws);
-  CU_ASSERT_EQ (close (pc.fds[0]), 0);
-  CU_ASSERT_EQ (close (pc.fds[1]), 0);
+  fini_pipe_conn (&pc);
+}
+
+CU_Test (ddsi_sockwaitset, remove_wakes_receiver, .timeout = 5)
+{
+  struct pipe_conn pc = { 0 };
+  init_pipe_conn (&pc);
+  struct ddsi_sock_waitset *ws = ddsi_sock_waitset_new ();
+  CU_ASSERT_NEQ_FATAL (ws, NULL);
+  CU_ASSERT_EQ_FATAL (ddsi_sock_waitset_add (ws, &pc.conn), 1);
+  /* An idle receiver must still release the reference promptly: closing
+     the connection's socket waits for it. */
+  struct remover_arg arg = { .ws = ws, .conn = &pc.conn, .delay = DDS_MSECS (50) };
+  ddsrt_thread_t tid;
+  remove_in_thread (&arg, &tid);
+  struct ddsi_sock_waitset_ctx *ctx = ddsi_sock_waitset_wait (ws);
+  struct ddsi_tran_conn *conn;
+  if (ctx)
+    CU_ASSERT_EQ (ddsi_sock_waitset_next_event (ctx, &conn), -1);
+  CU_ASSERT_EQ_FATAL (ddsrt_thread_join (tid, NULL), 0);
+  CU_ASSERT_EQ (ddsrt_atomic_ld32 (&pc.conn.m_count), 2);
+  CU_ASSERT_EQ (poll_waitset (ws), 0);
+  CU_ASSERT_EQ (ddsrt_atomic_ld32 (&pc.conn.m_count), 1);
+  ddsi_sock_waitset_free (ws);
+  fini_pipe_conn (&pc);
 }
 
 CU_Test (ddsi_sockwaitset, idle_deadline, .timeout = 5)
@@ -190,10 +288,11 @@ CU_Test (ddsi_sockwaitset, pause_readable_connection, .timeout = 5)
   CU_ASSERT_NEQ_FATAL (ctx, NULL);
   CU_ASSERT_GEQ_FATAL (ddsi_sock_waitset_next_event (ctx, &conn), 0);
   CU_ASSERT_EQ (conn, &pc.conn);
-  ddsi_conn_unref (conn);
   CU_ASSERT_EQ (ddsi_sock_waitset_next_event (ctx, &conn), -1);
   CU_ASSERT_FATAL (ddsi_sock_waitset_set_read_enabled (ws, &pc.conn, false));
   ddsi_sock_waitset_remove (ws, &pc.conn);
+  CU_ASSERT_EQ (ddsrt_atomic_ld32 (&pc.conn.m_count), 2);
+  CU_ASSERT_EQ (poll_waitset (ws), 0);
   CU_ASSERT_EQ (ddsrt_atomic_ld32 (&pc.conn.m_count), 1);
   ddsi_sock_waitset_free (ws);
   CU_ASSERT_EQ (close (pc.fds[0]), 0);
@@ -234,7 +333,6 @@ CU_Test (ddsi_sockwaitset, ready_across_batches, .timeout = 10)
       char byte;
       CU_ASSERT_EQ_FATAL (read (pc->fds[0], &byte, 1), 1);
       ddsi_sock_waitset_remove (ws, conn);
-      ddsi_conn_unref (conn);
     }
   }
   ddsi_sock_waitset_free (ws);

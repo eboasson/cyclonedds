@@ -3352,21 +3352,25 @@ uint32_t ddsi_listen_thread (void *vlistener)
     conn = ddsi_listener_accept (listener);
     if (conn)
     {
+      /* The registration takes over as the receiver's reference. */
       if (ddsi_sock_waitset_add (gv->recv_threads[0].arg.u.many.ws, conn) < 0)
         ddsi_conn_free (conn);
       else
+      {
         ddsi_sock_waitset_trigger (gv->recv_threads[0].arg.u.many.ws);
+        ddsi_conn_unref (conn);
+      }
     }
   }
   return 0;
 }
 
-/* Both readiness sources hand dispatch an owned reference. */
+/* The waitset registration keeps conn alive until the next wait, even if
+   this closes it, so no reference is needed for dispatching it. */
 static void dispatch_conn (struct ddsi_thread_state *thrst, struct ddsi_domaingv *gv, struct ddsi_tran_conn *conn, struct ddsi_rbufpool *rbpool)
 {
   if (!do_packet (thrst, gv, conn, &conn->m_dst_prefix, rbpool) && !conn->m_connless)
-    ddsi_conn_free (conn); /* drop the stream receiver's reference */
-  ddsi_conn_unref (conn);
+    ddsi_conn_close (conn);
 }
 
 static int recv_thread_waitset_add_conn (struct ddsi_sock_waitset * ws, struct ddsi_tran_conn * conn)
@@ -3471,9 +3475,7 @@ uint32_t ddsi_recv_thread (void *vrecv_thread_arg)
         struct ddsi_tran_conn *conn;
         while (ddsi_sock_waitset_next_event (ctx, &conn) >= 0)
         {
-          if (conn == due)
-            ddsi_conn_unref (conn); /* the timer already owns this turn */
-          else
+          if (conn != due) /* the timer already owns this turn */
             dispatch_conn (thrst, gv, conn, rbpool);
         }
       }

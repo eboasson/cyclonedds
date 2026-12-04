@@ -478,7 +478,18 @@ void ddsi_conn_disable_multiplexing (struct ddsi_tran_conn * conn);
 /** @component transport */
 void ddsi_conn_add_ref (struct ddsi_tran_conn * conn);
 
-/** @component transport */
+/** @brief Close the connection, keeping the caller's reference.
+ * @component transport
+ *
+ * Idempotent. Removes the connection from the receive threads' waitsets,
+ * whose references the receive threads release when they next wait, and
+ * then lets the transport close it. A stream transport may require this
+ * to be called by its receive thread, or once the receive threads have
+ * stopped. The connection is freed when the last reference is dropped. */
+void ddsi_conn_close (struct ddsi_tran_conn *conn);
+
+/** @brief Close the connection and drop the caller's reference.
+ * @component transport */
 void ddsi_conn_free (struct ddsi_tran_conn * conn);
 
 /** @brief Drop a reference without closing the connection.

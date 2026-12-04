@@ -126,40 +126,45 @@ void ddsi_factory_free (struct ddsi_tran_factory * factory)
   }
 }
 
+void ddsi_conn_close (struct ddsi_tran_conn *conn)
+{
+  if (ddsrt_atomic_cas32 (&conn->m_closed, 0, 1))
+  {
+    /* The registrations keep the connection alive while a receive thread
+       may still be dispatching it. */
+    if (ddsi_conn_handle (conn) != DDSRT_INVALID_SOCKET)
+    {
+      for (uint32_t i = 0; i < conn->m_base.gv->n_recv_threads; i++)
+      {
+        if (!conn->m_base.gv->recv_threads[i].thrst)
+          assert (!ddsrt_atomic_ld32 (&conn->m_base.gv->rtps_keepgoing));
+        else
+        {
+          switch (conn->m_base.gv->recv_threads[i].arg.mode)
+          {
+            case DDSI_RTM_MANY:
+              ddsi_sock_waitset_remove (conn->m_base.gv->recv_threads[i].arg.u.many.ws, conn);
+              break;
+            case DDSI_RTM_SINGLE:
+              if (conn->m_base.gv->recv_threads[i].arg.u.single.conn == conn)
+                abort();
+              break;
+          }
+        }
+      }
+    }
+    if (conn->m_factory->m_close_conn_fn)
+    {
+      (conn->m_factory->m_close_conn_fn) (conn);
+    }
+  }
+}
+
 void ddsi_conn_free (struct ddsi_tran_conn * conn)
 {
   if (conn)
   {
-    if (ddsrt_atomic_cas32 (&conn->m_closed, 0, 1))
-    {
-      /* Remove interest before releasing the owner's reference. Any event
-         already selected for dispatch holds its own reference. */
-      if (ddsi_conn_handle (conn) != DDSRT_INVALID_SOCKET)
-      {
-        for (uint32_t i = 0; i < conn->m_base.gv->n_recv_threads; i++)
-        {
-          if (!conn->m_base.gv->recv_threads[i].thrst)
-            assert (!ddsrt_atomic_ld32 (&conn->m_base.gv->rtps_keepgoing));
-          else
-          {
-            switch (conn->m_base.gv->recv_threads[i].arg.mode)
-            {
-              case DDSI_RTM_MANY:
-                ddsi_sock_waitset_remove (conn->m_base.gv->recv_threads[i].arg.u.many.ws, conn);
-                break;
-              case DDSI_RTM_SINGLE:
-                if (conn->m_base.gv->recv_threads[i].arg.u.single.conn == conn)
-                  abort();
-                break;
-            }
-          }
-        }
-      }
-      if (conn->m_factory->m_close_conn_fn)
-      {
-        (conn->m_factory->m_close_conn_fn) (conn);
-      }
-    }
+    ddsi_conn_close (conn);
     ddsi_conn_unref (conn);
   }
 }

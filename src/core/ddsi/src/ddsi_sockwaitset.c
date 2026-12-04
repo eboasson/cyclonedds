@@ -64,11 +64,22 @@ typedef struct kevent wait_event_t;
 typedef struct epoll_event wait_event_t;
 #endif
 
+enum entry_state {
+  ES_FREE,    /* on the available list */
+  ES_ACTIVE,  /* registered */
+  ES_STALE,   /* removed, but the kernel still has it */
+  ES_RETIRED  /* removed, released by the next wait */
+};
+
+/* Every registration holds a reference to its connection until the receive
+   thread starts its next wait. That keeps connections returned by
+   ddsi_sock_waitset_next_event valid while they are being dispatched, even
+   if another thread removes them, without a reference for each event. */
 struct entry {
-  struct ddsi_tran_conn *conn;
+  struct ddsi_tran_conn *conn; /* reference held by the waitset unless free */
   uint32_t next;
+  enum entry_state state;
   bool read_enabled;
-  bool stale; /* removed, but the kernel still has it: conn is a reference held by the waitset */
 };
 
 struct ddsi_sock_waitset_ctx
@@ -92,9 +103,9 @@ struct ddsi_sock_waitset
 
 static void retire_slot (struct ddsi_sock_waitset *ws, uint32_t slot)
 {
-  /* Already returned events can still name this slot until the next wait. */
-  ws->entries[slot].conn = NULL;
-  ws->entries[slot].stale = false;
+  /* Already returned events can still name this slot, and the receiver can
+     still be dispatching its connection, until the next wait. */
+  ws->entries[slot].state = ES_RETIRED;
   ws->entries[slot].next = ws->retired_first;
   ws->retired_first = slot;
   if (!ws->retired_last)
@@ -151,7 +162,7 @@ fail:
 void ddsi_sock_waitset_free (struct ddsi_sock_waitset *ws)
 {
   for (uint32_t slot = 1; slot < ws->nslots; slot++)
-    if (ws->entries[slot].stale)
+    if (ws->entries[slot].state != ES_FREE)
       ddsi_conn_unref (ws->entries[slot].conn);
   ddsrt_mutex_destroy (&ws->lock);
   close (ws->pipe[0]);
@@ -168,7 +179,8 @@ int ddsi_sock_waitset_add (struct ddsi_sock_waitset *ws, struct ddsi_tran_conn *
     return -1;
   int ret = 0;
   ddsrt_mutex_lock (&ws->lock);
-  if (!conn->m_waitset_slot || conn->m_waitset_slot >= ws->nslots || ws->entries[conn->m_waitset_slot].conn != conn)
+  const uint32_t current = conn->m_waitset_slot;
+  if (!current || current >= ws->nslots || ws->entries[current].state != ES_ACTIVE || ws->entries[current].conn != conn)
   {
     if (!ws->available)
     {
@@ -190,7 +202,9 @@ int ddsi_sock_waitset_add (struct ddsi_sock_waitset *ws, struct ddsi_tran_conn *
     if (update_interest (ws->pollfd, fd, slot, true) == -1)
       goto fail;
     ws->available = ws->entries[slot].next;
+    ddsi_conn_add_ref (conn);
     ws->entries[slot].conn = conn;
+    ws->entries[slot].state = ES_ACTIVE;
     ws->entries[slot].read_enabled = true;
     conn->m_waitset_slot = slot;
     ret = 1;
@@ -206,7 +220,7 @@ bool ddsi_sock_waitset_set_read_enabled (struct ddsi_sock_waitset *ws, struct dd
 {
   ddsrt_mutex_lock (&ws->lock);
   const uint32_t slot = conn->m_waitset_slot;
-  bool ok = slot && slot < ws->nslots && ws->entries[slot].conn == conn;
+  bool ok = slot && slot < ws->nslots && ws->entries[slot].state == ES_ACTIVE && ws->entries[slot].conn == conn;
   if (ok && ws->entries[slot].read_enabled != enabled)
   {
     ok = update_interest (ws->pollfd, ddsi_conn_handle (conn), slot, enabled) == 0;
@@ -219,37 +233,61 @@ bool ddsi_sock_waitset_set_read_enabled (struct ddsi_sock_waitset *ws, struct dd
 
 void ddsi_sock_waitset_remove (struct ddsi_sock_waitset *ws, struct ddsi_tran_conn *conn)
 {
+  bool removed = false;
   ddsrt_mutex_lock (&ws->lock);
   const uint32_t slot = conn->m_waitset_slot;
-  if (slot && slot < ws->nslots && ws->entries[slot].conn == conn)
+  if (slot && slot < ws->nslots && ws->entries[slot].state == ES_ACTIVE && ws->entries[slot].conn == conn)
   {
     if (!ws->entries[slot].read_enabled || update_interest (ws->pollfd, ddsi_conn_handle (conn), slot, false) == 0 || errno == ENOENT || errno == EBADF)
       retire_slot (ws, slot);
     else
     {
       /* The kernel keeps reporting a readable socket that is still
-         registered. Keep it open, so that its descriptor cannot be reused,
-         and retry the removal when the kernel next reports this slot. */
+         registered. The registration keeps it open, so that its descriptor
+         cannot be reused, and the removal is retried when the kernel next
+         reports this slot. */
       DDS_WARNING ("ddsi_sock_waitset_remove: failed to unregister socket, errno = %d\n", errno);
-      ddsi_conn_add_ref (conn);
-      ws->entries[slot].stale = true;
+      ws->entries[slot].state = ES_STALE;
       ws->entries[slot].read_enabled = false;
     }
     conn->m_waitset_slot = 0;
+    removed = true;
   }
   ddsrt_mutex_unlock (&ws->lock);
+  /* Let the receiver release the registration's reference promptly. */
+  if (removed)
+    ddsi_sock_waitset_trigger (ws);
+}
+
+static struct ddsi_tran_conn *pop_retired (struct ddsi_sock_waitset *ws)
+{
+  struct ddsi_tran_conn *conn = NULL;
+  ddsrt_mutex_lock (&ws->lock);
+  const uint32_t slot = ws->retired_first;
+  if (slot)
+  {
+    /* The previous context has been enumerated, and the kernel no longer
+       has this slot, so it can be reused. */
+    struct entry * const e = &ws->entries[slot];
+    assert (e->state == ES_RETIRED);
+    ws->retired_first = e->next;
+    if (ws->retired_first == 0)
+      ws->retired_last = 0;
+    conn = e->conn;
+    *e = (struct entry) { .next = ws->available, .state = ES_FREE };
+    ws->available = slot;
+  }
+  ddsrt_mutex_unlock (&ws->lock);
+  return conn;
 }
 
 struct ddsi_sock_waitset_ctx *ddsi_sock_waitset_wait_until (struct ddsi_sock_waitset *ws, ddsrt_mtime_t deadline)
 {
-  ddsrt_mutex_lock (&ws->lock);
-  if (ws->retired_last)
-  {
-    ws->entries[ws->retired_last].next = ws->available;
-    ws->available = ws->retired_first;
-    ws->retired_first = ws->retired_last = 0;
-  }
-  ddsrt_mutex_unlock (&ws->lock);
+  /* Releasing outside the lock leaves the release functions free to use the
+     waitset, and adders and triggers unblocked. */
+  struct ddsi_tran_conn *retired;
+  while ((retired = pop_retired (ws)) != NULL)
+    ddsi_conn_unref (retired);
   const dds_duration_t remaining = wait_duration (deadline);
   const int maxevents = (int) (sizeof (ws->ctx.evs) / sizeof (ws->ctx.evs[0]));
 #if MODE_SEL == MODE_KQUEUE
@@ -285,27 +323,26 @@ int ddsi_sock_waitset_next_event (struct ddsi_sock_waitset_ctx *ctx, struct ddsi
     else
     {
       struct ddsi_sock_waitset * const ws = ctx->ws;
-      struct ddsi_tran_conn *unregistered = NULL;
       ddsrt_mutex_lock (&ws->lock);
       struct entry * const e = &ws->entries[slot];
-      if (e->stale)
+      *conn = NULL;
+      switch (e->state)
       {
-        *conn = NULL;
-        if (update_interest (ws->pollfd, ddsi_conn_handle (e->conn), slot, false) == 0 || errno == ENOENT || errno == EBADF)
-        {
-          unregistered = e->conn;
-          retire_slot (ws, slot);
-        }
-      }
-      else
-      {
-        *conn = e->read_enabled ? e->conn : NULL;
-        if (*conn)
-          ddsi_conn_add_ref (*conn);
+        case ES_ACTIVE:
+          if (e->read_enabled)
+            *conn = e->conn;
+          break;
+        case ES_STALE:
+          if (update_interest (ws->pollfd, ddsi_conn_handle (e->conn), slot, false) == 0 || errno == ENOENT || errno == EBADF)
+            retire_slot (ws, slot);
+          break;
+        case ES_RETIRED:
+          break;
+        case ES_FREE:
+          assert (0);
+          break;
       }
       ddsrt_mutex_unlock (&ws->lock);
-      if (unregistered)
-        ddsi_conn_unref (unregistered);
       if (*conn)
         return (int) (slot - 1);
     }
@@ -340,6 +377,10 @@ int ddsi_sock_waitset_next_event (struct ddsi_sock_waitset_ctx *ctx, struct ddsi
 
 #endif /* !_WIN32 && !LWIP_SOCKET && !__ZEPHYR__ */
 
+/* Every registration holds a reference to its connection until the receive
+   thread starts its next wait. That keeps the connections in the snapshot
+   valid while they are being dispatched, even if another thread removes
+   them, without a reference for each event. */
 struct select_entry
 {
   struct ddsi_tran_conn *conn;
@@ -372,6 +413,10 @@ struct ddsi_sock_waitset
 #endif
   ddsrt_mutex_t lock;
   struct select_set set;
+  /* Removed registrations, released by the next wait. Capacity is set.sz,
+     and set.n + nretired <= set.sz, so that removing never allocates. */
+  struct ddsi_tran_conn **retired;
+  unsigned nretired;
   struct ddsi_sock_waitset_ctx ctx;
 };
 
@@ -519,6 +564,10 @@ fail:
 void ddsi_sock_waitset_free (struct ddsi_sock_waitset *ws)
 {
   assert (ws->ctx.index == ws->ctx.set.n);
+  for (unsigned i = 0; i < ws->set.n; i++)
+    ddsi_conn_unref (ws->set.entries[i].conn);
+  for (unsigned i = 0; i < ws->nretired; i++)
+    ddsi_conn_unref (ws->retired[i]);
 #if LWIP_SOCKET
   ddsrt_cond_mtime_destroy (&ws->wake);
 #else
@@ -526,6 +575,7 @@ void ddsi_sock_waitset_free (struct ddsi_sock_waitset *ws)
 #endif
   ddsrt_free (ws->set.entries);
   ddsrt_free (ws->ctx.set.entries);
+  ddsrt_free (ws->retired);
   ddsrt_mutex_destroy (&ws->lock);
   ddsrt_free (ws);
 }
@@ -551,28 +601,31 @@ int ddsi_sock_waitset_add (struct ddsi_sock_waitset *ws, struct ddsi_tran_conn *
     return -1;
   }
 #endif
-  if (ws->set.n == ws->set.sz)
+  if (ws->set.n + ws->nretired == ws->set.sz)
   {
+    /* A failure leaves the arrays that did grow larger than needed. */
     const unsigned sz = ws->set.sz ? 2 * ws->set.sz : WAITSET_DELTA;
     struct select_entry *entries = ddsrt_realloc_s (ws->set.entries, sz * sizeof (*entries));
     if (entries == NULL)
-    {
-      ddsrt_mutex_unlock (&ws->lock);
-      return -1;
-    }
+      goto fail;
     ws->set.entries = entries;
     entries = ddsrt_realloc_s (ws->ctx.set.entries, sz * sizeof (*entries));
     if (entries == NULL)
-    {
-      ddsrt_mutex_unlock (&ws->lock);
-      return -1;
-    }
+      goto fail;
     ws->ctx.set.entries = entries;
+    struct ddsi_tran_conn **retired = ddsrt_realloc_s (ws->retired, sz * sizeof (*retired));
+    if (retired == NULL)
+      goto fail;
+    ws->retired = retired;
     ws->set.sz = sz;
   }
+  ddsi_conn_add_ref (conn);
   ws->set.entries[ws->set.n++] = (struct select_entry) { .conn = conn, .fd = fd };
   ddsrt_mutex_unlock (&ws->lock);
   return 1;
+fail:
+  ddsrt_mutex_unlock (&ws->lock);
+  return -1;
 }
 
 bool ddsi_sock_waitset_set_read_enabled (struct ddsi_sock_waitset *ws, struct ddsi_tran_conn *conn, bool enabled)
@@ -594,27 +647,30 @@ bool ddsi_sock_waitset_set_read_enabled (struct ddsi_sock_waitset *ws, struct dd
 
 void ddsi_sock_waitset_remove (struct ddsi_sock_waitset *ws, struct ddsi_tran_conn *conn)
 {
-  bool wake = false;
+  bool removed = false;
   ddsrt_mutex_lock (&ws->lock);
   for (unsigned i = 0; i < ws->set.n; i++)
   {
     if (ws->set.entries[i].conn == conn)
     {
       ws->set.entries[i] = ws->set.entries[--ws->set.n];
+      ws->retired[ws->nretired++] = conn;
       for (unsigned j = ws->ctx.index; j < ws->ctx.set.n; j++)
       {
         if (ws->ctx.set.entries[j].conn == conn)
         {
           ws->ctx.set.entries[j].disabled = true;
-          wake = true;
           break;
         }
       }
+      removed = true;
       break;
     }
   }
   ddsrt_mutex_unlock (&ws->lock);
-  if (wake)
+  /* Interrupt a select on the socket, and let the receiver release the
+     registration's reference promptly. */
+  if (removed)
     ddsi_sock_waitset_trigger (ws);
 }
 
@@ -627,8 +683,17 @@ struct ddsi_sock_waitset_ctx *ddsi_sock_waitset_wait_until (struct ddsi_sock_wai
 #ifndef _WIN32
   int fdmax = 0;
 #endif
-  ddsrt_mutex_lock (&ws->lock);
   assert (ctx->index == ctx->set.n);
+  /* Releasing outside the lock leaves the release functions free to use the
+     waitset, and adders and triggers unblocked. */
+  ddsrt_mutex_lock (&ws->lock);
+  while (ws->nretired > 0)
+  {
+    struct ddsi_tran_conn * const retired = ws->retired[--ws->nretired];
+    ddsrt_mutex_unlock (&ws->lock);
+    ddsi_conn_unref (retired);
+    ddsrt_mutex_lock (&ws->lock);
+  }
   FD_ZERO (&ctx->rdset);
 #if !LWIP_SOCKET
   FD_SET (ws->pipe[0], &ctx->rdset);
@@ -643,7 +708,6 @@ struct ddsi_sock_waitset_ctx *ddsi_sock_waitset_wait_until (struct ddsi_sock_wai
     if (ws->set.entries[i].disabled)
       continue;
     ctx->set.entries[ctx->set.n++] = ws->set.entries[i];
-    ddsi_conn_add_ref (ws->set.entries[i].conn);
     const ddsrt_socket_t fd = ws->set.entries[i].fd;
     FD_SET (fd, &ctx->rdset);
 #ifndef _WIN32
@@ -723,7 +787,6 @@ int ddsi_sock_waitset_next_event (struct ddsi_sock_waitset_ctx *ctx, struct ddsi
       *conn = entry.conn;
       return (int) idx;
     }
-    ddsi_conn_unref (entry.conn);
   }
 }
 #if LWIP_SOCKET
