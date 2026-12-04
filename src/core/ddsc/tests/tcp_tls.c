@@ -319,6 +319,65 @@ CU_Test (ddsc_tcp, tls_buffered_frame_turns, .timeout = 30)
   CU_ASSERT_EQ (dds_delete (server), DDS_RETCODE_OK);
 }
 
+struct tls_abrupt_close {
+  ddsrt_atomic_uintptr_t accepted_socket;
+  ddsrt_atomic_uint32_t received, eof, ssl_errors, freed;
+};
+
+static void trace_tls_abrupt_close (void *arg, const dds_log_data_t *data)
+{
+  struct tls_abrupt_close * const st = arg;
+  if (data->domid != 0)
+    return;
+  const char *accepted = strstr (data->message, "tcp accept new socket ");
+  uintptr_t sock;
+  if (accepted && sscanf (accepted, "tcp accept new socket %"SCNuPTR, &sock) == 1)
+    ddsrt_atomic_stptr (&st->accepted_socket, sock);
+  else if (strstr (data->message, "HDR(dddddddd:dddddddd:dddddddd "))
+    ddsrt_atomic_st32 (&st->received, 1);
+  else if (strstr (data->message, "peer closed without close_notify"))
+    ddsrt_atomic_st32 (&st->eof, 1);
+  else if ((data->priority & (DDS_LC_ERROR | DDS_LC_WARNING)) && strstr (data->message, "tcp/ssl "))
+    ddsrt_atomic_inc32 (&st->ssl_errors);
+  else if (strstr (data->message, "tcp free server connection"))
+    ddsrt_atomic_st32 (&st->freed, 1);
+}
+
+CU_Test (ddsc_tcp, tls_close_without_notify, .timeout = 20)
+{
+  /* An endpoint that retires a stream while a writer holds it closes the
+     socket without sending close_notify. The other side must treat that as
+     the end of the stream rather than as a TLS failure. */
+  struct tls_abrupt_close st = { .accepted_socket = DDSRT_ATOMIC_UINTPTR_INIT ((uintptr_t) DDSRT_INVALID_SOCKET) };
+  dds_set_trace_sink (trace_tls_abrupt_close, &st);
+  dds_set_log_sink (trace_tls_abrupt_close, &st);
+  const dds_entity_t server = tcp_test_create_isolated_domain (0, 0, "2 s", TLS_TEST_OPTIONS
+    "<Tracing><Category>tcp,trace</Category><OutputFile>stdout</OutputFile></Tracing>");
+  const dds_entity_t client = tcp_test_create_isolated_domain (1, -1, "2 s", TLS_TEST_OPTIONS);
+  CU_ASSERT_GT_FATAL (server, 0);
+  CU_ASSERT_GT_FATAL (client, 0);
+  unsigned char frame[] = {
+    'R','T','P','S', 2,3, 1,16, 0xdd,0xdd,0xdd,0xdd, 0xdd,0xdd,0xdd,0xdd, 0xdd,0xdd,0xdd,0xdd,
+    DDSI_RTPS_SMID_ADLINK_MSG_LEN, 0,0,4, 0,0,0,32, DDSI_RTPS_SMID_PAD, 0,0,0
+  };
+  const bool received = write_tls_frames_once_ready (get_domaingv (client), &get_domaingv (server)->loc_meta_uc, frame, sizeof (frame)) &&
+    wait_for_frame_count (&st.received, 1);
+  const ddsrt_socket_t sock = (ddsrt_socket_t) ddsrt_atomic_ldptr (&st.accepted_socket);
+  CU_ASSERT_FATAL (received);
+  CU_ASSERT_NEQ_FATAL (sock, DDSRT_INVALID_SOCKET);
+  /* End the stream underneath the server's TLS session: its next read sees
+     EOF without close_notify, as it would after the client's abrupt close. */
+  CU_ASSERT_EQ_FATAL (ddsrt_shutdown (sock, DDSRT_SHUTDOWN_READ_WRITE), DDS_RETCODE_OK);
+  const bool freed = wait_for_frame_count (&st.freed, 1);
+  dds_set_trace_sink (NULL, NULL);
+  dds_set_log_sink (NULL, NULL);
+  CU_ASSERT (freed);
+  CU_ASSERT_EQ (ddsrt_atomic_ld32 (&st.eof), 1);
+  CU_ASSERT_EQ (ddsrt_atomic_ld32 (&st.ssl_errors), 0);
+  CU_ASSERT_EQ (dds_delete (client), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (dds_delete (server), DDS_RETCODE_OK);
+}
+
 struct tls_backpressure {
   ddsrt_atomic_uint32_t accepted_port, warmed, paused, release, client_got, client_freed, progress;
   struct ddsi_domaingv *client;

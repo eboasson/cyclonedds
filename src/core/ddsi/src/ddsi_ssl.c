@@ -274,6 +274,18 @@ fail:
   return NULL;
 }
 
+static bool ssl_unexpected_eof (int err, int result)
+{
+#if OPENSSL_VERSION_NUMBER >= 0x30000000L
+  (void) result;
+  const unsigned long e = ERR_peek_error ();
+  return err == SSL_ERROR_SSL && ERR_GET_LIB (e) == ERR_LIB_SSL && ERR_GET_REASON (e) == SSL_R_UNEXPECTED_EOF_WHILE_READING;
+#else
+  /* OpenSSL 1.1.1 reports EOF as a syscall error with an empty error queue. */
+  return err == SSL_ERROR_SYSCALL && result == 0 && ERR_peek_error () == 0;
+#endif
+}
+
 static dds_return_t ssl_io_error (const struct ddsi_domaingv *gv, SSL *ssl, int result, bool *want_read, const char *op, dds_return_t eof)
 {
   /* Called immediately after the failed operation in the same thread. */
@@ -291,6 +303,18 @@ static dds_return_t ssl_io_error (const struct ddsi_domaingv *gv, SSL *ssl, int 
       return DDS_RETCODE_TRY_AGAIN;
     case SSL_ERROR_ZERO_RETURN:
       return eof;
+    case SSL_ERROR_SSL:
+    case SSL_ERROR_SYSCALL:
+      if (ssl_unexpected_eof (err, result))
+      {
+        /* The peer closed the TCP stream without a close_notify alert. That
+           is how a stream retired under contention ends, and RTPS framing
+           detects a truncated frame independently. Treat it as an EOF. */
+        GVLOG (DDS_LC_TCP, "tcp/ssl %s: peer closed without close_notify\n", op);
+        ERR_clear_error ();
+        return eof;
+      }
+      /* fall through */
     default:
       if (err == SSL_ERROR_SYSCALL)
         GVERROR ("tcp/ssl %s failed (SSL_ERROR_SYSCALL, socket error %d)\n", op, sockerr);
