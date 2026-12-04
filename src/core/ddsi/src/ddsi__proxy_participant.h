@@ -12,6 +12,7 @@
 #define DDSI__PROXY_PARTICIPANT_H
 
 #include <assert.h>
+#include <string.h>
 
 #include "dds/export.h"
 #include "dds/features.h"
@@ -47,6 +48,16 @@ static inline struct ddsi_tcp_proxy_participant *ddsi_proxy_participant_as_tcp (
 {
   assert (pp->e.gv->m_factory->m_stream);
   return (struct ddsi_tcp_proxy_participant *) pp;
+}
+
+/* SPDP is not authenticated, and any host that can open a stream can replay
+   it. A return route therefore never moves to another host: if a participant
+   really moved, its old streams close and it is rediscovered. */
+static inline bool ddsi_proxy_participant_route_host_matches (const struct ddsi_tcp_proxy_participant *tcp, const ddsi_locator_t *src)
+{
+  assert (tcp->source_route_conn_id.v != 0);
+  return src->kind == tcp->source_route.kind &&
+         memcmp (src->address, tcp->source_route.address, sizeof (src->address)) == 0;
 }
 
 extern const ddsrt_avl_treedef_t ddsi_spdp_connections_treedef;

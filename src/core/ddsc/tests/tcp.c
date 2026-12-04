@@ -394,6 +394,102 @@ CU_Test (ddsc_tcp, source_route_failover, .timeout = 20)
   do_tcp (check_source_route_failover, NULL);
 }
 
+static bool route_moved_to (struct ddsi_tcp_proxy_participant *tcp, const ddsi_locator_t *old, const ddsi_locator_t *src)
+{
+  struct ddsi_proxy_participant * const pp = &tcp->base;
+  ddsi_xlocator_t meta;
+  ddsi_addrset_any_uc (pp->as_meta, &meta);
+  if (ddsi_compare_locators (&tcp->source_route, src) != 0 || ddsi_compare_locators (&meta.c, src) != 0)
+    return false;
+  ddsrt_mutex_lock (&pp->e.lock);
+  ddsrt_mutex_lock (&tcp->source_route_lock);
+  uint32_t nold = 0, nnew = 0;
+  for (const struct ddsi_proxy_endpoint_common *c = pp->endpoints; c; c = c->next_ep)
+  {
+    nold += ddsi_compare_locators (&c->loc_uc.c, old) == 0;
+    nnew += ddsi_compare_locators (&c->loc_uc.c, src) == 0;
+  }
+  ddsrt_mutex_unlock (&tcp->source_route_lock);
+  ddsrt_mutex_unlock (&pp->e.lock);
+  return nold == 0 && nnew > 0;
+}
+
+static void check_route_host (void *arg)
+{
+  struct extra_stream_arg * const a = arg;
+  struct ddsi_proxy_participant *pp = ddsi_entidx_lookup_proxy_participant_guid (a->gv->entity_index, &a->guid);
+  uint32_t result = 2;
+  if (pp)
+  {
+    struct ddsi_tcp_proxy_participant * const tcp = ddsi_proxy_participant_as_tcp (pp);
+    const ddsi_conn_id_t route = tcp->source_route_conn_id;
+    const ddsi_locator_t src = tcp->source_route;
+    /* Another stream from the same host, and one from another host that has
+       replayed the participant's SPDP. Neither address is ever dialed: return
+       routes only use existing streams. */
+    ddsi_locator_t alias = src, foreign = src;
+    alias.port = (src.port == 1) ? 2 : src.port - 1;
+    foreign.address[15] ^= 1;
+    const ddsi_conn_id_t alias_id = { ddsi_iid_gen () }, foreign_id = { ddsi_iid_gen () };
+    if (route.v != 0 &&
+        ddsi_proxy_participant_note_connection (pp, alias_id, &alias) &&
+        ddsi_proxy_participant_note_connection (pp, foreign_id, &foreign))
+    {
+      /* The foreign stream was noted last, so it is the first candidate when
+         the route closes. The route must nonetheless stay on the same host. */
+      ddsi_purge_proxy_participants (a->gv, route);
+      if (ddsi_entidx_lookup_proxy_participant_guid (a->gv->entity_index, &a->guid) != pp)
+        result = 3;
+      else if (tcp->source_route_conn_id.v != alias_id.v)
+        result = 4;
+      else if (!route_moved_to (tcp, &src, &alias))
+        result = 5;
+      else
+      {
+        /* With only the other host left, the participant is gone. */
+        ddsi_purge_proxy_participants (a->gv, alias_id);
+        result = ddsi_entidx_lookup_proxy_participant_guid (a->gv->entity_index, &a->guid) == NULL ? 1 : 6;
+      }
+    }
+  }
+  ddsrt_atomic_st32 (&a->result, result);
+}
+
+static void check_source_route_host (dds_entity_t rd, dds_entity_t wr, void *arg)
+{
+  (void) arg;
+  /* Use a separate client: the test deletes its proxy participant. */
+  struct ddsi_domaingv * const gv = get_domaingv (wr);
+  char peer[DDSI_LOCSTRLEN];
+  char *config;
+  (void) ddsrt_asprintf (&config,
+    "<General><Transport>tcp</Transport><Interfaces><NetworkInterface address=\"127.0.0.1\"/>"
+    "</Interfaces></General><Discovery><ExternalDomainId>0</ExternalDomainId><Tag>${CYCLONEDDS_PID}</Tag>"
+    "<Peers><Peer address=\"%s\"/></Peers></Discovery><TCP><Port>-1</Port></TCP>",
+    ddsi_locator_to_string (peer, sizeof (peer), &gv->loc_meta_uc));
+  const dds_entity_t domain = dds_create_domain (2, config);
+  ddsrt_free (config);
+  CU_ASSERT_GT_FATAL (domain, 0);
+  const dds_entity_t pp = dds_create_participant (2, NULL, NULL);
+  CU_ASSERT_GT_FATAL (pp, 0);
+  dds_guid_t guid;
+  CU_ASSERT_EQ_FATAL (dds_get_guid (pp, &guid), DDS_RETCODE_OK);
+  const ddsi_guid_t ddsi_guid = dds_guid_to_ddsi_guid (guid);
+  CU_ASSERT_FATAL (tcp_test_wait_for_proxy (gv, &ddsi_guid, true));
+  struct extra_stream_arg extra = { .gv = gv, .guid = ddsi_guid };
+  ddsi_dqueue_enqueue_callback (gv->builtins_dqueue, check_route_host, &extra);
+  while (ddsrt_atomic_ld32 (&extra.result) == 0)
+    dds_sleepfor (DDS_MSECS (1));
+  CU_ASSERT_EQ (ddsrt_atomic_ld32 (&extra.result), 1);
+  CU_ASSERT_EQ_FATAL (dds_delete (domain), DDS_RETCODE_OK);
+  tcp_test_basic_write (rd, wr, NULL);
+}
+
+CU_Test (ddsc_tcp, source_route_stays_on_host, .timeout = 20)
+{
+  do_tcp (check_source_route_host, NULL);
+}
+
 static void check_disconnect (dds_entity_t rd, dds_entity_t wr, void *arg)
 {
   (void) arg;

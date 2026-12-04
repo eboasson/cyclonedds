@@ -269,15 +269,17 @@ fail:
   return NULL;
 }
 
-static bool ssl_unexpected_eof (int err, int result)
+static bool ssl_unexpected_eof (int err, int sockerr)
 {
 #if OPENSSL_VERSION_NUMBER >= 0x30000000L
-  (void) result;
+  (void) sockerr;
   const unsigned long e = ERR_peek_error ();
   return err == SSL_ERROR_SSL && ERR_GET_LIB (e) == ERR_LIB_SSL && ERR_GET_REASON (e) == SSL_R_UNEXPECTED_EOF_WHILE_READING;
 #else
-  /* OpenSSL 1.1.1 reports EOF as a syscall error with an empty error queue. */
-  return err == SSL_ERROR_SYSCALL && result == 0 && ERR_peek_error () == 0;
+  /* OpenSSL 1.1.1 reports EOF as a syscall error with an empty error queue
+     and errno 0, which its socket BIO clears before reading. The return value
+     can't distinguish it: the _ex functions return 0 for any failure. */
+  return err == SSL_ERROR_SYSCALL && sockerr == 0 && ERR_peek_error () == 0;
 #endif
 }
 
@@ -300,7 +302,7 @@ static dds_return_t ssl_io_error (const struct ddsi_domaingv *gv, SSL *ssl, int 
       return eof;
     case SSL_ERROR_SSL:
     case SSL_ERROR_SYSCALL:
-      if (ssl_unexpected_eof (err, result))
+      if (ssl_unexpected_eof (err, sockerr))
       {
         /* The peer closed the TCP stream without a close_notify alert. That
            is how a stream retired under contention ends, and RTPS framing

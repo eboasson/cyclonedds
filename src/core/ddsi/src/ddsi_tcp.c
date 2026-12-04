@@ -864,10 +864,13 @@ static dds_return_t ddsi_tcp_tls_read (ddsi_tcp_conn_t conn, void *buf, size_t s
     }
     else if (rc == DDS_RETCODE_NO_CONNECTION)
     {
+      /* End of stream. Without a close_notify, OpenSSL considers the session
+         failed: it may then no longer be shut down, and writers give up. */
+      conn->m_ssl_failed = !(SSL_get_shutdown (conn->m_ssl) & SSL_RECEIVED_SHUTDOWN);
       *n = 0;
       rc = DDS_RETCODE_OK;
     }
-    if (rc == DDS_RETCODE_OK || rc == DDS_RETCODE_TRY_AGAIN)
+    if (!conn->m_ssl_failed && (rc == DDS_RETCODE_OK || rc == DDS_RETCODE_TRY_AGAIN))
     {
       /* A read can produce protocol records. If the socket is full, resume
          on a short timer even if there is no further incoming traffic. */
@@ -1653,7 +1656,9 @@ static void ddsi_tcp_prune_closed (void *arg)
 
 /* Called by the receive thread, or once it has stopped: it owns the read
    timers, and a stream with a pending timer must stay valid until its next
-   wait (see ddsi_tcp_next_read_deadline). Other threads retire streams. */
+   wait (see ddsi_tcp_next_read_deadline). The listen thread and connector
+   also close streams they failed to register, which the receive thread has
+   never seen and which therefore have no timer. Other threads retire streams. */
 static void ddsi_tcp_close_conn (struct ddsi_tran_conn *tc)
 {
   struct ddsi_tran_factory_tcp * const fact = (struct ddsi_tran_factory_tcp *) tc->m_factory;

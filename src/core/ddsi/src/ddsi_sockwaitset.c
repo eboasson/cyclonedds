@@ -8,6 +8,13 @@
 //
 // SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
 
+/* Winsock's default of 64 sockets would also limit the number of TCP streams.
+   Its fd_set is a counted array, which select accepts in any size, so this
+   need only precede winsock2.h here, where the waitset's fd_set is filled. */
+#if defined _WIN32 && !defined FD_SETSIZE
+#define FD_SETSIZE 1024
+#endif
+
 #include <assert.h>
 #include <limits.h>
 #include <stdlib.h>

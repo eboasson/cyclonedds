@@ -478,6 +478,7 @@ void ddsi_proxy_participant_move_source_route (struct ddsi_tcp_proxy_participant
   const ddsi_xlocator_t replacement = { .c = *src, .conn = old.conn };
   /* TCP uses the same domain transmit connection for data and metatraffic. */
   assert (old.conn && old.conn == gv->xmit_conns_meta[0]->m_return_conn);
+  assert (ddsi_proxy_participant_route_host_matches (tcp, src));
   if (ddsi_compare_locators (&old.c, &replacement.c) == 0)
   {
     tcp->source_route_conn_id = conn_id;
@@ -560,6 +561,11 @@ static enum participant_guid_is_known_result participant_guid_is_known (const st
       struct ddsi_tcp_proxy_participant *tcp = ddsi_proxy_participant_as_tcp (proxypp);
       struct ddsi_receiver_state selected;
       const bool confirm = note_stream (tcp, rst, datap, &selected);
+      /* Neither a fresh stream nor arbitration can be trusted to select a
+         stream on another host: arbitration compares listeners taken from the
+         same unauthenticated SPDP. */
+      if (tcp->source_route_conn_id.v != 0 && !ddsi_proxy_participant_route_host_matches (tcp, &selected.pktinfo.src))
+        selected.conn_id.v = 0;
       if (selected.conn_id.v != 0 && tcp->source_route_conn_id.v != 0 &&
           selected.conn_id.v != tcp->source_route_conn_id.v)
         ddsi_proxy_participant_move_source_route (tcp, selected.conn_id, &selected.pktinfo.src);

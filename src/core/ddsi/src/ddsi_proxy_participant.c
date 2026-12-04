@@ -708,13 +708,17 @@ void ddsi_purge_proxy_participants (struct ddsi_domaingv *gv, ddsi_conn_id_t con
     if (ddsi_entidx_lookup_proxy_participant_guid (gv->entity_index, &pp->base.e.guid) != &pp->base)
       continue;
     const ddsi_guid_t guid = pp->base.e.guid;
-    if (pp->spdp_conns != NULL)
+    /* Another stream may still carry SPDP for this participant. Any stream
+       still listed here has no close notification processed yet, so if it is
+       on the same host, it is at least as good a return route as the one that
+       just closed. */
+    const struct ddsi_spdp_connection *keep = pp->spdp_conns;
+    while (keep && !ddsi_proxy_participant_route_host_matches (pp, &keep->src))
+      keep = keep->next;
+    if (keep != NULL)
     {
-      /* Another stream still carries SPDP for this participant. Any stream
-         still listed here has no close notification processed yet, so it
-         is at least as good a return route as the one that just closed. */
-      const ddsi_conn_id_t keep_id = pp->spdp_conns->id;
-      const ddsi_locator_t keep_src = pp->spdp_conns->src;
+      const ddsi_conn_id_t keep_id = keep->id;
+      const ddsi_locator_t keep_src = keep->src;
       ddsrt_mutex_unlock (&gv->participant_set_lock);
       GVLOGDISC ("purge_proxy_participants: "PGUIDFMT" return route moves to stream %"PRIu64"\n", PGUID (guid), keep_id.v);
       ddsi_proxy_participant_move_source_route (pp, keep_id, &keep_src);
