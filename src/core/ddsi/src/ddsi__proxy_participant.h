@@ -55,7 +55,12 @@ extern const ddsrt_avl_treedef_t ddsi_spdp_connections_treedef;
 int ddsi_update_proxy_participant_plist_locked (struct ddsi_proxy_participant *proxypp, ddsi_seqno_t seq, const struct ddsi_plist *datap, ddsrt_wctime_t timestamp);
 
 /** @component ddsi_proxy_participant */
-bool ddsi_proxy_participant_note_connection (struct ddsi_proxy_participant *proxypp, ddsi_conn_id_t conn_id);
+bool ddsi_proxy_participant_note_connection (struct ddsi_proxy_participant *proxypp, ddsi_conn_id_t conn_id, const ddsi_locator_t *src);
+
+/** @brief Move source-derived return locators to another stream carrying SPDP.
+ * @component ddsi_proxy_participant
+ * Runs on the built-in delivery queue, which serializes all users of the source route. */
+void ddsi_proxy_participant_move_source_route (struct ddsi_tcp_proxy_participant *tcp, ddsi_conn_id_t conn_id, const ddsi_locator_t *src);
 
 /** @component ddsi_proxy_participant */
 bool ddsi_proxy_participant_has_connection (const struct ddsi_proxy_participant *pp, ddsi_conn_id_t id);

@@ -9,6 +9,7 @@
 // SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
 
 #include <assert.h>
+#include <inttypes.h>
 #include <string.h>
 #include <stddef.h>
 
@@ -41,6 +42,7 @@
 struct ddsi_spdp_connection {
   ddsrt_avl_node_t node;
   ddsi_conn_id_t id;
+  ddsi_locator_t src; /* peer address of the stream */
   struct ddsi_tcp_proxy_participant *pp;
   struct ddsi_spdp_connection **prev;
   struct ddsi_spdp_connection *next;
@@ -663,7 +665,7 @@ bool ddsi_proxy_participants_can_drop_connection (struct ddsi_domaingv *gv, ddsi
   return safe;
 }
 
-bool ddsi_proxy_participant_note_connection (struct ddsi_proxy_participant *proxypp, ddsi_conn_id_t conn_id)
+bool ddsi_proxy_participant_note_connection (struct ddsi_proxy_participant *proxypp, ddsi_conn_id_t conn_id, const ddsi_locator_t *src)
 {
   assert (conn_id.v != 0);
   struct ddsi_tcp_proxy_participant *tcp = ddsi_proxy_participant_as_tcp (proxypp);
@@ -676,6 +678,7 @@ bool ddsi_proxy_participant_note_connection (struct ddsi_proxy_participant *prox
   }
   struct ddsi_spdp_connection *conn = ddsrt_malloc (sizeof (*conn));
   conn->id = conn_id;
+  conn->src = *src;
   conn->pp = tcp;
   conn->prev = &tcp->spdp_conns;
   conn->next = tcp->spdp_conns;
@@ -697,16 +700,31 @@ void ddsi_purge_proxy_participants (struct ddsi_domaingv *gv, ddsi_conn_id_t con
   {
     struct ddsi_tcp_proxy_participant *pp = conn->pp;
     remove_connection_locked (gv, conn);
-    if (pp->spdp_conns == NULL || pp->source_route_conn_id.v == conn_id.v)
+    if (pp->spdp_conns != NULL && pp->source_route_conn_id.v != conn_id.v)
+      continue;
+    /* GC may already be retiring this incarnation of the participant. The
+       delivery thread is awake, so a current incarnation stays allocated
+       after releasing the lock. */
+    if (ddsi_entidx_lookup_proxy_participant_guid (gv->entity_index, &pp->base.e.guid) != &pp->base)
+      continue;
+    const ddsi_guid_t guid = pp->base.e.guid;
+    if (pp->spdp_conns != NULL)
     {
-      const ddsi_guid_t guid = pp->base.e.guid;
-      /* GC may already be retiring this incarnation of the participant. */
-      const bool current = ddsi_entidx_lookup_proxy_participant_guid (gv->entity_index, &guid) == &pp->base;
+      /* Another stream still carries SPDP for this participant. Any stream
+         still listed here has no close notification processed yet, so it
+         is at least as good a return route as the one that just closed. */
+      const ddsi_conn_id_t keep_id = pp->spdp_conns->id;
+      const ddsi_locator_t keep_src = pp->spdp_conns->src;
       ddsrt_mutex_unlock (&gv->participant_set_lock);
-      if (current)
-        ddsi_delete_proxy_participant_by_guid (gv, &guid, timestamp, true);
-      ddsrt_mutex_lock (&gv->participant_set_lock);
+      GVLOGDISC ("purge_proxy_participants: "PGUIDFMT" return route moves to stream %"PRIu64"\n", PGUID (guid), keep_id.v);
+      ddsi_proxy_participant_move_source_route (pp, keep_id, &keep_src);
     }
+    else
+    {
+      ddsrt_mutex_unlock (&gv->participant_set_lock);
+      ddsi_delete_proxy_participant_by_guid (gv, &guid, timestamp, true);
+    }
+    ddsrt_mutex_lock (&gv->participant_set_lock);
   }
   ddsrt_mutex_unlock (&gv->participant_set_lock);
 }

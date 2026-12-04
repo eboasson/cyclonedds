@@ -375,7 +375,7 @@ static void add_shared_stream_participant (void *varg)
       struct ddsi_tcp_proxy_participant *tcp_extra = ddsi_proxy_participant_as_tcp (extra);
       tcp_extra->source_route = arg->old_src;
       tcp_extra->source_route_conn_id = arg->old_id;
-      ddsi_proxy_participant_note_connection (extra, arg->old_id);
+      ddsi_proxy_participant_note_connection (extra, arg->old_id, &arg->old_src);
       arg->extra_iid = extra->e.iid;
       arg->checks = 1;
     }
@@ -424,7 +424,7 @@ static void check_shared_stream_retirement (void *varg)
       arg->checks |= 1;
 
     /* Merely observing the other stream does not move the selected route. */
-    ddsi_proxy_participant_note_connection (extra, id);
+    ddsi_proxy_participant_note_connection (extra, id, &src);
     ddsi_tcp_prune_peer_stream (arg->gv, &src, id);
     if (shared_stream_is_cached (arg, extra))
       arg->checks |= 2;

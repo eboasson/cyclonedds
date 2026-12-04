@@ -438,7 +438,7 @@ static bool note_stream (struct ddsi_tcp_proxy_participant *tcp, const struct dd
 {
   assert (rst->conn_id.v != 0);
   *selected = *rst;
-  const bool fresh = ddsi_proxy_participant_note_connection (&tcp->base, rst->conn_id);
+  const bool fresh = ddsi_proxy_participant_note_connection (&tcp->base, rst->conn_id, &rst->pktinfo.src);
   bool resolved = false, confirm = false;
 #ifdef DDS_HAS_TCP
   const ddsi_locator_t *listener = NULL;
@@ -470,17 +470,17 @@ static bool note_stream (struct ddsi_tcp_proxy_participant *tcp, const struct dd
 /* SPDP is serialized on the builtin queue. The endpoint snapshot avoids
    nesting endpoint locks inside the participant lock. GC protects the
    snapshot while this delivery thread is awake. */
-static void move_source_route (struct ddsi_tcp_proxy_participant *tcp, const struct ddsi_receiver_state *rst)
+void ddsi_proxy_participant_move_source_route (struct ddsi_tcp_proxy_participant *tcp, ddsi_conn_id_t conn_id, const ddsi_locator_t *src)
 {
   struct ddsi_proxy_participant *pp = &tcp->base;
-  struct ddsi_domaingv *gv = rst->gv;
+  struct ddsi_domaingv *gv = pp->e.gv;
   const ddsi_xlocator_t old = { .c = tcp->source_route, .conn = gv->xmit_conns_data[0]->m_return_conn };
-  const ddsi_xlocator_t replacement = { .c = rst->pktinfo.src, .conn = old.conn };
+  const ddsi_xlocator_t replacement = { .c = *src, .conn = old.conn };
   /* TCP uses the same domain transmit connection for data and metatraffic. */
   assert (old.conn && old.conn == gv->xmit_conns_meta[0]->m_return_conn);
   if (ddsi_compare_locators (&old.c, &replacement.c) == 0)
   {
-    tcp->source_route_conn_id = rst->conn_id;
+    tcp->source_route_conn_id = conn_id;
     return;
   }
 
@@ -502,8 +502,8 @@ static void move_source_route (struct ddsi_tcp_proxy_participant *tcp, const str
     }
     ddsi_spdp_unref_locator (gv->spdp_schedule, &old, false);
   }
-  tcp->source_route_conn_id = rst->conn_id;
-  tcp->source_route = rst->pktinfo.src;
+  tcp->source_route_conn_id = conn_id;
+  tcp->source_route = *src;
   (void) ddsi_addrset_replace_uc (pp->as_default, &old, &replacement);
   struct ddsi_generic_proxy_endpoint **eps = ddsrt_malloc (pp->refc * sizeof (*eps));
   uint32_t n = 0;
@@ -562,7 +562,7 @@ static enum participant_guid_is_known_result participant_guid_is_known (const st
       const bool confirm = note_stream (tcp, rst, datap, &selected);
       if (selected.conn_id.v != 0 && tcp->source_route_conn_id.v != 0 &&
           selected.conn_id.v != tcp->source_route_conn_id.v)
-        move_source_route (tcp, &selected);
+        ddsi_proxy_participant_move_source_route (tcp, selected.conn_id, &selected.pktinfo.src);
 #ifdef DDS_HAS_TCP
       if (selected.conn_id.v != 0)
         ddsi_tcp_prune_peer_stream (gv, &selected.pktinfo.src, selected.conn_id);

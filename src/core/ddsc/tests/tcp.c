@@ -328,12 +328,70 @@ static void check_extra_stream (void *arg)
     /* Record duplicate announcements on a second stream, then close that stream.
        The original stream must still own the discovery association. */
     const ddsi_conn_id_t id = { ddsi_iid_gen () };
-    ddsi_proxy_participant_note_connection (pp, id);
-    ddsi_proxy_participant_note_connection (pp, id);
+    const ddsi_locator_t src = ddsi_proxy_participant_as_tcp (pp)->source_route;
+    ddsi_proxy_participant_note_connection (pp, id, &src);
+    ddsi_proxy_participant_note_connection (pp, id, &src);
     ddsi_purge_proxy_participants (a->gv, id);
     retained = ddsi_entidx_lookup_proxy_participant_guid (a->gv->entity_index, &a->guid) == pp;
   }
   ddsrt_atomic_st32 (&a->result, retained ? 1 : 2);
+}
+
+static void check_close_source_route (void *arg)
+{
+  struct extra_stream_arg * const a = arg;
+  struct ddsi_proxy_participant *pp = ddsi_entidx_lookup_proxy_participant_guid (a->gv->entity_index, &a->guid);
+  uint32_t result = 2;
+  if (pp)
+  {
+    /* Another stream carrying SPDP for the same peer. Use the existing return
+       address so that the real stream remains the transport for the test. */
+    struct ddsi_tcp_proxy_participant * const tcp = ddsi_proxy_participant_as_tcp (pp);
+    const ddsi_conn_id_t route = tcp->source_route_conn_id;
+    const ddsi_locator_t src = tcp->source_route;
+    const ddsi_conn_id_t other = { ddsi_iid_gen () };
+    if (route.v != 0 && ddsi_proxy_participant_note_connection (pp, other, &src))
+    {
+      /* Closing the stream providing the return route must move the route,
+         not delete a participant that is still reachable over the other. */
+      ddsi_purge_proxy_participants (a->gv, route);
+      if (ddsi_entidx_lookup_proxy_participant_guid (a->gv->entity_index, &a->guid) != pp)
+        result = 3;
+      else if (tcp->source_route_conn_id.v != other.v || ddsi_proxy_participant_has_connection (pp, route))
+        result = 4;
+      else
+      {
+        /* Restore the real stream for the remainder of the test. */
+        (void) ddsi_proxy_participant_note_connection (pp, route, &src);
+        ddsi_proxy_participant_move_source_route (tcp, route, &src);
+        ddsi_purge_proxy_participants (a->gv, other);
+        result = (ddsi_entidx_lookup_proxy_participant_guid (a->gv->entity_index, &a->guid) == pp &&
+                  tcp->source_route_conn_id.v == route.v) ? 1 : 5;
+      }
+    }
+  }
+  ddsrt_atomic_st32 (&a->result, result);
+}
+
+static void check_source_route_failover (dds_entity_t rd, dds_entity_t wr, void *arg)
+{
+  (void) arg;
+  /* The writer's domain accepted the reader's stream, so it uses its source
+     address as the return route. */
+  struct ddsi_domaingv * const gv = get_domaingv (wr);
+  dds_guid_t guid;
+  CU_ASSERT_EQ_FATAL (dds_get_guid (dds_get_participant (rd), &guid), DDS_RETCODE_OK);
+  struct extra_stream_arg extra = { .gv = gv, .guid = dds_guid_to_ddsi_guid (guid) };
+  ddsi_dqueue_enqueue_callback (gv->builtins_dqueue, check_close_source_route, &extra);
+  while (ddsrt_atomic_ld32 (&extra.result) == 0)
+    dds_sleepfor (DDS_MSECS (1));
+  CU_ASSERT_EQ (ddsrt_atomic_ld32 (&extra.result), 1);
+  tcp_test_basic_write (rd, wr, NULL);
+}
+
+CU_Test (ddsc_tcp, source_route_failover, .timeout = 20)
+{
+  do_tcp (check_source_route_failover, NULL);
 }
 
 static void check_disconnect (dds_entity_t rd, dds_entity_t wr, void *arg)
