@@ -2012,18 +2012,24 @@ static struct cfgelem ssl_cfgelems[] = {
       "<p>This enables an SSL server to check the X509 certificate of a "
       "connecting client.</p>"
     )),
-  BOOL("SelfSignedCertificates", NULL, 1, "false",
+  BOOL(DEPRECATED("SelfSignedCertificates"), NULL, 1, "false",
     MEMBER(ssl_self_signed),
     FUNCTIONS(0, uf_boolean, 0, pf_boolean),
     DESCRIPTION(
-      "<p>This enables the use of self signed X509 certificates.</p>"
+      "<p>This setting is deprecated and has no effect. It used to accept any "
+      "self-signed X509 certificate, which allowed any peer to authenticate. "
+      "A self-signed peer certificate is accepted if it is one of the "
+      "certificates in the keystore.</p>"
     )),
   STRING("KeystoreFile", NULL, 1, "keystore",
     MEMBER(ssl_keystore),
     FUNCTIONS(0, uf_string, ff_free, pf_string),
     DESCRIPTION(
       "<p>The SSL/TLS key and certificate store file name. The keystore must "
-      "be in PEM format.</p>"
+      "be in PEM format. It contains the local certificate followed by its "
+      "private key. Every certificate in it is also a trust anchor for "
+      "verifying peers, including the local certificate, so a self-signed "
+      "peer certificate is accepted if the keystore contains it.</p>"
     )),
   STRING("KeyPassphrase", NULL, 1, "secret",
     MEMBER(ssl_key_pass),

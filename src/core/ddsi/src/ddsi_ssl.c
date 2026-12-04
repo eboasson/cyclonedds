@@ -98,14 +98,6 @@ static int verify_cert (int ok, X509_STORE_CTX *store)
   return ok;
 }
 
-static int verify_allow_self_signed (int ok, X509_STORE_CTX *store)
-{
-  const int err = X509_STORE_CTX_get_error (store);
-  if (err == X509_V_ERR_DEPTH_ZERO_SELF_SIGNED_CERT || err == X509_V_ERR_SELF_SIGNED_CERT_IN_CHAIN)
-    return 1;
-  return verify_cert (ok, store);
-}
-
 static int ddsi_ssl_password (char *buf, int size, int rwflag, void *arg)
 {
   const char *password = arg;
@@ -172,8 +164,11 @@ struct ddsi_ssl_ctx *ddsi_ssl_ctx_new (const struct ddsi_domaingv *gv)
     int mode = SSL_VERIFY_PEER;
     if (gv->config.ssl_verify_client)
       mode |= SSL_VERIFY_FAIL_IF_NO_PEER_CERT;
-    SSL_CTX_set_verify (ctx, mode, gv->config.ssl_self_signed ? verify_allow_self_signed : verify_cert);
+    /* A self-signed peer certificate verifies if it is a trust anchor. */
+    SSL_CTX_set_verify (ctx, mode, verify_cert);
   }
+  if (gv->config.ssl_self_signed)
+    GVWARNING ("tcp/ssl SSL/SelfSignedCertificates is deprecated and ignored: a self-signed peer certificate must be in the keystore\n");
 
   int min_version;
   if (gv->config.ssl_min_version.major == 1 && gv->config.ssl_min_version.minor == 2)

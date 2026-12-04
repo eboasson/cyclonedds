@@ -499,6 +499,66 @@ CU_Test (ddsc_tcp, tls_read_under_write_backpressure, .timeout = 30)
   CU_ASSERT_EQ (dds_delete (server), DDS_RETCODE_OK);
 }
 
+struct tls_self_signed {
+  ddsrt_atomic_uint32_t a_received, b_received, rejected, deprecated;
+};
+
+static void trace_tls_self_signed (void *arg, const dds_log_data_t *data)
+{
+  struct tls_self_signed * const st = arg;
+  if (strstr (data->message, "tcp/ssl failed to verify certificate") && strstr (data->message, "self-signed b"))
+    ddsrt_atomic_st32 (&st->rejected, 1);
+  else if (strstr (data->message, "SelfSignedCertificates is deprecated and ignored"))
+    ddsrt_atomic_st32 (&st->deprecated, 1);
+  else if (data->domid != 0)
+    return;
+  else if (strstr (data->message, "HDR(aaaaaaaa:aaaaaaaa:aaaaaaaa "))
+    ddsrt_atomic_st32 (&st->a_received, 1);
+  else if (strstr (data->message, "HDR(bbbbbbbb:bbbbbbbb:bbbbbbbb "))
+    ddsrt_atomic_st32 (&st->b_received, 1);
+}
+
+#define TLS_KEYSTORE_OPTIONS(file, extra) \
+  "<SSL><Enable>true</Enable><KeystoreFile>" TCP_TEST_KEYSTORE_DIR "/" file "</KeystoreFile>" extra "</SSL>"
+
+CU_Test (ddsc_tcp, tls_self_signed_trust, .timeout = 20)
+{
+  /* A self-signed peer certificate is accepted only when it is a trust anchor
+     in the keystore, even with the deprecated SelfSignedCertificates set. */
+  struct tls_self_signed st;
+  memset (&st, 0, sizeof (st));
+  dds_set_trace_sink (trace_tls_self_signed, &st);
+  dds_set_log_sink (trace_tls_self_signed, &st);
+  const dds_entity_t server = tcp_test_create_isolated_domain (0, 0, "2 s",
+    TLS_KEYSTORE_OPTIONS ("tcp-test-keystore-trusts-a.pem", "<SelfSignedCertificates>true</SelfSignedCertificates>")
+    "<Tracing><Category>tcp,trace</Category><OutputFile>stdout</OutputFile></Tracing>");
+  const dds_entity_t trusted = tcp_test_create_isolated_domain (1, -1, "2 s", TLS_KEYSTORE_OPTIONS ("tcp-test-keystore-selfsigned-a.pem", ""));
+  const dds_entity_t untrusted = tcp_test_create_isolated_domain (2, -1, "2 s", TLS_KEYSTORE_OPTIONS ("tcp-test-keystore-selfsigned-b.pem", ""));
+  CU_ASSERT_GT_FATAL (server, 0);
+  CU_ASSERT_GT_FATAL (trusted, 0);
+  CU_ASSERT_GT_FATAL (untrusted, 0);
+  const ddsi_locator_t * const dst = &get_domaingv (server)->loc_meta_uc;
+  unsigned char frame[] = {
+    'R','T','P','S', 2,3, 1,16, 0,0,0,0, 0,0,0,0, 0,0,0,0,
+    DDSI_RTPS_SMID_ADLINK_MSG_LEN, 0,0,4, 0,0,0,32, DDSI_RTPS_SMID_PAD, 0,0,0
+  };
+  memset (frame + 8, 0xaa, 12);
+  const bool a_received = write_tls_frames_once_ready (get_domaingv (trusted), dst, frame, sizeof (frame)) && wait_for_frame_count (&st.a_received, 1);
+  /* The server rejects the handshake, so the client's writes never succeed. */
+  memset (frame + 8, 0xbb, 12);
+  (void) write_tls_frames_once_ready (get_domaingv (untrusted), dst, frame, sizeof (frame));
+  const bool rejected = wait_for_frame_count (&st.rejected, 1);
+  dds_set_trace_sink (NULL, NULL);
+  dds_set_log_sink (NULL, NULL);
+  CU_ASSERT (a_received);
+  CU_ASSERT (rejected);
+  CU_ASSERT_EQ (ddsrt_atomic_ld32 (&st.b_received), 0);
+  CU_ASSERT_EQ (ddsrt_atomic_ld32 (&st.deprecated), 1);
+  CU_ASSERT_EQ (dds_delete (untrusted), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (dds_delete (trusted), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (dds_delete (server), DDS_RETCODE_OK);
+}
+
 CU_Test (ddsc_tcp, tls_parallel_connect_spdp, .timeout = 20)
 {
   ddsrt_socket_t listener, stream;

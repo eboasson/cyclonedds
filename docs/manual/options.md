@@ -1475,7 +1475,7 @@ The default value is: `<empty>`
 
 
 ### //CycloneDDS/Domain/SSL
-Children: [CertificateVerification](#cycloneddsdomainsslcertificateverification), [CipherSuites](#cycloneddsdomainsslciphersuites), [Ciphers](#cycloneddsdomainsslciphers), [Enable](#cycloneddsdomainsslenable), [EntropyFile](#cycloneddsdomainsslentropyfile), [KeyPassphrase](#cycloneddsdomainsslkeypassphrase), [KeystoreFile](#cycloneddsdomainsslkeystorefile), [MinimumTLSVersion](#cycloneddsdomainsslminimumtlsversion), [SelfSignedCertificates](#cycloneddsdomainsslselfsignedcertificates), [VerifyClient](#cycloneddsdomainsslverifyclient)
+Children: [CertificateVerification](#cycloneddsdomainsslcertificateverification), [CipherSuites](#cycloneddsdomainsslciphersuites), [Ciphers](#cycloneddsdomainsslciphers), [Enable](#cycloneddsdomainsslenable), [EntropyFile](#cycloneddsdomainsslentropyfile), [KeyPassphrase](#cycloneddsdomainsslkeypassphrase), [KeystoreFile](#cycloneddsdomainsslkeystorefile), [MinimumTLSVersion](#cycloneddsdomainsslminimumtlsversion), [VerifyClient](#cycloneddsdomainsslverifyclient)
 
 The SSL element allows specifying various parameters related to using SSL/TLS for DDSI over TCP.
 
@@ -1531,7 +1531,7 @@ The default value is: `secret`
 #### //CycloneDDS/Domain/SSL/KeystoreFile
 Text
 
-The SSL/TLS key and certificate store file name. The keystore must be in PEM format.
+The SSL/TLS key and certificate store file name. The keystore must be in PEM format. It contains the local certificate followed by its private key. Every certificate in it is also a trust anchor for verifying peers, including the local certificate, so a self-signed peer certificate is accepted if the keystore contains it.
 
 The default value is: `keystore`
 
@@ -1542,14 +1542,6 @@ Text
 The minimum TLS version that may be negotiated, valid values are 1.2 and 1.3.
 
 The default value is: `1.3`
-
-
-#### //CycloneDDS/Domain/SSL/SelfSignedCertificates
-Boolean
-
-This enables the use of self signed X509 certificates.
-
-The default value is: `false`
 
 
 #### //CycloneDDS/Domain/SSL/VerifyClient
@@ -2192,7 +2184,7 @@ The categorisation of tracing output is incomplete and hence most of the verbosi
 The default value is: `none`
 <!--- generated from ddsi_config.h[a43cd8e6d8e92aad3c9ae6871dbe89eb4a006f98] -->
 <!--- generated from ddsi_config.c[a225dc7d8f3108dac476b4fa75d6c39983ccb172] -->
-<!--- generated from ddsi__cfgelems.h[041cd6450790636037d481213c12c60a7ba9f75d] -->
+<!--- generated from ddsi__cfgelems.h[16a9a6620ef42bc66dbdceb683e98158f7c2a54c] -->
 <!--- generated from cfgunits.h[05f093223fce107d24dd157ebaafa351dc9df752] -->
 <!--- generated from _confgen.h[6ce9b333d9f9482b592e5c3ee8363dcb8aa96978] -->
 <!--- generated from _confgen.c[f0cb14b75abca03c52b29273a2ef42ec1cf6f46d] -->

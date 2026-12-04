@@ -206,6 +206,28 @@ if(ENABLE_TCP AND ENABLE_TCP_TLS)
   endforeach()
   file(GENERATE OUTPUT "${tls_keystore}" CONTENT "${tls_keystore_contents}")
   set_property(SOURCE tcp_tls.c APPEND PROPERTY COMPILE_DEFINITIONS TCP_TEST_KEYSTORE="${tls_keystore}")
+
+  # Self-signed identities: the server's keystore trusts identity "a" but not
+  # "b". Both clients trust the CA that issued the server's certificate.
+  set(tls_selfsigned_dir "${CMAKE_CURRENT_SOURCE_DIR}/tls_selfsigned")
+  function(tcp_test_keystore output)
+    set(contents "")
+    foreach(part ${ARGN})
+      file(READ "${part}" part_contents)
+      string(APPEND contents "${part_contents}\n")
+      set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${part}")
+    endforeach()
+    file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${output}" CONTENT "${contents}")
+  endfunction()
+  tcp_test_keystore(tcp-test-keystore-trusts-a.pem
+    "${tls_identity_dir}/identity_certificate" "${tls_identity_dir}/private_key"
+    "${tls_identity_dir}/identity_ca" "${tls_selfsigned_dir}/selfsigned_a.crt")
+  foreach(x a b)
+    tcp_test_keystore(tcp-test-keystore-selfsigned-${x}.pem
+      "${tls_selfsigned_dir}/selfsigned_${x}.crt" "${tls_selfsigned_dir}/selfsigned_${x}.key"
+      "${tls_identity_dir}/identity_ca")
+  endforeach()
+  set_property(SOURCE tcp_tls.c APPEND PROPERTY COMPILE_DEFINITIONS TCP_TEST_KEYSTORE_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 endif()
 
 if(MSVC)

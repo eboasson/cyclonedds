@@ -54,3 +54,9 @@ the ``Discovery/DiscoveredLocatorPruneDelay`` interval. During that interval
 handshake. Incoming handshakes and outgoing attempts have separate limits so both
 can make progress. If a queue is full, a later connection attempt can retry.
 TLS over TCP requires OpenSSL 1.1.1 or later.
+
+With TLS, every certificate in ``SSL/KeystoreFile`` is a trust anchor for
+verifying peers. To use self-signed certificates, add each peer's certificate
+to the keystore, or give all nodes one shared self-signed certificate and key.
+The deprecated ``SSL/SelfSignedCertificates`` setting no longer accepts other
+self-signed certificates.
