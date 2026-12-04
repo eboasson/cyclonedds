@@ -981,7 +981,11 @@ static dds_return_t ddsi_tcp_conn_read (struct ddsi_tran_conn *base, unsigned ch
     conn->m_received = conn->m_frame_size = 0;
     break;
   }
-  if (conn->m_received == 0 && !retry)
+  /* The read timeout bounds only an incomplete frame. A TLS retry without
+     one means that ciphertext queued by a writer, or protocol output from a
+     read, is waiting for the socket. The writer's own timeout covers the
+     former, so it must not count against an otherwise healthy reader. */
+  if (conn->m_received == 0)
     conn->m_read_deadline = DDSRT_MTIME_NEVER;
   else if (conn->m_read_deadline.v == DDS_NEVER)
     conn->m_read_deadline = ddsrt_mtime_add_duration (now, gv->config.tcp_read_timeout);

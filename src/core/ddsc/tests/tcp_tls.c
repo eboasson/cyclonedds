@@ -319,6 +319,127 @@ CU_Test (ddsc_tcp, tls_buffered_frame_turns, .timeout = 30)
   CU_ASSERT_EQ (dds_delete (server), DDS_RETCODE_OK);
 }
 
+struct tls_backpressure {
+  ddsrt_atomic_uint32_t accepted_port, warmed, paused, release, client_got, client_freed, progress;
+  struct ddsi_domaingv *client;
+  ddsi_locator_t server_loc;
+};
+
+static void trace_tls_backpressure (void *arg, const dds_log_data_t *data)
+{
+  struct tls_backpressure * const st = arg;
+  if (data->domid == 1)
+  {
+    if (strstr (data->message, "HDR(ffffffff:ffffffff:ffffffff "))
+      ddsrt_atomic_st32 (&st->client_got, 1);
+    else if (strstr (data->message, "tcp free client connection"))
+      ddsrt_atomic_st32 (&st->client_freed, 1);
+    return;
+  }
+  if (data->domid != 0)
+    return;
+  const char *accepted = strstr (data->message, "tcp accept new socket ");
+  const char *from = accepted ? strstr (accepted, " from tcp/127.0.0.1:") : NULL;
+  unsigned port;
+  if (from && sscanf (from, " from tcp/127.0.0.1:%u", &port) == 1)
+    ddsrt_atomic_st32 (&st->accepted_port, port);
+  else if (strstr (data->message, "HDR(cccccccc:cccccccc:cccccccc "))
+    ddsrt_atomic_st32 (&st->warmed, 1);
+  else if (strstr (data->message, "HDR(eeeeeeee:eeeeeeee:eeeeeeee "))
+  {
+    /* Stop the server's receive thread, so that the client's writes back up. */
+    ddsrt_atomic_st32 (&st->paused, 1);
+    while (!ddsrt_atomic_ld32 (&st->release))
+      dds_sleepfor (DDS_MSECS (1));
+  }
+}
+
+#define TLS_BACKPRESSURE_FRAMES 1024
+
+static uint32_t write_until_backpressure (void *arg)
+{
+  struct tls_backpressure * const st = arg;
+  unsigned char *frame = ddsrt_calloc (1, 65536);
+  const unsigned char hdr[] = {
+    'R','T','P','S', 2,3, 1,16, 0,0,0,0, 0,0,0,0, 0,0,0,0,
+    DDSI_RTPS_SMID_ADLINK_MSG_LEN, 0,0,4, 0,1,0,0, DDSI_RTPS_SMID_PAD, 0,0,0
+  };
+  memcpy (frame, hdr, sizeof (hdr));
+  DDSI_DECL_CONST_TRAN_WRITE_MSGFRAGS_PTR (msg, ((ddsrt_iovec_t){ .iov_base = frame, .iov_len = 65536 }));
+  uint32_t sent = 0;
+  size_t n;
+  while (sent < TLS_BACKPRESSURE_FRAMES && ddsi_conn_write (st->client->xmit_conns_meta[0], &st->server_loc, msg, DDSI_TRAN_NO_CONNECT, &n) == DDS_RETCODE_OK && n == 65536)
+    ddsrt_atomic_st32 (&st->progress, ++sent);
+  ddsrt_free (frame);
+  return sent;
+}
+
+CU_Test (ddsc_tcp, tls_read_under_write_backpressure, .timeout = 30)
+{
+  /* A writer waiting for the socket leaves ciphertext buffered in the TLS
+     session. The read timeout only bounds incomplete frames, so this must not
+     cause the reader to drop a stream on which complete frames arrive. */
+  struct tls_backpressure st;
+  memset (&st, 0, sizeof (st));
+  dds_set_trace_sink (trace_tls_backpressure, &st);
+  const dds_entity_t server = tcp_test_create_isolated_domain (0, 0, "2 s", TLS_TEST_OPTIONS
+    "<Tracing><Category>tcp,trace</Category><OutputFile>stdout</OutputFile></Tracing>");
+  const dds_entity_t client = tcp_test_create_isolated_domain (1, -1, "2 s", TLS_TEST_OPTIONS
+    "<TCP><ReadTimeout>300 ms</ReadTimeout><WriteTimeout>10 s</WriteTimeout></TCP>"
+    "<Tracing><Category>tcp,trace</Category><OutputFile>stdout</OutputFile></Tracing>");
+  CU_ASSERT_GT_FATAL (server, 0);
+  CU_ASSERT_GT_FATAL (client, 0);
+  struct ddsi_domaingv * const sgv = get_domaingv (server);
+  st.client = get_domaingv (client);
+  st.server_loc = sgv->loc_meta_uc;
+  unsigned char frame[] = {
+    'R','T','P','S', 2,3, 1,16, 0,0,0,0, 0,0,0,0, 0,0,0,0,
+    DDSI_RTPS_SMID_ADLINK_MSG_LEN, 0,0,4, 0,0,0,32, DDSI_RTPS_SMID_PAD, 0,0,0
+  };
+  memset (frame + 8, 0xcc, 12);
+  const bool warmed = write_tls_frames_once_ready (st.client, &st.server_loc, frame, sizeof (frame)) && wait_for_frame_count (&st.warmed, 1);
+  CU_ASSERT_FATAL (warmed);
+  CU_ASSERT_NEQ_FATAL (ddsrt_atomic_ld32 (&st.accepted_port), 0);
+  memset (frame + 8, 0xee, 12);
+  const bool paused = write_tls_frames_once_ready (st.client, &st.server_loc, frame, sizeof (frame)) && wait_for_frame_count (&st.paused, 1);
+  CU_ASSERT_FATAL (paused);
+
+  ddsrt_threadattr_t attr;
+  ddsrt_threadattr_init (&attr);
+  ddsrt_thread_t writer;
+  CU_ASSERT_EQ_FATAL (ddsrt_thread_create (&writer, "tls-backpressure", &attr, write_until_backpressure, &st), DDS_RETCODE_OK);
+  /* Wait for the writer to stall on the full socket. */
+  uint32_t progress = UINT32_MAX;
+  for (int i = 0; i < 300 && ddsrt_atomic_ld32 (&st.progress) != progress; i++)
+  {
+    progress = ddsrt_atomic_ld32 (&st.progress);
+    dds_sleepfor (DDS_MSECS (100));
+  }
+
+  /* While the client's writer is blocked, send it a complete frame over the
+     accepted stream. The server's writer does not need its receive thread. */
+  ddsi_locator_t client_loc = st.server_loc;
+  client_loc.port = ddsrt_atomic_ld32 (&st.accepted_port);
+  memset (frame + 8, 0xff, 12);
+  DDSI_DECL_CONST_TRAN_WRITE_MSGFRAGS_PTR (msg, ((ddsrt_iovec_t){ .iov_base = frame, .iov_len = sizeof (frame) }));
+  size_t written;
+  CU_ASSERT_EQ (ddsi_conn_write (sgv->xmit_conns_meta[0], &client_loc, msg, DDSI_TRAN_NO_CONNECT, &written), DDS_RETCODE_OK);
+  const bool client_got = wait_for_frame_count (&st.client_got, 1);
+  /* Several read timeouts. */
+  dds_sleepfor (DDS_MSECS (1200));
+  const uint32_t freed_while_blocked = ddsrt_atomic_ld32 (&st.client_freed);
+  ddsrt_atomic_st32 (&st.release, 1);
+  uint32_t sent = 0;
+  CU_ASSERT_EQ_FATAL (ddsrt_thread_join (writer, &sent), DDS_RETCODE_OK);
+  dds_set_trace_sink (NULL, NULL);
+  CU_ASSERT (client_got);
+  CU_ASSERT_EQ (freed_while_blocked, 0);
+  CU_ASSERT_LT (progress, TLS_BACKPRESSURE_FRAMES);
+  CU_ASSERT_EQ (sent, TLS_BACKPRESSURE_FRAMES);
+  CU_ASSERT_EQ (dds_delete (client), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (dds_delete (server), DDS_RETCODE_OK);
+}
+
 CU_Test (ddsc_tcp, tls_parallel_connect_spdp, .timeout = 20)
 {
   ddsrt_socket_t listener, stream;
