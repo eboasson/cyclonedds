@@ -68,6 +68,7 @@ struct entry {
   struct ddsi_tran_conn *conn;
   uint32_t next;
   bool read_enabled;
+  bool stale; /* removed, but the kernel still has it: conn is a reference held by the waitset */
 };
 
 struct ddsi_sock_waitset_ctx
@@ -88,6 +89,17 @@ struct ddsi_sock_waitset
   uint32_t available, retired_first, retired_last;
   struct ddsi_sock_waitset_ctx ctx;
 };
+
+static void retire_slot (struct ddsi_sock_waitset *ws, uint32_t slot)
+{
+  /* Already returned events can still name this slot until the next wait. */
+  ws->entries[slot].conn = NULL;
+  ws->entries[slot].stale = false;
+  ws->entries[slot].next = ws->retired_first;
+  ws->retired_first = slot;
+  if (!ws->retired_last)
+    ws->retired_last = slot;
+}
 
 static int update_interest (int pollfd, int fd, uint32_t slot, bool add)
 {
@@ -138,6 +150,9 @@ fail:
 
 void ddsi_sock_waitset_free (struct ddsi_sock_waitset *ws)
 {
+  for (uint32_t slot = 1; slot < ws->nslots; slot++)
+    if (ws->entries[slot].stale)
+      ddsi_conn_unref (ws->entries[slot].conn);
   ddsrt_mutex_destroy (&ws->lock);
   close (ws->pipe[0]);
   close (ws->pipe[1]);
@@ -209,19 +224,17 @@ void ddsi_sock_waitset_remove (struct ddsi_sock_waitset *ws, struct ddsi_tran_co
   if (slot && slot < ws->nslots && ws->entries[slot].conn == conn)
   {
     if (!ws->entries[slot].read_enabled || update_interest (ws->pollfd, ddsi_conn_handle (conn), slot, false) == 0 || errno == ENOENT || errno == EBADF)
-    {
-      /* Already returned events can still name this slot until the next wait. */
-      ws->entries[slot].next = ws->retired_first;
-      ws->retired_first = slot;
-      if (!ws->retired_last)
-        ws->retired_last = slot;
-    }
+      retire_slot (ws, slot);
     else
     {
-      /* Keep the slot empty if the kernel may still report events for it. */
+      /* The kernel keeps reporting a readable socket that is still
+         registered. Keep it open, so that its descriptor cannot be reused,
+         and retry the removal when the kernel next reports this slot. */
       DDS_WARNING ("ddsi_sock_waitset_remove: failed to unregister socket, errno = %d\n", errno);
+      ddsi_conn_add_ref (conn);
+      ws->entries[slot].stale = true;
+      ws->entries[slot].read_enabled = false;
     }
-    ws->entries[slot].conn = NULL;
     conn->m_waitset_slot = 0;
   }
   ddsrt_mutex_unlock (&ws->lock);
@@ -271,11 +284,28 @@ int ddsi_sock_waitset_next_event (struct ddsi_sock_waitset_ctx *ctx, struct ddsi
       consume_trigger (ctx->ws);
     else
     {
-      ddsrt_mutex_lock (&ctx->ws->lock);
-      *conn = ctx->ws->entries[slot].read_enabled ? ctx->ws->entries[slot].conn : NULL;
-      if (*conn)
-        ddsi_conn_add_ref (*conn);
-      ddsrt_mutex_unlock (&ctx->ws->lock);
+      struct ddsi_sock_waitset * const ws = ctx->ws;
+      struct ddsi_tran_conn *unregistered = NULL;
+      ddsrt_mutex_lock (&ws->lock);
+      struct entry * const e = &ws->entries[slot];
+      if (e->stale)
+      {
+        *conn = NULL;
+        if (update_interest (ws->pollfd, ddsi_conn_handle (e->conn), slot, false) == 0 || errno == ENOENT || errno == EBADF)
+        {
+          unregistered = e->conn;
+          retire_slot (ws, slot);
+        }
+      }
+      else
+      {
+        *conn = e->read_enabled ? e->conn : NULL;
+        if (*conn)
+          ddsi_conn_add_ref (*conn);
+      }
+      ddsrt_mutex_unlock (&ws->lock);
+      if (unregistered)
+        ddsi_conn_unref (unregistered);
       if (*conn)
         return (int) (slot - 1);
     }
