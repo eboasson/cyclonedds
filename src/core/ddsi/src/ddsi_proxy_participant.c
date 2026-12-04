@@ -41,7 +41,7 @@
 struct ddsi_spdp_connection {
   ddsrt_avl_node_t node;
   ddsi_conn_id_t id;
-  struct ddsi_proxy_participant *pp;
+  struct ddsi_tcp_proxy_participant *pp;
   struct ddsi_spdp_connection **prev;
   struct ddsi_spdp_connection *next;
 };
@@ -325,16 +325,19 @@ static void free_proxy_participant (struct ddsi_proxy_participant *proxypp)
   ddsi_disconnect_proxy_participant_secure(proxypp);
   ddsi_omg_security_deregister_remote_participant (proxypp);
 #endif
-  ddsrt_mutex_lock (&proxypp->e.gv->participant_set_lock);
-  while (proxypp->spdp_conns)
-    remove_connection_locked (proxypp->e.gv, proxypp->spdp_conns);
-  ddsrt_mutex_unlock (&proxypp->e.gv->participant_set_lock);
+  if (proxypp->e.gv->m_factory->m_stream)
+  {
+    struct ddsi_tcp_proxy_participant *tcp = ddsi_proxy_participant_as_tcp (proxypp);
+    ddsrt_mutex_lock (&proxypp->e.gv->participant_set_lock);
+    while (tcp->spdp_conns)
+      remove_connection_locked (proxypp->e.gv, tcp->spdp_conns);
+    ddsrt_mutex_unlock (&proxypp->e.gv->participant_set_lock);
+    ddsrt_mutex_destroy (&tcp->source_route_lock);
+  }
   ddsi_unref_addrset (proxypp->as_default);
   ddsi_unref_addrset (proxypp->as_meta);
   ddsi_plist_fini (proxypp->plist);
   ddsrt_free (proxypp->plist);
-  if (proxypp->e.gv->m_factory->m_stream)
-    ddsrt_mutex_destroy (&proxypp->source_route_lock);
   ddsi_entity_common_fini (&proxypp->e);
   ddsrt_free (proxypp);
 }
@@ -356,7 +359,16 @@ bool ddsi_new_proxy_participant (struct ddsi_proxy_participant **proxy_participa
 
   ddsi_prune_deleted_participant_guids (gv->deleted_participants, ddsrt_time_monotonic ());
 
-  proxypp = ddsrt_malloc (sizeof (*proxypp));
+  if (gv->m_factory->m_stream)
+  {
+    struct ddsi_tcp_proxy_participant *tcp = ddsrt_malloc (sizeof (*tcp));
+    tcp->spdp_conns = NULL;
+    tcp->source_route_conn_id.v = 0;
+    ddsrt_mutex_init (&tcp->source_route_lock);
+    proxypp = &tcp->base;
+  }
+  else
+    proxypp = ddsrt_malloc (sizeof (*proxypp));
 
   ddsi_entity_common_init (&proxypp->e, gv, ppguid, DDSI_EK_PROXY_PARTICIPANT, timestamp, vendor, false);
   proxypp->refc = 1;
@@ -365,10 +377,6 @@ bool ddsi_new_proxy_participant (struct ddsi_proxy_participant **proxy_participa
   proxypp->vendor = vendor;
   proxypp->bes = bes;
   proxypp->seq = seq;
-  proxypp->source_route_conn_id.v = 0;
-  if (gv->m_factory->m_stream)
-    ddsrt_mutex_init (&proxypp->source_route_lock);
-  proxypp->spdp_conns = NULL;
   if (plist->present & PP_CYCLONE_RECEIVE_BUFFER_SIZE)
     proxypp->receive_buffer_size = plist->cyclone_receive_buffer_size;
   else /* default to what we use */
@@ -618,7 +626,7 @@ static void delete_proxy_participant (struct ddsi_proxy_participant *proxypp, dd
   gcreq_proxy_participant (proxypp);
 }
 
-static bool has_connection_locked (const struct ddsi_proxy_participant *pp, ddsi_conn_id_t id)
+static bool has_connection_locked (const struct ddsi_tcp_proxy_participant *pp, ddsi_conn_id_t id)
 {
   for (const struct ddsi_spdp_connection *c = pp->spdp_conns; c; c = c->next)
     if (c->id.v == id.v)
@@ -628,8 +636,10 @@ static bool has_connection_locked (const struct ddsi_proxy_participant *pp, ddsi
 
 bool ddsi_proxy_participant_has_connection (const struct ddsi_proxy_participant *pp, ddsi_conn_id_t id)
 {
+  if (!pp->e.gv->m_factory->m_stream)
+    return false;
   ddsrt_mutex_lock (&pp->e.gv->participant_set_lock);
-  const bool found = has_connection_locked (pp, id);
+  const bool found = has_connection_locked ((const struct ddsi_tcp_proxy_participant *) pp, id);
   ddsrt_mutex_unlock (&pp->e.gv->participant_set_lock);
   return found;
 }
@@ -641,8 +651,8 @@ bool ddsi_proxy_participants_can_drop_connection (struct ddsi_domaingv *gv, ddsi
   struct ddsi_spdp_connection *c = ddsrt_avl_lookup_succ_eq (&ddsi_spdp_connections_treedef, &gv->spdp_connections, &old_id);
   for (; c && c->id.v == old_id.v; c = ddsrt_avl_find_succ (&ddsi_spdp_connections_treedef, &gv->spdp_connections, c))
   {
-    const struct ddsi_proxy_participant *pp = c->pp;
-    if (ddsi_entidx_lookup_proxy_participant_guid (gv->entity_index, &pp->e.guid) == pp &&
+    const struct ddsi_tcp_proxy_participant *pp = c->pp;
+    if (ddsi_entidx_lookup_proxy_participant_guid (gv->entity_index, &pp->base.e.guid) == &pp->base &&
         (pp->source_route_conn_id.v == old_id.v || !has_connection_locked (pp, keep_id)))
     {
       safe = false;
@@ -656,21 +666,22 @@ bool ddsi_proxy_participants_can_drop_connection (struct ddsi_domaingv *gv, ddsi
 bool ddsi_proxy_participant_note_connection (struct ddsi_proxy_participant *proxypp, ddsi_conn_id_t conn_id)
 {
   assert (conn_id.v != 0);
+  struct ddsi_tcp_proxy_participant *tcp = ddsi_proxy_participant_as_tcp (proxypp);
   struct ddsi_domaingv *gv = proxypp->e.gv;
   ddsrt_mutex_lock (&gv->participant_set_lock);
-  if (has_connection_locked (proxypp, conn_id))
+  if (has_connection_locked (tcp, conn_id))
   {
     ddsrt_mutex_unlock (&gv->participant_set_lock);
     return false;
   }
   struct ddsi_spdp_connection *conn = ddsrt_malloc (sizeof (*conn));
   conn->id = conn_id;
-  conn->pp = proxypp;
-  conn->prev = &proxypp->spdp_conns;
-  conn->next = proxypp->spdp_conns;
+  conn->pp = tcp;
+  conn->prev = &tcp->spdp_conns;
+  conn->next = tcp->spdp_conns;
   if (conn->next)
     conn->next->prev = &conn->next;
-  proxypp->spdp_conns = conn;
+  tcp->spdp_conns = conn;
   ddsrt_avl_insert (&ddsi_spdp_connections_treedef, &gv->spdp_connections, conn);
   ddsrt_mutex_unlock (&gv->participant_set_lock);
   return true;
@@ -684,13 +695,13 @@ void ddsi_purge_proxy_participants (struct ddsi_domaingv *gv, ddsi_conn_id_t con
   ddsrt_mutex_lock (&gv->participant_set_lock);
   while ((conn = ddsrt_avl_lookup (&ddsi_spdp_connections_treedef, &gv->spdp_connections, &conn_id)) != NULL)
   {
-    struct ddsi_proxy_participant *pp = conn->pp;
+    struct ddsi_tcp_proxy_participant *pp = conn->pp;
     remove_connection_locked (gv, conn);
     if (pp->spdp_conns == NULL || pp->source_route_conn_id.v == conn_id.v)
     {
-      const ddsi_guid_t guid = pp->e.guid;
+      const ddsi_guid_t guid = pp->base.e.guid;
       /* GC may already be retiring this incarnation of the participant. */
-      const bool current = ddsi_entidx_lookup_proxy_participant_guid (gv->entity_index, &guid) == pp;
+      const bool current = ddsi_entidx_lookup_proxy_participant_guid (gv->entity_index, &guid) == &pp->base;
       ddsrt_mutex_unlock (&gv->participant_set_lock);
       if (current)
         ddsi_delete_proxy_participant_by_guid (gv, &guid, timestamp, true);

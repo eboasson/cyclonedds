@@ -33,7 +33,7 @@
 #include "ddsi__misc.h"
 #include "ddsi__xmsg.h"
 #include "ddsi__entity.h"
-#include "dds/ddsi/ddsi_proxy_participant.h"
+#include "ddsi__proxy_participant.h"
 #include "ddsi__entity_index.h"
 #include "ddsi__security_omg.h"
 #include "ddsi__endpoint.h"
@@ -746,9 +746,10 @@ static void setdst_proxy_uc (struct ddsi_xmsg *m, const struct ddsi_entity_commo
 {
   if (e->gv->m_factory->m_stream)
   {
-    ddsrt_mutex_lock (&c->proxypp->source_route_lock);
+    struct ddsi_tcp_proxy_participant *tcp = ddsi_proxy_participant_as_tcp (c->proxypp);
+    ddsrt_mutex_lock (&tcp->source_route_lock);
     const ddsi_xlocator_t loc = c->loc_uc;
-    ddsrt_mutex_unlock (&c->proxypp->source_route_lock);
+    ddsrt_mutex_unlock (&tcp->source_route_lock);
     ddsi_xmsg_setdst1 (e->gv, m, &e->guid.prefix, &loc);
   }
   else

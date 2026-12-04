@@ -11,6 +11,8 @@
 #ifndef DDSI__PROXY_PARTICIPANT_H
 #define DDSI__PROXY_PARTICIPANT_H
 
+#include <assert.h>
+
 #include "dds/export.h"
 #include "dds/features.h"
 
@@ -20,7 +22,7 @@
 #include "dds/ddsi/ddsi_domaingv.h"
 #include "dds/ddsi/ddsi_topic.h"
 #include "dds/ddsi/ddsi_proxy_participant.h"
-#include "dds/ddsi/ddsi_tran.h"
+#include "ddsi__tran.h"
 
 #if defined (__cplusplus)
 extern "C" {
@@ -31,6 +33,21 @@ struct ddsi_plist;
 struct ddsi_addrset;
 struct ddsi_proxy_endpoint_common;
 struct ddsi_proxy_writer;
+
+/* Only proxies in a stream domain are allocated with this extension. */
+struct ddsi_tcp_proxy_participant {
+  struct ddsi_proxy_participant base;
+  struct ddsi_spdp_connection *spdp_conns; /* streams carrying SPDP for this participant */
+  ddsi_conn_id_t source_route_conn_id; /* stream supplying source-derived return locators */
+  ddsi_locator_t source_route;
+  ddsrt_mutex_t source_route_lock; /* protects cached endpoint unicast locators on stream transports */
+};
+
+static inline struct ddsi_tcp_proxy_participant *ddsi_proxy_participant_as_tcp (struct ddsi_proxy_participant *pp)
+{
+  assert (pp->e.gv->m_factory->m_stream);
+  return (struct ddsi_tcp_proxy_participant *) pp;
+}
 
 extern const ddsrt_avl_treedef_t ddsi_spdp_connections_treedef;
 

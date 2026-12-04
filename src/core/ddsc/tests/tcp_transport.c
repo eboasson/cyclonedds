@@ -357,10 +357,11 @@ static void add_shared_stream_participant (void *varg)
 {
   struct shared_stream_arg *arg = varg;
   struct ddsi_proxy_participant *pp = ddsi_entidx_lookup_proxy_participant_guid (arg->gv->entity_index, &arg->remote);
-  if (pp && pp->source_route_conn_id.v != 0)
+  const struct ddsi_tcp_proxy_participant *tcp = pp ? ddsi_proxy_participant_as_tcp (pp) : NULL;
+  if (tcp && tcp->source_route_conn_id.v != 0)
   {
-    arg->old_src = pp->source_route;
-    arg->old_id = pp->source_route_conn_id;
+    arg->old_src = tcp->source_route;
+    arg->old_id = tcp->source_route_conn_id;
     ddsi_plist_t plist = *pp->plist;
     plist.participant_guid = arg->extra;
     struct ddsi_addrset *as_default = ddsi_new_addrset (), *as_meta = ddsi_new_addrset ();
@@ -371,8 +372,9 @@ static void add_shared_stream_participant (void *varg)
         as_default, as_meta, &plist,
         DDS_INFINITY, pp->vendor, ddsrt_time_wallclock (), 1))
     {
-      extra->source_route = arg->old_src;
-      extra->source_route_conn_id = arg->old_id;
+      struct ddsi_tcp_proxy_participant *tcp_extra = ddsi_proxy_participant_as_tcp (extra);
+      tcp_extra->source_route = arg->old_src;
+      tcp_extra->source_route_conn_id = arg->old_id;
       ddsi_proxy_participant_note_connection (extra, arg->old_id);
       arg->extra_iid = extra->e.iid;
       arg->checks = 1;
@@ -385,10 +387,11 @@ static void find_shared_stream_survivor (void *varg)
 {
   struct shared_stream_arg *arg = varg;
   struct ddsi_proxy_participant *pp = ddsi_entidx_lookup_proxy_participant_guid (arg->gv->entity_index, &arg->remote);
-  if (pp && pp->source_route_conn_id.v != arg->old_id.v)
+  const struct ddsi_tcp_proxy_participant *tcp = pp ? ddsi_proxy_participant_as_tcp (pp) : NULL;
+  if (tcp && tcp->source_route_conn_id.v != arg->old_id.v)
   {
-    arg->keep_src = pp->source_route;
-    arg->keep_id = pp->source_route_conn_id;
+    arg->keep_src = tcp->source_route;
+    arg->keep_id = tcp->source_route_conn_id;
   }
   ddsrt_atomic_st32 (&arg->done, 1);
 }
@@ -436,8 +439,9 @@ static void check_shared_stream_retirement (void *varg)
       return;
     }
     ddsi_spdp_unref_locator (arg->gv->spdp_schedule, &old, false);
-    extra->source_route = src;
-    extra->source_route_conn_id = id;
+    struct ddsi_tcp_proxy_participant *tcp_extra = ddsi_proxy_participant_as_tcp (extra);
+    tcp_extra->source_route = src;
+    tcp_extra->source_route_conn_id = id;
     ddsi_tcp_prune_peer_stream (arg->gv, &src, id);
     /* The second local participant still needs its own return-path proof. */
     if (shared_stream_is_cached (arg, extra))
@@ -556,9 +560,10 @@ static bool wait_return_port (struct ddsi_domaingv *gv, const ddsi_guid_t *guid,
     uint32_t preferred_port = 0;
     if (pp && prd)
     {
-      ddsrt_mutex_lock (&pp->source_route_lock);
+      struct ddsi_tcp_proxy_participant *tcp = ddsi_proxy_participant_as_tcp (pp);
+      ddsrt_mutex_lock (&tcp->source_route_lock);
       preferred_port = prd->c.loc_uc.c.port;
-      ddsrt_mutex_unlock (&pp->source_route_lock);
+      ddsrt_mutex_unlock (&tcp->source_route_lock);
     }
     if (pp)
     {

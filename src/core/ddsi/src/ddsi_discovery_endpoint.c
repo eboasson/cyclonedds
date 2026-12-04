@@ -31,6 +31,7 @@
 #include "ddsi__endpoint.h"
 #include "ddsi__plist.h"
 #include "ddsi__proxy_endpoint.h"
+#include "ddsi__proxy_participant.h"
 #include "ddsi__tran.h"
 #include "ddsi__vendor.h"
 #include "ddsi__xqos.h"
@@ -505,7 +506,8 @@ void ddsi_handle_sedp_alive_endpoint (const struct ddsi_receiver_state *rst, dds
   // in favour of inheriting addresses from participant
   struct ddsi_network_packet_info pktinfo = rst->pktinfo;
   bool inherit_tcp = false;
-  if (rst->conn_id.v != 0 && proxypp->source_route_conn_id.v != 0)
+  const struct ddsi_tcp_proxy_participant *tcp = rst->conn_id.v != 0 ? ddsi_proxy_participant_as_tcp (proxypp) : NULL;
+  if (tcp && tcp->source_route_conn_id.v != 0)
   {
     const ddsi_plist_t *pp = proxypp->plist;
     /* Cyclone repeats its participant's default listener in SEDP. Retain
@@ -513,8 +515,8 @@ void ddsi_handle_sedp_alive_endpoint (const struct ddsi_receiver_state *rst, dds
        listener even if the announcement arrived on the losing stream. */
     const ddsi_locators_t *meta = (pp->present & PP_METATRAFFIC_UNICAST_LOCATOR) ? &pp->metatraffic_unicast_locators : NULL;
     inherit_tcp = (datap->present & PP_UNICAST_LOCATOR) &&
-      ddsi_use_tcp_return_path (gv, proxypp->source_route_conn_id, &proxypp->source_route, &datap->unicast_locators, meta);
-    pktinfo.src = proxypp->source_route;
+      ddsi_use_tcp_return_path (gv, tcp->source_route_conn_id, &tcp->source_route, &datap->unicast_locators, meta);
+    pktinfo.src = tcp->source_route;
   }
   const bool allow_srcloc = (gv->config.tcp_use_peeraddr_for_unicast || inherit_tcp) && !ddsi_is_unspec_locator (&pktinfo.src);
   const bool force_srcloc = allow_srcloc;

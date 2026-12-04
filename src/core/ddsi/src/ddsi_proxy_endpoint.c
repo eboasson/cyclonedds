@@ -769,12 +769,13 @@ static void rebuild_matched_writers (struct ddsi_proxy_reader *prd)
 
 void ddsi_proxy_endpoint_move_source (struct ddsi_generic_proxy_endpoint *ep, const ddsi_xlocator_t *old, const ddsi_xlocator_t *replacement)
 {
+  struct ddsi_tcp_proxy_participant *tcp = ddsi_proxy_participant_as_tcp (ep->c.proxypp);
   ddsrt_mutex_lock (&ep->e.lock);
   (void) ddsi_addrset_replace_uc (ep->c.as, old, replacement);
-  ddsrt_mutex_lock (&ep->c.proxypp->source_route_lock);
+  ddsrt_mutex_lock (&tcp->source_route_lock);
   if (ddsi_compare_xlocators (&ep->c.loc_uc, old) == 0)
     ep->c.loc_uc = *replacement;
-  ddsrt_mutex_unlock (&ep->c.proxypp->source_route_lock);
+  ddsrt_mutex_unlock (&tcp->source_route_lock);
   /* Built-in endpoints may share the participant's already updated address
      set. Their matched writers nevertheless hold their own aggregate sets. */
   if (ep->e.kind == DDSI_EK_PROXY_READER)

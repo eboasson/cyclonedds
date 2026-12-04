@@ -387,10 +387,11 @@ static void check_endpoint_listener (dds_entity_t rd, dds_entity_t wr, void *arg
     const ddsi_guid_t remote = dds_guid_to_ddsi_guid (guid);
     struct ddsi_thread_state *thrst = ddsi_lookup_thread_state ();
     ddsi_thread_state_awake (thrst, gv);
-    const struct ddsi_proxy_participant *pp = ddsi_entidx_lookup_proxy_participant_guid (gv->entity_index, &remote);
+    struct ddsi_proxy_participant *pp = ddsi_entidx_lookup_proxy_participant_guid (gv->entity_index, &remote);
     CU_ASSERT_NEQ_FATAL (pp, NULL);
-    const ddsi_conn_id_t id = pp->source_route_conn_id;
-    const ddsi_locator_t src = pp->source_route;
+    const struct ddsi_tcp_proxy_participant *tcp = ddsi_proxy_participant_as_tcp (pp);
+    const ddsi_conn_id_t id = tcp->source_route_conn_id;
+    const ddsi_locator_t src = tcp->source_route;
     ddsi_thread_state_asleep (thrst);
 
     struct ddsi_locators_one meta = { .loc = src }, ep = { .loc = src };

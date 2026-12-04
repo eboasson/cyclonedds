@@ -433,13 +433,12 @@ static bool use_source_route (const struct ddsi_receiver_state *rst, const ddsi_
 
 /* Replay local discovery once on each new ingress stream. In a simultaneous
    open this lets both ends identify both directions before closing either. */
-static bool note_stream (struct ddsi_proxy_participant *pp, const struct ddsi_receiver_state *rst, const ddsi_plist_t *datap,
+static bool note_stream (struct ddsi_tcp_proxy_participant *tcp, const struct ddsi_receiver_state *rst, const ddsi_plist_t *datap,
                          struct ddsi_receiver_state *selected)
 {
+  assert (rst->conn_id.v != 0);
   *selected = *rst;
-  if (rst->conn_id.v == 0)
-    return false;
-  const bool fresh = ddsi_proxy_participant_note_connection (pp, rst->conn_id);
+  const bool fresh = ddsi_proxy_participant_note_connection (&tcp->base, rst->conn_id);
   bool resolved = false, confirm = false;
 #ifdef DDS_HAS_TCP
   const ddsi_locator_t *listener = NULL;
@@ -449,11 +448,11 @@ static bool note_stream (struct ddsi_proxy_participant *pp, const struct ddsi_re
   const ddsi_guid_t dst = { .prefix = rst->dst_guid_prefix, .entityid = { .u = DDSI_ENTITYID_PARTICIPANT } };
   const bool directed = (dst.prefix.u[0] || dst.prefix.u[1] || dst.prefix.u[2]) &&
     ddsi_entidx_lookup_participant_guid (rst->gv->entity_index, &dst) != NULL;
-  resolved = ddsi_tcp_select_peer_stream (rst->gv, pp, listener, &selected->pktinfo.src, &selected->conn_id,
+  resolved = ddsi_tcp_select_peer_stream (rst->gv, &tcp->base, listener, &selected->pktinfo.src, &selected->conn_id,
     directed ? &dst.prefix : NULL, &announce, &confirm);
   /* Confirm each participant after selecting its route. Undirected periodic
      SPDP retries a lost confirmation without directed replies forming a loop. */
-  confirm = confirm && (fresh || !directed || selected->conn_id.v != pp->source_route_conn_id.v);
+  confirm = confirm && (fresh || !directed || selected->conn_id.v != tcp->source_route_conn_id.v);
   if (announce)
   {
     const ddsi_xlocator_t peer = { .c = rst->pktinfo.src, .conn = rst->gv->xmit_conns_meta[0] };
@@ -471,16 +470,17 @@ static bool note_stream (struct ddsi_proxy_participant *pp, const struct ddsi_re
 /* SPDP is serialized on the builtin queue. The endpoint snapshot avoids
    nesting endpoint locks inside the participant lock. GC protects the
    snapshot while this delivery thread is awake. */
-static void move_source_route (struct ddsi_proxy_participant *pp, const struct ddsi_receiver_state *rst)
+static void move_source_route (struct ddsi_tcp_proxy_participant *tcp, const struct ddsi_receiver_state *rst)
 {
+  struct ddsi_proxy_participant *pp = &tcp->base;
   struct ddsi_domaingv *gv = rst->gv;
-  const ddsi_xlocator_t old = { .c = pp->source_route, .conn = gv->xmit_conns_data[0]->m_return_conn };
+  const ddsi_xlocator_t old = { .c = tcp->source_route, .conn = gv->xmit_conns_data[0]->m_return_conn };
   const ddsi_xlocator_t replacement = { .c = rst->pktinfo.src, .conn = old.conn };
   /* TCP uses the same domain transmit connection for data and metatraffic. */
   assert (old.conn && old.conn == gv->xmit_conns_meta[0]->m_return_conn);
   if (ddsi_compare_locators (&old.c, &replacement.c) == 0)
   {
-    pp->source_route_conn_id = rst->conn_id;
+    tcp->source_route_conn_id = rst->conn_id;
     return;
   }
 
@@ -502,8 +502,8 @@ static void move_source_route (struct ddsi_proxy_participant *pp, const struct d
     }
     ddsi_spdp_unref_locator (gv->spdp_schedule, &old, false);
   }
-  pp->source_route_conn_id = rst->conn_id;
-  pp->source_route = rst->pktinfo.src;
+  tcp->source_route_conn_id = rst->conn_id;
+  tcp->source_route = rst->pktinfo.src;
   (void) ddsi_addrset_replace_uc (pp->as_default, &old, &replacement);
   struct ddsi_generic_proxy_endpoint **eps = ddsrt_malloc (pp->refc * sizeof (*eps));
   uint32_t n = 0;
@@ -557,11 +557,12 @@ static enum participant_guid_is_known_result participant_guid_is_known (const st
       ddsi_lease_renew (lease, ddsrt_time_elapsed ());
     if (rst->conn_id.v != 0)
     {
+      struct ddsi_tcp_proxy_participant *tcp = ddsi_proxy_participant_as_tcp (proxypp);
       struct ddsi_receiver_state selected;
-      const bool confirm = note_stream (proxypp, rst, datap, &selected);
-      if (selected.conn_id.v != 0 && proxypp->source_route_conn_id.v != 0 &&
-          selected.conn_id.v != proxypp->source_route_conn_id.v)
-        move_source_route (proxypp, &selected);
+      const bool confirm = note_stream (tcp, rst, datap, &selected);
+      if (selected.conn_id.v != 0 && tcp->source_route_conn_id.v != 0 &&
+          selected.conn_id.v != tcp->source_route_conn_id.v)
+        move_source_route (tcp, &selected);
 #ifdef DDS_HAS_TCP
       if (selected.conn_id.v != 0)
         ddsi_tcp_prune_peer_stream (gv, &selected.pktinfo.src, selected.conn_id);
@@ -766,13 +767,14 @@ static enum handle_spdp_result handle_spdp_alive (const struct ddsi_receiver_sta
   {
     if (rst->conn_id.v != 0)
     {
+      struct ddsi_tcp_proxy_participant *tcp = ddsi_proxy_participant_as_tcp (proxy_participant);
       if (use_source_route (rst, datap))
       {
-        proxy_participant->source_route_conn_id = rst->conn_id;
-        proxy_participant->source_route = rst->pktinfo.src;
+        tcp->source_route_conn_id = rst->conn_id;
+        tcp->source_route = rst->pktinfo.src;
       }
       struct ddsi_receiver_state selected;
-      (void) note_stream (proxy_participant, rst, datap, &selected);
+      (void) note_stream (tcp, rst, datap, &selected);
     }
     /* Force transmission of SPDP messages - we're not very careful
        in avoiding the processing of SPDP packets addressed to others
