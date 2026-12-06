@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "dds/ddsrt/io.h"
+#include "dds/ddsrt/ifaddrs.h"
 #include "dds/ddsi/ddsi_entity_index.h"
 #include "dds/ddsi/ddsi_iid.h"
 #include "dds/ddsi/ddsi_plist.h"
@@ -22,6 +23,7 @@
 #include "ddsi__discovery_addrset.h"
 #include "ddsi__proxy_participant.h"
 #include "ddsi__radmin.h"
+#include "ddsi__spdp_schedule.h"
 #include "ddsi__tran.h"
 #include "test_common.h"
 #include "tcp_test.h"
@@ -488,6 +490,137 @@ static void check_source_route_host (dds_entity_t rd, dds_entity_t wr, void *arg
 CU_Test (ddsc_tcp, source_route_stays_on_host, .timeout = 20)
 {
   do_tcp (check_source_route_host, NULL);
+}
+
+static bool find_non_loopback_ipv4 (uint8_t addr[4])
+{
+  ddsrt_ifaddrs_t *ifa_root;
+  if (ddsrt_getifaddrs (&ifa_root, (const int[]) { AF_INET, DDSRT_AF_TERM }) != DDS_RETCODE_OK)
+    return false;
+  bool found = false;
+  for (const ddsrt_ifaddrs_t *ifa = ifa_root; ifa && !found; ifa = ifa->next)
+  {
+    if (ifa->addr == NULL || ifa->addr->sa_family != AF_INET || (ifa->flags & IFF_LOOPBACK) || !(ifa->flags & IFF_UP))
+      continue;
+    memcpy (addr, &((const struct sockaddr_in *) ifa->addr)->sin_addr, 4);
+    found = true;
+  }
+  ddsrt_freeifaddrs (ifa_root);
+  return found;
+}
+
+/* A firewall or sandbox may drop connections to the host's own non-loopback
+   address, and then there is no way of creating a stream from it. */
+static bool can_connect_to (const uint8_t addr[4])
+{
+  struct sockaddr_in sa = { .sin_family = AF_INET, .sin_addr.s_addr = htonl (INADDR_ANY) };
+  socklen_t len = sizeof (sa);
+  ddsrt_socket_t listener, client;
+  CU_ASSERT_EQ_FATAL (ddsrt_socket (&listener, AF_INET, SOCK_STREAM, 0), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (ddsrt_bind (listener, (struct sockaddr *) &sa, len), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (ddsrt_listen (listener, 1), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (ddsrt_getsockname (listener, (struct sockaddr *) &sa, &len), DDS_RETCODE_OK);
+  memcpy (&sa.sin_addr, addr, 4);
+  CU_ASSERT_EQ_FATAL (ddsrt_socket (&client, AF_INET, SOCK_STREAM, 0), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (ddsrt_setsocknonblocking (client, true), DDS_RETCODE_OK);
+  dds_return_t rc = ddsrt_connect (client, (struct sockaddr *) &sa, sizeof (sa));
+  if (rc == DDS_RETCODE_IN_PROGRESS || rc == DDS_RETCODE_TRY_AGAIN)
+  {
+    /* The connection is established once the listener has it queued. */
+    fd_set rdset;
+    FD_ZERO (&rdset);
+    FD_SET (listener, &rdset);
+    rc = ddsrt_select ((int32_t) listener + 1, &rdset, NULL, NULL, DDS_SECS (1)) > 0 ? DDS_RETCODE_OK : DDS_RETCODE_TIMEOUT;
+  }
+  CU_ASSERT_EQ (ddsrt_close (client), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (ddsrt_close (listener), DDS_RETCODE_OK);
+  return rc == DDS_RETCODE_OK;
+}
+
+struct other_host_arg {
+  struct ddsi_domaingv *gv;
+  ddsi_guid_t guid;
+  uint8_t other[4];
+  ddsrt_atomic_uint32_t result;
+};
+
+enum other_host_result { OHR_PENDING = 1, OHR_KEPT, OHR_MOVED, OHR_GONE };
+
+static void check_other_host_stream (void *arg)
+{
+  struct other_host_arg * const a = arg;
+  struct ddsi_proxy_participant *pp = ddsi_entidx_lookup_proxy_participant_guid (a->gv->entity_index, &a->guid);
+  enum other_host_result result = OHR_GONE;
+  if (pp)
+  {
+    /* SPDP is handled on this queue: once the stream from the other address
+       is listed, any move of the return route has happened as well. */
+    struct ddsi_tcp_proxy_participant * const tcp = ddsi_proxy_participant_as_tcp (pp);
+    bool seen = false;
+    ddsrt_mutex_lock (&a->gv->participant_set_lock);
+    for (const struct ddsi_spdp_connection *c = tcp->spdp_conns; c; c = c->next)
+      seen = seen || memcmp (c->src.address + 12, a->other, 4) == 0;
+    ddsrt_mutex_unlock (&a->gv->participant_set_lock);
+    if (!seen)
+      result = OHR_PENDING;
+    else
+      result = memcmp (tcp->source_route.address + 12, a->other, 4) == 0 ? OHR_MOVED : OHR_KEPT;
+  }
+  ddsrt_atomic_st32 (&a->result, result);
+}
+
+static void check_source_route_other_host (dds_entity_t rd, dds_entity_t wr, void *arg)
+{
+  (void) arg;
+  /* The writer's domain listens on all addresses and has discovered the
+     reader's participant over loopback. */
+  struct ddsi_domaingv * const gvs = get_domaingv (wr);
+  struct ddsi_domaingv * const gvc = get_domaingv (rd);
+  dds_guid_t guid;
+  CU_ASSERT_EQ_FATAL (dds_get_guid (dds_get_participant (rd), &guid), DDS_RETCODE_OK);
+  struct other_host_arg check = { .gv = gvs, .guid = dds_guid_to_ddsi_guid (guid) };
+  if (!find_non_loopback_ipv4 (check.other))
+  {
+    tprintf ("no non-loopback IPv4 interface, skipping\n");
+    return;
+  }
+  if (!can_connect_to (check.other))
+  {
+    tprintf ("can't connect to %u.%u.%u.%u, skipping\n", check.other[0], check.other[1], check.other[2], check.other[3]);
+    return;
+  }
+
+  /* Let the reader's domain also announce itself to the writer's listener at a
+     non-loopback address. Its new stream then comes from that address: the
+     same participant on a fresh stream from what looks like another host,
+     just like SPDP that another host replays. */
+  ddsi_xlocator_t other = { .conn = gvc->xmit_conns_meta[0], .c = gvs->loc_meta_uc };
+  memcpy (other.c.address + 12, check.other, 4);
+  struct ddsi_thread_state * const thrst = ddsi_lookup_thread_state ();
+  ddsi_thread_state_awake (thrst, gvc);
+  struct ddsi_participant *pp = ddsi_entidx_lookup_participant_guid (gvc->entity_index, &check.guid);
+  CU_ASSERT_NEQ_FATAL (pp, NULL);
+  CU_ASSERT_EQ_FATAL (ddsi_spdp_ref_locator (gvc->spdp_schedule, &other, false), DDS_RETCODE_OK);
+  (void) ddsi_spdp_force_republish (gvc->spdp_schedule, pp, NULL);
+  ddsi_thread_state_asleep (thrst);
+
+  const dds_time_t deadline = dds_time () + DDS_SECS (5);
+  uint32_t result;
+  do {
+    ddsrt_atomic_st32 (&check.result, 0);
+    ddsi_dqueue_enqueue_callback (gvs->builtins_dqueue, check_other_host_stream, &check);
+    while ((result = ddsrt_atomic_ld32 (&check.result)) == 0)
+      dds_sleepfor (DDS_MSECS (1));
+    if (result == OHR_PENDING)
+      dds_sleepfor (DDS_MSECS (10));
+  } while (result == OHR_PENDING && dds_time () < deadline);
+  CU_ASSERT_EQ (result, OHR_KEPT);
+  tcp_test_basic_write (rd, wr, NULL);
+}
+
+CU_Test (ddsc_tcp, source_route_ignores_other_host, .timeout = 20)
+{
+  do_tcp (check_source_route_other_host, NULL);
 }
 
 static void check_disconnect (dds_entity_t rd, dds_entity_t wr, void *arg)

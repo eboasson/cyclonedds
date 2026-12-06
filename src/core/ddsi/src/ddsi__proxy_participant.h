@@ -35,6 +35,18 @@ struct ddsi_addrset;
 struct ddsi_proxy_endpoint_common;
 struct ddsi_proxy_writer;
 
+/* A stream carrying SPDP for a participant, protected by participant_set_lock.
+   SPDP and stream close notifications run on the built-in delivery queue.
+   The GC thread may remove a participant's memberships at any time. */
+struct ddsi_spdp_connection {
+  ddsrt_avl_node_t node;
+  ddsi_conn_id_t id;
+  ddsi_locator_t src; /* peer address of the stream */
+  struct ddsi_tcp_proxy_participant *pp;
+  struct ddsi_spdp_connection **prev;
+  struct ddsi_spdp_connection *next;
+};
+
 /* Only proxies in a stream domain are allocated with this extension. */
 struct ddsi_tcp_proxy_participant {
   struct ddsi_proxy_participant base;

@@ -37,17 +37,6 @@
 #include "ddsi__addrset.h"
 #include "ddsi__spdp_schedule.h"
 
-/* SPDP and stream close notifications run on the built-in delivery queue.
-   The GC thread may remove a participant's memberships at any time. */
-struct ddsi_spdp_connection {
-  ddsrt_avl_node_t node;
-  ddsi_conn_id_t id;
-  ddsi_locator_t src; /* peer address of the stream */
-  struct ddsi_tcp_proxy_participant *pp;
-  struct ddsi_spdp_connection **prev;
-  struct ddsi_spdp_connection *next;
-};
-
 static int compare_connection_id (const void *va, const void *vb)
 {
   const ddsi_conn_id_t *a = va, *b = vb;
