@@ -445,7 +445,9 @@ CU_Test (ddsc_typewrap, recursive_type_assignability, .init = typewrap_init, .fi
   CU_ASSERT_EQ (ddsi_xt_validate (gv, &wr_sequence_a), DDS_RETCODE_BAD_PARAMETER);
 }
 
-CU_Test (ddsc_typewrap, keyholder_releases_removed_member_annotations, .init = typewrap_init, .fini = typewrap_fini)
+/* The key path copies a nested key struct, annotations included, to expand
+   its base types. Leak checking verifies that the copy is released. */
+CU_Test (ddsc_typewrap, key_path_releases_member_annotations, .init = typewrap_init, .fini = typewrap_fini)
 {
   struct ddsi_domaingv *gv = get_domaingv (participant);
   struct ddsi_type int32_type = { .refc = 1 };
@@ -471,8 +473,8 @@ CU_Test (ddsc_typewrap, keyholder_releases_removed_member_annotations, .init = t
       .detail = { .annotations = { .ann_builtin = &rd_nonkey_annotations } } }
   };
   struct xt_struct_member wr_nested_members[] = {
-    /* A distinct try-construct setting on the retained key keeps the
-       nested definitions distinct through both key projections. */
+    /* A distinct try-construct setting on the key keeps the nested
+       definitions distinct, so the key path compares them. */
     { .id = 1, .flags = DDS_XTypes_TRY_CONSTRUCT2 | DDS_XTypes_IS_KEY, .type = &int32_type },
     { .id = 2, .flags = DDS_XTypes_TRY_CONSTRUCT1, .type = &int32_type,
       .detail = { .annotations = { .ann_builtin = &wr_nonkey_annotations } } }
@@ -715,8 +717,8 @@ CU_Test (ddsc_typewrap, shared_key_member_assignability, .init = counting_typewr
   CU_ASSERT (shared && separate);
   CU_ASSERT_LT (n_shared, n_separate);
 
-  /* The same nested pair passes KeyErased with bounds ignored. KeyHolder
-     must still enforce the bound on its string key. */
+  /* The same nested pair passes KeyErased with bounds ignored. The key
+     path must still enforce the bound on its string key. */
   strings[1].xt.id.x._u.string_sdefn.bound = 16;
   strings[1].xt._u.str8.bound = 16;
   refresh_minimal_struct_id (&nested[1]);
@@ -735,6 +737,55 @@ CU_Test (ddsc_typewrap, shared_key_member_assignability, .init = counting_typewr
   }
   CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &outer[0].xt, &outer[1].xt, &tce, &reason, 0));
   CU_ASSERT_EQ (reason.code, DDSI_NONASSIGN_KEY_INCOMPATIBLE);
+}
+
+/* The topic key rules apply to the topic types themselves, whether they
+   have complete or minimal identifiers. Generating minimal identifiers
+   for complete types during the check must not hide the topic. */
+CU_Test (ddsc_typewrap, topic_key_with_complete_ids, .init = counting_typewrap_init, .fini = typewrap_allocator_fini)
+{
+  struct ddsi_domaingv *gv = get_domaingv (participant);
+  struct ddsi_type int32_type = { .refc = 1, .xt = { .kind = DDSI_TYPEID_KIND_FULLY_DESCRIPTIVE,
+    ._d = DDS_XTypes_TK_INT32, .id.x = { ._d = DDS_XTypes_TK_INT32 } } };
+  struct ddsi_type strings[2];
+  struct xt_struct_member swapped[2][2], bounded[2];
+  struct ddsi_type swapped_type[2], bounded_type[2];
+  for (uint8_t i = 0; i < 2; i++)
+  {
+    /* The reader (0) is keyed on a, the writer (1) on b. */
+    swapped[i][0] = (struct xt_struct_member) { .id = 1, .flags = DDS_XTypes_TRY_CONSTRUCT1 | (i == 0 ? DDS_XTypes_IS_KEY : 0), .type = &int32_type };
+    swapped[i][1] = (struct xt_struct_member) { .id = 2, .flags = DDS_XTypes_TRY_CONSTRUCT1 | (i == 1 ? DDS_XTypes_IS_KEY : 0), .type = &int32_type };
+    init_assignability_struct (&swapped_type[i], (uint8_t) (30 + i), DDS_XTypes_IS_MUTABLE, 2, swapped[i]);
+    /* The reader's string key is shorter than the writer's. */
+    const uint8_t bound = i == 0 ? 8 : 16;
+    strings[i] = (struct ddsi_type) { .refc = 1, .xt = { .kind = DDSI_TYPEID_KIND_FULLY_DESCRIPTIVE,
+      ._d = DDS_XTypes_TK_STRING8, .id.x = { ._d = DDS_XTypes_TI_STRING8_SMALL, ._u.string_sdefn.bound = bound },
+      ._u.str8.bound = bound } };
+    bounded[i] = (struct xt_struct_member) { .id = 1, .flags = DDS_XTypes_TRY_CONSTRUCT1 | DDS_XTypes_IS_KEY, .type = &strings[i] };
+    init_assignability_struct (&bounded_type[i], (uint8_t) (32 + i), DDS_XTypes_IS_MUTABLE, 1, &bounded[i]);
+  }
+  const dds_type_consistency_enforcement_qospolicy_t tce = {
+    .kind = DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION, .ignore_string_bounds = true, .ignore_member_names = true
+  };
+  struct ddsi_non_assignability_reason reason;
+  for (int minimal = 0; minimal < 2; minimal++)
+  {
+    if (minimal)
+    {
+      for (uint8_t i = 0; i < 2; i++)
+      {
+        refresh_minimal_struct_id (&swapped_type[i]);
+        refresh_minimal_struct_id (&bounded_type[i]);
+      }
+    }
+    CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &swapped_type[0].xt, &swapped_type[1].xt, &tce, &reason, 0));
+    CU_ASSERT_EQ (reason.code, DDSI_NONASSIGN_KEY_DIFFERS);
+    CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &bounded_type[0].xt, &bounded_type[1].xt, &tce, &reason, 0));
+    CU_ASSERT_EQ (reason.code, DDSI_NONASSIGN_KEY_INCOMPATIBLE);
+    /* The reverse directions are fine for the bounded key only. */
+    CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &swapped_type[1].xt, &swapped_type[0].xt, &tce, &reason, 0));
+    CU_ASSERT (ddsi_xt_is_assignable_from (gv, &bounded_type[1].xt, &bounded_type[0].xt, &tce, &reason, 0));
+  }
 }
 
 CU_Test (ddsc_typewrap, typeobject_fini_walks_mutated_owned_sequences)

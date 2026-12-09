@@ -91,7 +91,8 @@ struct xt_validate_context {
 enum xt_assignability_view {
   XT_ASSIGN_ORDINARY,
   XT_ASSIGN_KEY_ERASED,
-  XT_ASSIGN_KEY_HOLDER
+  XT_ASSIGN_KEY_HOLDER,
+  XT_ASSIGN_KEY
 };
 
 struct xt_assignability_node {
@@ -208,6 +209,9 @@ struct xt_assignability_ids {
 struct xt_assignability_context {
   struct ddsrt_ehh *visited;
   struct xt_assignability_ids rd_ids, wr_ids;
+  /* The unaliased topic types, whose key identifies instances. Unlike the
+     roots in rd_ids/wr_ids, these do not change during the check. */
+  const struct xt_type *rd_topic, *wr_topic;
   const struct xt_nonassign_path *path;
   struct ddsi_non_assignability_reason *reason;
   bool collect_reason_detail;
@@ -3770,6 +3774,7 @@ static bool xt_assignability_node_equal (const void *vnode_a, const void *vnode_
 
 ddsrt_nonnull_all
 static bool xt_is_assignable_from_view (struct ddsi_domaingv *gv, struct xt_assignability_context *context, const struct xt_type *rd_xt, const struct xt_type *wr_xt, const dds_type_consistency_enforcement_qospolicy_t *tce, enum xt_assignability_view view);
+static bool xt_is_assignable_from_impl_body (struct ddsi_domaingv *gv, struct xt_assignability_context *context, const struct xt_type *t1, const struct xt_type *t2, const dds_type_consistency_enforcement_qospolicy_t *tce);
 
 static bool xt_is_assignable_from_impl (struct ddsi_domaingv *gv, struct xt_assignability_context *context, const struct xt_type *rd_xt, const struct xt_type *wr_xt, const dds_type_consistency_enforcement_qospolicy_t *tce)
 {
@@ -3988,8 +3993,11 @@ static const struct xt_union_member *xt_union_selected_reader_member (const stru
 }
 
 ddsrt_nonnull_all
-static uint64_t xt_union_writer_invalid_disc_value_count (const struct xt_type *t1_disc, const struct xt_type *t2_disc)
+static uint64_t xt_writer_invalid_value_count (const struct xt_type *t1_disc, const struct xt_type *t2_disc)
 {
+  /* Counts the values of writer type T2 that are not valid values of reader
+     type T1, for enumerated types and unsigned integers that are strongly
+     assignable (also used outside discriminators). */
   if (t1_disc == t2_disc)
     return 0;
   /* Strong discriminator assignability is normally same-kind here, but bitmask is
@@ -4073,7 +4081,7 @@ static bool xt_union_writer_unlabeled_invalid_disc_values_assignable (struct dds
      the reader, and have no explicit writer case label.  The per-label loop
      above never sees them, but the reader may still normalize the discriminator
      to its default value and then expect a selected member payload. */
-  const uint64_t invalid_count = xt_union_writer_invalid_disc_value_count (uctx->t1_disc, uctx->t2_disc);
+  const uint64_t invalid_count = xt_writer_invalid_value_count (uctx->t1_disc, uctx->t2_disc);
   if (invalid_count <= xt_union_writer_explicit_invalid_disc_label_count (uctx))
     return true;
 
@@ -4307,7 +4315,7 @@ static bool xt_is_assignable_from_union (struct ddsi_domaingv *gv, struct xt_ass
 }
 
 ddsrt_nonnull ((1, 2, 3, 4, 6, 8))
-static bool xt_union_key_arm_assignable (struct ddsi_domaingv *gv, struct xt_assignability_context *context, const struct xt_type *t1, const struct xt_type *t2, const struct xt_union_member *m1, const struct xt_union_member *m2, int32_t label, const dds_type_consistency_enforcement_qospolicy_t *tce)
+static bool xt_union_key_arm_assignable (struct ddsi_domaingv *gv, struct xt_assignability_context *context, const struct xt_type *t1, const struct xt_type *t2, const struct xt_union_member *m1, const struct xt_union_member *m2, int32_t label, const dds_type_consistency_enforcement_qospolicy_t *tce, enum xt_assignability_view view)
 {
   const uint32_t i2 = (uint32_t) (m2 - t2->_u.union_type.members.seq);
   if (!m1)
@@ -4318,18 +4326,28 @@ static bool xt_union_key_arm_assignable (struct ddsi_domaingv *gv, struct xt_ass
   xt_nonassign_path_push (context, &path, XT_NONASSIGN_PATH_UNION_MEMBER,
                           xt_nonassign_member_ref (&m1->detail, m1->id, i1),
                           xt_nonassign_member_ref (&m2->detail, m2->id, i2), label);
+  /* KeyHolder assignability includes the ordinary rules for the projected
+     types. The key path checks only the key, so the ordinary rules apply to
+     the arm pair as well: the ordinary union rules do not check every pair a
+     discriminator value can select. */
   const bool result = xt_is_assignable_check_has_definition (context, m1t, t1, m1->id) &&
                       xt_is_assignable_check_has_definition (context, m2t, t2, m2->id) &&
-                      xt_is_assignable_from_view (gv, context, m1t, m2t, tce, XT_ASSIGN_KEY_HOLDER);
+                      (view != XT_ASSIGN_KEY || xt_is_assignable_from_view (gv, context, m1t, m2t, tce, XT_ASSIGN_ORDINARY)) &&
+                      xt_is_assignable_from_view (gv, context, m1t, m2t, tce, view);
   xt_nonassign_path_pop (context, &path);
   return result;
 }
 
 /* XTypes 1.3 Table 19: for a union-valued structure key, every discriminator
    value selecting a writer member must select a reader member whose KeyHolder
-   is assignable from the writer member's KeyHolder. */
+   is assignable from the writer member's KeyHolder. In the topic key, the key
+   path (VIEW = XT_ASSIGN_KEY) takes the place of KeyHolder assignability, and
+   applies only to a union whose discriminator is not a key. It has checked
+   that every writer discriminator value is valid at the reader, so the reader
+   keeps the writer's value and several writer members can share the reader's
+   default member, each checked by itself. */
 ddsrt_nonnull_all
-static bool xt_union_key_arms_assignable (struct ddsi_domaingv *gv, struct xt_assignability_context *context, const struct xt_type *t1, const struct xt_type *t2, const dds_type_consistency_enforcement_qospolicy_t *tce)
+static bool xt_union_key_arms_assignable (struct ddsi_domaingv *gv, struct xt_assignability_context *context, const struct xt_type *t1, const struct xt_type *t2, const dds_type_consistency_enforcement_qospolicy_t *tce, enum xt_assignability_view view)
 {
   const struct xt_type *d1 = ddsi_xt_unalias (&t1->_u.union_type.disc_type->xt);
   const struct xt_type *d2 = ddsi_xt_unalias (&t2->_u.union_type.disc_type->xt);
@@ -4346,17 +4364,18 @@ static bool xt_union_key_arms_assignable (struct ddsi_domaingv *gv, struct xt_as
       const int32_t label = m2->label_seq._buffer[j];
       const bool valid = d1 == d2 || xt_union_disc_value_valid (d1, label);
       const struct xt_union_member *m1 = valid ? xt_union_selected_member (t1, def1, label) : NULL;
-      if (!xt_union_key_arm_assignable (gv, context, t1, t2, m1, m2, label, tce))
+      if (!xt_union_key_arm_assignable (gv, context, t1, t2, m1, m2, label, tce, view))
         return false;
     }
   }
   if (!def2)
     return true;
 
-  /* A writer default selects a member for every remaining writer value.
-     Substituting a reader default discriminator would change the key. */
-  if (xt_union_writer_invalid_disc_value_count (d1, d2) != 0)
-    return xt_union_key_arm_assignable (gv, context, t1, t2, NULL, def2, 0, tce);
+  /* A writer default selects a member for every remaining writer value,
+     including those explicitly labelled only at the reader. Substituting a
+     reader default discriminator would change the key. */
+  if (xt_writer_invalid_value_count (d1, d2) != 0)
+    return xt_union_key_arm_assignable (gv, context, t1, t2, NULL, def2, 0, tce, view);
   for (uint32_t i = 0; i < t1->_u.union_type.members.length; i++)
   {
     const struct xt_union_member *m1 = &t1->_u.union_type.members.seq[i];
@@ -4366,7 +4385,7 @@ static bool xt_union_key_arms_assignable (struct ddsi_domaingv *gv, struct xt_as
       if ((d1 == d2 || xt_union_disc_value_valid (d2, label)) && !xt_union_explicit_member_for_label (t2, label))
       {
         nlabels++;
-        if (!xt_union_key_arm_assignable (gv, context, t1, t2, m1, def2, label, tce))
+        if (!xt_union_key_arm_assignable (gv, context, t1, t2, m1, def2, label, tce, view))
           return false;
       }
     }
@@ -4378,7 +4397,175 @@ static bool xt_union_key_arms_assignable (struct ddsi_domaingv *gv, struct xt_as
   if (xt_union_label_range (d2, &range) != DDS_RETCODE_OK)
     return xt_non_assignable (context, DDSI_NONASSIGN_INCOMPATIBLE_TYPE, d1, d2, 0);
   return (nlabels > 0 && xt_union_labels_cover_domain (d2, &range, nlabels)) ||
-         xt_union_key_arm_assignable (gv, context, t1, t2, def1, def2, 0, tce);
+         xt_union_key_arm_assignable (gv, context, t1, t2, def1, def2, 0, tce, view);
+}
+
+/* Key path (XT_ASSIGN_KEY): each writer key value must construct a reader
+   key value without @try_construct substitution or truncation, and distinct
+   writer keys must give distinct reader keys. This follows the purpose of
+   the key rules in XTypes 1.3 Table 19 (a faithful key mapping without
+   aliasing or loss of information) at every depth of the key, including
+   union cases, discriminators and collection elements, where the letter of
+   the specification stops. Data compatibility is checked separately, through
+   the KeyErased view and the ordinary rules. */
+
+ddsrt_nonnull ((1))
+static const struct xt_struct_member *xt_struct_member_by_id (const struct xt_type *t, uint32_t id, uint32_t *index)
+{
+  for (uint32_t i = 0; i < t->_u.structure.members.length; i++)
+  {
+    if (t->_u.structure.members.seq[i].id == id)
+    {
+      if (index)
+        *index = i;
+      return &t->_u.structure.members.seq[i];
+    }
+  }
+  return NULL;
+}
+
+/* With explicit key members (anywhere in the base type chain), only those
+   are part of the key; otherwise every member is. */
+static bool xt_struct_member_in_key (const struct xt_struct_member *m, bool has_key)
+{
+  return m != NULL && (!has_key || (m->flags & DDS_XTypes_IS_KEY));
+}
+
+ddsrt_nonnull_all
+static bool xt_key_faithful_struct (struct ddsi_domaingv *gv, struct xt_assignability_context *context, const struct xt_type *t1, const struct xt_type *t2, const dds_type_consistency_enforcement_qospolicy_t *tce)
+{
+  bool result = false;
+  struct xt_type *te1 = NULL, *te2 = NULL;
+  if ((te1 = xt_expand_basetype (gv, context, t1)) == NULL || (te2 = xt_expand_basetype (gv, context, t2)) == NULL)
+    goto done;
+  const bool k1 = xt_struct_has_key (te1), k2 = xt_struct_has_key (te2);
+  /* Key members appear on both sides, as in Table 19. A reader-only key
+     member would only take its default, but XTypes rejects it. */
+  for (uint32_t i1 = 0; i1 < te1->_u.structure.members.length; i1++)
+  {
+    const struct xt_struct_member *m1 = &te1->_u.structure.members.seq[i1];
+    if (xt_struct_member_in_key (m1, k1) && !xt_struct_member_in_key (xt_struct_member_by_id (te2, m1->id, NULL), k2))
+    {
+      xt_non_assignable_struct_member (context, DDSI_NONASSIGN_KEY_DIFFERS, t1, t2, m1->id, m1, i1, NULL, 0);
+      goto done;
+    }
+  }
+  for (uint32_t i2 = 0; i2 < te2->_u.structure.members.length; i2++)
+  {
+    const struct xt_struct_member *m2 = &te2->_u.structure.members.seq[i2];
+    if (!xt_struct_member_in_key (m2, k2))
+      continue;
+    uint32_t i1 = 0;
+    const struct xt_struct_member *m1 = xt_struct_member_by_id (te1, m2->id, &i1);
+    if (!xt_struct_member_in_key (m1, k1))
+    {
+      xt_non_assignable_struct_member (context, DDSI_NONASSIGN_KEY_DIFFERS, t1, t2, m2->id, NULL, 0, m2, i2);
+      goto done;
+    }
+    const struct xt_type *m1t = ddsi_xt_unalias (&m1->type->xt), *m2t = ddsi_xt_unalias (&m2->type->xt);
+    struct xt_nonassign_path path;
+    xt_nonassign_path_push (context, &path, XT_NONASSIGN_PATH_STRUCT_MEMBER,
+                            xt_nonassign_member_ref (&m1->detail, m1->id, i1),
+                            xt_nonassign_member_ref (&m2->detail, m2->id, i2), 0);
+    const bool member_faithful = xt_is_assignable_check_has_definition (context, m1t, t1, m1->id) &&
+                                 xt_is_assignable_check_has_definition (context, m2t, t2, m2->id) &&
+                                 xt_is_assignable_from_view (gv, context, m1t, m2t, tce, XT_ASSIGN_KEY);
+    xt_nonassign_path_pop (context, &path);
+    if (!member_faithful)
+      goto done;
+  }
+  result = true;
+done:
+  if (te1)
+  {
+    ddsi_xt_type_fini (gv, te1, true);
+    ddsrt_free (te1);
+  }
+  if (te2)
+  {
+    ddsi_xt_type_fini (gv, te2, true);
+    ddsrt_free (te2);
+  }
+  return result;
+}
+
+ddsrt_nonnull_all
+static bool xt_key_faithful_union (struct ddsi_domaingv *gv, struct xt_assignability_context *context, const struct xt_type *t1, const struct xt_type *t2, const dds_type_consistency_enforcement_qospolicy_t *tce)
+{
+  const bool disc_key = (t1->_u.union_type.disc_flags & DDS_XTypes_IS_KEY) != 0;
+  struct xt_nonassign_path disc_path;
+  xt_nonassign_path_push (context, &disc_path, XT_NONASSIGN_PATH_UNION_DISCRIMINATOR, xt_nonassign_no_member (), xt_nonassign_no_member (), 0);
+  bool result;
+  if (disc_key != ((t2->_u.union_type.disc_flags & DDS_XTypes_IS_KEY) != 0))
+    result = xt_non_assignable (context, DDSI_NONASSIGN_KEY_DIFFERS, t1, t2, 0);
+  else
+  {
+    /* The discriminator is part of the key either way, so no writer value
+       may be replaced by the reader's default discriminator value. */
+    const struct xt_type *d1 = ddsi_xt_unalias (&t1->_u.union_type.disc_type->xt);
+    const struct xt_type *d2 = ddsi_xt_unalias (&t2->_u.union_type.disc_type->xt);
+    result = xt_is_assignable_check_has_definition (context, d1, t1, 0) &&
+             xt_is_assignable_check_has_definition (context, d2, t2, 0) &&
+             xt_is_assignable_from_view (gv, context, d1, d2, tce, XT_ASSIGN_KEY);
+  }
+  xt_nonassign_path_pop (context, &disc_path);
+  if (!result || disc_key)
+    return result;
+  /* With a non-key discriminator, the selected case is part of the key. */
+  return xt_union_key_arms_assignable (gv, context, t1, t2, tce, XT_ASSIGN_KEY);
+}
+
+ddsrt_nonnull_all
+static bool xt_key_faithful_body (struct ddsi_domaingv *gv, struct xt_assignability_context *context, const struct xt_type *t1, const struct xt_type *t2, const dds_type_consistency_enforcement_qospolicy_t *tce)
+{
+  if (t1->_d == DDS_XTypes_TK_STRUCTURE && t2->_d == DDS_XTypes_TK_STRUCTURE)
+    return xt_key_faithful_struct (gv, context, t1, t2, tce);
+  if (t1->_d == DDS_XTypes_TK_UNION && t2->_d == DDS_XTypes_TK_UNION)
+    return xt_key_faithful_union (gv, context, t1, t2, tce);
+
+  /* Non-aggregated types: the ordinary rules establish compatible kinds,
+     enum literal names and widths. What remains is the value domain. */
+  if (!xt_is_assignable_from_impl_body (gv, context, t1, t2, tce))
+    return false;
+  if (xt_is_enumerated (t1) || xt_is_enumerated (t2))
+  {
+    if (xt_writer_invalid_value_count (t1, t2) != 0)
+      return xt_non_assignable (context, DDSI_NONASSIGN_KEY_INCOMPATIBLE, t1, t2, 0);
+    return true;
+  }
+  if (xt_is_string (t1))
+  {
+    if (!xt_check_bound (xt_string_bound (t1), xt_string_bound (t2)))
+      return xt_non_assignable (context, DDSI_NONASSIGN_KEY_INCOMPATIBLE, t1, t2, 0);
+    return true;
+  }
+  enum xt_nonassign_path_kind elem_kind;
+  const struct xt_type *e1, *e2;
+  switch (t1->_d)
+  {
+    case DDS_XTypes_TK_SEQUENCE:
+      if (!xt_check_bound (t1->_u.seq.bound, t2->_u.seq.bound))
+        return xt_non_assignable (context, DDSI_NONASSIGN_KEY_INCOMPATIBLE, t1, t2, 0);
+      elem_kind = XT_NONASSIGN_PATH_SEQUENCE_ELEMENT;
+      e1 = &t1->_u.seq.c.element_type->xt;
+      e2 = &t2->_u.seq.c.element_type->xt;
+      break;
+    case DDS_XTypes_TK_ARRAY:
+      elem_kind = XT_NONASSIGN_PATH_ARRAY_ELEMENT;
+      e1 = &t1->_u.array.c.element_type->xt;
+      e2 = &t2->_u.array.c.element_type->xt;
+      break;
+    case DDS_XTypes_TK_MAP:
+      /* Maps are not valid key types. */
+      return xt_non_assignable (context, DDSI_NONASSIGN_KEY_INCOMPATIBLE, t1, t2, 0);
+    default:
+      return true;
+  }
+  struct xt_nonassign_path path;
+  xt_nonassign_path_push (context, &path, elem_kind, xt_nonassign_no_member (), xt_nonassign_no_member (), 0);
+  const bool result = xt_is_assignable_from_view (gv, context, e1, e2, tce, XT_ASSIGN_KEY);
+  xt_nonassign_path_pop (context, &path);
+  return result;
 }
 
 ddsrt_nonnull_all
@@ -4402,6 +4589,11 @@ static bool xt_is_assignable_from_struct (struct ddsi_domaingv *gv, struct xt_as
       TypeObject idl states that its ordered by member_id...) */
   uint32_t i1_max = te1->_u.structure.members.length, i2_max = te2->_u.structure.members.length;
   bool any_member_match = false;
+  /* The topic type's key members (including those of its bases) form the
+     instance key. Other structs with key members can only occur outside the
+     key: an aggregate member is compared in the KeyErased view, but not a
+     collection element or union case. */
+  const bool topic_key = (t1 == context->rd_topic && t2 == context->wr_topic);
 
   /* Pre-processing: check member type definitions and count the number of keys. */
   uint32_t t1_nkeys = 0, t2_nkeys = 0;
@@ -4480,57 +4672,89 @@ static bool xt_is_assignable_from_struct (struct ddsi_domaingv *gv, struct xt_as
         if (!ke_assignable)
           goto struct_failed;
 
-        /* Rule: "For any string key member m2 in T2, the m1 member of T1 with the same member ID verifies m1.type.length >= m2.type.length. */
-        if (m2_k && xt_is_string (m2t) && !xt_check_bound (xt_string_bound (m1t), xt_string_bound (m2t)))
+        if (topic_key)
         {
-          xt_non_assignable_struct_member (context, DDSI_NONASSIGN_KEY_INCOMPATIBLE, m1t, m2t, m1->id, m1, i1, m2, i2 % i2_max);
-          goto struct_failed;
-        }
-        /* Rule: "For any enumerated key member m2 in T2, the m1 member of T1 with the same member ID verifies that all
-            literals in m2.type appear as literals in m1.type" */
-        if (m2_k && xt_is_enumerated (m2t))
-        {
-          uint32_t ki1 = 0, ki2 = 0, ki1_max = m1t->_u.enum_type.literals.length, ki2_max = m2t->_u.enum_type.literals.length;
-          while (ki1 < ki1_max && ki2 < ki2_max)
+          /* A member of the topic key is a key on both sides or on neither.
+             XTypes only requires both sides to have it, but a member that is
+             a key only at the reader would split or merge writer instances. */
+          if (m1_k != m2_k)
           {
-            struct xt_enum_literal *kl1 = &m1t->_u.enum_type.literals.seq[ki1],
-              *kl2 = &m2t->_u.enum_type.literals.seq[ki2];
-            if (kl1->value == kl2->value) {
-              ki1++;
-              ki2++;
-            } else if (kl1->value < kl2->value) {
-              ki1++;
-            } else {
-              xt_non_assignable_struct_member (context, DDSI_NONASSIGN_KEY_INCOMPATIBLE, m1t, m2t, m1->id, m1, i1, m2, i2 % i2_max);
+            xt_non_assignable_struct_member (context, DDSI_NONASSIGN_KEY_DIFFERS, t1, t2, m1->id, m1, i1, m2, i2 % i2_max);
+            goto struct_failed;
+          }
+          /* Rules: the string, enumerated, sequence/map and structure/union
+             key member rules of Table 19. The key path covers them all, and
+             also applies them inside union cases, discriminators, nested
+             structs and collection elements. */
+          if (m2_k)
+          {
+            struct xt_nonassign_path key_member_path;
+            xt_nonassign_path_push (context, &key_member_path, XT_NONASSIGN_PATH_STRUCT_MEMBER,
+                                    xt_nonassign_member_ref (&m1->detail, m1->id, i1),
+                                    xt_nonassign_member_ref (&m2->detail, m2->id, i2 % i2_max), 0);
+            const bool key_faithful = xt_is_assignable_from_view (gv, context, m1t, m2t, tce, XT_ASSIGN_KEY);
+            xt_nonassign_path_pop (context, &key_member_path);
+            if (!key_faithful)
               goto struct_failed;
-            }
           }
         }
-
-        /* Rule: "For any sequence or map key member m2 in T2, the m1 member of T1 with the same member ID verifies m1.type.length >= m2.type.length" */
-        if (m2_k && m2t->_d == DDS_XTypes_TK_SEQUENCE && !xt_check_bound (m1t->_u.seq.bound, m2t->_u.seq.bound))
+        else
         {
-          xt_non_assignable_struct_member (context, DDSI_NONASSIGN_KEY_INCOMPATIBLE, m1t, m2t, m1->id, m1, i1, m2, i2 % i2_max);
-          goto struct_failed;
-        }
-        if (m2_k && m2t->_d == DDS_XTypes_TK_MAP && !xt_check_bound (m1t->_u.map.bound, m2t->_u.map.bound))
-        {
-          xt_non_assignable_struct_member (context, DDSI_NONASSIGN_KEY_INCOMPATIBLE, m1t, m2t, m1->id, m1, i1, m2, i2 % i2_max);
-          goto struct_failed;
-        }
-        /* Rule: "For any structure or union key member m2 in T2, the m1 member of T1 with the same member ID verifies that KeyHolder(m1.type)
-            isassignable-from KeyHolder(m2.type)." */
-        if (m2_k && (m2t->_d == DDS_XTypes_TK_STRUCTURE || m2t->_d == DDS_XTypes_TK_UNION))
-        {
-          struct xt_nonassign_path key_holder_member_path;
-          xt_nonassign_path_push (context, &key_holder_member_path, XT_NONASSIGN_PATH_STRUCT_MEMBER,
-                                  xt_nonassign_member_ref (&m1->detail, m1->id, i1),
-                                  xt_nonassign_member_ref (&m2->detail, m2->id, i2 % i2_max), 0);
-          const bool kh_assignable = xt_is_assignable_from_view (gv, context, m1t, m2t, tce, XT_ASSIGN_KEY_HOLDER) &&
-            (m2t->_d != DDS_XTypes_TK_UNION || xt_union_key_arms_assignable (gv, context, m1t, m2t, tce));
-          xt_nonassign_path_pop (context, &key_holder_member_path);
-          if (!kh_assignable)
+          /* A struct outside the topic key, reached as a collection element
+             or a union case, keeps the rules of Table 19 as written. Its key
+             members do not identify an instance. */
+          /* Rule: "For any string key member m2 in T2, the m1 member of T1 with the same member ID verifies m1.type.length >= m2.type.length. */
+          if (m2_k && xt_is_string (m2t) && !xt_check_bound (xt_string_bound (m1t), xt_string_bound (m2t)))
+          {
+            xt_non_assignable_struct_member (context, DDSI_NONASSIGN_KEY_INCOMPATIBLE, m1t, m2t, m1->id, m1, i1, m2, i2 % i2_max);
             goto struct_failed;
+          }
+          /* Rule: "For any enumerated key member m2 in T2, the m1 member of T1 with the same member ID verifies that all
+              literals in m2.type appear as literals in m1.type" */
+          if (m2_k && xt_is_enumerated (m2t))
+          {
+            uint32_t ki1 = 0, ki2 = 0, ki1_max = m1t->_u.enum_type.literals.length, ki2_max = m2t->_u.enum_type.literals.length;
+            while (ki1 < ki1_max && ki2 < ki2_max)
+            {
+              struct xt_enum_literal *kl1 = &m1t->_u.enum_type.literals.seq[ki1],
+                *kl2 = &m2t->_u.enum_type.literals.seq[ki2];
+              if (kl1->value == kl2->value) {
+                ki1++;
+                ki2++;
+              } else if (kl1->value < kl2->value) {
+                ki1++;
+              } else {
+                xt_non_assignable_struct_member (context, DDSI_NONASSIGN_KEY_INCOMPATIBLE, m1t, m2t, m1->id, m1, i1, m2, i2 % i2_max);
+                goto struct_failed;
+              }
+            }
+          }
+
+          /* Rule: "For any sequence or map key member m2 in T2, the m1 member of T1 with the same member ID verifies m1.type.length >= m2.type.length" */
+          if (m2_k && m2t->_d == DDS_XTypes_TK_SEQUENCE && !xt_check_bound (m1t->_u.seq.bound, m2t->_u.seq.bound))
+          {
+            xt_non_assignable_struct_member (context, DDSI_NONASSIGN_KEY_INCOMPATIBLE, m1t, m2t, m1->id, m1, i1, m2, i2 % i2_max);
+            goto struct_failed;
+          }
+          if (m2_k && m2t->_d == DDS_XTypes_TK_MAP && !xt_check_bound (m1t->_u.map.bound, m2t->_u.map.bound))
+          {
+            xt_non_assignable_struct_member (context, DDSI_NONASSIGN_KEY_INCOMPATIBLE, m1t, m2t, m1->id, m1, i1, m2, i2 % i2_max);
+            goto struct_failed;
+          }
+          /* Rule: "For any structure or union key member m2 in T2, the m1 member of T1 with the same member ID verifies that KeyHolder(m1.type)
+              isassignable-from KeyHolder(m2.type)." */
+          if (m2_k && (m2t->_d == DDS_XTypes_TK_STRUCTURE || m2t->_d == DDS_XTypes_TK_UNION))
+          {
+            struct xt_nonassign_path key_holder_member_path;
+            xt_nonassign_path_push (context, &key_holder_member_path, XT_NONASSIGN_PATH_STRUCT_MEMBER,
+                                    xt_nonassign_member_ref (&m1->detail, m1->id, i1),
+                                    xt_nonassign_member_ref (&m2->detail, m2->id, i2 % i2_max), 0);
+            const bool kh_assignable = xt_is_assignable_from_view (gv, context, m1t, m2t, tce, XT_ASSIGN_KEY_HOLDER) &&
+              (m2t->_d != DDS_XTypes_TK_UNION || xt_union_key_arms_assignable (gv, context, m1t, m2t, tce, XT_ASSIGN_KEY_HOLDER));
+            xt_nonassign_path_pop (context, &key_holder_member_path);
+            if (!kh_assignable)
+              goto struct_failed;
+          }
         }
         break;
       }
@@ -4741,19 +4965,22 @@ static bool xt_is_assignable_from_view (struct ddsi_domaingv *gv, struct xt_assi
     return false;
 
   /* KeyErased and KeyHolder can affect the result only for two aggregates
-     of the same kind. */
-  if (t1->_d != t2->_d || (t1->_d != DDS_XTypes_TK_STRUCTURE && t1->_d != DDS_XTypes_TK_UNION))
+     of the same kind. The key path applies to every type. */
+  if (view != XT_ASSIGN_KEY && (t1->_d != t2->_d || (t1->_d != DDS_XTypes_TK_STRUCTURE && t1->_d != DDS_XTypes_TK_UNION)))
     view = XT_ASSIGN_ORDINARY;
 
   /* Projection changes only the aggregate itself. Its member types still
      point into the original graph, so the pair and view identify the check.
-     Every failed obligation returns to the caller immediately. */
+     Every failed obligation returns to the caller immediately. Equivalent
+     types admit every writer value, so they also satisfy the key path. */
   const struct xt_assignability_node key = { .rd_type = t1, .wr_type = t2, .view = view };
   if (!ddsrt_ehh_add (context->visited, &key) || xt_is_equivalent_minimal (context, t1, t2))
     return true;
 
   if (view == XT_ASSIGN_ORDINARY)
     return xt_is_assignable_from_impl_body (gv, context, t1, t2, tce);
+  if (view == XT_ASSIGN_KEY)
+    return xt_key_faithful_body (gv, context, t1, t2, tce);
 
   /* With a key discriminator, KeyHolder removes every case. Only the
      union flags and discriminator remain in the minimal definition. */
@@ -4932,9 +5159,20 @@ bool ddsi_xt_is_assignable_from (struct ddsi_domaingv *gv, const struct xt_type 
   struct xt_assignability_context context = {
     .visited = ddsrt_ehh_new (sizeof (struct xt_assignability_node), 1, xt_assignability_node_hash, xt_assignability_node_equal),
     .rd_ids.root = ddsi_xt_unalias (rd_xt), .wr_ids.root = ddsi_xt_unalias (wr_xt),
+    .rd_topic = ddsi_xt_unalias (rd_xt), .wr_topic = ddsi_xt_unalias (wr_xt),
     .reason = reason, .collect_reason_detail = (reason_flags & DDSI_NONASSIGN_REASON_DETAIL_PATH) != 0
   };
-  const bool assignable = xt_is_assignable_from_impl (gv, &context, rd_xt, wr_xt, tce);
+  bool assignable = xt_is_assignable_from_impl (gv, &context, rd_xt, wr_xt, tce);
+  if (assignable)
+  {
+    /* A union topic type has a key only if its discriminator is a key. The
+       ordinary union rules let a discriminator take its default value, so
+       the key needs the key path as well. The structure rules apply the key
+       path to the key members of a topic struct. */
+    const struct xt_type *t1 = ddsi_xt_unalias (rd_xt), *t2 = ddsi_xt_unalias (wr_xt);
+    if (t1->_d == DDS_XTypes_TK_UNION && t2->_d == DDS_XTypes_TK_UNION && (t2->_u.union_type.disc_flags & DDS_XTypes_IS_KEY))
+      assignable = xt_is_assignable_from_view (gv, &context, t1, t2, tce, XT_ASSIGN_KEY);
+  }
   ddsrt_ehh_free (context.visited);
   xt_typeid_gen_context_fini (&context.rd_ids.gen);
   xt_typeid_gen_context_fini (&context.wr_ids.gen);

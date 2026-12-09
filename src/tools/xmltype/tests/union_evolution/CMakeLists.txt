@@ -46,15 +46,18 @@ xmltype_case(union_evolution_key_covered_keyed_disc ${vars} ${keyed_disc} SLOT_K
   -e extra.xml types.xml ${slot} extra.xml)
 
 # Unlike an ordinary member, a union used as a struct key also has its
-# key-holder checked. A discriminator-key mismatch prevents matching.
+# key checked. A discriminator-key mismatch prevents matching.
 xmltype_case(union_evolution_key_disc_key_differs ${vars} SLOT_KEY=true RD_LABEL=9 WR_DISC_KEY=true
   -q type-consistency types.xml ${slot})
 
-# Every active writer label must select a reader arm when the union is a key.
+# When the union is a key and its discriminator is not, the selected arm is
+# part of the key, so every active writer label must select a reader arm.
 xmltype_case(union_evolution_key_uncovered ${vars} SLOT_KEY=true
   -q type-consistency types.xml ${slot})
+# With a key discriminator, only the discriminator is part of the key: the
+# writer-only arm is dropped as for an ordinary field, and the key survives.
 xmltype_case(union_evolution_key_uncovered_keyed_disc ${vars} ${keyed_disc} SLOT_KEY=true
-  -q type-consistency types.xml ${slot})
+  -e no-arm.xml types.xml ${slot} extra.xml)
 xmltype_case(union_evolution_key_writer_default_uncovered ${vars} SLOT_KEY=true RD_LABEL=default
   -q type-consistency types.xml UnionEvolution::ReaderSlot/UnionEvolution::WriterSlot)
 
@@ -70,14 +73,14 @@ xmltype_case(union_evolution_key_partly_covered_arm ${arm_vars} PEER_LABEL=FIRST
 xmltype_case(union_evolution_key_writer_default_covered ${arm_vars}
   -e enum-second.xml key-arms.xml ${peer} enum-second.xml)
 
-# Arm and ExtendedArm have compatible values. Their KeyHolders differ
-# because every field of these otherwise unkeyed structs becomes a key.
+# Arm and ExtendedArm have compatible values. Their keys differ because
+# every field of these otherwise unkeyed structs is part of the key.
 xmltype_case(union_evolution_key_reader_default_arm_keys ${arm_vars} PEER_ARM=ExtendedArm
   -q type-consistency key-arms.xml ${multi})
 xmltype_case(union_evolution_key_writer_default_arm_keys ${arm_vars} PEER_ARM=ExtendedArm
   -q type-consistency key-arms.xml ${peer})
 # COMMON is the only explicit label on either side. FIRST and SECOND
-# select default arms with different KeyHolders.
+# select default arms with different keys.
 xmltype_case(union_evolution_key_both_default_arm_keys ${arm_vars} PEER_ARM=ExtendedArm
   -q type-consistency key-arms.xml ${default_pair})
 

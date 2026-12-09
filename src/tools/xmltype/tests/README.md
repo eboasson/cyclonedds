@@ -166,21 +166,71 @@ The tests compare the delivered arm and guard in both directions. The
 top-level union control rejects the same annotation difference. See
 [XTypes 1.3 §7.2.2.4.6, KeyErased](https://www.omg.org/spec/DDS-XTypes/1.3/PDF#page=65).
 
-For a union-valued struct key, every discriminator value that selects a
-writer arm must select a reader arm with an assignable KeyHolder.
-Writer label 9 with no corresponding reader arm or default makes the
-endpoints incompatible, with either setting of the discriminator's own
-key annotation. Adding a compatible reader default lets the sample
-through with its arm and trailing guard intact. See
-[XTypes 1.3 §7.2.4.4.8, Table 19](https://www.omg.org/spec/DDS-XTypes/1.3/PDF#page=84).
+For a union-valued struct key whose discriminator is not a key, the
+selected arm is part of the key. Every discriminator value that selects a
+writer arm must then select a reader arm that holds the writer's arm
+value unchanged. Writer label 9 with no corresponding reader arm or
+default makes the endpoints incompatible. Adding a compatible reader
+default lets the sample through with its arm and trailing guard intact.
+With a key discriminator, only the discriminator is part of the key, and
+label 9 is dropped as in an ordinary field. See
+[XTypes 1.3 §7.2.4.4.8, Table 19](https://www.omg.org/spec/DDS-XTypes/1.3/PDF#page=84)
+and the [key mapping cases](#key-mapping).
 
 The [enum cases](union_evolution/key-arms.xml) also check a writer
 arm with two labels. Covering only one label is insufficient. Conversely,
 explicit reader cases can cover a writer default when they exhaust the
-writer's enum. Cases with different arm KeyHolders check that the same
+writer's enum. Cases with different arm keys check that the same
 compatibility rule applies when either side selects its default. A reader
 that maps a missing enum literal to its own default can receive the
 ordinary field. The same conversion prevents matching for a struct key.
+
+## Key mapping
+
+Each writer instance must remain a distinct reader instance, so every
+writer key value must reach the reader unchanged. XTypes states its key
+rules for the direct members of a struct. Cyclone applies them at every
+depth of a key: union arms and discriminators, nested structs including
+their bases, and the elements of sequences and arrays. A key may not
+pass through `@try_construct` substitution or truncation anywhere. Enum,
+bitmask and unsigned-integer keys need every writer value to be valid at
+the reader. String and sequence keys need a reader bound at least as
+large as the writer's, even when the QoS ignores bounds. Map keys are
+rejected. A member of the topic struct must be a key on both sides or on
+neither, and each pair of union arms in a key also follows the ordinary
+rules. Data outside the key keeps the ordinary rules, including structs
+with keys of their own that occur as sequence elements or union cases
+outside the topic key.
+
+Each of the [key mapping pairs](key_mapping/CMakeLists.txt) has a
+narrow and a wide type. The narrow reader rejects the wide writer, and
+the wide reader receives the narrow writer's sample unchanged. Before
+this check, the narrow readers matched in all of the following.
+
+| Pair | Writer key the narrow reader would change |
+|---|---|
+| `enum` | literal `D`, replaced by the default literal `A` |
+| `string_case` | a string arm longer than the reader's bound, truncated |
+| `string_case_to_default` | the same string arm, reaching the reader's default arm |
+| `enum_case` | an enum arm with literal `D` |
+| `discriminator`, `key_discriminator` | discriminator `D`, replaced by `A` in a struct key |
+| `topic_key_discriminator` | the same, in a union topic type with a key discriminator |
+| `nested_union` | inner union case 3, missing at the reader |
+| `union_sequence` | the same, in the elements of a sequence |
+| `enum_sequence` | elements with literal `D` |
+| `struct_sequence`, `struct_array` | elements of an unkeyed struct with a long string |
+| `bitmask` | `uint8` values outside a bitmask with two flags |
+| `bitmask_flags` | a bitmask with a third flag |
+| `base_member` | a long string in the base of an unkeyed nested struct |
+
+The narrow readers in the `key_discriminator`, `sequence_bound` and
+`member_sequence_bound` pairs and the `case_extensibility` case were
+already rejected. The `swapped_key` cases reject topic structs keyed on
+different members. The remaining cases check what stays allowed. With a key discriminator,
+union arms may evolve in either direction. A nested struct whose base
+declares a key is keyed by that key alone, so its other members follow
+the ordinary rules. Several writer arms may reach the reader's default
+arm, because the reader keeps the writer's discriminator.
 
 ## Mutable inheritance
 

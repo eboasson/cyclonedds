@@ -1,0 +1,406 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Writer and reader types whose keys differ. Matching requires that every
+  writer key value reaches the reader without @try_construct substitution or
+  truncation, so that distinct writer instances stay distinct. Each pair has
+  a narrow side, which must not read the wide side's keys, and a wide side,
+  which reads the narrow side's keys unchanged.
+-->
+<dds>
+  <types>
+    <module name="KeyMapping">
+      <enum name="Kind3" extensibility="appendable">
+        <enumerator name="A" value="0" defaultLiteral="true"/>
+        <enumerator name="B" value="1"/>
+        <enumerator name="C" value="2"/>
+      </enum>
+      <enum name="Kind4" extensibility="appendable">
+        <enumerator name="A" value="0" defaultLiteral="true"/>
+        <enumerator name="B" value="1"/>
+        <enumerator name="C" value="2"/>
+        <enumerator name="D" value="3"/>
+      </enum>
+      <bitmask name="Flags2" bitBound="8">
+        <flag name="F0" position="0"/>
+        <flag name="F1" position="1"/>
+      </bitmask>
+
+      <!-- An enum key: the narrow reader lacks literal D. -->
+      <struct name="EnumKeyNarrow" extensibility="mutable">
+        <member name="k" id="1" key="true" type="nonBasic" nonBasicTypeName="Kind3" tryConstruct="use_default"/>
+      </struct>
+      <struct name="EnumKeyWide" extensibility="mutable">
+        <member name="k" id="1" key="true" type="nonBasic" nonBasicTypeName="Kind4"/>
+      </struct>
+
+      <!-- A union key with a non-key discriminator, so the selected case is
+           part of the key. Its string case is narrower in the reader, either
+           as an explicit case or as the reader's default case. Label 2 is
+           common, as XTypes requires. -->
+      <union name="TextNarrow" extensibility="mutable">
+        <discriminator type="uint8"/>
+        <case>
+          <caseDiscriminator value="${TEXT_LABEL}"/>
+          <member name="s" id="1" type="string" stringMaxLength="4" tryConstruct="trim"/>
+        </case>
+        <case>
+          <caseDiscriminator value="2"/>
+          <member name="x" id="2" type="int16"/>
+        </case>
+      </union>
+      <union name="TextWide" extensibility="mutable">
+        <discriminator type="uint8"/>
+        <case>
+          <caseDiscriminator value="${WIDE_TEXT_LABEL}"/>
+          <member name="s" id="1" type="string" stringMaxLength="16"/>
+        </case>
+        <case>
+          <caseDiscriminator value="2"/>
+          <member name="x" id="2" type="int16"/>
+        </case>
+      </union>
+      <struct name="TextKeyNarrow" extensibility="mutable">
+        <member name="k" id="1" key="true" type="nonBasic" nonBasicTypeName="TextNarrow"/>
+      </struct>
+      <struct name="TextKeyWide" extensibility="mutable">
+        <member name="k" id="1" key="true" type="nonBasic" nonBasicTypeName="TextWide"/>
+      </struct>
+
+      <!-- The same with an enum case. -->
+      <union name="KindArmNarrow" extensibility="mutable">
+        <discriminator type="uint8"/>
+        <case>
+          <caseDiscriminator value="1"/>
+          <member name="e" id="1" type="nonBasic" nonBasicTypeName="Kind3" tryConstruct="use_default"/>
+        </case>
+      </union>
+      <union name="KindArmWide" extensibility="mutable">
+        <discriminator type="uint8"/>
+        <case>
+          <caseDiscriminator value="1"/>
+          <member name="e" id="1" type="nonBasic" nonBasicTypeName="Kind4"/>
+        </case>
+      </union>
+      <struct name="KindArmKeyNarrow" extensibility="mutable">
+        <member name="k" id="1" key="true" type="nonBasic" nonBasicTypeName="KindArmNarrow"/>
+      </struct>
+      <struct name="KindArmKeyWide" extensibility="mutable">
+        <member name="k" id="1" key="true" type="nonBasic" nonBasicTypeName="KindArmWide"/>
+      </struct>
+
+      <!-- An enum discriminator, a key or not (DISC_KEY). Writer value D has
+           no case. The narrow reader would replace it by its default value
+           A, which also selects no case. -->
+      <union name="ChoiceNarrow" extensibility="mutable">
+        <discriminator type="nonBasic" nonBasicTypeName="Kind3" key="${DISC_KEY}" tryConstruct="use_default"/>
+        <case>
+          <caseDiscriminator value="B"/>
+          <member name="b" id="1" type="int32"/>
+        </case>
+      </union>
+      <union name="ChoiceWide" extensibility="mutable">
+        <discriminator type="nonBasic" nonBasicTypeName="Kind4" key="${DISC_KEY}"/>
+        <case>
+          <caseDiscriminator value="B"/>
+          <member name="b" id="1" type="int32"/>
+        </case>
+      </union>
+      <struct name="ChoiceKeyNarrow" extensibility="mutable">
+        <member name="k" id="1" key="true" type="nonBasic" nonBasicTypeName="ChoiceNarrow"/>
+      </struct>
+      <struct name="ChoiceKeyWide" extensibility="mutable">
+        <member name="k" id="1" key="true" type="nonBasic" nonBasicTypeName="ChoiceWide"/>
+      </struct>
+
+      <!-- A union case that is itself a union with a non-key discriminator,
+           and a sequence of such unions. The narrow inner union lacks label 3. -->
+      <union name="InnerNarrow" extensibility="mutable">
+        <discriminator type="uint8"/>
+        <case>
+          <caseDiscriminator value="1"/>
+          <member name="x1" id="1" type="int16"/>
+        </case>
+      </union>
+      <union name="InnerWide" extensibility="mutable">
+        <discriminator type="uint8"/>
+        <case>
+          <caseDiscriminator value="1"/>
+          <member name="x1" id="1" type="int16"/>
+        </case>
+        <case>
+          <caseDiscriminator value="3"/>
+          <member name="x3" id="3" type="int64"/>
+        </case>
+      </union>
+      <union name="OuterNarrow" extensibility="mutable">
+        <discriminator type="uint8"/>
+        <case>
+          <caseDiscriminator value="1"/>
+          <member name="i" id="1" type="nonBasic" nonBasicTypeName="InnerNarrow"/>
+        </case>
+      </union>
+      <union name="OuterWide" extensibility="mutable">
+        <discriminator type="uint8"/>
+        <case>
+          <caseDiscriminator value="1"/>
+          <member name="i" id="1" type="nonBasic" nonBasicTypeName="InnerWide"/>
+        </case>
+      </union>
+      <struct name="OuterKeyNarrow" extensibility="mutable">
+        <member name="k" id="1" key="true" type="nonBasic" nonBasicTypeName="OuterNarrow"/>
+      </struct>
+      <struct name="OuterKeyWide" extensibility="mutable">
+        <member name="k" id="1" key="true" type="nonBasic" nonBasicTypeName="OuterWide"/>
+      </struct>
+      <struct name="InnerSeqKeyNarrow" extensibility="mutable">
+        <member name="k" id="1" key="true" type="nonBasic" nonBasicTypeName="InnerNarrow" sequenceMaxLength="4"/>
+      </struct>
+      <struct name="InnerSeqKeyWide" extensibility="mutable">
+        <member name="k" id="1" key="true" type="nonBasic" nonBasicTypeName="InnerWide" sequenceMaxLength="4"/>
+      </struct>
+
+      <!-- Collection keys: enum elements, and elements of a struct without
+           keys, all of whose members are part of the key. -->
+      <struct name="KindSeqKeyNarrow" extensibility="mutable">
+        <member name="k" id="1" key="true" type="nonBasic" nonBasicTypeName="Kind3" sequenceMaxLength="4"/>
+      </struct>
+      <struct name="KindSeqKeyWide" extensibility="mutable">
+        <member name="k" id="1" key="true" type="nonBasic" nonBasicTypeName="Kind4" sequenceMaxLength="4"/>
+      </struct>
+      <struct name="LabelNarrow" extensibility="mutable">
+        <member name="s" id="1" type="string" stringMaxLength="4" tryConstruct="trim"/>
+      </struct>
+      <struct name="LabelWide" extensibility="mutable">
+        <member name="s" id="1" type="string" stringMaxLength="16"/>
+      </struct>
+      <struct name="LabelSeqKeyNarrow" extensibility="mutable">
+        <member name="k" id="1" key="true" type="nonBasic" nonBasicTypeName="LabelNarrow" sequenceMaxLength="4"/>
+      </struct>
+      <struct name="LabelSeqKeyWide" extensibility="mutable">
+        <member name="k" id="1" key="true" type="nonBasic" nonBasicTypeName="LabelWide" sequenceMaxLength="4"/>
+      </struct>
+      <struct name="LabelArrayKeyNarrow" extensibility="mutable">
+        <member name="k" id="1" key="true" type="nonBasic" nonBasicTypeName="LabelNarrow" arrayDimensions="1"/>
+      </struct>
+      <struct name="LabelArrayKeyWide" extensibility="mutable">
+        <member name="k" id="1" key="true" type="nonBasic" nonBasicTypeName="LabelWide" arrayDimensions="1"/>
+      </struct>
+
+      <!-- A uint8 key read as a bitmask with two flags. -->
+      <struct name="FlagsKey" extensibility="mutable">
+        <member name="k" id="1" key="true" type="nonBasic" nonBasicTypeName="Flags2"/>
+      </struct>
+      <struct name="OctetKey" extensibility="mutable">
+        <member name="k" id="1" key="true" type="uint8"/>
+      </struct>
+
+      <!-- A union with a key discriminator: its cases are not part of the
+           key, so they may evolve as for an ordinary field. -->
+      <struct name="Arm" extensibility="mutable">
+        <member name="a" id="1" type="int32"/>
+      </struct>
+      <struct name="ArmPlus" extensibility="mutable">
+        <member name="a" id="1" type="int32"/>
+        <member name="b" id="2" type="int32"/>
+      </struct>
+      <union name="ArmChoice" extensibility="mutable">
+        <discriminator type="uint8" key="true"/>
+        <case>
+          <caseDiscriminator value="1"/>
+          <member name="m" id="1" type="nonBasic" nonBasicTypeName="Arm"/>
+        </case>
+      </union>
+      <union name="ArmPlusChoice" extensibility="mutable">
+        <discriminator type="uint8" key="true"/>
+        <case>
+          <caseDiscriminator value="1"/>
+          <member name="m" id="1" type="nonBasic" nonBasicTypeName="ArmPlus"/>
+        </case>
+      </union>
+      <struct name="ArmKey" extensibility="mutable">
+        <member name="k" id="1" key="true" type="nonBasic" nonBasicTypeName="ArmChoice"/>
+      </struct>
+      <struct name="ArmPlusKey" extensibility="mutable">
+        <member name="k" id="1" key="true" type="nonBasic" nonBasicTypeName="ArmPlusChoice"/>
+      </struct>
+
+      <!-- Several writer cases reaching the reader's default case. The
+           reader keeps the discriminator, so the keys stay distinct. -->
+      <union name="Spread" extensibility="mutable">
+        <discriminator type="uint8"/>
+        <case>
+          <caseDiscriminator value="1"/>
+          <member name="x1" id="1" type="int16"/>
+        </case>
+        <case>
+          <caseDiscriminator value="3"/>
+          <member name="x3" id="3" type="int64"/>
+        </case>
+        <case>
+          <caseDiscriminator value="4"/>
+          <member name="x4" id="4" type="int64"/>
+        </case>
+      </union>
+      <union name="Gathered" extensibility="mutable">
+        <discriminator type="uint8"/>
+        <case>
+          <caseDiscriminator value="1"/>
+          <member name="x1" id="1" type="int16"/>
+        </case>
+        <case>
+          <caseDiscriminator value="default"/>
+          <member name="other" id="9" type="int64"/>
+        </case>
+      </union>
+      <struct name="SpreadKey" extensibility="mutable">
+        <member name="k" id="1" key="true" type="nonBasic" nonBasicTypeName="Spread"/>
+      </struct>
+      <struct name="GatheredKey" extensibility="mutable">
+        <member name="k" id="1" key="true" type="nonBasic" nonBasicTypeName="Gathered"/>
+      </struct>
+
+      <!-- Inheritance: the key of a nested struct includes its base. -->
+      <struct name="TextBaseNarrow" extensibility="mutable">
+        <member name="a" id="1" type="string" stringMaxLength="4" tryConstruct="trim"/>
+      </struct>
+      <struct name="TextBaseWide" extensibility="mutable">
+        <member name="a" id="1" type="string" stringMaxLength="16"/>
+      </struct>
+      <struct name="DerivedNarrow" baseType="TextBaseNarrow" extensibility="mutable">
+        <member name="y" id="2" type="int32"/>
+      </struct>
+      <struct name="DerivedWide" baseType="TextBaseWide" extensibility="mutable">
+        <member name="y" id="2" type="int32"/>
+      </struct>
+      <struct name="DerivedKeyNarrow" extensibility="mutable">
+        <member name="k" id="1" key="true" type="nonBasic" nonBasicTypeName="DerivedNarrow"/>
+      </struct>
+      <struct name="DerivedKeyWide" extensibility="mutable">
+        <member name="k" id="1" key="true" type="nonBasic" nonBasicTypeName="DerivedWide"/>
+      </struct>
+      <struct name="IdBase" extensibility="mutable">
+        <member name="id" id="1" key="true" type="int32"/>
+      </struct>
+      <struct name="IdDerived" baseType="IdBase" extensibility="mutable">
+        <member name="y" id="2" type="string" stringMaxLength="4" tryConstruct="trim"/>
+      </struct>
+      <struct name="IdDerivedPlus" baseType="IdBase" extensibility="mutable">
+        <member name="y" id="2" type="string" stringMaxLength="16"/>
+        <member name="z" id="3" type="int32"/>
+      </struct>
+      <struct name="IdKey" extensibility="mutable">
+        <member name="k" id="1" key="true" type="nonBasic" nonBasicTypeName="IdDerived"/>
+      </struct>
+      <struct name="IdKeyPlus" extensibility="mutable">
+        <member name="k" id="1" key="true" type="nonBasic" nonBasicTypeName="IdDerivedPlus"/>
+      </struct>
+      <!-- Sequence keys whose bounds differ, directly and in the members of
+           a struct without keys. -->
+      <struct name="BoundSeqKeyNarrow" extensibility="mutable">
+        <member name="k" id="1" key="true" type="int32" sequenceMaxLength="2"/>
+      </struct>
+      <struct name="BoundSeqKeyWide" extensibility="mutable">
+        <member name="k" id="1" key="true" type="int32" sequenceMaxLength="8"/>
+      </struct>
+      <struct name="BoundListNarrow" extensibility="mutable">
+        <member name="v" id="1" type="int32" sequenceMaxLength="2"/>
+      </struct>
+      <struct name="BoundListWide" extensibility="mutable">
+        <member name="v" id="1" type="int32" sequenceMaxLength="8"/>
+      </struct>
+      <struct name="BoundListKeyNarrow" extensibility="mutable">
+        <member name="k" id="1" key="true" type="nonBasic" nonBasicTypeName="BoundListNarrow"/>
+      </struct>
+      <struct name="BoundListKeyWide" extensibility="mutable">
+        <member name="k" id="1" key="true" type="nonBasic" nonBasicTypeName="BoundListWide"/>
+      </struct>
+
+      <!-- A bitmask key read as a bitmask with fewer flags. -->
+      <bitmask name="Flags3" bitBound="8">
+        <flag name="F0" position="0"/>
+        <flag name="F1" position="1"/>
+        <flag name="F2" position="2"/>
+      </bitmask>
+      <struct name="Flags3Key" extensibility="mutable">
+        <member name="k" id="1" key="true" type="nonBasic" nonBasicTypeName="Flags3"/>
+      </struct>
+
+      <!-- Topic structs keyed on different members. -->
+      <struct name="KeyedOnA" extensibility="mutable">
+        <member name="a" id="1" key="true" type="int32"/>
+        <member name="b" id="2" type="int32"/>
+      </struct>
+      <struct name="KeyedOnB" extensibility="mutable">
+        <member name="a" id="1" type="int32"/>
+        <member name="b" id="2" key="true" type="int32"/>
+      </struct>
+
+      <!-- Writer label 2 selects the writer's default case, but an explicit
+           reader case with a final struct, which cannot hold the writer's
+           appendable struct. The ordinary union rules miss this pair. -->
+      <struct name="FinalCell" extensibility="final">
+        <member name="a" id="1" type="int32"/>
+      </struct>
+      <struct name="AppendableCell" extensibility="appendable">
+        <member name="a" id="1" type="int32"/>
+      </struct>
+      <union name="CellByDefault" extensibility="mutable">
+        <discriminator type="uint8"/>
+        <case>
+          <caseDiscriminator value="1"/>
+          <member name="x" id="1" type="int32"/>
+        </case>
+        <case>
+          <caseDiscriminator value="2"/>
+          <caseDiscriminator value="default"/>
+          <member name="d" id="9" type="nonBasic" nonBasicTypeName="AppendableCell"/>
+        </case>
+      </union>
+      <union name="CellByLabel" extensibility="mutable">
+        <discriminator type="uint8"/>
+        <case>
+          <caseDiscriminator value="1"/>
+          <member name="x" id="1" type="int32"/>
+        </case>
+        <case>
+          <caseDiscriminator value="2"/>
+          <member name="r" id="4" type="nonBasic" nonBasicTypeName="FinalCell"/>
+        </case>
+        <case>
+          <caseDiscriminator value="default"/>
+          <member name="d" id="9" type="nonBasic" nonBasicTypeName="AppendableCell"/>
+        </case>
+      </union>
+      <struct name="CellByDefaultKey" extensibility="mutable">
+        <member name="k" id="1" key="true" type="nonBasic" nonBasicTypeName="CellByDefault"/>
+      </struct>
+      <struct name="CellByLabelKey" extensibility="mutable">
+        <member name="k" id="1" key="true" type="nonBasic" nonBasicTypeName="CellByLabel"/>
+      </struct>
+
+      <!-- Structs with keys outside the topic key: sequence elements of a
+           keyless topic, and the case of a union topic whose discriminator
+           is not a key. Their keys do not identify instances. -->
+      <struct name="ItemsNarrow" extensibility="mutable">
+        <member name="items" id="1" type="nonBasic" nonBasicTypeName="KindSeqKeyNarrow" sequenceMaxLength="4"/>
+      </struct>
+      <struct name="ItemsWide" extensibility="mutable">
+        <member name="items" id="1" type="nonBasic" nonBasicTypeName="KindSeqKeyWide" sequenceMaxLength="4"/>
+      </struct>
+      <union name="ItemChoiceNarrow" extensibility="mutable">
+        <discriminator type="uint8"/>
+        <case>
+          <caseDiscriminator value="1"/>
+          <member name="item" id="1" type="nonBasic" nonBasicTypeName="KindSeqKeyNarrow"/>
+        </case>
+      </union>
+      <union name="ItemChoiceWide" extensibility="mutable">
+        <discriminator type="uint8"/>
+        <case>
+          <caseDiscriminator value="1"/>
+          <member name="item" id="1" type="nonBasic" nonBasicTypeName="KindSeqKeyWide"/>
+        </case>
+      </union>
+    </module>
+  </types>
+</dds>
