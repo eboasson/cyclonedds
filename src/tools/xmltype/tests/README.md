@@ -1,0 +1,353 @@
+# xmltype regression tests
+
+These fixtures exercise XTypes 1.3 matching and sample construction between
+two Cyclone DDS endpoints in one participant. The interoperability cases check
+a reader value, a discarded write followed by a delivered control, or an
+incompatible QoS policy. See the [xmltype user guide](../README.md) for the
+command line, XML formats, and diagnostic output.
+
+## Running the tests
+
+From the repository root, use a build with `BUILD_TESTING`, `BUILD_XMLTYPE`,
+and `ENABLE_TYPE_DISCOVERY` enabled. Substitute its path for `build`.
+
+```sh
+ctest --test-dir build -R '^xmltype_' --output-on-failure
+```
+
+The [CTest helper](CMakeLists.txt) runs each test in its fixture directory
+and selects the in-process transport when `ENABLE_FAKEUDP` is enabled. To see
+the exact command and working directory for a case, run, for example,
+`ctest --test-dir build -V -R '^xmltype_nested_key_appendable_omitted_to_bare_xcdr1$'`.
+The standalone `xmltype` examples below assume the executable is on your
+`PATH`.
+
+## Adding a case
+
+Keep a group's XML type libraries, sample files, and `CMakeLists.txt` together.
+For a new group, add an `add_subdirectory` entry in [CMakeLists.txt](CMakeLists.txt).
+For example, the following registers the appendable variant of the nested-key
+case where the writer omits a field that the reader has.
+
+```cmake
+xmltype_case(nested_key_appendable_omitted_to_bare
+  -E XMLTYPE_EXTENSIBILITY=appendable
+  -e defaulted.xml inner.xml topic.xml
+  NestedKey::Omitted/NestedKey::Bare omitted.xml)
+```
+
+The helper adds `-x 1` and `-x 2` in separate tests with the suffixes
+`_xcdr1` and `_xcdr2`. It also adds `-c 11001`, which forces type validation,
+permits widening, and ignores sequence and string bounds. Override these
+defaults with `XCDR 1` or `XCDR 2` to select one encoding, or with a setting
+such as `TCE 01001` to check sequence bounds.
+
+Use `-e` with expected data expressed in the **reader's type**. A trailing
+field with a recognizable value helps catch misalignment after a skipped or
+converted member. For an expected rejection, use `-q type-consistency` so
+that both endpoints must report that policy. For an expected discard, pass
+the oversized sample with `-d`, a fitting control sample as the final
+argument, and its expected reader value with `-e`.
+The [omission cases](omissions/CMakeLists.txt) exercise all three construction
+policies. The `xmltype_expect_failure` helper tests the tool's own failure
+messages by checking for exit status 1 and the expected diagnostic text.
+
+## Nested keys and must-understand
+
+In the [nested-key cases](nested_key/CMakeLists.txt), the outer struct has
+a keyed member `x` and an ordinary member `y`. Both inner structs can have
+a key `k`. Omitting `k` in `y` is allowed in both directions. A reader that
+declares `y.k` receives zero when the writer omits it, and `x.k` is preserved.
+Marking `y.k` explicitly must-understand makes the omission incompatible.
+The same fixtures exercise mutable and appendable inner structs. The one-byte
+field before `k` also exercises XCDR1 parameter padding for appendable values.
+
+From this directory, these commands check a delivered value and a rejection.
+
+```sh
+xmltype -E XMLTYPE_EXTENSIBILITY=appendable -x 1 -c 11001 -e nested_key/defaulted.xml \
+  nested_key/inner.xml nested_key/topic.xml \
+  NestedKey::Omitted/NestedKey::Bare nested_key/omitted.xml
+
+xmltype -E XMLTYPE_EXTENSIBILITY=mutable -x 2 -c 11001 -q type-consistency \
+  nested_key/inner.xml nested_key/topic.xml \
+  NestedKey::Explicit/NestedKey::Omitted
+```
+
+## Collections
+
+The [collection cases](collections/CMakeLists.txt) exercise
+`sequence<Inner>`, `sequence<sequence<Inner>>` and `Inner[2]` using
+XTypes 1.3. Each delivery check compares the elements and a trailing
+`uint32` guard. The nested sequence has rows of lengths 2, 0 and 1.
+
+The inner-bound change from 4 to 2 distinguishes ordinary assignability
+from the strong assignability required for collection elements. Ignoring
+bounds permits the nested sequence of primitives and the nested sequence
+of mutable structs to match. For final struct elements, the changed inner
+sequences are neither minimally equivalent nor delimited, so the pair
+must report type inconsistency. See [XTypes 1.3 §§7.2.4.2–3 and Table 17](https://www.omg.org/spec/DDS-XTypes/1.3/PDF).
+
+Cyclone currently excludes XCDR1 for collections of appendable structs,
+including an identical-type control. Only those XCDR1 tests treat exit
+status 77 as a CTest skip. If topic creation becomes supported, the
+control must deliver and the evolved pairs must report type inconsistency.
+
+Run this experiment with
+`ctest --test-dir build -R '^xmltype_collection_' --output-on-failure`.
+
+## Omissions and construction policies
+
+The [omission cases](omissions/CMakeLists.txt) use a mutable payload
+inside a final struct. The writer permits eight characters or six sequence
+elements. The reader permits four characters or three elements. Both
+members are optional. The endpoints ignore bounds during type matching
+so the reader can apply its construction policy to the actual value.
+
+The samples distinguish an absent member from a present empty string or
+sequence. They also cover writer and reader schemas that omit both members.
+One oversized input at a time exercises the reader's policy while keeping
+the other member in bounds. Both encodings produce the following results.
+
+| Reader policy | Seven-character string `Ab!?xyz` | Five-element sequence `[17, 258, 4660, 57005, 48879]` |
+|---|---|---|
+| `TRIM` | `Ab!?` | `[17, 258, 4660]` |
+| `USE_DEFAULT` | Present empty string | Present empty sequence |
+| `DISCARD` | Only the following control arrives | Only the following control arrives |
+
+These are the construction rules in [XTypes 1.3, §7.2.2.7, Table 11](https://www.omg.org/spec/DDS-XTypes/1.3/PDF#page=72).
+The member-presence rules are in [§7.2.4.4.8, Table 19](https://www.omg.org/spec/DDS-XTypes/1.3/PDF#page=83).
+The reader checks two `uint32` guards on every delivery, one after the
+optional members and one after the payload. On a trimmed or defaulted
+sample they must be `0x73519bdf` and `0xc0dec0de`. The fitting control
+uses `0x1234fedc` and `0x13579bdf`. A discarded sample has no observable
+reader-side guard.
+
+For both oversized inputs, the CDR normalizer returns `DISCARD` in XCDR1
+and XCDR2. The reader drops the sample without a deserialization warning.
+The `xmltype` cases check delivery and contents. The
+`ddsc_cdrstream_tryconstruct_mutable_discard` test checks the normalizer's
+return value directly.
+
+Run the cases with
+`ctest --test-dir build -R '^xmltype_(check_)?omissions_' --output-on-failure`.
+The command below prints the TypeObjects and serialized bytes for one
+case. Run it from [omissions](omissions/). Use `-x 1` for XCDR1.
+
+```sh
+xmltype -x 2 -c 11001 -E POLICY=trim -M -CC -e exact.xml \
+  types.xml Omissions::Wide/Omissions::Narrow long_sequence.xml
+```
+
+## Union evolution
+
+The [union cases](union_evolution/CMakeLists.txt) use mutable unions
+with integer and enum discriminators. The integer cases place the union
+inside a mutable struct or a sequence.
+With both XCDR1 and XCDR2, the five-element sequence produced these
+reader values. The last element and the trailing guard `0x73519bdf`
+check alignment after the intervening arms.
+
+| Discriminator | Writer arm | Reader arm |
+|---|---|---|
+| 3 | `common = 0x1234` | `common = 0x1234` |
+| 9 | `extra = 0x1234567887654321` | No active arm |
+| 41 | No active arm | `extra = 0` |
+| −7 | No active arm | No active arm |
+| 3 | `common = 0xfed2` | `common = 0xfed2` |
+
+All five discriminators were preserved. In a separate struct case, giving
+the reader a compatible default arm retained the full value at label 9.
+Run the registered cases with `ctest --test-dir build -R '^xmltype_union_evolution_'`.
+
+With identical arm labels, IDs and types, changing only the discriminator's
+key annotation permits matching in an ordinary field of a mutable struct.
+The tests compare the delivered arm and guard in both directions. The
+top-level union control rejects the same annotation difference. See
+[XTypes 1.3 §7.2.2.4.6, KeyErased](https://www.omg.org/spec/DDS-XTypes/1.3/PDF#page=65).
+
+For a union-valued struct key, every discriminator value that selects a
+writer arm must select a reader arm with an assignable KeyHolder.
+Writer label 9 with no corresponding reader arm or default makes the
+endpoints incompatible, with either setting of the discriminator's own
+key annotation. Adding a compatible reader default lets the sample
+through with its arm and trailing guard intact. See
+[XTypes 1.3 §7.2.4.4.8, Table 19](https://www.omg.org/spec/DDS-XTypes/1.3/PDF#page=84).
+
+The [enum cases](union_evolution/key-arms.xml) also check a writer
+arm with two labels. Covering only one label is insufficient. Conversely,
+explicit reader cases can cover a writer default when they exhaust the
+writer's enum. Cases with different arm KeyHolders check that the same
+compatibility rule applies when either side selects its default. A reader
+that maps a missing enum literal to its own default can receive the
+ordinary field. The same conversion prevents matching for a struct key.
+
+## Mutable inheritance
+
+The [inheritance cases](inheritance/CMakeLists.txt) use a mutable
+base with two keys (`tenant` and `zone`) and an ordinary member (`epoch`).
+The derived struct adds `flags`, `reading` and a trailing `guard`.
+The second type pair reorders declarations in both the base and the
+derived struct. Both XCDR1 and XCDR2 gave the following results.
+
+| Change | Reader result |
+|---|---|
+| Reorder declarations, retain IDs | All six values were preserved in both directions, including guard `0xc0dec0de`. |
+| Renumber the inherited `zone` key from 5 to 6 | Both endpoints reported incompatible type consistency in both directions. |
+| Renumber the inherited non-key `epoch` from 32 to 34 | Only the reader's `epoch` defaulted to zero in either direction. |
+| Base writer, derived reader | All inherited values arrived and the three derived fields defaulted to zero. |
+| Derived writer, base reader | The three inherited values arrived and the reader skipped the derived fields. |
+
+The renumbering cases ignore member names to isolate the effect of the
+ID change. The stable-ID cases check names. The writer CDR dumps show
+the data member order changing from `19,32,5,41,21,47` to
+`5,19,32,21,41,47`. In the key-only samples the order changes from
+`19,5` to `5,19`. These are serialized sample keys. RTPS KeyHash and
+instance handles are outside the scope of these cases.
+
+Run the cases with `ctest --test-dir build -R '^xmltype_inheritance_'`.
+From [inheritance](inheritance/), the following command
+also prints the TypeObjects, descriptor instructions, data and key bytes.
+
+```sh
+xmltype -x 2 -c 11001 -E ZONE_ID=5 EPOCH_ID=32 -M -CC -e sample.xml \
+  types.xml Inheritance::Derived/Inheritance::Reordered sample.xml
+```
+
+## Instance identity
+
+The [instance identity cases](instance_identity/CMakeLists.txt) keep one
+writer and reader matched across a series of writes. Each letter in the
+test is the expected instance for one write. Both endpoints must reuse the
+handle for a repeated letter and distinguish every pair of different
+letters. The reader also checks the entire sample, including the guard.
+Changing only the payload and guard must leave the instance unchanged.
+
+| Key fields | Writes per encoding | Distinct instances in XCDR1 and XCDR2 |
+|---|---:|---|
+| Two empty final structs | 3 | 1. Neither component has a value that can vary. |
+| Tenant and an unbounded sequence of empty final structs | 9 | 4. The keys were (17, length 0), (18, length 0), (17, length 1), and (17, length 3). |
+| Tenant and an unbounded sequence of final structs containing a `uint16` | 13 | 5. Changing the single element's value from 0 to `0x1234` added an instance at the same tenant and length. |
+
+In every case, revisiting a key returned its original handle. The two
+negative controls deliberately give two labels to one key, or one label
+to two keys. Both expectations must fail.
+
+[XTypes 1.3 §7.2.2.4.4.4.8](https://www.omg.org/spec/DDS-XTypes/1.3/PDF#page=62)
+includes both a sequence's length and its elements in the key. The abstract
+[structure model (§7.2.2.4.4.2)](https://www.omg.org/spec/DDS-XTypes/1.3/PDF#page=57)
+allows any number of members, but the
+[XML mapping (§7.3.2.5.1.2)](https://www.omg.org/spec/DDS-XTypes/1.3/PDF#page=117)
+requires at least one. Cyclone accepts the zero-member XML definition.
+The nonempty-element control uses a separate library that satisfies the
+XML mapping.
+
+For the empty pair, both members carry `IS_KEY` in the TypeObject. The
+generated descriptor has zero leaf keys and the key payload is empty.
+For the sequence of empty structs, the XCDR1 key payload is two 32-bit
+words, tenant and element count. XCDR2 inserts a DHEADER of 4 before the
+count. Even at length 3, the elements add no bytes. These observations
+concern serialized sample keys and DDS instance handles. RTPS KeyHash
+was not measured.
+
+The regular CTests use one participant. A separate Cyclone run put the
+writer and reader in different domains joined by the in-process transport.
+All 50 writes across the two representations produced the same grouping.
+Both endpoints matched without incompatible QoS. The remote writer
+advertised the following root TypeIdentifier hashes in both encodings,
+matching the types registered in each domain.
+
+| Fixture | Minimal | Complete |
+|---|---|---|
+| Empty pair | `380b98df2a2a38dd3dfd90109464` | `ee14591d8060d4caefd9c0f4c8eb` |
+| Sequence of empty structs | `caaef40076970cc71a8d59f3e7bd` | `bd3b349473e652167548d9896090` |
+| Sequence of nonempty structs | `8deb5241b777bdddd1388c7e0df9` | `c356fcd7d9c15242f232cef94434` |
+
+Run `ctest --test-dir build -R '^xmltype_(check_)?instance_identity_' -V`
+to see the handle observations. From [instance_identity](instance_identity/),
+the following command also prints the type descriptions, descriptors and
+serialized keys. Change `-x 2` to `-x 1` for XCDR1.
+
+```sh
+xmltype -x 2 -c 11001 -M -CC -I -E ELEMENT=Empty empty.xml keyed.xml Identity::Keyed \
+  A base.xml A update.xml B tenant.xml C one.xml D three.xml A base.xml
+```
+
+## Recursive type graph
+
+The [recursive cases](recursive/CMakeLists.txt) use two mutually recursive
+mutable structures. A `Node` has a bounded sequence of up to two `Edge`
+values. Each edge contains a child node by value. An empty sequence
+terminates a branch. A keyed `Envelope` contains the root node and a
+trailing guard.
+
+The [sample tree](recursive/base.xml) has four nodes and three edges.
+The first child has a child of its own, and the second child is a leaf.
+Guards follow each node's sequence, each edge's fields, and the root in
+the envelope. The tests compare all eight guards.
+
+| Writer and reader | Result in both XCDR1 and XCDR2 |
+|---|---|
+| Same schema, V1 or V2 | The full tree arrived, including the sibling after the nested branch. |
+| V1 writer, V2 reader | The reader's added `uint64 extra` defaulted to zero on all three edges. |
+| V2 writer, V1 reader | The reader skipped three distinct nonzero `extra` values and preserved every remaining field. |
+| Different types for `Edge.cost` | Changing V2's `uint32` to `string` made both endpoints report incompatible type consistency in both directions. |
+| Prune the tree, then change the envelope key | Replacing the whole branch with a leaf preserved the handle for key 7. Changing only the key to 8 produced a second instance. Revisiting each key recovered its handle. |
+
+The rejection checks why the traversal of the graph matters. On reaching
+`Edge.child`, the matcher has already visited the pair of node types.
+It must still check the next edge member, `cost`.
+[XTypes 1.3 §§7.2.4.2–3](https://www.omg.org/spec/DDS-XTypes/1.3/PDF#page=76)
+define strong assignability and delimitation. The [sequence rule in Table 17](https://www.omg.org/spec/DDS-XTypes/1.3/PDF#page=80)
+requires strongly assignable elements. Here the elements are mutable
+structures, so the compatible addition satisfies that requirement in
+both encodings. [Table 19](https://www.omg.org/spec/DDS-XTypes/1.3/PDF#page=83)
+gives the member matching and construction rules.
+
+`Edge` and `Node` form a strongly connected component (SCC) of length
+two, with indices 1 and 2 respectively. The envelope is outside the
+cycle. Reversing the XML declaration order left the component hashes,
+indices and serialized samples unchanged. The hashes also stayed the same
+between XCDR1 and XCDR2, as the [TypeIdentifier algorithm in §7.3.4.9.2](https://www.omg.org/spec/DDS-XTypes/1.3/PDF#page=133)
+uses little-endian XCDR2 to serialize the TypeObjects in either case.
+
+| Schema | Minimal SCC hash | Complete SCC hash | Writer data bytes, XCDR1 / XCDR2 |
+|---|---|---|---|
+| V1 | `412925699c822460149dc006eda6` | `490305b4bad60cbc6dae77cd415c` | 400 / 240 |
+| V2 | `10ad1b1522d7df30a5108a3b96c0` | `f6f64a902bcab866967a2b128a8d` | 460 / 276 |
+
+The byte counts exclude the encapsulation header. The serialized key for
+`tree_id = 7` was identical across revisions within each encoding (20
+bytes in XCDR1 and 12 in XCDR2).
+
+The regular CTests use one participant. A separate two-domain Cyclone run
+over `fakeudp` confirmed evolution, rejection and instance identity. For
+each revision and encoding, a receiver that had registered no XML type
+also built a descriptor from the discovered writer's TypeInformation,
+retrieved the Minimal and Complete TypeObjects for the envelope and both
+recursive types, and received the full tree.
+
+Run the fixture group from the repository root with
+`ctest --test-dir build -R '^xmltype_(check_)?recursive_' --output-on-failure`.
+To inspect the recursive references and the writer's bytes, run the
+following from [recursive](recursive/).
+
+```sh
+for x in 1 2; do
+  xmltype -x "$x" -c 11001 -M -CC -E COST_TYPE=uint32 \
+    E1=0x100000001 E2=0x200000002 E3=0x300000003 -e base.xml \
+    v1.xml v2.xml RecursiveV2::Envelope/RecursiveV1::Envelope added.xml
+done
+```
+
+## Tool behavior
+
+The [wide-discriminator union cases](unions/CMakeLists.txt) check that
+discriminator `4294967303` selects the default arm even though its low 32
+bits match label 7. A deliberately wrong expectation checks that the
+comparison detects a mismatch in the 64-bit arm value. These fixtures
+also test variable expansion in the writer and expected samples.
+
+The [variable cases](variables/CMakeLists.txt) check command-line
+assignments, environment fallback, explicit empty values, and a type
+library whose filename contains an equals sign.
