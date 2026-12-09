@@ -1,0 +1,34 @@
+<dds>
+  <types>
+    <module name="Omissions">
+      <struct name="WidePayload" extensibility="mutable">
+        <member name="tag" id="0" type="uint8"/>
+        <member name="text" id="1" type="string" stringMaxLength="8" optional="true"/>
+        <member name="values" id="2" type="uint16" sequenceMaxLength="6" optional="true"/>
+        <member name="inner_guard" id="3" type="uint32"/>
+      </struct>
+      <struct name="Wide" extensibility="final">
+        <member name="payload" id="0" type="nonBasic" nonBasicTypeName="WidePayload"/>
+        <member name="guard" id="1" type="uint32"/>
+      </struct>
+      <struct name="NarrowPayload" extensibility="mutable">
+        <member name="tag" id="0" type="uint8"/>
+        <member name="text" id="1" type="string" stringMaxLength="4" optional="true" tryConstruct="${POLICY:?set POLICY}"/>
+        <member name="values" id="2" type="uint16" sequenceMaxLength="3" optional="true" tryConstruct="${POLICY:?set POLICY}"/>
+        <member name="inner_guard" id="3" type="uint32"/>
+      </struct>
+      <struct name="Narrow" extensibility="final">
+        <member name="payload" id="0" type="nonBasic" nonBasicTypeName="NarrowPayload"/>
+        <member name="guard" id="1" type="uint32"/>
+      </struct>
+      <struct name="OldPayload" extensibility="mutable">
+        <member name="tag" id="0" type="uint8"/>
+        <member name="inner_guard" id="3" type="uint32"/>
+      </struct>
+      <struct name="Old" extensibility="final">
+        <member name="payload" id="0" type="nonBasic" nonBasicTypeName="OldPayload"/>
+        <member name="guard" id="1" type="uint32"/>
+      </struct>
+    </module>
+  </types>
+</dds>

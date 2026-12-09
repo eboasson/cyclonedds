@@ -1,0 +1,9 @@
+<sample>
+  <payload>
+    <tag>43</tag>
+    <text/>
+    <values><item>17</item><item>258</item><item>4660</item></values>
+    <inner_guard>0x73519bdf</inner_guard>
+  </payload>
+  <guard>0xc0dec0de</guard>
+</sample>

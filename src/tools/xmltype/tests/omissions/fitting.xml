@@ -1,0 +1,9 @@
+<sample>
+  <payload>
+    <tag>87</tag>
+    <text>Q</text>
+    <values><item>23</item><item>513</item></values>
+    <inner_guard>0x1234fedc</inner_guard>
+  </payload>
+  <guard>0x13579bdf</guard>
+</sample>
