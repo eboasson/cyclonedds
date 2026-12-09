@@ -1,0 +1,22 @@
+<dds>
+  <types>
+    <module name="RecursiveV2">
+      <struct name="Node" extensibility="mutable">
+        <member name="mark" id="0" type="uint16"/>
+        <member name="edges" id="1" type="nonBasic" nonBasicTypeName="Edge" sequenceMaxLength="2"/>
+        <member name="node_guard" id="2" type="uint32"/>
+      </struct>
+      <struct name="Edge" extensibility="mutable">
+        <member name="child" id="0" type="nonBasic" nonBasicTypeName="Node"/>
+        <member name="cost" id="1" type="${COST_TYPE:-uint32}"/>
+        <member name="extra" id="3" type="uint64"/>
+        <member name="edge_guard" id="2" type="uint32"/>
+      </struct>
+      <struct name="Envelope" extensibility="mutable">
+        <member name="tree_id" id="0" type="uint32" key="true"/>
+        <member name="root" id="1" type="nonBasic" nonBasicTypeName="Node"/>
+        <member name="guard" id="2" type="uint32"/>
+      </struct>
+    </module>
+  </types>
+</dds>

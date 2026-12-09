@@ -1,0 +1,27 @@
+<sample>
+  <tree_id>7</tree_id>
+  <root>
+    <mark>11</mark>
+    <edges>
+      <item>
+        <child>
+          <mark>12</mark>
+          <edges>
+            <item>
+              <child><mark>13</mark><edges/><node_guard>0xc000000d</node_guard></child>
+              <cost>102</cost><edge_guard>0xe0000066</edge_guard>
+            </item>
+          </edges>
+          <node_guard>0xc000000c</node_guard>
+        </child>
+        <cost>101</cost><edge_guard>0xe0000065</edge_guard>
+      </item>
+      <item>
+        <child><mark>14</mark><edges/><node_guard>0xc000000e</node_guard></child>
+        <cost>103</cost><edge_guard>0xe0000067</edge_guard>
+      </item>
+    </edges>
+    <node_guard>0xc000000b</node_guard>
+  </root>
+  <guard>0xc0dec0de</guard>
+</sample>
