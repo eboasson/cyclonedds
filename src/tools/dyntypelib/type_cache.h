@@ -49,6 +49,7 @@ struct typeinfo *type_cache_lookup (struct type_cache *tc, struct typeinfo *temp
 struct typeinfo *type_cache_lookup_typeid (struct type_cache *tc, const DDS_XTypes_TypeIdentifier *typeid);
 struct typeinfo *type_cache_lookup_typeobj (struct type_cache *tc, const DDS_XTypes_CompleteTypeObject *typeobj);
 void type_cache_typeid_align_size (struct type_cache *tc, const DDS_XTypes_TypeIdentifier *typeid, size_t *align, size_t *size);
+const DDS_XTypes_CompleteUnionMember *type_cache_union_member (struct type_cache *tc, const DDS_XTypes_CompleteUnionType *type, const void *sample);
 size_t type_cache_union_data_offset (struct type_cache *tc, const DDS_XTypes_CompleteUnionType *type);
 void type_cache_add (struct type_cache *tc, struct typeinfo *info);
 void type_hashid_map_add (struct type_cache *tc, struct type_hashid_map *info);

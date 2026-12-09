@@ -397,6 +397,36 @@ void type_cache_typeid_align_size (struct type_cache *tc, const DDS_XTypes_TypeI
   build_typecache_ti (tc, typeid, align, size);
 }
 
+/* A native discriminator is compared with the unsigned label image used by
+   the CDR descriptor. TypeObject labels contain 32 bits even for a 64-bit
+   discriminator, so high discriminator bits can select the default arm. */
+const DDS_XTypes_CompleteUnionMember *type_cache_union_member (struct type_cache *tc, const DDS_XTypes_CompleteUnionType *type, const void *sample)
+{
+  size_t align, size;
+  type_cache_typeid_align_size (tc, &type->discriminator.common.type_id, &align, &size);
+  uint64_t disc;
+  uint32_t mask;
+  switch (size)
+  {
+    case 1: disc = *(const uint8_t *) sample; mask = UINT8_MAX; break;
+    case 2: disc = *(const uint16_t *) sample; mask = UINT16_MAX; break;
+    case 4: disc = *(const uint32_t *) sample; mask = UINT32_MAX; break;
+    case 8: disc = *(const uint64_t *) sample; mask = UINT32_MAX; break;
+    default: abort (); /* validated discriminator type */
+  }
+  const DDS_XTypes_CompleteUnionMember *fallback = NULL;
+  for (uint32_t i = 0; i < type->member_seq._length; i++)
+  {
+    const DDS_XTypes_CompleteUnionMember *m = &type->member_seq._buffer[i];
+    for (uint32_t j = 0; j < m->common.label_seq._length; j++)
+      if (disc == ((uint32_t) m->common.label_seq._buffer[j] & mask))
+        return m;
+    if (m->common.member_flags & DDS_XTypes_IS_DEFAULT)
+      fallback = m;
+  }
+  return fallback;
+}
+
 size_t type_cache_union_data_offset (struct type_cache *tc, const DDS_XTypes_CompleteUnionType *type)
 {
   size_t disc_align, disc_size, member_align = 1;

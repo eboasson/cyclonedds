@@ -141,28 +141,6 @@ static bool typeobj_is_unbounded_string (struct compare_ctx *ctx, const DDS_XTyp
   return false;
 }
 
-static bool union_member_has_label (const DDS_XTypes_CompleteUnionMember *member, int32_t disc_value)
-{
-  for (uint32_t l = 0; l < member->common.label_seq._length; l++)
-    if (member->common.label_seq._buffer[l] == disc_value)
-      return true;
-  return false;
-}
-
-static const DDS_XTypes_CompleteUnionMember *find_union_member_for_disc (const DDS_XTypes_CompleteUnionType *type, int32_t disc_value)
-{
-  const DDS_XTypes_CompleteUnionMember *default_member = NULL;
-  for (uint32_t i = 0; i < type->member_seq._length; i++)
-  {
-    const DDS_XTypes_CompleteUnionMember *member = &type->member_seq._buffer[i];
-    if (union_member_has_label (member, disc_value))
-      return member;
-    if (member->common.member_flags & DDS_XTypes_IS_DEFAULT)
-      default_member = member;
-  }
-  return default_member;
-}
-
 static bool get_array_info (const DDS_XTypes_TypeIdentifier *typeid, struct array_info *info)
 {
   switch (typeid->_d)
@@ -358,70 +336,14 @@ static dds_return_t compare_struct (struct compare_ctx *ctx, const unsigned char
   return DDS_RETCODE_OK;
 }
 
-static bool read_discriminator (struct compare_ctx *ctx, const unsigned char *obj, const DDS_XTypes_TypeIdentifier *typeid, int32_t *value)
-{
-  switch (typeid->_d)
-  {
-    case DDS_XTypes_TK_BOOLEAN:
-    case DDS_XTypes_TK_BYTE:
-    case DDS_XTypes_TK_UINT8:
-      *value = (int32_t) *((const uint8_t *) obj);
-      return true;
-    case DDS_XTypes_TK_CHAR8:
-    case DDS_XTypes_TK_INT8:
-      *value = (int32_t) *((const int8_t *) obj);
-      return true;
-    case DDS_XTypes_TK_CHAR16:
-      *value = (int32_t) *((const wchar_t *) obj);
-      return true;
-    case DDS_XTypes_TK_INT16:
-      *value = (int32_t) *((const int16_t *) obj);
-      return true;
-    case DDS_XTypes_TK_INT32:
-      *value = *((const int32_t *) obj);
-      return true;
-    case DDS_XTypes_TK_UINT16:
-      *value = (int32_t) *((const uint16_t *) obj);
-      return true;
-    case DDS_XTypes_TK_UINT32:
-      *value = (int32_t) *((const uint32_t *) obj);
-      return true;
-    case DDS_XTypes_TK_INT64:
-      *value = (int32_t) *((const int64_t *) obj);
-      return true;
-    case DDS_XTypes_TK_UINT64:
-      *value = (int32_t) *((const uint64_t *) obj);
-      return true;
-    case DDS_XTypes_EK_COMPLETE:
-    case DDS_XTypes_TI_STRONGLY_CONNECTED_COMPONENT: {
-      struct typeinfo *info = type_cache_lookup_typeid (ctx->tc, typeid);
-      if (info->typeobj->_d == DDS_XTypes_TK_ENUM)
-      {
-        *value = *((const int32_t *) obj);
-        return true;
-      }
-      if (info->typeobj->_d == DDS_XTypes_TK_BITMASK)
-      {
-        *value = (int32_t) read_bitmask_value (obj, info->typeobj->_u.bitmask_type.header.common.bit_bound);
-        return true;
-      }
-      return false;
-    }
-  }
-  return false;
-}
-
 static dds_return_t compare_union (struct compare_ctx *ctx, const unsigned char *obj1, const unsigned char *obj2, const DDS_XTypes_CompleteUnionType *type, bool key_path)
 {
-  int32_t disc_value;
   const DDS_XTypes_TypeIdentifier *disc_type = &type->discriminator.common.type_id;
   dds_return_t rc = compare_ti (ctx, obj1, obj2, disc_type, false, key_path);
   if (rc != DDS_RETCODE_OK || !ctx->equal)
     return rc;
-  if (!read_discriminator (ctx, obj1, disc_type, &disc_value))
-    return compare_error (ctx, "unsupported union discriminator type %u", (unsigned) disc_type->_d);
 
-  const DDS_XTypes_CompleteUnionMember *m = find_union_member_for_disc (type, disc_value);
+  const DDS_XTypes_CompleteUnionMember *m = type_cache_union_member (ctx->tc, type, obj1);
   if (m == NULL)
     return DDS_RETCODE_OK;
 
