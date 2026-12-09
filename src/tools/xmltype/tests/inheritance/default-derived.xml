@@ -1,0 +1,8 @@
+<sample>
+  <tenant>0x1234abcd</tenant>
+  <epoch>0x8abc1001</epoch>
+  <zone>0x5678</zone>
+  <flags>0</flags>
+  <reading>0</reading>
+  <guard>0</guard>
+</sample>

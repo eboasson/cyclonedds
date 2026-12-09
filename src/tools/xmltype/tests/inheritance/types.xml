@@ -1,0 +1,26 @@
+<dds>
+  <types>
+    <module name="Inheritance">
+      <struct name="Base" extensibility="mutable">
+        <member name="tenant" id="19" type="uint32" key="true"/>
+        <member name="epoch" id="32" type="uint32"/>
+        <member name="zone" id="5" type="uint16" key="true"/>
+      </struct>
+      <struct name="Derived" baseType="Base" extensibility="mutable">
+        <member name="flags" id="41" type="uint16"/>
+        <member name="reading" id="21" type="uint32"/>
+        <member name="guard" id="47" type="uint32"/>
+      </struct>
+      <struct name="ReorderedBase" extensibility="mutable">
+        <member name="zone" id="${ZONE_ID:-5}" type="uint16" key="true"/>
+        <member name="tenant" id="19" type="uint32" key="true"/>
+        <member name="epoch" id="${EPOCH_ID:-32}" type="uint32"/>
+      </struct>
+      <struct name="Reordered" baseType="ReorderedBase" extensibility="mutable">
+        <member name="reading" id="21" type="uint32"/>
+        <member name="flags" id="41" type="uint16"/>
+        <member name="guard" id="47" type="uint32"/>
+      </struct>
+    </module>
+  </types>
+</dds>
