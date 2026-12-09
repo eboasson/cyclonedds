@@ -15,3 +15,7 @@
 xmltype_case(union_wide_discriminator -e input.xml choice.xml Choice input.xml)
 xmltype_expect_failure(union_default_payload [[received: {"_d":4294967303,"other":1}]]
   -e wrong.xml choice.xml Choice input.xml)
+
+# Check expansion in each sample file against an independent literal value.
+xmltype_case(expand_writer XCDR 2 -E XMLTYPE_VALUE=1 -e input.xml choice.xml Choice parameter.xml)
+xmltype_case(expand_expected XCDR 2 -E XMLTYPE_VALUE=1 -e parameter.xml choice.xml Choice input.xml)

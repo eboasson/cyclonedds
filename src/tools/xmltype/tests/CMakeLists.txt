@@ -49,3 +49,4 @@ function(xmltype_expect_failure name diagnostic)
 endfunction()
 
 add_subdirectory(unions)
+add_subdirectory(variables)

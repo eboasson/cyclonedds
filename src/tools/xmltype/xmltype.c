@@ -279,9 +279,9 @@ static bool parse_policy (const char *arg, uint32_t *policy)
 }
 
 static void *load_sample (struct dyntypelib *dtl, const char *file, const struct dyntype *type,
-                          const dds_topic_descriptor_t *desc, bool diagnostic)
+                          const dds_topic_descriptor_t *desc, bool diagnostic, const char *const *vars)
 {
-  struct elem *input = domtree_from_file (file);
+  struct elem *input = domtree_from_file_with_vars (file, vars);
   if (input == NULL)
   {
     fprintf (stderr, "%s: can't read sample\n", file);
@@ -295,6 +295,12 @@ static void *load_sample (struct dyntypelib *dtl, const char *file, const struct
   if (!sample)
     fprintf (stderr, "%s: can't convert to %s: %s\n", file, type->name, err.errmsg);
   return sample;
+}
+
+static bool is_assignment (const char *arg)
+{
+  const size_t n = strspn (arg, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_0123456789");
+  return n > 0 && arg[n] == '=' && !(arg[0] >= '0' && arg[0] <= '9');
 }
 
 static void usage (const char *argv0)
@@ -313,6 +319,8 @@ OPTIONS:\n\
                 - force type validation\n\
 -C             print hexdump of CDR of sample/key before writing\n\
 -CC            also print generated descriptor opcode disassembly\n\
+-E [NAME=value ...]  expand variables in XML attributes and text, using\n\
+               command-line values before the environment (last assignment wins)\n\
 -e FILE        require a match and a valid sample equal to FILE as the reader type\n\
 -q POLICY      require both endpoints to report this incompatible QoS policy\n\
                (positive numeric ID or type-consistency)\n\
@@ -332,9 +340,10 @@ OPTIONS:\n\
 int main (int argc, char **argv)
 {
   dds_return_t rc;
-  int opt;
   uint32_t tce = 0x18; // default true,true,false,false,false
   bool skip_normalize_for_bin = false;
+  const char **vars = NULL;
+  size_t nvars = 0;
   const char *partition = NULL;
   const char *topicname = NULL;
   const char *expected_file = NULL;
@@ -344,8 +353,21 @@ int main (int argc, char **argv)
   dds_domainid_t domainid = DDS_DOMAIN_DEFAULT;
   bool print_min_typeobj = false;
   uint32_t print_cdr_level = 0;
-  while ((opt = getopt (argc, argv, "c:Ce:f:i:MP:q:Rs:T:x:")) != EOF)
+  for (;;)
   {
+    /* Stop getopt at operands even on systems that normally reorder argv.
+       An assignment can be followed by more options. A consumed -- ends both. */
+    const int before = optind;
+    const int opt = getopt (argc, argv, "+c:CEe:f:i:MP:q:Rs:T:x:");
+    if (opt == EOF)
+    {
+      if (vars && optind == before && optind < argc && is_assignment (argv[optind]))
+      {
+        vars[nvars++] = argv[optind++];
+        continue;
+      }
+      break;
+    }
     switch (opt)
     {
       case 'c':
@@ -359,6 +381,10 @@ int main (int argc, char **argv)
         break;
       case 'C':
         print_cdr_level++;
+        break;
+      case 'E':
+        if (!vars)
+          vars = ddsrt_calloc ((size_t) argc, sizeof (*vars));
         break;
       case 'e':
         if (expected_file || expected_policy || !optarg[0])
@@ -454,7 +480,7 @@ int main (int argc, char **argv)
   int argi;
   for (argi = optind; argi < first_type; argi++)
   {
-    if (dtl_add_xml_type_library (dtl, argv[argi], &err) != DDS_RETCODE_OK)
+    if (dtl_add_xml_type_library_with_vars (dtl, argv[argi], vars, &err) != DDS_RETCODE_OK)
       exitfmt ("%s: %s: %s\n", argv[0], argv[argi], err.errmsg);
   }
 
@@ -581,7 +607,7 @@ int main (int argc, char **argv)
         exitfmt ("%s: data file given, but no writer type set yet\n", argv[argi]);
       assert (wrtype);
 
-      void *sample = load_sample (dtl, argv[argi], wrtype, wrdescriptor, !checking);
+      void *sample = load_sample (dtl, argv[argi], wrtype, wrdescriptor, !checking, vars);
       if (sample == NULL)
       {
         success = false;
@@ -600,7 +626,7 @@ int main (int argc, char **argv)
 
       if (expected_file)
       {
-        void *expected = load_sample (dtl, expected_file, rdtype, rddescriptor, false);
+        void *expected = load_sample (dtl, expected_file, rdtype, rddescriptor, false, vars);
         success = expected != NULL && xmltype_check_sample (dtl, ws, rd, rdtype, expected);
         dds_sample_free (expected, rddescriptor, DDS_FREE_ALL);
         break;
@@ -707,5 +733,6 @@ int main (int argc, char **argv)
 
   dtl_free (dtl);
   dds_delete (dp);
+  ddsrt_free (vars);
   return success ? 0 : 1;
 }

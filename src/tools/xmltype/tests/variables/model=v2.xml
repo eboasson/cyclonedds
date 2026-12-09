@@ -1,0 +1,7 @@
+<dds>
+  <types>
+    <struct name="Text" extensibility="final">
+      <member name="value" type="string"/>
+    </struct>
+  </types>
+</dds>
