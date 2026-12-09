@@ -1,0 +1,12 @@
+<dds>
+  <types>
+    <module name="Identity">
+      <struct name="Keyed" extensibility="final">
+        <member name="tenant" id="0" type="uint32" key="true"/>
+        <member name="slots" id="1" type="nonBasic" nonBasicTypeName="${ELEMENT:?set ELEMENT}" sequenceMaxLength="-1" key="true"/>
+        <member name="payload" id="2" type="uint8"/>
+        <member name="guard" id="3" type="uint32"/>
+      </struct>
+    </module>
+  </types>
+</dds>

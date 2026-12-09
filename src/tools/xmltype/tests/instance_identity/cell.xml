@@ -1,0 +1,9 @@
+<dds>
+  <types>
+    <module name="Identity">
+      <struct name="Cell" extensibility="final">
+        <member name="code" id="0" type="uint16"/>
+      </struct>
+    </module>
+  </types>
+</dds>

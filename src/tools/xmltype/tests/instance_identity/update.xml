@@ -1,0 +1,6 @@
+<sample>
+  <tenant>17</tenant>
+  <slots/>
+  <payload>47</payload>
+  <guard>0xfedc1234</guard>
+</sample>

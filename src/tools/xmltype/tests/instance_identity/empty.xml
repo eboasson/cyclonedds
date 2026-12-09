@@ -1,0 +1,13 @@
+<dds>
+  <types>
+    <module name="Identity">
+      <struct name="Empty" extensibility="final"/>
+      <struct name="EmptyPair" extensibility="final">
+        <member name="left" id="0" type="nonBasic" nonBasicTypeName="Empty" key="true"/>
+        <member name="right" id="1" type="nonBasic" nonBasicTypeName="Empty" key="true"/>
+        <member name="payload" id="2" type="uint8"/>
+        <member name="guard" id="3" type="uint32"/>
+      </struct>
+    </module>
+  </types>
+</dds>

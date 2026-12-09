@@ -1,0 +1,6 @@
+<sample>
+  <left/>
+  <right/>
+  <payload>23</payload>
+  <guard>0xc0dec0de</guard>
+</sample>
