@@ -1,0 +1,4 @@
+<sample>
+  <value><discriminator>9</discriminator></value>
+  <guard>0xc0dec0de</guard>
+</sample>

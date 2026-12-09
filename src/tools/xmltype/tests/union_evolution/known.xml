@@ -1,0 +1,4 @@
+<sample>
+  <value><discriminator>3</discriminator><common>0x1234</common></value>
+  <guard>0xc0dec0de</guard>
+</sample>

@@ -1,0 +1,4 @@
+<sample>
+  <value><discriminator>9</discriminator><extra>0x1234567887654321</extra></value>
+  <guard>0xc0dec0de</guard>
+</sample>

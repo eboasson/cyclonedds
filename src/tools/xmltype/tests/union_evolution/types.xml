@@ -1,0 +1,44 @@
+<dds>
+  <types>
+    <module name="UnionEvolution">
+      <union name="WriterChoice" extensibility="mutable">
+        <discriminator type="int32" key="${WR_DISC_KEY:-false}"/>
+        <case>
+          <caseDiscriminator value="3"/>
+          <member name="common" id="11" type="uint16"/>
+        </case>
+        <case>
+          <caseDiscriminator value="9"/>
+          <member name="extra" id="13" type="uint64"/>
+        </case>
+      </union>
+      <union name="ReaderChoice" extensibility="mutable">
+        <discriminator type="int32" key="${RD_DISC_KEY:-false}"/>
+        <case>
+          <caseDiscriminator value="3"/>
+          <member name="common" id="11" type="uint16"/>
+        </case>
+        <case>
+          <caseDiscriminator value="${RD_LABEL:-41}"/>
+          <member name="extra" id="13" type="uint64"/>
+        </case>
+      </union>
+      <struct name="WriterSlot" extensibility="mutable">
+        <member name="value" id="1" type="nonBasic" nonBasicTypeName="WriterChoice" key="${SLOT_KEY:-false}"/>
+        <member name="guard" id="2" type="uint32"/>
+      </struct>
+      <struct name="ReaderSlot" extensibility="mutable">
+        <member name="value" id="1" type="nonBasic" nonBasicTypeName="ReaderChoice" key="${SLOT_KEY:-false}"/>
+        <member name="guard" id="2" type="uint32"/>
+      </struct>
+      <struct name="WriterBatch" extensibility="final">
+        <member name="values" id="1" type="nonBasic" nonBasicTypeName="WriterChoice" sequenceMaxLength="8"/>
+        <member name="guard" id="2" type="uint32"/>
+      </struct>
+      <struct name="ReaderBatch" extensibility="final">
+        <member name="values" id="1" type="nonBasic" nonBasicTypeName="ReaderChoice" sequenceMaxLength="8"/>
+        <member name="guard" id="2" type="uint32"/>
+      </struct>
+    </module>
+  </types>
+</dds>
