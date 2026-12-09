@@ -1,0 +1,26 @@
+/*
+ * Copyright(c) 2026 ZettaScale Technology and others
+ *
+ * This program and the accompanying materials are made available under the
+ * terms of the Eclipse Public License v. 2.0 which is available at
+ * http://www.eclipse.org/legal/epl-2.0, or the Eclipse Distribution License
+ * v. 1.0 which is available at
+ * http://www.eclipse.org/org/documents/edl-v10.php.
+ *
+ * SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
+ */
+
+#ifndef XMLTYPE_CHECK_H
+#define XMLTYPE_CHECK_H
+
+#include "dds/dds.h"
+
+struct dyntype;
+struct dyntypelib;
+
+/* A zero policy requests a match. Otherwise both endpoints must report the
+   requested incompatible QoS policy. */
+bool xmltype_check_match (dds_entity_t ws, dds_entity_t wr, dds_entity_t rd, uint32_t expected_policy);
+bool xmltype_check_sample (struct dyntypelib *dtl, dds_entity_t ws, dds_entity_t rd, const struct dyntype *rdtype, const void *expected);
+
+#endif

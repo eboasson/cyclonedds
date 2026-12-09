@@ -10,13 +10,17 @@
 # SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
 #
 
-add_executable(xmltype xmltype.c)
+add_executable(xmltype xmltype.c check.c)
 target_link_libraries(xmltype PRIVATE dyntypelib ddsc compat)
 
 target_include_directories(xmltype
   PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/../../core/ddsc/src")
 target_compile_definitions(xmltype PRIVATE ENABLE_RAW_SAMPLE_BYPASS=1)
+
+if(BUILD_TESTING AND ENABLE_TYPE_DISCOVERY)
+  add_subdirectory(tests)
+endif()
 
 if(INSTALL_XMLTYPE)
   install(

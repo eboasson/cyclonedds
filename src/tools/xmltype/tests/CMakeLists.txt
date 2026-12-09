@@ -1,0 +1,51 @@
+#
+# Copyright(c) 2026 ZettaScale Technology and others
+#
+# This program and the accompanying materials are made available under the
+# terms of the Eclipse Public License v. 2.0 which is available at
+# http://www.eclipse.org/legal/epl-2.0, or the Eclipse Distribution License
+# v. 1.0 which is available at
+# http://www.eclipse.org/org/documents/edl-v10.php.
+#
+# SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
+#
+
+function(xmltype_test_properties test)
+  set_tests_properties(${test} PROPERTIES
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    LABELS xtypes
+    TIMEOUT 20)
+  if(ENABLE_FAKEUDP)
+    set_property(TEST ${test} APPEND PROPERTY ENVIRONMENT
+      "CYCLONEDDS_URI=<General><Transport>fakeudp</Transport></General>")
+  endif()
+endfunction()
+
+function(xmltype_case name)
+  cmake_parse_arguments(CASE "" "TCE;XCDR" "" ${ARGN})
+  if(NOT DEFINED CASE_TCE)
+    set(CASE_TCE 11001)
+  endif()
+  if(NOT DEFINED CASE_XCDR)
+    set(CASE_XCDR 1 2)
+  endif()
+  foreach(x IN LISTS CASE_XCDR)
+    set(test "xmltype_${name}_xcdr${x}")
+    add_test(NAME ${test} COMMAND xmltype -x ${x} -c ${CASE_TCE} ${CASE_UNPARSED_ARGUMENTS})
+    xmltype_test_properties(${test})
+  endforeach()
+endfunction()
+
+set(xmltype_failure_script "${CMAKE_CURRENT_SOURCE_DIR}/expect_failure.cmake")
+
+# Check that a wrong expectation fails for the intended reason. These cases
+# exercise the command's diagnostics, so one representation suffices.
+function(xmltype_expect_failure name diagnostic)
+  set(test "xmltype_check_${name}")
+  set(command ${CMAKE_CROSSCOMPILING_EMULATOR} "$<TARGET_FILE:xmltype>" -x 2 -c 11001 ${ARGN})
+  add_test(NAME ${test} COMMAND "${CMAKE_COMMAND}"
+    "-Dcommand=${command}" "-Ddiagnostic=${diagnostic}" -P "${xmltype_failure_script}")
+  xmltype_test_properties(${test})
+endfunction()
+
+add_subdirectory(unions)

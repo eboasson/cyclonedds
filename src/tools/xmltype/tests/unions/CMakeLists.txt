@@ -1,0 +1,17 @@
+#
+# Copyright(c) 2026 ZettaScale Technology and others
+#
+# This program and the accompanying materials are made available under the
+# terms of the Eclipse Public License v. 2.0 which is available at
+# http://www.eclipse.org/legal/epl-2.0, or the Eclipse Distribution License
+# v. 1.0 which is available at
+# http://www.eclipse.org/org/documents/edl-v10.php.
+#
+# SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
+#
+
+# The discriminator is 2^32 + 7, so the 64-bit default arm is active.
+# The two payloads agree in their low byte and differ as complete values.
+xmltype_case(union_wide_discriminator -e input.xml choice.xml Choice input.xml)
+xmltype_expect_failure(union_default_payload [[received: {"_d":4294967303,"other":1}]]
+  -e wrong.xml choice.xml Choice input.xml)

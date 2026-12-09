@@ -12,6 +12,7 @@
 
 #define _CRT_SECURE_NO_WARNINGS // sscanf
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,6 +23,7 @@
 #include "dds/cdr/dds_cdrstream.h"
 #include "dds/ddsrt/heap.h"
 
+#include "check.h"
 #include "dyntypelib.h"
 
 #include "dds/ddsi/ddsi_serdata.h"
@@ -253,9 +255,53 @@ static void load_print_minimal_type (struct dyntypelib *dtl, dds_entity_t dp, co
     exitfmt ("loading %s minimal type with all dependencies failed\n", role);
 }
 
+static bool has_suffix (const char *name, const char *suffix)
+{
+  const size_t n = strlen (name), m = strlen (suffix);
+  return n > m && strcmp (name + n - m, suffix) == 0;
+}
+
+static bool parse_policy (const char *arg, uint32_t *policy)
+{
+  if (strcmp (arg, "type-consistency") == 0)
+  {
+    *policy = DDS_TYPE_CONSISTENCY_ENFORCEMENT_QOS_POLICY_ID;
+    return true;
+  }
+  if (!*arg || arg[strspn (arg, "0123456789")] != 0)
+    return false;
+  errno = 0;
+  unsigned long n = strtoul (arg, NULL, 10);
+  if (errno || n == 0 || n > UINT32_MAX)
+    return false;
+  *policy = (uint32_t) n;
+  return true;
+}
+
+static void *load_sample (struct dyntypelib *dtl, const char *file, const struct dyntype *type,
+                          const dds_topic_descriptor_t *desc, bool diagnostic)
+{
+  struct elem *input = domtree_from_file (file);
+  if (input == NULL)
+  {
+    fprintf (stderr, "%s: can't read sample\n", file);
+    return NULL;
+  }
+  if (diagnostic)
+    domtree_print (input);
+  struct dyntypelib_error err = { .errmsg = "" };
+  void *sample = dtl_scan_sample_with_desc (dtl, input, &type->typeobj->_u.complete, desc, diagnostic, &err);
+  domtree_free (input);
+  if (!sample)
+    fprintf (stderr, "%s: can't convert to %s: %s\n", file, type->name, err.errmsg);
+  return sample;
+}
+
 static void usage (const char *argv0)
 {
   fprintf (stderr, "usage: %s [OPTIONS] TYPELIB... TYPE DATA...\n\
+       %s [OPTIONS] -e EXPECTED.xml TYPELIB... WRITER[/READER] INPUT.xml\n\
+       %s [OPTIONS] -q POLICY TYPELIB... WRITER[/READER]\n\
 \n\
 OPTIONS:\n\
 -c BINDIGITS   set type consistency enforcement to BINDIGITS, which must\n\
@@ -267,6 +313,9 @@ OPTIONS:\n\
                 - force type validation\n\
 -C             print hexdump of CDR of sample/key before writing\n\
 -CC            also print generated descriptor opcode disassembly\n\
+-e FILE        require a match and a valid sample equal to FILE as the reader type\n\
+-q POLICY      require both endpoints to report this incompatible QoS policy\n\
+               (positive numeric ID or type-consistency)\n\
 -f FORMAT      print samples as json or xml\n\
 -x 0|1|2       force default (0) or XCDR version N\n\
 -i ID          use domain ID\n\
@@ -276,7 +325,7 @@ OPTIONS:\n\
 -s SEC         sleep SEC seconds after creating the reader/writer\n\
 -T NAME        use topic NAME\n\
 ",
-           argv0);
+           argv0, argv0, argv0);
   exit (2);
 }
 
@@ -287,13 +336,15 @@ int main (int argc, char **argv)
   uint32_t tce = 0x18; // default true,true,false,false,false
   bool skip_normalize_for_bin = false;
   const char *partition = NULL;
-  const char *topicname = "T";
+  const char *topicname = NULL;
+  const char *expected_file = NULL;
+  uint32_t expected_policy = 0;
   uint32_t entity_sleep_seconds = 0;
   int xcdrv = 0;
   dds_domainid_t domainid = DDS_DOMAIN_DEFAULT;
   bool print_min_typeobj = false;
   uint32_t print_cdr_level = 0;
-  while ((opt = getopt (argc, argv, "c:Cf:i:MP:Rs:T:x:")) != EOF)
+  while ((opt = getopt (argc, argv, "c:Ce:f:i:MP:q:Rs:T:x:")) != EOF)
   {
     switch (opt)
     {
@@ -308,6 +359,15 @@ int main (int argc, char **argv)
         break;
       case 'C':
         print_cdr_level++;
+        break;
+      case 'e':
+        if (expected_file || expected_policy || !optarg[0])
+          usage (argv[0]);
+        expected_file = optarg;
+        break;
+      case 'q':
+        if (expected_file || expected_policy || !parse_policy (optarg, &expected_policy))
+          usage (argv[0]);
         break;
       case 'f':
         if (!parse_sample_format (optarg, &output_format))
@@ -339,11 +399,11 @@ int main (int argc, char **argv)
         topicname = optarg;
         break;
       case 'x':
-        xcdrv = atoi (optarg);
-        if (xcdrv < 0 || xcdrv > 2) {
+        if (optarg[0] < '0' || optarg[0] > '2' || optarg[1] != '\0') {
           fprintf (stderr, "%s: %s is not a valid setting for XCDR version\n", argv[0], optarg);
           exit (2);
         }
+        xcdrv = optarg[0] - '0';
         break;
       default:
         usage (argv[0]);
@@ -354,6 +414,21 @@ int main (int argc, char **argv)
   if (argc - optind < 2)
     usage (argv[0]);
 
+  int first_type = optind;
+  while (first_type < argc && has_suffix (argv[first_type], ".xml"))
+    first_type++;
+  const bool checking = expected_file != NULL || expected_policy != 0;
+  if (checking)
+  {
+    if (first_type == optind || argc - first_type != (expected_file ? 2 : 1) ||
+        has_suffix (argv[first_type], ".bin") || (expected_file && !has_suffix (argv[first_type + 1], ".xml")))
+      usage (argv[0]);
+    const char *pair = argv[first_type];
+    const char *slash = strchr (pair, '/');
+    if (!pair[0] || (slash && (slash == pair || !slash[1] || strchr (slash + 1, '/'))))
+      usage (argv[0]);
+  }
+
   dds_entity_t dp = dds_create_participant (domainid, NULL, NULL);
   if (dp < 0)
     exitfmt ("%s: create_participant failed: %s\n", argv[0], dds_strretcode (dp));
@@ -361,22 +436,35 @@ int main (int argc, char **argv)
   struct dyntypelib *dtl = dtl_new (dp);
   struct dyntypelib_error err;
 
-  // Load type libraries
-  int argi = optind;
-  while (argi < argc && strlen (argv[argi]) > 4 && strcmp (argv[argi] + strlen (argv[argi]) - 4, ".xml") == 0)
+  /* A checked pair should see only its own endpoints, even when other
+     xmltype processes run concurrently on a real transport. */
+  char check_topic[sizeof ("xmltype_") + 2 * sizeof (dds_guid_t)] = "xmltype_";
+  if (checking && !topicname)
+  {
+    dds_guid_t guid;
+    if ((rc = dds_get_guid (dp, &guid)) < 0)
+      exitfmt ("dds_get_guid: %s\n", dds_strretcode (rc));
+    for (size_t i = 0; i < sizeof (guid.v); i++)
+      snprintf (check_topic + strlen ("xmltype_") + 2 * i, 3, "%02x", (unsigned) guid.v[i]);
+    topicname = check_topic;
+  }
+  else if (!topicname)
+    topicname = "T";
+
+  int argi;
+  for (argi = optind; argi < first_type; argi++)
   {
     if (dtl_add_xml_type_library (dtl, argv[argi], &err) != DDS_RETCODE_OK)
       exitfmt ("%s: %s: %s\n", argv[0], argv[argi], err.errmsg);
-    argi++;
   }
 
+  bool success = true;
   struct dyntype *wrtype = NULL, *rdtype = NULL;
   dds_topic_descriptor_t *wrdescriptor = NULL, *rddescriptor = NULL;
   dds_entity_t wrtp = 0, rdtp = 0, wr = 0, rd = 0, ws = 0;
   for (; argi < argc; argi++)
   {
-    size_t arglen = strlen (argv[argi]);
-    if (arglen <= 4 || (strcmp (argv[argi] + arglen - 4, ".xml") != 0 && strcmp (argv[argi] + arglen - 4, ".bin") != 0))
+    if (!has_suffix (argv[argi], ".xml") && !has_suffix (argv[argi], ".bin"))
     {
       if (!lookup_type_pair (dtl, argv[argi], &wrtype, &rdtype))
         exitfmt ("\ncreate topic: type lookup failed\n");
@@ -422,7 +510,7 @@ int main (int argc, char **argv)
         wr = dds_create_writer (dp, wrtp, epqos, NULL);
         if (wr < 0)
           exitfmt ("dds_create_writer: %s\n", dds_strretcode (wr));
-        rc = dds_set_status_mask (wr, DDS_OFFERED_INCOMPATIBLE_QOS_STATUS);
+        rc = dds_set_status_mask (wr, DDS_OFFERED_INCOMPATIBLE_QOS_STATUS | (checking ? DDS_PUBLICATION_MATCHED_STATUS : 0));
         if (rc != 0)
           exitfmt ("dds_set_status_mask: %s\n", dds_strretcode (rc));
       }
@@ -441,10 +529,12 @@ int main (int argc, char **argv)
           exitfmt ("dds_set_status_mask: %s\n", dds_strretcode (rc));
         ws = dds_create_waitset (dp);
         if (ws < 0)
-          exitfmt ("dds_create_waitset: %s\n", dds_strretcode (rd));
+          exitfmt ("dds_create_waitset: %s\n", dds_strretcode (ws));
         rc = dds_waitset_attach (ws, rd, 0);
         if (rc != 0)
           exitfmt ("dds_waitset_attach reader: %s\n", dds_strretcode (rc));
+        if (checking && (rc = dds_waitset_attach (ws, wr, 0)) != 0)
+          exitfmt ("dds_waitset_attach writer: %s\n", dds_strretcode (rc));
       }
 
       dds_delete_qos (epqos);
@@ -457,7 +547,8 @@ int main (int argc, char **argv)
       if (wrtype)
       {
         build_typecache_to (dtl->typecache, &wrtype->typeobj->_u.complete, &align, &size);
-        ppc_print_to (dtl->typecache, &dtl->ppc, &wrtype->typeobj->_u.complete);
+        if (!checking || print_min_typeobj || print_cdr_level >= 2)
+          ppc_print_to (dtl->typecache, &dtl->ppc, &wrtype->typeobj->_u.complete);
         if (print_min_typeobj)
           load_print_minimal_type (dtl, dp, "writer", wrtype);
         if (print_cdr_level >= 2)
@@ -466,42 +557,54 @@ int main (int argc, char **argv)
       if (rdtype)
       {
         build_typecache_to (dtl->typecache, &rdtype->typeobj->_u.complete, &align, &size);
-        ppc_print_to (dtl->typecache, &dtl->ppc, &rdtype->typeobj->_u.complete);
+        if (!checking || print_min_typeobj || print_cdr_level >= 2)
+          ppc_print_to (dtl->typecache, &dtl->ppc, &rdtype->typeobj->_u.complete);
         if (print_min_typeobj)
           load_print_minimal_type (dtl, dp, "reader", rdtype);
         if (print_cdr_level >= 2)
           print_generated_descriptor ("reader", rddescriptor);
       }
 
-      // short sleep before writing so a remote reader is likely to have been discovered before the sample is written
-      dds_sleepfor (DDS_MSECS (100));
+      if (checking)
+      {
+        success = xmltype_check_match (ws, wr, rd, expected_policy);
+        if (!success || expected_policy)
+          break;
+      }
+      else /* give remote readers a chance to discover the writer */
+        dds_sleepfor (DDS_MSECS (100));
     }
-    else if (strcmp (argv[argi] + arglen - 4, ".xml") == 0)
+    else if (has_suffix (argv[argi], ".xml"))
     {
       // data file
       if (wr == 0)
         exitfmt ("%s: data file given, but no writer type set yet\n", argv[argi]);
       assert (wrtype);
 
-      struct elem *input = domtree_from_file (argv[argi]);
-      if (input == NULL)
-        exitfmt ("%s: %s: can't read sample\n", argv[0], argv[argi]);
-      domtree_print (input);
-      void *sample = dtl_scan_sample (dtl, input, &wrtype->typeobj->_u.complete, true, &err);
+      void *sample = load_sample (dtl, argv[argi], wrtype, wrdescriptor, !checking);
       if (sample == NULL)
-        exitfmt ("%s: %s: can't convert to sample: %s\n", argv[0], argv[argi], err.errmsg);
+      {
+        success = false;
+        break;
+      }
       if (print_cdr_level)
         print_sample_cdr (wr, sample);
-      if ((rc = dds_write (wr, sample)) != 0)
-        exitfmt ("%s: %s: can't write: %s\n", argv[0], argv[argi], dds_strretcode (rc));
-      const struct dds_cdrstream_allocator a = {
-        .malloc = ddsrt_malloc,
-        .free = ddsrt_free,
-        .realloc = ddsrt_realloc };
-      dds_stream_free_sample (sample, &a, wrdescriptor->m_ops);
-      ddsrt_free (sample);
-      domtree_free (input);
+      rc = dds_write (wr, sample);
+      dds_sample_free (sample, wrdescriptor, DDS_FREE_ALL);
+      if (rc != DDS_RETCODE_OK)
+      {
+        fprintf (stderr, "%s: can't write: %s\n", argv[argi], dds_strretcode (rc));
+        success = false;
+        break;
+      }
 
+      if (expected_file)
+      {
+        void *expected = load_sample (dtl, expected_file, rdtype, rddescriptor, false);
+        success = expected != NULL && xmltype_check_sample (dtl, ws, rd, rdtype, expected);
+        dds_sample_free (expected, rddescriptor, DDS_FREE_ALL);
+        break;
+      }
       if (rd)
         doread (dtl, ws, rd, rdtype->typeobj, true);
 
@@ -509,7 +612,7 @@ int main (int argc, char **argv)
       if (argi < argc)
         dds_sleepfor (DDS_MSECS (500));
     }
-    else if (strcmp (argv[argi] + arglen - 4, ".bin") == 0)
+    else if (has_suffix (argv[argi], ".bin"))
     {
       // ONE BIG HACK
       if (wr == 0)
@@ -579,7 +682,7 @@ int main (int argc, char **argv)
     }
   }
 
-  if (wr)
+  if (wr && !checking && success)
   {
     dds_offered_incompatible_qos_status_t oiq;
     rc = dds_get_offered_incompatible_qos_status (wr, &oiq);
@@ -591,7 +694,7 @@ int main (int argc, char **argv)
 
   if (wr)
     dds_delete (wr);
-  if (rd)
+  if (rd && !checking && success)
   {
     while (doread (dtl, ws, rd, rdtype->typeobj, false))
       ;
@@ -604,5 +707,5 @@ int main (int argc, char **argv)
 
   dtl_free (dtl);
   dds_delete (dp);
-  return 0;
+  return success ? 0 : 1;
 }

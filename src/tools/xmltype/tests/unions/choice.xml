@@ -1,0 +1,15 @@
+<dds>
+  <types>
+    <union name="Choice" extensibility="final">
+      <discriminator type="uint64"/>
+      <case>
+        <caseDiscriminator value="7"/>
+        <member name="small" type="uint8"/>
+      </case>
+      <case>
+        <caseDiscriminator value="default"/>
+        <member name="other" type="uint64"/>
+      </case>
+    </union>
+  </types>
+</dds>
