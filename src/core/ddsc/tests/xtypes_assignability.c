@@ -43,6 +43,7 @@
 #include "XSpaceEnum.h"
 #include "XSpaceEnumUnion.h"
 #include "XSpaceMustUnderstand.h"
+#include "XSpaceNestedKey.h"
 #include "XSpaceTypeConsistencyEnforcement.h"
 #include "XSpaceNoTypeInfo.h"
 #include "TypeBuilderTypes.h"
@@ -91,7 +92,7 @@ static void xtypes_assignability_fini (void)
   dds_delete (g_domain1);
 }
 
-static bool reader_wait_for_data (dds_entity_t pp, dds_entity_t rd, dds_duration_t dur)
+static bool reader_wait_for_status (dds_entity_t pp, dds_entity_t rd, dds_duration_t dur)
 {
   dds_attach_t triggered;
   dds_entity_t ws = dds_create_waitset (pp);
@@ -105,7 +106,7 @@ static bool reader_wait_for_data (dds_entity_t pp, dds_entity_t rd, dds_duration
   return ret > 0;
 }
 
-static void do_test (const dds_topic_descriptor_t *rd_desc, const dds_qos_t *add_rd_qos, const dds_topic_descriptor_t *wr_desc, const dds_qos_t *add_wr_qos, bool assignable, sample_init fn_init, bool read_sample, sample_check fn_check)
+static dds_entity_t do_test (const dds_topic_descriptor_t *rd_desc, const dds_qos_t *add_rd_qos, const dds_topic_descriptor_t *wr_desc, const dds_qos_t *add_wr_qos, bool assignable, sample_init fn_init, bool read_sample, sample_check fn_check)
 {
   dds_return_t ret;
   char topic_name[100];
@@ -120,16 +121,15 @@ static void do_test (const dds_topic_descriptor_t *rd_desc, const dds_qos_t *add
   dds_qset_reliability (qos, DDS_RELIABILITY_RELIABLE, DDS_SECS (10));
   dds_qset_history (qos, DDS_HISTORY_KEEP_ALL, 0);
   dds_qset_data_representation (qos, 1, (dds_data_representation_id_t[]) { DDS_DATA_REPRESENTATION_XCDR2 });
-  dds_copy_qos (wrqos, qos);
-  dds_copy_qos (rdqos, qos);
-
   if (add_wr_qos)
-    dds_merge_qos (wrqos, add_wr_qos);
+    dds_copy_qos (wrqos, add_wr_qos);
+  dds_merge_qos (wrqos, qos);
   dds_entity_t writer = dds_create_writer (g_participant1, topic_wr, wrqos, NULL);
   CU_ASSERT_GT_FATAL (writer, 0);
 
   if (add_rd_qos)
-    dds_merge_qos (rdqos, add_rd_qos);
+    dds_copy_qos (rdqos, add_rd_qos);
+  dds_merge_qos (rdqos, qos);
   dds_entity_t reader = dds_create_reader (g_participant2, topic_rd, rdqos, NULL);
   CU_ASSERT_GT_FATAL (reader, 0);
 
@@ -154,12 +154,13 @@ static void do_test (const dds_topic_descriptor_t *rd_desc, const dds_qos_t *add
       void * rd_samples[1];
       rd_samples[0] = rd_sample;
       dds_sample_info_t info;
-      bool data = reader_wait_for_data (g_participant2, reader, DDS_MSECS (500));
-      CU_ASSERT_EQ_FATAL (data, read_sample);
+      bool data = reader_wait_for_status (g_participant2, reader, read_sample ? DDS_SECS (5) : DDS_MSECS (500));
+      CU_ASSERT_EQ (data, read_sample);
       if (data)
       {
         ret = dds_take (reader, rd_samples, &info, 1, 1);
         CU_ASSERT_EQ_FATAL (ret, 1);
+        CU_ASSERT_FATAL (info.valid_data);
         if (fn_check)
           fn_check (wr_sample, rd_sample);
       }
@@ -171,6 +172,7 @@ static void do_test (const dds_topic_descriptor_t *rd_desc, const dds_qos_t *add
   {
     no_sync_reader_writer (g_participant2, reader, g_participant1, writer, DDS_MSECS (200));
   }
+  return reader;
 }
 
 /* Some basic tests */
@@ -585,6 +587,127 @@ CU_Test (ddsc_xtypes_assignability, type_widening, .init = xtypes_assignability_
   }
 }
 #undef D
+
+/* The two families use distinct generated C types. Check the actual members
+   in each, including the guard after the shorter/longer nested value. */
+#define NESTED_KEY_SAMPLES(mod) \
+  static void init_##mod##_short (void *ptr) \
+  { \
+    *(mod##_ShortY *) ptr = (mod##_ShortY) { .x = { .v = 13, .k = 11 }, .y.v = 29, .guard = 0x73519bdfu }; \
+  } \
+  static void init_##mod##_full (void *ptr) \
+  { \
+    *(mod##_Full *) ptr = (mod##_Full) { .x = { .v = 13, .k = 11 }, .y = { .v = 29, .k = 23 }, .guard = 0x73519bdfu }; \
+  } \
+  static void check_##mod##_full (void *writer, void *reader) \
+  { \
+    const mod##_ShortY *wr = writer; \
+    const mod##_Full *rd = reader; \
+    CU_ASSERT_EQ (rd->x.v, wr->x.v); \
+    CU_ASSERT_EQ (rd->x.k, wr->x.k); \
+    CU_ASSERT_EQ (rd->y.v, wr->y.v); \
+    CU_ASSERT_EQ (rd->y.k, 0); \
+    CU_ASSERT_EQ (rd->guard, wr->guard); \
+  } \
+  static void check_##mod##_short (void *writer, void *reader) \
+  { \
+    const mod##_Full *wr = writer; \
+    const mod##_ShortY *rd = reader; \
+    CU_ASSERT_EQ (rd->x.v, wr->x.v); \
+    CU_ASSERT_EQ (rd->x.k, wr->x.k); \
+    CU_ASSERT_EQ (rd->y.v, wr->y.v); \
+    CU_ASSERT_EQ (rd->guard, wr->guard); \
+  }
+NESTED_KEY_SAMPLES (MutableInner)
+NESTED_KEY_SAMPLES (AppendableInner)
+#undef NESTED_KEY_SAMPLES
+
+/* Rebuild the reader's descriptor in the writer's domain so that the reader
+   domain hasn't registered this static descriptor before it creates its topic. */
+static dds_topic_descriptor_t *rebuild_nested_key_descriptor (const dds_topic_descriptor_t *desc)
+{
+  char name[100];
+  create_unique_topic_name ("nested_key_type", name, sizeof (name));
+  const dds_entity_t topic = dds_create_topic (g_participant1, desc, name, NULL, NULL);
+  CU_ASSERT_GT_FATAL (topic, 0);
+  dds_typeinfo_t *info;
+  CU_ASSERT_EQ_FATAL (dds_get_typeinfo (topic, &info), DDS_RETCODE_OK);
+  dds_topic_descriptor_t *rebuilt;
+  CU_ASSERT_EQ_FATAL (dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, g_participant1, info, 0, &rebuilt), DDS_RETCODE_OK);
+  dds_free_typeinfo (info);
+  dds_delete (topic);
+  return rebuilt;
+}
+
+static void nested_key_delivery (const dds_topic_descriptor_t *short_y, const dds_topic_descriptor_t *full,
+    sample_init init_short, sample_init init_full, sample_check check_full, sample_check check_short,
+    bool rebuild, dds_data_representation_id_t repr)
+{
+  dds_qos_t *qos = dds_create_qos ();
+  dds_qset_data_representation (qos, 1, &repr);
+  dds_qset_type_consistency (qos, DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION, true, true, false, false, true);
+  dds_topic_descriptor_t *rd_full = rebuild ? rebuild_nested_key_descriptor (full) : NULL;
+  dds_topic_descriptor_t *rd_short = rebuild ? rebuild_nested_key_descriptor (short_y) : NULL;
+  do_test (rebuild ? rd_full : full, qos, short_y, qos, true, init_short, true, check_full);
+  do_test (rebuild ? rd_short : short_y, qos, full, qos, true, init_full, true, check_short);
+  if (rebuild)
+  {
+    dds_delete_topic_descriptor (rd_full);
+    dds_delete_topic_descriptor (rd_short);
+  }
+  dds_delete_qos (qos);
+}
+
+static void check_declared_key_in_ordinary_member (bool rebuild)
+{
+  static const dds_data_representation_id_t repr[] = { DDS_DATA_REPRESENTATION_XCDR1, DDS_DATA_REPRESENTATION_XCDR2 };
+  for (size_t i = 0; i < sizeof (repr) / sizeof (repr[0]); i++)
+  {
+    nested_key_delivery (&MutableInner_ShortY_desc, &MutableInner_Full_desc, init_MutableInner_short, init_MutableInner_full,
+      check_MutableInner_full, check_MutableInner_short, rebuild, repr[i]);
+    nested_key_delivery (&AppendableInner_ShortY_desc, &AppendableInner_Full_desc, init_AppendableInner_short, init_AppendableInner_full,
+      check_AppendableInner_full, check_AppendableInner_short, rebuild, repr[i]);
+  }
+}
+
+CU_Test (ddsc_xtypes_assignability, declared_key_in_ordinary_member, .init = xtypes_assignability_init, .fini = xtypes_assignability_fini)
+{
+  check_declared_key_in_ordinary_member (false);
+}
+
+CU_Test (ddsc_xtypes_assignability, declared_key_in_ordinary_member_from_typeobject, .init = xtypes_assignability_init, .fini = xtypes_assignability_fini)
+{
+  check_declared_key_in_ordinary_member (true);
+}
+
+CU_Test (ddsc_xtypes_assignability, declared_key_matching_controls, .init = xtypes_assignability_init, .fini = xtypes_assignability_fini)
+{
+  /* ShortX changes the topic key. Explicit non-optional MU on y.k survives
+     KeyErased and XTypes 1.3 Table 18 requires that member on both sides. */
+  static const struct { const dds_topic_descriptor_t *a, *b; } pairs[] = {
+    { &MutableInner_Full_desc, &MutableInner_ShortX_desc },
+    { &MutableInner_MustUnderstandY_desc, &MutableInner_ShortY_desc },
+    { &AppendableInner_Full_desc, &AppendableInner_ShortX_desc },
+    { &AppendableInner_MustUnderstandY_desc, &AppendableInner_ShortY_desc }
+  };
+  dds_qos_t *qos = dds_create_qos ();
+  dds_qset_type_consistency (qos, DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION, true, true, false, false, true);
+  for (size_t i = 0; i < sizeof (pairs) / sizeof (pairs[0]); i++)
+  {
+    for (unsigned reverse = 0; reverse < 2; reverse++)
+    {
+      const dds_topic_descriptor_t *rd = reverse ? pairs[i].b : pairs[i].a;
+      const dds_topic_descriptor_t *wr = reverse ? pairs[i].a : pairs[i].b;
+      dds_entity_t reader = do_test (rd, qos, wr, NULL, false, NULL, false, NULL);
+      CU_ASSERT_EQ_FATAL (dds_set_status_mask (reader, DDS_REQUESTED_INCOMPATIBLE_QOS_STATUS), DDS_RETCODE_OK);
+      CU_ASSERT_FATAL (reader_wait_for_status (g_participant2, reader, DDS_SECS (5)));
+      dds_requested_incompatible_qos_status_t status;
+      CU_ASSERT_EQ_FATAL (dds_get_requested_incompatible_qos_status (reader, &status), DDS_RETCODE_OK);
+      CU_ASSERT_EQ (status.last_policy_id, DDS_TYPE_CONSISTENCY_ENFORCEMENT_QOS_POLICY_ID);
+    }
+  }
+  dds_delete_qos (qos);
+}
 
 static void init_shared_appendable_plain (void *ptr)
 {

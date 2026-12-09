@@ -1,0 +1,36 @@
+// Copyright(c) 2026 ZettaScale Technology and others
+//
+// This program and the accompanying materials are made available under the
+// terms of the Eclipse Public License v. 2.0 which is available at
+// http://www.eclipse.org/legal/epl-2.0, or the Eclipse Distribution License
+// v. 1.0 which is available at
+// http://www.eclipse.org/org/documents/edl-v10.php.
+//
+// SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
+
+// With a mutable outer type even XCDR1 frames each member's value, so the
+// end of y can be distinguished from guard when the inner type is appendable.
+
+module MutableInner {
+  @nested @mutable struct WithKey { @id(0) uint32 v; @id(1) @key uint32 k; };
+  @nested @mutable struct WithoutKey { @id(0) uint32 v; };
+  @nested @mutable struct WithMU { @id(0) uint32 v; @id(1) @key @must_understand uint32 k; };
+
+  @mutable struct Full { @key WithKey x; WithKey y; uint32 guard; };
+  @mutable struct ShortY { @key WithKey x; WithoutKey y; uint32 guard; };
+  @mutable struct ShortX { @key WithoutKey x; WithKey y; uint32 guard; };
+  @mutable struct MustUnderstandY { @key WithKey x; WithMU y; uint32 guard; };
+};
+
+module AppendableInner {
+  // The shortened value leaves three bytes of alignment before the next
+  // XCDR1 parameter header. They must be excluded from this member's length.
+  @nested @appendable struct WithKey { @id(0) uint8 v; @id(1) @key uint32 k; };
+  @nested @appendable struct WithoutKey { @id(0) uint8 v; };
+  @nested @appendable struct WithMU { @id(0) uint8 v; @id(1) @key @must_understand uint32 k; };
+
+  @mutable struct Full { @key WithKey x; WithKey y; uint32 guard; };
+  @mutable struct ShortY { @key WithKey x; WithoutKey y; uint32 guard; };
+  @mutable struct ShortX { @key WithoutKey x; WithKey y; uint32 guard; };
+  @mutable struct MustUnderstandY { @key WithKey x; WithMU y; uint32 guard; };
+};
