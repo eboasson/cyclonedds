@@ -90,4 +90,16 @@ module CdrStreamTryconstruct {
     @try_construct(USE_DEFAULT) bma f4;
     string f5;
   };
+
+  @mutable struct mutable_wide {
+    @optional string<8> text;
+    @optional sequence<uint16, 6> values;
+    @must_understand uint32 guard;
+  };
+
+  @mutable struct mutable_narrow {
+    @optional @try_construct(DISCARD) string<4> text;
+    @optional @try_construct(DISCARD) sequence<uint16, 3> values;
+    @must_understand uint32 guard;
+  };
 };

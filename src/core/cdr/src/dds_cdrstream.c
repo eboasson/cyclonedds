@@ -6468,8 +6468,7 @@ static enum dds_stream_normalize_result stream_normalize_xcdr2_pl (struct normal
   if (pl_sz > st->size - *off)
     return normalize_error ();
   const struct normalize_state st1 = shorten_normalize_state (st, *off + pl_sz);
-  bool discard = false;
-  while (*off < st1.size && !discard)
+  while (*off < st1.size)
   {
     /* normalize EMHEADER */
     uint32_t em_hdr;
@@ -6529,8 +6528,8 @@ static enum dds_stream_normalize_result stream_normalize_xcdr2_pl (struct normal
         *off = st2.size;
         break;
       case NPMR_DISCARD:
-        discard = true;
-        /* fall through */
+        /* Try-construct can discard before consuming the whole member. */
+        return normalize_discard ();
       case NPMR_FOUND:
         /* XCDR2 final can't be changed, appendable is delimited, mutable always runs
            to the end and so no padding at the end of a parameter is ever needed.
@@ -6539,7 +6538,7 @@ static enum dds_stream_normalize_result stream_normalize_xcdr2_pl (struct normal
         if (*off != st2.size)
           return normalize_error ();
         break;
-      case NPMR_ERROR: // FIXME: add DISCARD case
+      case NPMR_ERROR:
         return normalize_error ();
     }
   }
@@ -6551,7 +6550,7 @@ static enum dds_stream_normalize_result stream_normalize_xcdr2_pl (struct normal
   while (**ops != DDS_OP_RTS)
     *ops += 2;
 
-  return discard ? normalize_discard () : normalize_success ();
+  return normalize_success ();
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all

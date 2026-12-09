@@ -6257,6 +6257,41 @@ CU_Test (ddsc_cdrstream, tryconstruct)
   }
 }
 
+CU_Test (ddsc_cdrstream, tryconstruct_mutable_discard)
+{
+  char fitting[9] = "Ab!?", oversized[9] = "Ab!?xyz";
+  uint16_t values[] = { 17, 258, 4660, 57005, 48879 };
+  dds_sequence_uint16 seq3 = { 5, 3, values, false }, seq5 = { 5, 5, values, false };
+  const struct {
+    CdrStreamTryconstruct_mutable_wide sample;
+    enum dds_stream_normalize_result expected;
+  } tests[] = {
+    { { &fitting, &seq3, 0xc0dec0de }, DDS_STREAM_NORMALIZE_SUCCESS },
+    { { &oversized, &seq3, 0xc0dec0de }, DDS_STREAM_NORMALIZE_DISCARD },
+    { { &fitting, &seq5, 0xc0dec0de }, DDS_STREAM_NORMALIZE_DISCARD }
+  };
+  const enum dds_cdr_enc_version versions[] = { XCDR1, XCDR2 };
+  struct dds_cdrstream_desc writer, reader;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&writer, &CdrStreamTryconstruct_mutable_wide_desc), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&reader, &CdrStreamTryconstruct_mutable_narrow_desc), DDS_RETCODE_OK);
+  for (size_t v = 0; v < sizeof (versions) / sizeof (versions[0]); v++)
+  {
+    for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+    {
+      dds_ostream_t os;
+      dds_ostream_init (&os, &dds_cdrstream_default_allocator, 0, versions[v]);
+      CU_ASSERT_FATAL (dds_stream_write_sample (&os, &dds_cdrstream_default_allocator, &tests[i].sample, &writer));
+      uint32_t size;
+      CU_ASSERT_EQ_FATAL (dds_stream_normalize (os.m_buffer, os.m_index, false, versions[v], &writer, false, &size), DDS_STREAM_NORMALIZE_SUCCESS);
+      CU_ASSERT_EQ_FATAL (size, os.m_index);
+      CU_ASSERT_EQ (dds_stream_normalize (os.m_buffer, os.m_index, false, versions[v], &reader, false, &size), tests[i].expected);
+      dds_ostream_fini (&os, &dds_cdrstream_default_allocator);
+    }
+  }
+  dds_cdrstream_desc_fini (&reader, &dds_cdrstream_default_allocator);
+  dds_cdrstream_desc_fini (&writer, &dds_cdrstream_default_allocator);
+}
+
 CU_Test (ddsc_cdrstream, normalize_to_istream)
 {
   const struct test {
