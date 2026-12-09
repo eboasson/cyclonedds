@@ -189,7 +189,7 @@ static dds_return_t deliver_locally_slowpath (struct ddsi_domaingv *gv, struct d
        rd = ops->next_reader (gv->entity_index, &it))
   {
     struct ddsi_serdata *payload;
-    struct ddsi_tkmap_instance *tk;
+    struct ddsi_tkmap_instance *tk = NULL;
     if (!type_sample_cache_lookup (&payload, &tk, &tsc, rd->type))
     {
       payload = ops->makesample (&tk, gv, rd->type, vsourceinfo);
