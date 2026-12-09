@@ -37,6 +37,7 @@ idlc_generate(TARGET CdrStreamSerDes FILES CdrStreamSerDes.idl ${cdrstream_serde
 idlc_generate(TARGET CdrStreamXcdr1Opt FILES CdrStreamXcdr1Opt.idl)
 idlc_generate(TARGET CdrStreamTryconstruct FILES CdrStreamTryconstruct.idl)
 idlc_generate(TARGET CdrStreamSignedUnion FILES CdrStreamSignedUnion.idl)
+idlc_generate(TARGET CdrStreamUnionCase FILES CdrStreamUnionCase.idl)
 idlc_generate(TARGET SerdataData FILES SerdataData.idl)
 idlc_generate(TARGET PsmxDataModels FILES PsmxDataModels.idl WARNINGS no-implicit-extensibility)
 idlc_generate(TARGET CdrStreamDataTypeInfo FILES CdrStreamDataTypeInfo.idl WARNINGS no-implicit-extensibility)
@@ -266,6 +267,7 @@ target_link_libraries(cunit_ddsc PRIVATE
   CdrStreamXcdr1Opt
   CdrStreamTryconstruct
   CdrStreamSignedUnion
+  CdrStreamUnionCase
   PsmxDataModels
   psmx_dummy
   psmx_dummy_v0

@@ -185,6 +185,14 @@ compatibility rule applies when either side selects its default. A reader
 that maps a missing enum literal to its own default can receive the
 ordinary field. The same conversion prevents matching for a struct key.
 
+The [union extensibility cases](union_extensibility/CMakeLists.txt) add
+reader label 3, either on an existing member or for a reader-only member,
+directly or through the reader's default. A final union requires identical
+label sets, so these endpoints do not match. A writer of an appendable or
+mutable union sends only the discriminator for value 3. The reader then
+constructs its selected member with the default value, both in an ordinary
+field and in a struct key. Appendable unions use XCDR2 only.
+
 ## Key mapping
 
 Each writer instance must remain a distinct reader instance, so every

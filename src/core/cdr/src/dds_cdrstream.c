@@ -240,6 +240,7 @@ struct normalize_state {
   bool bswap;                     // whether byteswap is needed
   bool dheader;                   // whether size is constrained because of a dheader
   bool outside_key;               // a containing field or union arm is excluded from the topic key
+  bool uni_case_may_be_absent;    // appendable union body: its DHEADER may end after the discriminator
   uint32_t max_align_lg2;         // lg2 of max align in stream (3 for XCDR1, 2 for XCDR2)
   enum dds_cdr_enc_version xcdr_version; // CDR version (XCDR1 or XCDR2)
   enum cdr_data_kind cdr_kind;    // key or data
@@ -994,6 +995,26 @@ static inline enum cdr_member_scope delimited_scope (enum cdr_member_scope scope
 static inline bool member_is_selected_key (uint32_t insn, enum cdr_member_scope scope)
 {
   return (insn & DDS_OP_FLAG_KEY) || (scope == CDR_SELECTED_UNION && op_is_union_adr (insn));
+}
+
+/* A writer whose type has no case for the discriminator value serializes
+   an appendable union as only its DHEADER and discriminator. Normalization
+   accepts this in sample data and in a serialized key (not in a canonical
+   KeyHash form, which has no DHEADER) also if the reader type selects a case.
+   That case takes its default value (XTypes 1.3, Table 19). */
+static inline bool union_case_may_be_omitted (enum cdr_data_kind cdr_kind, enum dds_cdr_enc_version xcdr_version)
+{
+  return (cdr_kind == CDR_KIND_DATA || cdr_kind == CDR_KIND_KEY) && xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_2;
+}
+
+/* Paths that traverse normalized data check for an omitted case with the
+   stream positioned after the discriminator. For an appendable union, the
+   DHEADER of the union bounds the stream. A final union is never accepted
+   with a missing case, so at most a case value of zero size ends there, and
+   it equals its default value. */
+static inline bool union_case_omitted (const dds_istream_t *is, enum cdr_data_kind cdr_kind)
+{
+  return union_case_may_be_omitted (cdr_kind, is->m_xcdr_version) && is->m_index == is->m_size;
 }
 
 static inline const uint32_t *plc_unwrap_union_member (const uint32_t *ops)
@@ -3870,9 +3891,11 @@ static const uint32_t *dds_stream_read_uni (dds_istream_t *is, char * restrict d
 
   const uint32_t *jeq_op = dds_stream_read_union_discriminant (is, discaddr, baseaddr, allocator, mid_table, ops, cdr_kind, &sample_state);
   ops += DDS_OP_ADR_JMP (ops[3]);
-  if (!union_has_serialized_case (insn, cdr_kind))
+  if (!union_has_serialized_case (insn, cdr_kind) || jeq_op == NULL)
     return ops;
-  if (jeq_op)
+  if (union_case_omitted (is, cdr_kind))
+    dds_stream_default_union_case (baseaddr, allocator, mid_table, jeq_op, sample_state);
+  else
     dds_stream_read_union_case_value (is, baseaddr, allocator, mid_table, jeq_op, cdr_kind, sample_state);
   return ops;
 }
@@ -5610,14 +5633,15 @@ static enum dds_stream_normalize_result normalize_union_case_value (struct norma
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
 static enum dds_stream_normalize_result normalize_uni (struct normalize_state const *st, uint32_t * restrict const off, uint32_t const * * const ops, bool mutable_union)
 {
-  struct normalize_state arm;
+  /* The permission to omit the case applies to this union only, not to any
+     union nested in its case value. */
+  const bool case_may_be_absent = st->uni_case_may_be_absent;
+  struct normalize_state arm = *st;
+  arm.uni_case_may_be_absent = false;
+  /* A keyed discriminator excludes the arm from the topic key. */
   if (st->cdr_kind == CDR_KIND_DATA && !st->outside_key && (**ops & DDS_OP_FLAG_KEY))
-  {
-    /* A keyed discriminator excludes the arm from the topic key. */
-    arm = *st;
     arm.outside_key = true;
-    st = &arm;
-  }
+  st = &arm;
   if (mutable_union)
     return normalize_mutable_uni (st, off, ops);
 
@@ -5629,6 +5653,12 @@ static enum dds_stream_normalize_result normalize_uni (struct normalize_state co
   const bool include_case = union_has_serialized_case (**ops, st->cdr_kind);
   *ops += DDS_OP_ADR_JMP ((*ops)[3]);
   if (!include_case)
+    return normalize_success ();
+  /* A writer omits the case if its own type has none for this value. The
+     reader then constructs its case with the default value (XTypes 1.3,
+     Table 19). Only the DHEADER ending right after the discriminator shows
+     that the writer did so. */
+  if (case_may_be_absent && jeq_op && *off == st->size)
     return normalize_success ();
   return normalize_union_case_value (st, off, jeq_op);
 }
@@ -6207,7 +6237,16 @@ static enum dds_stream_normalize_result stream_normalize_delimited_members (cons
     switch (DDS_OP (insn))
     {
       case DDS_SOP_ADR:
-        if ((res = stream_normalize_adr (st, off, ops, scope)) != DDS_STREAM_NORMALIZE_SUCCESS)
+        if (*ops == dlc + 1 && op_is_union_adr (insn) && union_case_may_be_omitted (st->cdr_kind, st->xcdr_version))
+        {
+          /* The body of an appendable union, the DHEADER bounds exactly the
+             discriminator and the case. */
+          struct normalize_state uni = *st;
+          uni.uni_case_may_be_absent = true;
+          if ((res = stream_normalize_adr (&uni, off, ops, scope)) != DDS_STREAM_NORMALIZE_SUCCESS)
+            return res;
+        }
+        else if ((res = stream_normalize_adr (st, off, ops, scope)) != DDS_STREAM_NORMALIZE_SUCCESS)
           return res;
         break;
       case DDS_SOP_JSR: {
@@ -7513,7 +7552,7 @@ static const uint32_t *dds_stream_skip_union (dds_istream_t *is, const uint32_t 
   if (union_has_serialized_case (insn, cdr_kind))
   {
     const uint32_t *jeq_op = find_union_case (ops, disc);
-    if (jeq_op)
+    if (jeq_op && !union_case_omitted (is, cdr_kind))
     {
       const enum dds_stream_typecode type = DDS_JEQ_TYPE (jeq_op[0]);
       // Bitmask arms also carry their wire size in a separate instruction.
@@ -8397,9 +8436,11 @@ static const uint32_t *prtf_uni (char **buf, size_t *bufsize, dds_istream_t *is,
   if (!prtf (buf, bufsize, "%"PRIu64":", disc))
     return NULL;
   ops += DDS_OP_ADR_JMP (ops[3]);
-  if (!union_has_serialized_case (insn, cdr_kind))
+  /* Like a mutable union without a case member, print only the discriminator
+     for an omitted case. */
+  if (!union_has_serialized_case (insn, cdr_kind) || jeq_op == NULL || union_case_omitted (is, cdr_kind))
     return ops;
-  if (jeq_op && !prtf_union_case_value (buf, bufsize, is, jeq_op, cdr_kind))
+  if (!prtf_union_case_value (buf, bufsize, is, jeq_op, cdr_kind))
     return NULL;
   return ops;
 }

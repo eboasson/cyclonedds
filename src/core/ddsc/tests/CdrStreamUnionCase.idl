@@ -1,0 +1,50 @@
+// Copyright(c) 2026 ZettaScale Technology and others
+//
+// This program and the accompanying materials are made available under the
+// terms of the Eclipse Public License v. 2.0 which is available at
+// http://www.eclipse.org/legal/epl-2.0, or the Eclipse Distribution License
+// v. 1.0 which is available at
+// http://www.eclipse.org/org/documents/edl-v10.php.
+//
+// SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
+
+// A writer that sends discriminator value 3 has no case for it, so it sends
+// only the discriminator. Each reader type selects a case for 3.
+module CdrStreamUnionCase {
+  @nested @appendable union WrU switch (uint8) {
+    case 1: uint32 a;
+    case 2: uint32 b;
+  };
+  @nested @appendable union RdU switch (uint8) {
+    case 1: uint32 a;
+    case 2: case 3: uint32 b;
+  };
+  @nested @appendable union RdDefU switch (uint8) {
+    case 1: uint32 a;
+    default: uint32 b;
+  };
+  @nested @appendable union RdStrU switch (uint8) {
+    case 1: uint32 a;
+    case 2: uint32 b;
+    case 3: string s;
+  };
+
+  @appendable struct WrKey { @key WrU k; uint32 guard; };
+  @appendable struct RdKey { @key RdU k; uint32 guard; };
+  @appendable struct RdDefKey { @key RdDefU k; uint32 guard; };
+  @appendable struct RdStr { RdStrU k; uint32 guard; };
+
+  // A final union never omits a selected case.
+  @nested @final union FinalU switch (uint8) {
+    case 1: case 3: uint32 v;
+  };
+  // Case 2 nests a final union, cases 1 and 3 an appendable one.
+  @nested @appendable union Outer switch (uint8) {
+    case 1: RdU u;
+    case 2: FinalU f;
+    case 3: RdU d;
+  };
+  @final struct Nested { Outer o; uint32 guard; };
+  @appendable struct FinalFirst { FinalU u; };
+  @final struct FinalTop { FinalU u; };
+};

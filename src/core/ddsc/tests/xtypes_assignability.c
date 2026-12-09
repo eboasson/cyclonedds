@@ -41,6 +41,7 @@
 #include "test_common.h"
 
 #include "CdrStreamTryconstruct.h"
+#include "CdrStreamUnionCase.h"
 #include "XSpace.h"
 #include "XSpaceEnum.h"
 #include "XSpaceEnumUnion.h"
@@ -1038,4 +1039,81 @@ CU_Test (ddsc_xtypes_assignability, historical_discard)
   CU_ASSERT_EQ (sample->guard, 2);
   CU_ASSERT_EQ (dds_return_loan (rd, samples, 1), DDS_RETCODE_OK);
   CU_ASSERT_EQ (dds_delete (pp), DDS_RETCODE_OK);
+}
+
+/* The writer type has no case for discriminator value 3 in the appendable
+   union key, so it sends only the discriminator, in sample data as well as
+   in the serialized key of a dispose or unregister. The reader selects a case
+   for 3 and constructs it with its default value. All messages must map to
+   the instance of that reader value. */
+static void take_one (dds_entity_t reader, CdrStreamUnionCase_RdKey *sample, dds_sample_info_t *info)
+{
+  CU_ASSERT_FATAL (reader_wait_for_status (g_participant2, reader, DDS_SECS (5)));
+  void *ptrs[1] = { sample };
+  CU_ASSERT_EQ_FATAL (dds_take (reader, ptrs, info, 1, 1), 1);
+}
+
+static void check_union_omitted_case_instance (const dds_topic_descriptor_t *rd_desc)
+{
+  char topic_name[100];
+  create_unique_topic_name ("ddsc_xtypes_union_omitted_case", topic_name, sizeof (topic_name));
+  const dds_entity_t topic_wr = dds_create_topic (g_participant1, &CdrStreamUnionCase_WrKey_desc, topic_name, NULL, NULL);
+  CU_ASSERT_GT_FATAL (topic_wr, 0);
+  const dds_entity_t topic_rd = dds_create_topic (g_participant2, rd_desc, topic_name, NULL, NULL);
+  CU_ASSERT_GT_FATAL (topic_rd, 0);
+  dds_qos_t *qos = dds_create_qos ();
+  dds_qset_reliability (qos, DDS_RELIABILITY_RELIABLE, DDS_SECS (10));
+  dds_qset_history (qos, DDS_HISTORY_KEEP_ALL, 0);
+  dds_qset_data_representation (qos, 1, (dds_data_representation_id_t[]) { DDS_DATA_REPRESENTATION_XCDR2 });
+  dds_qset_writer_data_lifecycle (qos, false);
+  const dds_entity_t writer = dds_create_writer (g_participant1, topic_wr, qos, NULL);
+  CU_ASSERT_GT_FATAL (writer, 0);
+  const dds_entity_t reader = dds_create_reader (g_participant2, topic_rd, qos, NULL);
+  CU_ASSERT_GT_FATAL (reader, 0);
+  dds_delete_qos (qos);
+  sync_reader_writer (g_participant2, reader, g_participant1, writer);
+  CU_ASSERT_EQ_FATAL (dds_set_status_mask (reader, DDS_DATA_AVAILABLE_STATUS), DDS_RETCODE_OK);
+
+  /* RdKey and RdDefKey have the same layout */
+  const CdrStreamUnionCase_WrKey wr_sample = { .k = { ._d = 3 }, .guard = 0x11223344 };
+  const CdrStreamUnionCase_RdKey rd_expected = { .k = { ._d = 3, ._u.b = 0 }, .guard = 0x11223344 };
+  CdrStreamUnionCase_RdKey sample;
+  dds_sample_info_t info;
+
+  CU_ASSERT_EQ_FATAL (dds_write (writer, &wr_sample), DDS_RETCODE_OK);
+  memset (&sample, 0, sizeof (sample));
+  take_one (reader, &sample, &info);
+  CU_ASSERT_FATAL (info.valid_data);
+  CU_ASSERT_EQ (sample.k._d, 3);
+  CU_ASSERT_EQ (sample.k._u.b, 0);
+  CU_ASSERT_EQ (sample.guard, 0x11223344);
+  const dds_instance_handle_t rd_ih = info.instance_handle;
+  CU_ASSERT_EQ (dds_lookup_instance (reader, &rd_expected), rd_ih);
+
+  CU_ASSERT_EQ_FATAL (dds_dispose (writer, &wr_sample), DDS_RETCODE_OK);
+  take_one (reader, &sample, &info);
+  CU_ASSERT (!info.valid_data);
+  CU_ASSERT_EQ (info.instance_state, DDS_NOT_ALIVE_DISPOSED_INSTANCE_STATE);
+  CU_ASSERT_EQ (info.instance_handle, rd_ih);
+
+  CU_ASSERT_EQ_FATAL (dds_write (writer, &wr_sample), DDS_RETCODE_OK);
+  take_one (reader, &sample, &info);
+  CU_ASSERT_FATAL (info.valid_data);
+  CU_ASSERT_EQ (info.instance_state, DDS_ALIVE_INSTANCE_STATE);
+  CU_ASSERT_EQ (info.instance_handle, rd_ih);
+
+  CU_ASSERT_EQ_FATAL (dds_unregister_instance (writer, &wr_sample), DDS_RETCODE_OK);
+  take_one (reader, &sample, &info);
+  CU_ASSERT (!info.valid_data);
+  CU_ASSERT_EQ (info.instance_state, DDS_NOT_ALIVE_NO_WRITERS_INSTANCE_STATE);
+  CU_ASSERT_EQ (info.instance_handle, rd_ih);
+
+  dds_delete (reader);
+  dds_delete (writer);
+}
+
+CU_Test (ddsc_xtypes_assignability, appendable_union_omitted_case_instance, .init = xtypes_assignability_init, .fini = xtypes_assignability_fini)
+{
+  check_union_omitted_case_instance (&CdrStreamUnionCase_RdKey_desc);
+  check_union_omitted_case_instance (&CdrStreamUnionCase_RdDefKey_desc);
 }

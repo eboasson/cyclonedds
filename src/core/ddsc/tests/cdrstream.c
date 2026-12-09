@@ -44,6 +44,7 @@
 #include "CdrStreamXcdr1Opt.h"
 #include "CdrStreamTryconstruct.h"
 #include "CdrStreamSignedUnion.h"
+#include "CdrStreamUnionCase.h"
 #include "mem_ser.h"
 
 #define DDS_DOMAINID1 0
@@ -6781,4 +6782,222 @@ CU_Test (ddsc_cdrstream, recursion_limit_appendable_t0)
   }
 
   dds_cdrstream_desc_fini (&desc, &dds_cdrstream_default_allocator);
+}
+
+/* The writer type has no case for discriminator value 3, so it serializes an
+   appendable union holding that value as only a DHEADER and discriminator. A
+   reader type that selects a case for 3 constructs it with its default value
+   (XTypes 1.3, Table 19), as it would for a mutable union. */
+static void check_union_omitted_case_key (const struct dds_cdrstream_desc *rd_desc, const void *expected, const void *cdr, uint32_t size, bool key_only)
+{
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  dds_ostream_t exp_os, act_os;
+  dds_ostreamBE_t exp_osbe, act_osbe;
+  dds_ostream_init (&exp_os, a, 0, XCDR2);
+  dds_ostream_init (&act_os, a, 0, XCDR2);
+  dds_ostreamBE_init (&exp_osbe, a, 0, XCDR2);
+  dds_ostreamBE_init (&act_osbe, a, 0, XCDR2);
+  dds_istream_t is;
+  if (key_only)
+  {
+    CU_ASSERT_FATAL (dds_stream_write_key (&exp_os, DDS_CDR_KEY_SERIALIZATION_SAMPLE, a, expected, rd_desc));
+    CU_ASSERT_FATAL (dds_stream_write_keyBE (&exp_osbe, DDS_CDR_KEY_SERIALIZATION_KEYHASH, a, expected, rd_desc));
+    dds_istream_init_well_formed (&is, size, cdr, XCDR2);
+    CU_ASSERT_FATAL (dds_stream_extract_key_from_key (&is, &act_os, DDS_CDR_KEY_SERIALIZATION_SAMPLE, a, rd_desc));
+    dds_istream_init_well_formed (&is, size, cdr, XCDR2);
+    CU_ASSERT_FATAL (dds_stream_extract_keyBE_from_key (&is, &act_osbe, DDS_CDR_KEY_SERIALIZATION_KEYHASH, a, rd_desc));
+  }
+  else
+  {
+    CU_ASSERT_FATAL (dds_stream_write_key (&exp_os, DDS_CDR_KEY_SERIALIZATION_SAMPLE, a, expected, rd_desc));
+    CU_ASSERT_FATAL (dds_stream_write_keyBE (&exp_osbe, DDS_CDR_KEY_SERIALIZATION_SAMPLE, a, expected, rd_desc));
+    dds_istream_init_well_formed (&is, size, cdr, XCDR2);
+    CU_ASSERT_FATAL (dds_stream_extract_key_from_data (&is, &act_os, a, rd_desc));
+    dds_istream_init_well_formed (&is, size, cdr, XCDR2);
+    CU_ASSERT_FATAL (dds_stream_extract_keyBE_from_data (&is, &act_osbe, a, rd_desc));
+  }
+  CU_ASSERT_MEMEQ (act_os.m_buffer, act_os.m_index, exp_os.m_buffer, exp_os.m_index);
+  CU_ASSERT_MEMEQ (act_osbe.x.m_buffer, act_osbe.x.m_index, exp_osbe.x.m_buffer, exp_osbe.x.m_index);
+  dds_ostream_fini (&exp_os, a);
+  dds_ostream_fini (&act_os, a);
+  dds_ostreamBE_fini (&exp_osbe, a);
+  dds_ostreamBE_fini (&act_osbe, a);
+}
+
+static void check_union_omitted_case_print (const struct dds_cdrstream_desc *rd_desc, const void *cdr, uint32_t size, bool key_only)
+{
+  char buf[100];
+  dds_istream_t is;
+  dds_istream_init_well_formed (&is, size, cdr, XCDR2);
+  if (key_only)
+    (void) dds_stream_print_key (&is, rd_desc, buf, sizeof (buf));
+  else
+    (void) dds_stream_print_sample (&is, rd_desc, buf, sizeof (buf));
+  tprintf ("%s: %s\n", key_only ? "key" : "sample", buf);
+  CU_ASSERT_EQ (is.m_index, size);
+  CU_ASSERT_NEQ (strstr (buf, "<1>3:}"), NULL);
+}
+
+CU_Test (ddsc_cdrstream, appendable_union_omitted_case)
+{
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  const CdrStreamUnionCase_WrKey wr_sample = { .k = { ._d = 3 }, .guard = 0x11223344 };
+  const CdrStreamUnionCase_RdKey rd_expected = { .k = { ._d = 3, ._u.b = 0 }, .guard = 0x11223344 };
+  const CdrStreamUnionCase_RdDefKey rddef_expected = { .k = { ._d = 3, ._u.b = 0 }, .guard = 0x11223344 };
+  const struct {
+    const dds_topic_descriptor_t *desc;
+    const void *expected;
+  } readers[] = {
+    { &CdrStreamUnionCase_RdKey_desc, &rd_expected },
+    { &CdrStreamUnionCase_RdDefKey_desc, &rddef_expected },
+    { &CdrStreamUnionCase_RdStr_desc, NULL }
+  };
+  struct dds_cdrstream_desc wr_desc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&wr_desc, &CdrStreamUnionCase_WrKey_desc), DDS_RETCODE_OK);
+  for (size_t i = 0; i < sizeof (readers) / sizeof (readers[0]); i++)
+  {
+    tprintf ("reader %s\n", readers[i].desc->m_typename);
+    struct dds_cdrstream_desc rd_desc;
+    CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&rd_desc, readers[i].desc), DDS_RETCODE_OK);
+    const bool keyed = readers[i].expected != NULL;
+    for (int key_only = 0; key_only <= (keyed ? 1 : 0); key_only++)
+    {
+      dds_ostream_t os;
+      dds_ostream_init (&os, a, 0, XCDR2);
+      if (key_only)
+        CU_ASSERT_FATAL (dds_stream_write_key (&os, DDS_CDR_KEY_SERIALIZATION_SAMPLE, a, (const char *) &wr_sample, &wr_desc));
+      else
+        CU_ASSERT_FATAL (dds_stream_write_sample (&os, a, &wr_sample, &wr_desc));
+      uint32_t size;
+      CU_ASSERT_EQ_FATAL (dds_stream_normalize (os.m_buffer, os.m_index, false, XCDR2, &rd_desc, key_only, &size), DDS_STREAM_NORMALIZE_SUCCESS);
+      CU_ASSERT_EQ_FATAL (size, os.m_index);
+
+      /* Start from a sample holding a different value in the selected case
+         (or an allocated string) to check that reading replaces it. */
+      dds_istream_t is;
+      dds_istream_init_well_formed (&is, size, os.m_buffer, XCDR2);
+      if (readers[i].desc == &CdrStreamUnionCase_RdStr_desc)
+      {
+        CdrStreamUnionCase_RdStr s = { .k = { ._d = 3, ._u.s = dds_string_dup ("stale") }, .guard = 0 };
+        dds_stream_read_sample (&is, &s, a, &rd_desc);
+        CU_ASSERT_EQ (s.k._d, 3);
+        CU_ASSERT_FATAL (s.k._u.s != NULL);
+        CU_ASSERT_STREQ (s.k._u.s, "");
+        CU_ASSERT_EQ (s.guard, 0x11223344);
+        dds_stream_free_sample (&s, a, rd_desc.ops.ops);
+      }
+      else
+      {
+        /* RdKey and RdDefKey have the same layout */
+        CdrStreamUnionCase_RdKey s = { .k = { ._d = 3, ._u.b = 0xdeadbeef }, .guard = 0 };
+        if (key_only)
+          CU_ASSERT_FATAL (dds_stream_read_key (&is, (char *) &s, a, &rd_desc));
+        else
+          dds_stream_read_sample (&is, &s, a, &rd_desc);
+        CU_ASSERT_EQ (s.k._d, 3);
+        CU_ASSERT_EQ (s.k._u.b, 0);
+        CU_ASSERT_EQ (s.guard, key_only ? 0 : 0x11223344);
+      }
+      CU_ASSERT_EQ (is.m_index, size);
+
+      check_union_omitted_case_print (&rd_desc, os.m_buffer, size, key_only);
+      if (keyed)
+        check_union_omitted_case_key (&rd_desc, readers[i].expected, os.m_buffer, size, key_only);
+      dds_ostream_fini (&os, a);
+    }
+    dds_cdrstream_desc_fini (&rd_desc, a);
+  }
+  dds_cdrstream_desc_fini (&wr_desc, a);
+}
+
+#define D(n) (&CdrStreamUnionCase_ ## n ## _desc)
+CU_Test (ddsc_cdrstream, appendable_union_omitted_case_normalize)
+{
+  const struct {
+    const dds_topic_descriptor_t *desc;
+    enum dds_cdr_enc_version version;
+    bool valid;
+    uint32_t cdrsize;
+    const uint8_t *cdr;
+  } tests[] = {
+    // An appendable union may end after a discriminator that selects a case
+    { D(RdKey), XCDR2, true, CDR(DHDR(DHDR(8,3), PAD3, 32,7)) },
+    { D(RdKey), XCDR2, true, CDR(DHDR(DHDR(8,3))) },
+    // but not with a partial case, nor without a DHEADER
+    { D(RdKey), XCDR2, false, CDR(DHDR(DHDR(8,3, 8,0))) },
+    { D(RdKey), XCDR2, false, CDR(DHDR(DHDR(8,3, PAD3, 16,0))) },
+    { D(RdKey), XCDR1, false, CDR(8,3) },
+    { D(RdKey), XCDR1, true, CDR(8,3, PAD3, 32,7) },
+    // A final union never omits a selected case, also not at the end of a
+    // DHEADER of an appendable struct
+    { D(FinalTop), XCDR2, false, CDR(8,3) },
+    { D(FinalTop), XCDR2, true, CDR(8,2) },
+    { D(FinalFirst), XCDR2, false, CDR(DHDR(8,3)) },
+    { D(FinalFirst), XCDR2, true, CDR(DHDR(8,3, PAD3, 32,5)) },
+    { D(FinalFirst), XCDR2, true, CDR(DHDR(8,2)) },
+    // nor when nested in an appendable union that ends there
+    { D(Nested), XCDR2, false, CDR(DHDR(8,2, 8,3), PAD2, 32,7) },
+    { D(Nested), XCDR2, true, CDR(DHDR(8,2, 8,3, PAD2, 32,5), 32,7) },
+    // Omitted cases of an outer and an inner appendable union
+    { D(Nested), XCDR2, true, CDR(DHDR(8,1, PAD3, DHDR(8,3)), PAD3, 32,7) },
+    { D(Nested), XCDR2, true, CDR(DHDR(8,2), PAD3, 32,7) },
+    { D(Nested), XCDR2, true, CDR(DHDR(8,3), PAD3, 32,7) }
+  };
+  for (uint32_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    uint32_t act_size;
+    tprintf ("running test %"PRIu32" for type %s\n", i, tests[i].desc->m_typename);
+    run_test_normalize (tests[i].desc, tests[i].cdr, tests[i].cdrsize, tests[i].version, tests[i].valid, DDS_STREAM_NORMALIZE_FLAG_NONE, &act_size);
+    if (tests[i].valid)
+      CU_ASSERT_EQ_FATAL (tests[i].cdrsize, act_size);
+  }
+}
+#undef D
+
+CU_Test (ddsc_cdrstream, appendable_union_omitted_nested_case)
+{
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  struct dds_cdrstream_desc desc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, &CdrStreamUnionCase_Nested_desc), DDS_RETCODE_OK);
+  const struct {
+    uint32_t cdrsize;
+    const uint8_t *cdr;
+    CdrStreamUnionCase_Nested expected;
+  } tests[] = {
+    { CDR(DHDR(8,1, PAD3, DHDR(8,3)), PAD3, 32,7), { .o = { ._d = 1, ._u.u = { ._d = 3, ._u.b = 0 } }, .guard = 7 } },
+    { CDR(DHDR(8,2), PAD3, 32,7), { .o = { ._d = 2, ._u.f = { ._d = 0 } }, .guard = 7 } },
+    { CDR(DHDR(8,3), PAD3, 32,7), { .o = { ._d = 3, ._u.d = { ._d = 0 } }, .guard = 7 } }
+  };
+  for (uint32_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    tprintf ("running test %"PRIu32"\n", i);
+    void *cdr = ddsrt_memdup (tests[i].cdr, tests[i].cdrsize);
+    uint32_t size;
+    CU_ASSERT_EQ_FATAL (dds_stream_normalize (cdr, tests[i].cdrsize, false, XCDR2, &desc, false, &size), DDS_STREAM_NORMALIZE_SUCCESS);
+    CU_ASSERT_EQ_FATAL (size, tests[i].cdrsize);
+    CdrStreamUnionCase_Nested s;
+    memset (&s, 0, sizeof (s));
+    s.o._d = 1;
+    s.o._u.u = (CdrStreamUnionCase_RdU) { ._d = 3, ._u.b = 0xdeadbeef };
+    dds_istream_t is;
+    dds_istream_init_well_formed (&is, size, cdr, XCDR2);
+    dds_stream_read_sample (&is, &s, a, &desc);
+    CU_ASSERT_EQ (is.m_index, size);
+    const CdrStreamUnionCase_Nested *exp = &tests[i].expected;
+    CU_ASSERT_EQ (s.o._d, exp->o._d);
+    switch (exp->o._d)
+    {
+      case 1: CU_ASSERT_EQ (s.o._u.u._d, exp->o._u.u._d); CU_ASSERT_EQ (s.o._u.u._u.b, exp->o._u.u._u.b); break;
+      case 2: CU_ASSERT_EQ (s.o._u.f._d, exp->o._u.f._d); break;
+      case 3: CU_ASSERT_EQ (s.o._u.d._d, exp->o._u.d._d); break;
+    }
+    CU_ASSERT_EQ (s.guard, exp->guard);
+    char buf[100];
+    dds_istream_init_well_formed (&is, size, cdr, XCDR2);
+    (void) dds_stream_print_sample (&is, &desc, buf, sizeof (buf));
+    tprintf ("sample: %s\n", buf);
+    CU_ASSERT_EQ (is.m_index, size);
+    ddsrt_free (cdr);
+  }
+  dds_cdrstream_desc_fini (&desc, a);
 }

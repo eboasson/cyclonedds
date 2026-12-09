@@ -263,8 +263,12 @@ static bool gen_serdata_key (const struct dds_sertype_default *type, struct dds_
   {
     const dds_istream_t *is = input;
     /* Mutable key members can arrive in any order. Reserialize them in local
-       declaration order so equal keys have identical bytes in the instance map. */
-    if (is->m_xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_2 && !(desc->flagset & DDS_TOPIC_KEY_MUTABLE))
+       declaration order so equal keys have identical bytes in the instance map.
+       An appendable union in the key can arrive without the case that the
+       local type selects; reserializing adds that case with its default value. */
+    const bool may_omit_union_case =
+      (desc->flagset & (DDS_TOPIC_KEY_UNION | DDS_TOPIC_KEY_APPENDABLE)) == (DDS_TOPIC_KEY_UNION | DDS_TOPIC_KEY_APPENDABLE);
+    if (is->m_xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_2 && !(desc->flagset & DDS_TOPIC_KEY_MUTABLE) && !may_omit_union_case)
     {
       kh->buftype = KEYBUFTYPE_DYNALIAS;
       assert (is->m_size < (1u << 30));
