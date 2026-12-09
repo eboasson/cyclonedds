@@ -31,6 +31,13 @@ xmltype_case(union_evolution_sequence_keyed_disc ${vars} ${keyed_disc}
 xmltype_case(union_evolution_top_level_disc_key_differs ${vars} RD_LABEL=9 WR_DISC_KEY=true
   -q type-consistency types.xml UnionEvolution::WriterChoice/UnionEvolution::ReaderChoice)
 
+# An ordinary field of a mutable struct is compared after erasing the key
+# annotation from the union discriminator. Exercise both directions.
+xmltype_case(union_evolution_erased_writer_disc_key ${vars} RD_LABEL=9 WR_DISC_KEY=true
+  -e extra.xml types.xml ${slot} extra.xml)
+xmltype_case(union_evolution_erased_reader_disc_key ${vars} RD_LABEL=9 RD_DISC_KEY=true
+  -e extra.xml types.xml ${slot} extra.xml)
+
 # The reader default gives every active writer arm a compatible reader arm,
 # including label 9, so the union can also be the key of a struct.
 xmltype_case(union_evolution_key_covered ${vars} SLOT_KEY=true RD_LABEL=default

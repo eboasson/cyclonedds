@@ -3506,12 +3506,8 @@ static struct xt_type *xt_type_key_erased (struct ddsi_domaingv *gv, const struc
     }
     case DDS_XTypes_TK_UNION: {
       struct xt_type *tke = xt_dup (gv, t);
-      for (uint32_t i = 0; i < tke->_u.union_type.members.length; i++)
-      {
-        struct xt_union_member *m = &tke->_u.union_type.members.seq[i];
-        if (m->flags & DDS_XTypes_IS_KEY)
-          m->flags &= (DDS_XTypes_MemberFlag) ~DDS_XTypes_IS_KEY;
-      }
+      /* Only the discriminator of a union can be a key. */
+      tke->_u.union_type.disc_flags &= (DDS_XTypes_MemberFlag) ~DDS_XTypes_IS_KEY;
       return tke;
     }
     default:
