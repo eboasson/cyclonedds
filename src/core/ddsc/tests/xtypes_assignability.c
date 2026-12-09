@@ -19,6 +19,7 @@
 #include "dds/ddsrt/atomics.h"
 #include "dds/ddsrt/time.h"
 #include "dds/ddsrt/heap.h"
+#include "dds/ddsrt/log.h"
 #include "dds/ddsrt/string.h"
 #include "dds/ddsi/ddsi_entity.h"
 #include "dds/ddsi/ddsi_entity_index.h"
@@ -39,6 +40,7 @@
 #include "config_env.h"
 #include "test_common.h"
 
+#include "CdrStreamTryconstruct.h"
 #include "XSpace.h"
 #include "XSpaceEnum.h"
 #include "XSpaceEnumUnion.h"
@@ -920,4 +922,52 @@ CU_Test (ddsc_xtypes_assignability, bitmask_uint_union_discriminator_try_constru
   do_test (&XSpaceEnumUnionRd_bitmask_uint_default_long_desc, NULL, &XSpaceEnumUnionWr_uint8_default_string_desc, NULL, false, 0, false, 0);
   do_test (&XSpaceEnumUnionRd_bitmask_uint_default_long_desc, NULL, &XSpaceEnumUnionWr_bitmask_implicit_none_desc, NULL, false, 0, false, 0);
   do_test (&XSpaceEnumUnionRd_bitmask_uint_default_long_desc, NULL, &XSpaceEnumUnionWr_uint8_implicit_none_desc, NULL, false, 0, false, 0);
+}
+
+static void count_historical_conversion_warnings (void *arg, const dds_log_data_t *msg)
+{
+  if ((msg->priority & DDS_LC_WARNING) && strstr (msg->message, "failed in topic type conversion"))
+    ddsrt_atomic_inc32 (arg);
+}
+
+CU_Test (ddsc_xtypes_assignability, historical_discard)
+{
+  const dds_entity_t pp = dds_create_participant (DDS_DOMAIN_DEFAULT, NULL, NULL);
+  CU_ASSERT_GT_FATAL (pp, 0);
+  char name[100];
+  create_unique_topic_name ("historical_discard", name, sizeof (name));
+  dds_qos_t *qos = dds_create_qos ();
+  dds_qset_reliability (qos, DDS_RELIABILITY_RELIABLE, DDS_SECS (1));
+  dds_qset_durability (qos, DDS_DURABILITY_TRANSIENT_LOCAL);
+  dds_qset_history (qos, DDS_HISTORY_KEEP_ALL, 0);
+  dds_qset_durability_service (qos, 0, DDS_HISTORY_KEEP_ALL, 0, DDS_LENGTH_UNLIMITED, DDS_LENGTH_UNLIMITED, DDS_LENGTH_UNLIMITED);
+  dds_qset_type_consistency (qos, DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION, true, true, false, false, true);
+  dds_qset_data_representation (qos, 1, (dds_data_representation_id_t[]) { DDS_DATA_REPRESENTATION_XCDR2 });
+  const dds_entity_t wtopic = dds_create_topic (pp, &CdrStreamTryconstruct_mutable_wide_desc, name, qos, NULL);
+  const dds_entity_t rtopic = dds_create_topic (pp, &CdrStreamTryconstruct_mutable_narrow_desc, name, qos, NULL);
+  CU_ASSERT_GT_FATAL (wtopic, 0);
+  CU_ASSERT_GT_FATAL (rtopic, 0);
+  const dds_entity_t wr = dds_create_writer (pp, wtopic, qos, NULL);
+  CU_ASSERT_GT_FATAL (wr, 0);
+  char oversized[9] = "oversize", fitting[9] = "fits";
+  CU_ASSERT_EQ_FATAL (dds_write (wr, &(CdrStreamTryconstruct_mutable_wide){ .text = &oversized, .guard = 1 }), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_write (wr, &(CdrStreamTryconstruct_mutable_wide){ .text = &fitting, .guard = 2 }), DDS_RETCODE_OK);
+
+  /* Creating a local reliable reader replays the writer's retained samples. */
+  ddsrt_atomic_uint32_t warnings = DDSRT_ATOMIC_UINT32_INIT (0);
+  dds_set_log_sink (count_historical_conversion_warnings, &warnings);
+  const dds_entity_t rd = dds_create_reader (pp, rtopic, qos, NULL);
+  dds_set_log_sink (NULL, NULL);
+  dds_delete_qos (qos);
+  CU_ASSERT_GT_FATAL (rd, 0);
+  CU_ASSERT_EQ (ddsrt_atomic_ld32 (&warnings), 0);
+  void *samples[2] = { NULL, NULL };
+  dds_sample_info_t si[2];
+  CU_ASSERT_EQ_FATAL (dds_take (rd, samples, si, 2, 2), 1);
+  const CdrStreamTryconstruct_mutable_narrow *sample = samples[0];
+  CU_ASSERT_FATAL (si[0].valid_data && sample->text);
+  CU_ASSERT_STREQ (*sample->text, fitting);
+  CU_ASSERT_EQ (sample->guard, 2);
+  CU_ASSERT_EQ (dds_return_loan (rd, samples, 1), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (dds_delete (pp), DDS_RETCODE_OK);
 }

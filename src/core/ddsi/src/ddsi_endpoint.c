@@ -397,13 +397,8 @@ void ddsi_deliver_historical_data (const struct ddsi_writer *wr, const struct dd
   while (ddsi_whc_sample_iter_borrow_next (&it, &sample))
   {
     struct ddsi_serdata *payload;
-    if (ddsi_serdata_ref_as_type (&payload, rd->type, sample.serdata) != DDS_RETCODE_OK)
-    {
-      if (payload == NULL)
-        GVWARNING ("local: deserialization of %s/%s as %s/%s failed in topic type conversion\n",
-                   wr->xqos->topic_name, wr->type->type_name, rd->xqos->topic_name, rd->type->type_name);
-    }
-    else
+    const dds_return_t rc = ddsi_serdata_ref_as_type (&payload, rd->type, sample.serdata);
+    if (rc == DDS_RETCODE_OK)
     {
       struct ddsi_writer_info wrinfo;
       struct ddsi_tkmap_instance *tk = ddsi_tkmap_lookup_instance_ref (tkmap, payload);
@@ -411,6 +406,11 @@ void ddsi_deliver_historical_data (const struct ddsi_writer *wr, const struct dd
       (void) ddsi_rhc_store (rd->rhc, &wrinfo, payload, tk);
       ddsi_tkmap_instance_unref (tkmap, tk);
       ddsi_serdata_unref (payload);
+    }
+    else if (rc != DDS_RETCODE_NO_DATA)
+    {
+      GVWARNING ("local: deserialization of %s/%s as %s/%s failed in topic type conversion\n",
+                 wr->xqos->topic_name, wr->type->type_name, rd->xqos->topic_name, rd->type->type_name);
     }
   }
 }
