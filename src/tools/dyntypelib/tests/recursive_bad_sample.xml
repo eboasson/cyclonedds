@@ -1,0 +1,6 @@
+<sample>
+  <children>
+    <item><children><item><value>42</value></item></children></item>
+    <item><value>not-a-number</value></item>
+  </children>
+</sample>

@@ -97,6 +97,10 @@ dds_return_t dtl_print_sample_to (struct dyntypelib *dtl, bool valid_data, const
 dds_return_t dtl_print_sample_to_string (struct dyntypelib *dtl, bool valid_data, const void *sample, const DDS_XTypes_CompleteTypeObject *typeobj, const struct dtl_sample_print_options *opts, char **str, size_t *len,
   struct dyntypelib_error *err);
 void *dtl_scan_sample (struct dyntypelib *dtl, const struct elem *input, const DDS_XTypes_CompleteTypeObject *typeobj, const bool ignore_unknown_members, struct dyntypelib_error *err);
+/* Pass the descriptor for typeobj to free partially populated values on parse
+   errors. The caller owns a successful sample and may use dds_sample_free. */
+void *dtl_scan_sample_with_desc (struct dyntypelib *dtl, const struct elem *input, const DDS_XTypes_CompleteTypeObject *typeobj,
+                                 const dds_topic_descriptor_t *desc, bool ignore_unknown_members, struct dyntypelib_error *err);
 
 /* valid_data selects the comparison scope: true compares all fields, false
    compares only values reachable through key-annotated member paths. */

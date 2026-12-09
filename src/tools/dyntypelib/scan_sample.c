@@ -10,6 +10,7 @@
 
 #define _CRT_SECURE_NO_WARNINGS // mbstowcs, strcpy, wcscpy
 
+#include <errno.h>
 #include <locale.h>
 
 #include <stdio.h>
@@ -57,8 +58,9 @@ static bool getfloat32 (const char *data, float *v)
 static bool getint64 (const char *data, int64_t *v)
 {
   char *endp;
+  errno = 0;
   long long x = strtoll (data, &endp, 0);
-  if (*data && strspn (endp, " \t") == strlen (endp)) {
+  if (data != endp && errno != ERANGE && strspn (endp, " \t") == strlen (endp)) {
     *v = (int64_t) x;
     return true;
   }
@@ -68,8 +70,9 @@ static bool getint64 (const char *data, int64_t *v)
 static bool getuint64 (const char *data, uint64_t *v)
 {
   char *endp;
+  errno = 0;
   unsigned long long x = strtoull (data, &endp, 0);
-  if (*data && strspn (endp, " \t") == strlen (endp)) {
+  if (data != endp && errno != ERANGE && data[strspn (data, " \t\n\r\f\v")] != '-' && strspn (endp, " \t") == strlen (endp)) {
     *v = (uint64_t) x;
     return true;
   }
@@ -135,6 +138,8 @@ static wchar_t *s2w_strdup (const char *s)
   // FIXME: Should probably not be setting locale
   setlocale(LC_ALL, "");
   size_t n = mbstowcs (NULL, s, 0);
+  if (n == (size_t) -1)
+    return NULL;
   wchar_t *w = ddsrt_malloc ((n + 1) * sizeof (*w));
   if (mbstowcs (w, s, n + 1) == (size_t) -1)
   {
@@ -144,53 +149,46 @@ static wchar_t *s2w_strdup (const char *s)
   return w;
 }
 
-static bool scan_sample1_simple (unsigned char * const base, const uint8_t disc, struct elem const * const elem, struct dyntypelib_error *err)
+static bool scan_sample1_simple (unsigned char * const base, const uint8_t disc, const char *data)
 {
   switch (disc)
   {
     case DDS_XTypes_TK_BOOLEAN:
-      return getbool (elem->data, (bool *) base);
+      return getbool (data, (bool *) base);
     case DDS_XTypes_TK_INT8:
-      return getint8 (elem->data, (int8_t *) base);
+      return getint8 (data, (int8_t *) base);
     case DDS_XTypes_TK_INT16:
-      return getint16 (elem->data, (int16_t *) base);
+      return getint16 (data, (int16_t *) base);
     case DDS_XTypes_TK_INT32:
-      return getint32 (elem->data, (int32_t *) base);
+      return getint32 (data, (int32_t *) base);
     case DDS_XTypes_TK_INT64:
-      return getint64 (elem->data, (int64_t *) base);
+      return getint64 (data, (int64_t *) base);
     case DDS_XTypes_TK_UINT8: case DDS_XTypes_TK_BYTE:
-      return getuint8 (elem->data, (uint8_t *) base);
+      return getuint8 (data, (uint8_t *) base);
     case DDS_XTypes_TK_UINT16:
-      return getuint16 (elem->data, (uint16_t *) base);
+      return getuint16 (data, (uint16_t *) base);
     case DDS_XTypes_TK_UINT32:
-      return getuint32 (elem->data, (uint32_t *) base);
+      return getuint32 (data, (uint32_t *) base);
     case DDS_XTypes_TK_UINT64:
-      return getuint64 (elem->data, (uint64_t *) base);
+      return getuint64 (data, (uint64_t *) base);
     case DDS_XTypes_TK_CHAR8:
-      if (strlen(elem->data) > 1)
-        *(char *) base = (char)strtol(elem->data, NULL, 0);
-      else
-        *(char *) base = elem->data[0];
-      return true;
+      if (strlen (data) > 1)
+        return getuint8 (data, (uint8_t *) base);
+      *(char *) base = data[0];
+      return data[0] != 0;
     case DDS_XTypes_TK_STRING8:
-      *(char **) base = ddsrt_strdup (elem->data);
+      *(char **) base = ddsrt_strdup (data);
       return true;
     case DDS_XTypes_TK_FLOAT32:
-      return getfloat32 (elem->data, (float *) base);
+      return getfloat32 (data, (float *) base);
     case DDS_XTypes_TK_FLOAT64:
-      return getfloat64 (elem->data, (double *) base);
+      return getfloat64 (data, (double *) base);
     case DDS_XTypes_TK_FLOAT128:
-      return getfloat128 (elem->data, base);
+      return getfloat128 (data, base);
     case DDS_XTypes_TK_CHAR16:
-      if (mbtowc ((wchar_t *) base, elem->data, strlen (elem->data)) < 0)
-        return false;
-      return true;
+      return data[0] && mbtowc ((wchar_t *) base, data, strlen (data)) == (int) strlen (data);
     case DDS_XTypes_TK_STRING16:
-      if ((*((wchar_t **) base) = s2w_strdup (elem->data)) == NULL) {
-        dtl_set_error (err, elem, "invalid multibyte string\n");
-        return false;
-      }
-      return true;
+      return (*((wchar_t **) base) = s2w_strdup (data)) != NULL;
   }
   return false;
 }
@@ -253,15 +251,12 @@ static bool scan_sample1_ti (struct dyntypelib *dtl, unsigned char * obj, DDS_XT
     obj = *((void **) obj);
   }
 
-  if (scan_sample1_simple (obj, typeid->_d, elem, err))
-    return true;
-
   switch (typeid->_d)
   {
     case DDS_XTypes_TI_STRING8_SMALL:
     case DDS_XTypes_TI_STRING8_LARGE:
       if (dtl_is_unbounded_string_ti (typeid))
-        *(char **) obj = ddsrt_strdup (elem->data);
+        *(char **) obj = ddsrt_strdup (elem->data ? elem->data : "");
       else if (!elem->data)
         strcpy ((char *) obj, "");
       else if (strlen (elem->data) > dtl_bounded_string_bound_ti (typeid))
@@ -272,13 +267,16 @@ static bool scan_sample1_ti (struct dyntypelib *dtl, unsigned char * obj, DDS_XT
 
     case DDS_XTypes_TI_STRING16_SMALL:
     case DDS_XTypes_TI_STRING16_LARGE: {
-      wchar_t *ws = s2w_strdup (elem->data);
+      wchar_t *ws = s2w_strdup (elem->data ? elem->data : "");
       if (ws == NULL)
         return (dtl_set_error (err, elem, "invalid multibyte string\n") == DDS_RETCODE_OK);
       if (dtl_is_unbounded_string_ti (typeid))
         *(wchar_t **) obj = ws;
       else if (wcslen (ws) > dtl_bounded_string_bound_ti (typeid))
+      {
+        ddsrt_free (ws);
         return (dtl_set_error (err, elem, "oversize bounded string\n") == DDS_RETCODE_OK);
+      }
       else
       {
         wcscpy ((wchar_t *) obj, ws);
@@ -314,8 +312,9 @@ static bool scan_sample1_ti (struct dyntypelib *dtl, unsigned char * obj, DDS_XT
     }
   }
 
-  abort ();
-  return false;
+  if (!scan_sample1_simple (obj, typeid->_d, elem->data ? elem->data : ""))
+    return (dtl_set_error (err, elem, "invalid value for %s\n", elem->name) == DDS_RETCODE_OK);
+  return true;
 }
 
 static const DDS_XTypes_CompleteStructType *get_base_struct_type_ti (struct dyntypelib *dtl, DDS_XTypes_TypeIdentifier const * const typeid);
@@ -465,11 +464,6 @@ static bool scan_sample1_to (struct dyntypelib *dtl, unsigned char *obj, DDS_XTy
     obj = *((void **) obj);
   }
 
-  if (scan_sample1_simple (obj, typeobj->_d, elem, err))
-  {
-    return true;
-  }
-
   switch (typeobj->_d)
   {
     case DDS_XTypes_TK_ALIAS:
@@ -491,6 +485,11 @@ static bool scan_sample1_to (struct dyntypelib *dtl, unsigned char *obj, DDS_XTy
         }
         else
         {
+          /* Scanning a second value into the same storage could orphan an
+             allocation or change the active arm of a partially built union. */
+          for (const struct elem *p = elem->children; p != melem; p = p->next)
+            if (strcmp (p->name, melem->name) == 0)
+              return (dtl_set_error (err, melem, "duplicate member %s\n", melem->name) == DDS_RETCODE_OK);
           const bool m_is_opt_or_ext = m->common.member_flags & (DDS_XTypes_IS_OPTIONAL | DDS_XTypes_IS_EXTERNAL);
           if (!scan_sample1_ti (dtl, m_base, &m->common.member_type_id, melem, m_is_opt_or_ext, ignore_unknown_members, err))
             return false;
@@ -531,8 +530,8 @@ static bool scan_sample1_to (struct dyntypelib *dtl, unsigned char *obj, DDS_XTy
     case DDS_XTypes_TK_BITMASK: { // FIXME: symbolic names?
       const DDS_XTypes_CompleteBitmaskType *t = &typeobj->_u.bitmask_type;
       uint64_t v;
-      if (!getuint64 (elem->data, &v))
-        return (dtl_set_error (err, elem, "bitmask value \"%s\" not handled\n", elem->data) == DDS_RETCODE_OK);
+      if (!elem->data || !getuint64 (elem->data, &v))
+        return (dtl_set_error (err, elem, "invalid bitmask value\n") == DDS_RETCODE_OK);
       uint64_t flags = 0;
       for (uint32_t i = 0; i < t->flag_seq._length; i++)
         flags |= (uint64_t)1 << t->flag_seq._buffer[i].common.position;
@@ -554,19 +553,25 @@ static bool scan_sample1_to (struct dyntypelib *dtl, unsigned char *obj, DDS_XTy
     }
   }
 
-  abort ();
-  return false;
+  if (!scan_sample1_simple (obj, typeobj->_d, elem->data ? elem->data : ""))
+    return (dtl_set_error (err, elem, "invalid value for %s\n", elem->name) == DDS_RETCODE_OK);
+  return true;
 }
 
-void *dtl_scan_sample (struct dyntypelib *dtl, const struct elem *input, const DDS_XTypes_CompleteTypeObject *typeobj, const bool ignore_unknown_members, struct dyntypelib_error *err)
+void *dtl_scan_sample_with_desc (struct dyntypelib *dtl, const struct elem *input, const DDS_XTypes_CompleteTypeObject *typeobj,
+                                 const dds_topic_descriptor_t *desc, bool ignore_unknown_members, struct dyntypelib_error *err)
 {
   unsigned char *sample = ddsrt_calloc (1, dtl_get_typeobj_size (dtl, typeobj));
   if (scan_sample1_to (dtl, sample, typeobj, input, false, ignore_unknown_members, err))
     return sample;
+  if (desc)
+    dds_sample_free (sample, desc, DDS_FREE_ALL);
   else
-  {
-    // FIXME: leaks
-    ddsrt_free (sample);
-    return NULL;
-  }
+    ddsrt_free (sample); /* The legacy interface does not supply the descriptor. */
+  return NULL;
+}
+
+void *dtl_scan_sample (struct dyntypelib *dtl, const struct elem *input, const DDS_XTypes_CompleteTypeObject *typeobj, const bool ignore_unknown_members, struct dyntypelib_error *err)
+{
+  return dtl_scan_sample_with_desc (dtl, input, typeobj, NULL, ignore_unknown_members, err);
 }

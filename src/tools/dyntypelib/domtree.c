@@ -82,9 +82,8 @@ static int proc_elem_close (void *varg, uintptr_t eleminfo, int line)
 
 static void xml_error (void *varg, const char *msg, int line)
 {
-  (void) varg;
-  fprintf (stderr, "%d:%s\n", line, msg);
-  exit (1);
+  const struct proc_arg *arg = varg;
+  fprintf (stderr, "%s:%d: %s\n", arg->fname, line, msg);
 }
 
 static void print_elem (const struct elem *elem, int indent)
@@ -137,8 +136,11 @@ struct elem *domtree_from_file (const char *fname)
     .root = NULL
   };
   struct ddsrt_xmlp_state *xmlp_st = ddsrt_xmlp_new_file (fp, &proc_arg, &xmlp_cb);
-  if (ddsrt_xmlp_parse (xmlp_st) < 0)
-    proc_arg.root = NULL; // FIXME: leaks a bit
+  if (ddsrt_xmlp_parse (xmlp_st) < 0 && proc_arg.root != NULL)
+  {
+    domtree_free (proc_arg.root);
+    proc_arg.root = NULL;
+  }
   ddsrt_xmlp_free (xmlp_st);
   fclose (fp);
   return proc_arg.root;

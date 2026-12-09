@@ -106,6 +106,13 @@ CU_Test (dyntypelib, recursive_inheritance)
   dds_stream_free_sample (sample, &dds_cdrstream_default_allocator, desc->m_ops);
   ddsrt_free (sample);
   domtree_free (input);
+  /* A conversion failure in the second item must release the recursive
+     sequence allocated while reading the first item. */
+  input = domtree_from_file (DYNTYPELIB_TEST_DATA_DIR "/recursive_bad_sample.xml");
+  CU_ASSERT_NEQ_FATAL (input, NULL);
+  CU_ASSERT_EQ (dtl_scan_sample_with_desc (dtl, input, &base->typeobj->_u.complete, desc, false, &err), NULL);
+  CU_ASSERT_NEQ (strstr (err.errmsg, "invalid value for value"), NULL);
+  domtree_free (input);
   dds_cdrstream_desc_fini (&cdr, &dds_cdrstream_default_allocator);
   dds_delete_topic_descriptor (desc);
   dtl_free (dtl);
