@@ -1,0 +1,24 @@
+<dds>
+  <types>
+    <module name="NestedKey">
+      <struct name="Bare" extensibility="mutable">
+        <member name="id" id="0" type="uint32" key="true"/>
+        <member name="x" id="1" type="nonBasic" nonBasicTypeName="InnerBare" key="true"/>
+        <member name="y" id="2" type="nonBasic" nonBasicTypeName="InnerBare"/>
+        <member name="guard" id="3" type="uint32"/>
+      </struct>
+      <struct name="Explicit" extensibility="mutable">
+        <member name="id" id="0" type="uint32" key="true"/>
+        <member name="x" id="1" type="nonBasic" nonBasicTypeName="InnerBare" key="true"/>
+        <member name="y" id="2" type="nonBasic" nonBasicTypeName="InnerExplicit"/>
+        <member name="guard" id="3" type="uint32"/>
+      </struct>
+      <struct name="Omitted" extensibility="mutable">
+        <member name="id" id="0" type="uint32" key="true"/>
+        <member name="x" id="1" type="nonBasic" nonBasicTypeName="InnerBare" key="true"/>
+        <member name="y" id="2" type="nonBasic" nonBasicTypeName="InnerOmitted"/>
+        <member name="guard" id="3" type="uint32"/>
+      </struct>
+    </module>
+  </types>
+</dds>

@@ -48,5 +48,6 @@ function(xmltype_expect_failure name diagnostic)
   xmltype_test_properties(${test})
 endfunction()
 
+add_subdirectory(nested_key)
 add_subdirectory(unions)
 add_subdirectory(variables)

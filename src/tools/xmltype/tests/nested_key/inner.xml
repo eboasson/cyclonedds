@@ -1,0 +1,18 @@
+<dds>
+  <types>
+    <module name="NestedKey">
+      <!-- An appendable value without k has one byte before XCDR1 parameter padding. -->
+      <struct name="InnerBare" extensibility="${XMLTYPE_EXTENSIBILITY:?set XMLTYPE_EXTENSIBILITY}">
+        <member name="v" id="1" type="uint8"/>
+        <member name="k" id="0" type="uint32" key="true"/>
+      </struct>
+      <struct name="InnerExplicit" extensibility="${XMLTYPE_EXTENSIBILITY:?set XMLTYPE_EXTENSIBILITY}">
+        <member name="v" id="1" type="uint8"/>
+        <member name="k" id="0" type="uint32" key="true" mustUnderstand="true"/>
+      </struct>
+      <struct name="InnerOmitted" extensibility="${XMLTYPE_EXTENSIBILITY:?set XMLTYPE_EXTENSIBILITY}">
+        <member name="v" id="1" type="uint8"/>
+      </struct>
+    </module>
+  </types>
+</dds>
