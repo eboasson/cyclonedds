@@ -11,6 +11,8 @@
 #ifndef DOMTREE_H
 #define DOMTREE_H
 
+#include <stdbool.h>
+
 struct attr {
   const char *file;
   int line;
@@ -32,6 +34,9 @@ struct elem {
 
 const char *getattr (const struct elem *elem, const char *name);
 struct elem *domtree_from_file (const char *fname);
+/* Expand shell-style environment variables in XML attribute values and text
+   when requested. The replacement values are not interpreted as XML. */
+struct elem *domtree_from_file_with_options (const char *fname, bool expand_env);
 void domtree_print (const struct elem *elem);
 void domtree_free (struct elem *root);
 

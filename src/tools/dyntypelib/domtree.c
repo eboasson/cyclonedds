@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "dds/dds.h"
+#include "dds/ddsrt/environ.h"
 #include "dds/ddsrt/xmlparser.h"
 #include "dds/ddsrt/hopscotch.h"
 #include "dds/ddsrt/string.h"
@@ -14,7 +15,18 @@
 struct proc_arg {
   const char *fname;
   struct elem *root;
+  bool expand_env;
 };
+
+static char *copy_value (const struct proc_arg *arg, const char *value, int line)
+{
+  if (!arg->expand_env)
+    return ddsrt_strdup (value);
+  char *text = ddsrt_expand_envvars_sh (value, UINT32_MAX);
+  if (text == NULL)
+    fprintf (stderr, "%s:%d: failed to expand environment variables in \"%.120s\"\n", arg->fname, line, value);
+  return text;
+}
 
 static int proc_elem_open (void *varg, uintptr_t parentinfo, uintptr_t *eleminfo, const char *name, int line)
 {
@@ -51,12 +63,15 @@ static int proc_elem_open (void *varg, uintptr_t parentinfo, uintptr_t *eleminfo
 static int proc_attr (void *varg, uintptr_t eleminfo, const char *name, const char *value, int line)
 {
   struct proc_arg * const arg = varg;
+  char *text = copy_value (arg, value, line);
+  if (text == NULL)
+    return -1;
   struct attr *attr = ddsrt_malloc (sizeof (*attr));
   struct elem *elem = (struct elem *) eleminfo;
   attr->file = arg->fname;
   attr->line = line;
   attr->name = ddsrt_strdup (name);
-  attr->value = ddsrt_strdup (value);
+  attr->value = text;
   attr->next = NULL;
   if (elem->attributes)
     elem->last_attr->next = attr;
@@ -68,10 +83,9 @@ static int proc_attr (void *varg, uintptr_t eleminfo, const char *name, const ch
 
 static int proc_elem_data (void *varg, uintptr_t eleminfo, const char *data, int line)
 {
-  (void) varg; (void) line;
   struct elem *elem = (struct elem *) eleminfo;
-  elem->data = ddsrt_strdup (data);
-  return 0;
+  elem->data = copy_value (varg, data, line);
+  return elem->data != NULL ? 0 : -1;
 }
 
 static int proc_elem_close (void *varg, uintptr_t eleminfo, int line)
@@ -119,7 +133,7 @@ const char *getattr (const struct elem *elem, const char *name)
   return NULL;
 }
 
-struct elem *domtree_from_file (const char *fname)
+struct elem *domtree_from_file_with_options (const char *fname, bool expand_env)
 {
   FILE *fp = fopen (fname, "r");
   if (fp == NULL)
@@ -133,7 +147,8 @@ struct elem *domtree_from_file (const char *fname)
   };
   struct proc_arg proc_arg = {
     .fname = fname,
-    .root = NULL
+    .root = NULL,
+    .expand_env = expand_env
   };
   struct ddsrt_xmlp_state *xmlp_st = ddsrt_xmlp_new_file (fp, &proc_arg, &xmlp_cb);
   if (ddsrt_xmlp_parse (xmlp_st) < 0 && proc_arg.root != NULL)
@@ -144,6 +159,11 @@ struct elem *domtree_from_file (const char *fname)
   ddsrt_xmlp_free (xmlp_st);
   fclose (fp);
   return proc_arg.root;
+}
+
+struct elem *domtree_from_file (const char *fname)
+{
+  return domtree_from_file_with_options (fname, false);
 }
 
 void domtree_print (const struct elem *root)
