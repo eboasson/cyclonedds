@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Writer and reader unions that differ only in cases the writer does not
+  send. UNION_EXT selects the union extensibility and KEY makes the union
+  the key of the enclosing mutable struct.
+-->
+<dds>
+  <types>
+    <module name="UnionExt">
+      <union name="WriterChoice" extensibility="${UNION_EXT:?set UNION_EXT}">
+        <discriminator type="uint8"/>
+        <case>
+          <caseDiscriminator value="1"/>
+          <member name="a" id="1" type="uint32"/>
+        </case>
+        <case>
+          <caseDiscriminator value="2"/>
+          <member name="b" id="2" type="uint32"/>
+        </case>
+      </union>
+      <!-- Same members, with an extra label or the default on member b. -->
+      <union name="ReaderChoice" extensibility="${UNION_EXT}">
+        <discriminator type="uint8"/>
+        <case>
+          <caseDiscriminator value="1"/>
+          <member name="a" id="1" type="uint32"/>
+        </case>
+        <case>
+          <caseDiscriminator value="2"/>
+          <caseDiscriminator value="${RD_EXTRA:?set RD_EXTRA}"/>
+          <member name="b" id="2" type="uint32"/>
+        </case>
+      </union>
+      <!-- A reader-only member selected by label 3 or by default. -->
+      <union name="WiderChoice" extensibility="${UNION_EXT}">
+        <discriminator type="uint8"/>
+        <case>
+          <caseDiscriminator value="1"/>
+          <member name="a" id="1" type="uint32"/>
+        </case>
+        <case>
+          <caseDiscriminator value="2"/>
+          <member name="b" id="2" type="uint32"/>
+        </case>
+        <case>
+          <caseDiscriminator value="${RD_EXTRA}"/>
+          <member name="c" id="3" type="uint32"/>
+        </case>
+      </union>
+      <struct name="WriterSlot" extensibility="mutable">
+        <member name="k" id="1" type="nonBasic" nonBasicTypeName="WriterChoice" key="${KEY:?set KEY}"/>
+        <member name="guard" id="2" type="uint32"/>
+      </struct>
+      <struct name="ReaderSlot" extensibility="mutable">
+        <member name="k" id="1" type="nonBasic" nonBasicTypeName="ReaderChoice" key="${KEY}"/>
+        <member name="guard" id="2" type="uint32"/>
+      </struct>
+      <struct name="WiderSlot" extensibility="mutable">
+        <member name="k" id="1" type="nonBasic" nonBasicTypeName="WiderChoice" key="${KEY}"/>
+        <member name="guard" id="2" type="uint32"/>
+      </struct>
+    </module>
+  </types>
+</dds>

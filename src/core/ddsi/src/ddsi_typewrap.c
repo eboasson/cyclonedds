@@ -3829,8 +3829,10 @@ ddsrt_nonnull_all
 static bool xt_union_labels_match (const struct DDS_XTypes_UnionCaseLabelSeq *ls1, const struct DDS_XTypes_UnionCaseLabelSeq *ls2)
 {
   /* UnionCaseLabelSeq is ordered by value (as noted in typeobject idl) */
+  if (ls1->_length != ls2->_length)
+    return false;
   for (uint32_t i = 0; i < ls1->_length; i++)
-    if (i >= ls2->_length || ls1->_buffer[i] != ls2->_buffer[i])
+    if (ls1->_buffer[i] != ls2->_buffer[i])
       return false;
   return true;
 }
@@ -4221,7 +4223,11 @@ static bool xt_is_assignable_from_union (struct ddsi_domaingv *gv, struct xt_ass
           return false;
       }
 
-      if (m1->id == m2->id && !xt_union_labels_match (&m1->label_seq, &m2->label_seq))
+      /* The default flag is part of the label set: a reader member that is
+         also the default selects values for which the writer sends no case. */
+      if (m1->id == m2->id &&
+          (!xt_union_labels_match (&m1->label_seq, &m2->label_seq) ||
+           (m1->flags & DDS_XTypes_IS_DEFAULT) != (m2->flags & DDS_XTypes_IS_DEFAULT)))
         m2_labels_match = false;
       if (xt_union_label_selects (&m1->label_seq, &m2->label_seq))
         t1_selects_t2_member = true;
