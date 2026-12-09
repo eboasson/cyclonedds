@@ -25,4 +25,14 @@ bool xmltype_check_match (dds_entity_t ws, dds_entity_t wr, dds_entity_t rd, uin
    from the two writes. DDS_TIME_INVALID selects a single sample check. */
 bool xmltype_check_sample (struct dyntypelib *dtl, dds_entity_t ws, dds_entity_t rd, const struct dyntype *rdtype, const void *expected, dds_time_t control_timestamp);
 
+struct xmltype_instance {
+  const char *label;
+  dds_instance_handle_t writer, reader;
+};
+
+/* Call after each write with the original sample, using the same type at
+   both endpoints. Store this observation in instances[index] and compare
+   it to the preceding observations. Labels remain owned by the caller. */
+bool xmltype_check_identity (struct dyntypelib *dtl, dds_entity_t ws, dds_entity_t wr, dds_entity_t rd, const struct dyntype *type, const void *sample, struct xmltype_instance *instances, size_t index, const char *label);
+
 #endif

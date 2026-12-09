@@ -12,6 +12,7 @@
 
 #include <inttypes.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "check.h"
 #include "dyntypelib.h"
@@ -90,7 +91,7 @@ static void show_sample (struct dyntypelib *dtl, const DDS_XTypes_CompleteTypeOb
     fprintf (stderr, "could not print %s: %s\n", label, err.errmsg);
 }
 
-bool xmltype_check_sample (struct dyntypelib *dtl, dds_entity_t ws, dds_entity_t rd, const struct dyntype *rdtype, const void *expected, dds_time_t control_timestamp)
+static bool check_sample (struct dyntypelib *dtl, dds_entity_t ws, dds_entity_t rd, const struct dyntype *rdtype, const void *expected, dds_time_t control_timestamp, dds_instance_handle_t *instance)
 {
   const ddsrt_mtime_t deadline = ddsrt_mtime_add_duration (ddsrt_time_monotonic (), DDS_SECS (5));
   const DDS_XTypes_CompleteTypeObject *type = &rdtype->typeobj->_u.complete;
@@ -140,6 +141,8 @@ bool xmltype_check_sample (struct dyntypelib *dtl, dds_entity_t ws, dds_entity_t
       return false;
     if (si.valid_data)
     {
+      if (instance)
+        *instance = si.instance_handle;
       if (!equal || control_timestamp == DDS_TIME_INVALID)
         return equal;
       got_control = true;
@@ -147,4 +150,42 @@ bool xmltype_check_sample (struct dyntypelib *dtl, dds_entity_t ws, dds_entity_t
   }
   fprintf (stderr, "timed out waiting for a valid reader sample\n");
   return false;
+}
+
+bool xmltype_check_sample (struct dyntypelib *dtl, dds_entity_t ws, dds_entity_t rd, const struct dyntype *rdtype, const void *expected, dds_time_t control_timestamp)
+{
+  return check_sample (dtl, ws, rd, rdtype, expected, control_timestamp, NULL);
+}
+
+bool xmltype_check_identity (struct dyntypelib *dtl, dds_entity_t ws, dds_entity_t wr, dds_entity_t rd, const struct dyntype *type, const void *sample, struct xmltype_instance *instances, size_t index, const char *label)
+{
+  struct xmltype_instance *cur = &instances[index];
+  cur->label = label;
+  if (!check_sample (dtl, ws, rd, type, sample, DDS_TIME_INVALID, &cur->reader))
+    return false;
+  cur->writer = dds_lookup_instance (wr, sample);
+  const dds_instance_handle_t lookup = dds_lookup_instance (rd, sample);
+  printf ("write %zu label=%s writer=%"PRIu64" reader=%"PRIu64"\n", index + 1, label, cur->writer, cur->reader);
+  if (cur->writer == DDS_HANDLE_NIL || cur->reader == DDS_HANDLE_NIL || lookup != cur->reader)
+  {
+    fprintf (stderr, "write %zu (%s): writer lookup=%"PRIu64", reader instance=%"PRIu64", reader lookup=%"PRIu64"\n",
+             index + 1, label, cur->writer, cur->reader, lookup);
+    return false;
+  }
+
+  /* Handles are opaque. Compare observations within each endpoint over
+     time, using the labels to specify the expected equivalence classes. */
+  for (size_t i = 0; i < index; i++)
+  {
+    const bool same = strcmp (instances[i].label, label) == 0;
+    const bool wr_same = instances[i].writer == cur->writer, rd_same = instances[i].reader == cur->reader;
+    if (wr_same != same || rd_same != same)
+    {
+      fprintf (stderr, "writes %zu (%s) and %zu (%s): expected %s, writer %s, reader %s\n",
+               i + 1, instances[i].label, index + 1, label, same ? "same instance" : "distinct instances",
+               wr_same ? "same" : "distinct", rd_same ? "same" : "distinct");
+      return false;
+    }
+  }
+  return true;
 }

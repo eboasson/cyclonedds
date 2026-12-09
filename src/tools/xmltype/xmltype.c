@@ -326,6 +326,17 @@ static bool is_assignment (const char *arg)
   return n > 0 && arg[n] == '=' && !(arg[0] >= '0' && arg[0] <= '9');
 }
 
+static bool publish_sample (dds_entity_t wr, const void *sample, const char *file,
+                            uint32_t print_cdr_level, dds_time_t timestamp)
+{
+  if (print_cdr_level)
+    print_sample_cdr (wr, sample);
+  const dds_return_t rc = timestamp == DDS_TIME_INVALID ? dds_write (wr, sample) : dds_write_ts (wr, sample, timestamp);
+  if (rc != DDS_RETCODE_OK)
+    fprintf (stderr, "%s: can't write: %s\n", file, dds_strretcode (rc));
+  return rc == DDS_RETCODE_OK;
+}
+
 static bool write_sample (struct dyntypelib *dtl, const char *file, const struct dyntype *type,
                           const dds_topic_descriptor_t *desc, bool diagnostic, const char *const *vars,
                           dds_entity_t wr, uint32_t print_cdr_level, dds_time_t timestamp)
@@ -333,13 +344,33 @@ static bool write_sample (struct dyntypelib *dtl, const char *file, const struct
   void *sample = load_sample (dtl, file, type, desc, diagnostic, vars);
   if (!sample)
     return false;
-  if (print_cdr_level)
-    print_sample_cdr (wr, sample);
-  dds_return_t rc = timestamp == DDS_TIME_INVALID ? dds_write (wr, sample) : dds_write_ts (wr, sample, timestamp);
+  const bool ok = publish_sample (wr, sample, file, print_cdr_level, timestamp);
   dds_sample_free (sample, desc, DDS_FREE_ALL);
-  if (rc != DDS_RETCODE_OK)
-    fprintf (stderr, "%s: can't write: %s\n", file, dds_strretcode (rc));
-  return rc == DDS_RETCODE_OK;
+  return ok;
+}
+
+static bool check_identity_writes (struct dyntypelib *dtl, const struct dyntype *type,
+                                   const dds_topic_descriptor_t *desc, const char *const *vars,
+                                   dds_entity_t ws, dds_entity_t wr, dds_entity_t rd,
+                                   uint32_t print_cdr_level, size_t count, char *const *pairs)
+{
+  struct xmltype_instance *instances = ddsrt_calloc (count, sizeof (*instances));
+  bool ok = true;
+  for (size_t i = 0; ok && i < count; i++)
+  {
+    const char *label = pairs[2 * i], *file = pairs[2 * i + 1];
+    void *sample = load_sample (dtl, file, type, desc, false, vars);
+    if (!sample)
+    {
+      ok = false;
+      break;
+    }
+    ok = publish_sample (wr, sample, file, print_cdr_level, DDS_TIME_INVALID) &&
+         xmltype_check_identity (dtl, ws, wr, rd, type, sample, instances, i, label);
+    dds_sample_free (sample, desc, DDS_FREE_ALL);
+  }
+  ddsrt_free (instances);
+  return ok;
 }
 
 static void usage (const char *argv0)
@@ -347,6 +378,7 @@ static void usage (const char *argv0)
   fprintf (stderr, "usage: %s [OPTIONS] TYPELIB... TYPE DATA...\n\
        %s [OPTIONS] [-d DISCARD.xml] -e EXPECTED.xml TYPELIB... WRITER[/READER] INPUT.xml\n\
        %s [OPTIONS] -q POLICY TYPELIB... WRITER[/READER]\n\
+       %s [OPTIONS] -I TYPELIB... TYPE LABEL INPUT.xml [LABEL INPUT.xml ...]\n\
 \n\
 OPTIONS:\n\
 -c BINDIGITS   set type consistency enforcement to BINDIGITS, which must\n\
@@ -367,13 +399,14 @@ OPTIONS:\n\
 -f FORMAT      print samples as json or xml\n\
 -x 0|1|2       force default (0) or XCDR version N\n\
 -i ID          use domain ID\n\
+-I             check instance identity across writes (same label = same instance)\n\
 -M             also print minimal type object\n\
 -P P           use partition instead of default\n\
 -R             use binary data without input validation\n\
 -s SEC         sleep SEC seconds after creating the reader/writer\n\
 -T NAME        use topic NAME\n\
 ",
-           argv0, argv0, argv0);
+           argv0, argv0, argv0, argv0);
   exit (2);
 }
 
@@ -388,6 +421,7 @@ int main (int argc, char **argv)
   const char *topicname = NULL;
   const char *discard_file = NULL;
   const char *expected_file = NULL;
+  bool check_identity = false;
   uint32_t expected_policy = 0;
   uint32_t entity_sleep_seconds = 0;
   int xcdrv = 0;
@@ -399,7 +433,7 @@ int main (int argc, char **argv)
     /* Stop getopt at operands even on systems that normally reorder argv.
        An assignment can be followed by more options. A consumed -- ends both. */
     const int before = optind;
-    const int opt = getopt (argc, argv, "+c:CEd:e:f:i:MP:q:Rs:T:x:");
+    const int opt = getopt (argc, argv, "+c:CEd:e:f:i:IMP:q:Rs:T:x:");
     if (opt == EOF)
     {
       if (vars && optind == before && optind < argc && is_assignment (argv[optind]))
@@ -448,6 +482,9 @@ int main (int argc, char **argv)
       case 'i':
         domainid = (uint32_t) atoi (optarg);
         break;
+      case 'I':
+        check_identity = true;
+        break;
       case 'M':
         print_min_typeobj = true;
         break;
@@ -489,15 +526,25 @@ int main (int argc, char **argv)
   int first_type = optind;
   while (first_type < argc && has_suffix (argv[first_type], ".xml"))
     first_type++;
-  const bool checking = expected_file != NULL || expected_policy != 0;
+  const bool checking = expected_file != NULL || expected_policy != 0 || check_identity;
   if (checking)
   {
-    if (first_type == optind || argc - first_type != (expected_file ? 2 : 1) ||
-        has_suffix (argv[first_type], ".bin") || (expected_file && !has_suffix (argv[first_type + 1], ".xml")))
+    if (first_type == optind || first_type == argc || has_suffix (argv[first_type], ".bin"))
       usage (argv[0]);
     const char *pair = argv[first_type];
     const char *slash = strchr (pair, '/');
     if (!pair[0] || (slash && (slash == pair || !slash[1] || strchr (slash + 1, '/'))))
+      usage (argv[0]);
+    const int remaining = argc - first_type - 1;
+    if (check_identity)
+    {
+      if (expected_file || expected_policy || slash || remaining < 2 || remaining % 2 != 0)
+        usage (argv[0]);
+      for (int i = first_type + 1; i < argc; i += 2)
+        if (!argv[i][0] || !has_suffix (argv[i + 1], ".xml"))
+          usage (argv[0]);
+    }
+    else if (remaining != (expected_file ? 1 : 0) || (expected_file && !has_suffix (argv[first_type + 1], ".xml")))
       usage (argv[0]);
   }
 
@@ -649,6 +696,12 @@ release_pair_qos:
         success = xmltype_check_match (ws, wr, rd, expected_policy);
         if (!success || expected_policy)
           break;
+        if (check_identity)
+        {
+          success = check_identity_writes (dtl, wrtype, wrdescriptor, vars, ws, wr, rd,
+                                           print_cdr_level, (size_t) (argc - argi - 1) / 2, argv + argi + 1);
+          break;
+        }
       }
       else /* give remote readers a chance to discover the writer */
         dds_sleepfor (DDS_MSECS (100));
