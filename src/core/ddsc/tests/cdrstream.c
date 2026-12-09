@@ -4957,21 +4957,32 @@ static void check_mutable_shared_union_key (const dds_topic_descriptor_t *topic_
     dds_ostream_init (&os, alloc, 0, version);
     CU_ASSERT_FATAL (dds_stream_write_sample (&os, alloc, &sample, &writer));
     uint32_t actual_size;
-    const enum dds_stream_normalize_result expected = declared_key ? DDS_STREAM_NORMALIZE_ERROR : DDS_STREAM_NORMALIZE_SUCCESS;
-    CU_ASSERT_EQ_FATAL (dds_stream_normalize (os.m_buffer, os.m_index, false, version, &reader, false, &actual_size), expected);
-    if (!declared_key)
+    CU_ASSERT_EQ_FATAL (dds_stream_normalize (os.m_buffer, os.m_index, false, version, &reader, false, &actual_size), DDS_STREAM_NORMALIZE_SUCCESS);
+    CU_ASSERT_EQ_FATAL (actual_size, os.m_index);
+    dds_istream_t is;
+    dds_istream_init_well_formed (&is, actual_size, os.m_buffer, version);
+    CdrStreamMutable_key_choice choice;
+    if (declared_key)
+    {
+      /* f2 is a key of key_tail, but ordinary is outside the topic key. */
+      CdrStreamMutable_declared result = { .ordinary.f2 = 99 };
+      dds_stream_read_sample (&is, &result, alloc, &reader);
+      CU_ASSERT_EQ (result.ordinary.f1, sample.ordinary.first);
+      CU_ASSERT_EQ (result.ordinary.f2, 0);
+      choice = result.choice;
+    }
+    else
     {
       CdrStreamMutable_newer result = { 0 };
-      dds_istream_t is;
-      dds_istream_init_well_formed (&is, actual_size, os.m_buffer, version);
       dds_stream_read_sample (&is, &result, alloc, &reader);
       CU_ASSERT_EQ (result.ordinary.parent.first, sample.ordinary.first);
       CU_ASSERT_EQ (result.ordinary.added, 0);
-      CU_ASSERT_EQ (result.choice._d, sample.choice._d);
-      CU_ASSERT_EQ (result.choice._u.implicit_fields.parent.first, sample.choice._u.implicit_fields.parent.first);
-      CU_ASSERT_EQ (result.choice._u.implicit_fields.added, sample.choice._u.implicit_fields.added);
-      check_mutable_selected_arm (&reader, version);
+      choice = result.choice;
     }
+    CU_ASSERT_EQ (choice._d, sample.choice._d);
+    CU_ASSERT_EQ (choice._u.implicit_fields.parent.first, sample.choice._u.implicit_fields.parent.first);
+    CU_ASSERT_EQ (choice._u.implicit_fields.added, sample.choice._u.implicit_fields.added);
+    check_mutable_selected_arm (&reader, version);
     CU_ASSERT_EQ (dds_stream_normalize_with_flags (os.m_buffer, os.m_index, false, version, &reader, false,
       DDS_STREAM_NORMALIZE_FLAG_PREVENT_TYPE_WIDENING, &actual_size), DDS_STREAM_NORMALIZE_ERROR);
     dds_ostream_fini (&os, alloc);
@@ -5637,6 +5648,182 @@ CU_Test (ddsc_cdrstream, check_xcdr2_appendable_normalize)
 }
 #undef D
 
+static void check_appendable_inherited_key_tail (const dds_topic_descriptor_t *td, bool selected)
+{
+  struct dds_cdrstream_desc desc;
+  const struct dds_cdrstream_allocator *alloc = &dds_cdrstream_default_allocator;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, td), DDS_RETCODE_OK);
+  for (enum dds_cdr_enc_version version = XCDR1; version <= XCDR2; version++)
+  {
+    /* A final wrapper with an id and one trailing appendable value. Its base
+       members and derived member share a single delimiter in XCDR2. In
+       XCDR1 the end of the wrapper bounds that entire value. */
+    for (uint32_t count = 0; count <= 4; count++)
+    {
+      uint32_t data[6] = { 73 };
+      uint32_t pos = 1;
+      if (version == XCDR2)
+        data[pos++] = count * sizeof (uint32_t);
+      for (uint32_t i = 1; i <= count; i++)
+        data[pos++] = i;
+      const uint32_t size = pos * sizeof (uint32_t);
+      const bool valid = count >= (selected ? 3u : 1u);
+      uint32_t actual;
+      tprintf ("appendable %s XCDR%d count=%"PRIu32"\n", td->m_typename, version == XCDR1 ? 1 : 2, count);
+      CU_ASSERT_EQ_FATAL (dds_stream_normalize (data, size, false, version, &desc, false, &actual),
+                          valid ? DDS_STREAM_NORMALIZE_SUCCESS : DDS_STREAM_NORMALIZE_ERROR);
+      if (valid)
+      {
+        CU_ASSERT_EQ_FATAL (actual, size);
+        dds_istream_t is;
+        dds_istream_init_well_formed (&is, size, data, version);
+        CdrStreamAppendable_extended_key_tail value;
+        if (selected)
+        {
+          CdrStreamAppendable_selected_tail sample;
+          memset (&sample, 0x55, sizeof (sample));
+          dds_stream_read_sample (&is, &sample, alloc, &desc);
+          CU_ASSERT_EQ (sample.id, 73);
+          value = sample.value;
+        }
+        else
+        {
+          CdrStreamAppendable_ordinary_tail sample;
+          memset (&sample, 0x55, sizeof (sample));
+          dds_stream_read_sample (&is, &sample, alloc, &desc);
+          CU_ASSERT_EQ (sample.id, 73);
+          value = sample.value;
+        }
+        CU_ASSERT_EQ (is.m_index, size);
+        CU_ASSERT_EQ (value.parent.first, 1);
+        CU_ASSERT_EQ (value.parent.middle, count >= 2 ? 2 : 0);
+        CU_ASSERT_EQ (value.parent.last, count >= 3 ? 3 : 0);
+        CU_ASSERT_EQ (value.added, count >= 4 ? 4 : 0);
+        char printed[128];
+        dds_istream_init_well_formed (&is, size, data, version);
+        dds_stream_print_sample (&is, &desc, printed, sizeof (printed));
+        CU_ASSERT_EQ (is.m_index, size);
+      }
+      CU_ASSERT_EQ_FATAL (dds_stream_normalize_with_flags (data, size, false, version, &desc, false,
+        DDS_STREAM_NORMALIZE_FLAG_PREVENT_TYPE_WIDENING, &actual),
+        count == 4 ? DDS_STREAM_NORMALIZE_SUCCESS : DDS_STREAM_NORMALIZE_ERROR);
+    }
+  }
+  dds_cdrstream_desc_fini (&desc, alloc);
+}
+
+CU_Test (ddsc_cdrstream, appendable_inherited_key_tail)
+{
+#ifdef DDS_HAS_TYPELIB
+  const dds_entity_t pp = dds_create_participant (DDS_DOMAIN_DEFAULT, NULL, NULL);
+  CU_ASSERT_GT_FATAL (pp, 0);
+#endif
+  const dds_topic_descriptor_t *types[] = { &CdrStreamAppendable_ordinary_tail_desc, &CdrStreamAppendable_selected_tail_desc };
+  for (size_t i = 0; i < sizeof (types) / sizeof (types[0]); i++)
+  {
+    check_appendable_inherited_key_tail (types[i], i == 1);
+#ifdef DDS_HAS_TYPELIB
+    const dds_entity_t tp = dds_create_topic (pp, types[i], "AppendableInheritedKeyTail", NULL, NULL);
+    CU_ASSERT_GT_FATAL (tp, 0);
+    dds_typeinfo_t *ti;
+    dds_topic_descriptor_t *runtime;
+    CU_ASSERT_EQ_FATAL (dds_get_typeinfo (tp, &ti), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, pp, ti, 0, &runtime), DDS_RETCODE_OK);
+    check_appendable_inherited_key_tail (runtime, i == 1);
+    dds_delete_topic_descriptor (runtime);
+    dds_free_typeinfo (ti);
+    dds_delete (tp);
+#endif
+  }
+#ifdef DDS_HAS_TYPELIB
+  dds_delete (pp);
+#endif
+}
+
+CU_Test (ddsc_cdrstream, appendable_shared_key_tail)
+{
+  /* The same nested type is a key through x, and ordinary data through y.
+     Its missing key defaults in y. An ordinary middle field preceding the
+     declared key in x must not hide that key from the presence check. */
+  const struct {
+    bool valid;
+    uint32_t size;
+    const uint8_t *cdr;
+  } tests[] = {
+    { true, CDR(DHDR(32,1, 32,2, 32,3), DHDR(32,4), 32,91) },
+    { false, CDR(DHDR(32,1), DHDR(32,4), 32,91) }
+  };
+  struct dds_cdrstream_desc desc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, &CdrStreamAppendable_shared_tail_desc), DDS_RETCODE_OK);
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    void *cdr = ddsrt_memdup (tests[i].cdr, tests[i].size);
+    uint32_t actual;
+    CU_ASSERT_EQ_FATAL (dds_stream_normalize (cdr, tests[i].size, false, XCDR2, &desc, false, &actual),
+                        tests[i].valid ? DDS_STREAM_NORMALIZE_SUCCESS : DDS_STREAM_NORMALIZE_ERROR);
+    if (tests[i].valid)
+    {
+      CU_ASSERT_EQ_FATAL (actual, tests[i].size);
+      CdrStreamAppendable_shared_tail s;
+      memset (&s, 0x55, sizeof (s));
+      dds_istream_t is;
+      dds_istream_init_well_formed (&is, actual, cdr, XCDR2);
+      dds_stream_read_sample (&is, &s, &dds_cdrstream_default_allocator, &desc);
+      CU_ASSERT_EQ (s.x.last, 3);
+      CU_ASSERT_EQ (s.y.first, 4);
+      CU_ASSERT_EQ (s.y.middle, 0);
+      CU_ASSERT_EQ (s.y.last, 0);
+      CU_ASSERT_EQ (s.guard, 91);
+    }
+    ddsrt_free (cdr);
+  }
+  dds_cdrstream_desc_fini (&desc, &dds_cdrstream_default_allocator);
+}
+
+CU_Test (ddsc_cdrstream, appendable_omitted_base_before_guard)
+{
+  /* The present optional member has a parameter length in XCDR1. In XCDR2
+     its appendable value has a DHEADER. Both bound the base and derived
+     fields before the guard, which belongs to the enclosing final type. */
+  const struct {
+    enum dds_cdr_enc_version version;
+    uint32_t size;
+    const uint8_t *cdr;
+  } tests[] = {
+    { XCDR1, CDR(PHDR(0,4), 32,4, 32,91) },
+    { XCDR2, CDR(8,1, PAD3, DHDR(32,4), 32,91) }
+  };
+  struct dds_cdrstream_desc desc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, &CdrStreamAppendable_guarded_tail_desc), DDS_RETCODE_OK);
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    void *cdr = ddsrt_memdup (tests[i].cdr, tests[i].size);
+    uint32_t actual;
+    CU_ASSERT_EQ_FATAL (dds_stream_normalize (cdr, tests[i].size, false, tests[i].version, &desc, false, &actual),
+                        DDS_STREAM_NORMALIZE_SUCCESS);
+    CU_ASSERT_EQ_FATAL (actual, tests[i].size);
+    dds_istream_t is;
+    dds_istream_init_well_formed (&is, actual, cdr, tests[i].version);
+    CdrStreamAppendable_guarded_tail s = { 0 };
+    dds_stream_read_sample (&is, &s, &dds_cdrstream_default_allocator, &desc);
+    CU_ASSERT_EQ (is.m_index, actual);
+    CU_ASSERT_NEQ_FATAL (s.y, NULL);
+    CU_ASSERT_EQ (s.y->parent.first, 4);
+    CU_ASSERT_EQ (s.y->parent.middle, 0);
+    CU_ASSERT_EQ (s.y->parent.last, 0);
+    CU_ASSERT_EQ (s.y->added, 0);
+    CU_ASSERT_EQ (s.guard, 91);
+    char printed[128];
+    dds_istream_init_well_formed (&is, actual, cdr, tests[i].version);
+    dds_stream_print_sample (&is, &desc, printed, sizeof (printed));
+    CU_ASSERT_EQ (is.m_index, actual);
+    CU_ASSERT_FATAL (strstr (printed, ",91}") != NULL);
+    CdrStreamAppendable_guarded_tail_free (&s, DDS_FREE_CONTENTS);
+    ddsrt_free (cdr);
+  }
+  dds_cdrstream_desc_fini (&desc, &dds_cdrstream_default_allocator);
+}
+
 // Regression coverage for the bounded-string schema in issue #2432.
 // A missing first required member is invalid, but an appendable writer may
 // legitimately have fewer trailing members than the reader.
@@ -5690,7 +5877,15 @@ CU_Test (ddsc_cdrstream, check_appendable_prevent_type_widening_normalize)
     { "xcdr1-optional-missing", D(a2), XCDR1, true, false, CDR(32,1) },
     { "xcdr1-optional-absent", D(a2), XCDR1, true, true, CDR(32,1, PHDR(1, 0)) },
     { "xcdr2-wide-missing-tail", D(wide), XCDR2, true, false, CDR(DHDR(32,1)) },
-    { "xcdr2-wide-complete", D(wide), XCDR2, true, true, CDR(DHDR(32,1, 32,2)) }
+    { "xcdr2-wide-complete", D(wide), XCDR2, true, true, CDR(DHDR(32,1, 32,2)) },
+    { "nested-mu-missing", D(ordinary_mu), XCDR1, false, false, CDR(32,7, 32,1) },
+    { "nested-mu-missing", D(ordinary_mu), XCDR2, false, false, CDR(32,7, DHDR(32,1)) },
+    { "nested-mu-present", D(ordinary_mu), XCDR1, true, true, CDR(32,7, 32,1, 32,2) },
+    { "nested-mu-present", D(ordinary_mu), XCDR2, true, true, CDR(32,7, DHDR(32,1, 32,2)) },
+    { "nested-optional-mu-missing", D(ordinary_optional_mu), XCDR1, true, false, CDR(32,7, 32,1) },
+    { "nested-optional-mu-missing", D(ordinary_optional_mu), XCDR2, true, false, CDR(32,7, DHDR(32,1)) },
+    { "nested-optional-mu-absent", D(ordinary_optional_mu), XCDR1, true, true, CDR(32,7, 32,1, PHDR(1,0)) },
+    { "nested-optional-mu-absent", D(ordinary_optional_mu), XCDR2, true, true, CDR(32,7, DHDR(32,1, 8,0)) }
   };
 
   for (uint32_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)

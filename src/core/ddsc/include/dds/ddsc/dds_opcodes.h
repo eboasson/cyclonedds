@@ -182,7 +182,8 @@ extern "C" {
  * For DLC instructions, this is an unsigned offset from the DLC instruction to
  * the first instruction past the required prefix in the delimited scope. This
  * prefix covers the first member, if any, and all declared key or non-optional
- * must-understand members. A value of 0 means there is no required prefix.
+ * must-understand members. Declared keys only require presence on a topic key
+ * path. A value of 0 means there is no required prefix.
  */
 #define DDS_OP_DLC_REQUIRED_PREFIX(o) ((uint16_t) ((o) & DDS_OP_JMP_MASK))
 
@@ -229,7 +230,8 @@ extern "C" {
 /**
  * @ingroup serialization
  * @brief The mutable member's ADR key flag comes from an enclosing key.
- * Descriptors without this flag retain the declared-key presence check.
+ * The flag records how the descriptor acquired the key. Presence in a
+ * mutable sample depends on whether the member is on the topic's key path.
  */
 #define DDS_PLM_FLAG_IMPLICIT_KEY (1u << 0)
 
@@ -397,7 +399,8 @@ enum dds_stream_opcode {
        e = (unsigned 16 bits) offset to first instruction past the required
            prefix in the delimited scope, from the start of the DLC instruction.
            The prefix covers the first member, if any, and all declared key or
-           non-optional must-understand members. A value of 0 means there is no
+           non-optional must-understand members. Declared keys only require
+           presence on a topic key path. A value of 0 means there is no
            required prefix.
   */
   DDS_SOP_DLC = DDS_OP_DLC,

@@ -106,6 +106,19 @@ module CdrStreamAppendable {
     @optional @must_understand long m2;
   };
 
+  @appendable struct base_key_tail {
+    long first;
+    long middle;
+    @key long last;
+  };
+  @appendable struct extended_key_tail : base_key_tail { long added; };
+  @final struct ordinary_tail { @key long id; extended_key_tail value; };
+  @final struct selected_tail { @key long id; @key extended_key_tail value; };
+  @final struct ordinary_mu { @key long id; mu_tail value; };
+  @final struct ordinary_optional_mu { @key long id; optional_mu_tail value; };
+  @final struct shared_tail { @key base_key_tail x; base_key_tail y; long guard; };
+  @final struct guarded_tail { @optional extended_key_tail y; @key long guard; };
+
   @appendable
   struct a2 {
     long m1;
