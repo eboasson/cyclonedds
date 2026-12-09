@@ -4150,6 +4150,21 @@ static bool xt_is_assignable_from_enum (struct xt_assignability_context *context
   return true;
 }
 
+/* Whether an explicit label of reader member M1 is a writer discriminator
+   value that selects the writer's default member. */
+ddsrt_nonnull_all
+static bool xt_union_member_reaches_writer_default (const struct xt_union_assignability_ctx *uctx, const struct xt_union_member *m1)
+{
+  for (uint32_t j = 0; j < m1->label_seq._length; j++)
+  {
+    const int32_t label = m1->label_seq._buffer[j];
+    if ((uctx->t1_disc == uctx->t2_disc || xt_union_disc_value_valid (uctx->t2_disc, label)) &&
+        !xt_union_explicit_member_for_label (uctx->t2, label))
+      return true;
+  }
+  return false;
+}
+
 ddsrt_nonnull_all
 static bool xt_is_assignable_from_union (struct ddsi_domaingv *gv, struct xt_assignability_context *context, const struct xt_type *t1, const struct xt_type *t2, const dds_type_consistency_enforcement_qospolicy_t *tce)
 {
@@ -4252,8 +4267,9 @@ static bool xt_is_assignable_from_union (struct ddsi_domaingv *gv, struct xt_ass
     } /* loop T2 members */
 
     /* Rule: If any non-default labels in T1 that select the default member in T2, the type of the member in T1 is
-      assignable from the type of the T2 default member. */
-    if (!(m1->flags & DDS_XTypes_IS_DEFAULT) && !t1_selects_t2_member && uctx.t2_def_m)
+      assignable from the type of the T2 default member. This holds per label: another label of the same T1
+      member may select an explicit T2 member. */
+    if (uctx.t2_def_m && xt_union_member_reaches_writer_default (&uctx, m1))
     {
       struct xt_nonassign_path path;
       xt_nonassign_path_push (context, &path, XT_NONASSIGN_PATH_UNION_MEMBER,
@@ -4279,9 +4295,8 @@ static bool xt_is_assignable_from_union (struct ddsi_domaingv *gv, struct xt_ass
     T1 member is the one selected by T1's discriminator default value. */
   for (uint32_t i2 = 0; i2 < i2_max; i2++)
   {
+    /* The default member's explicit labels are non-default labels, too. */
     struct xt_union_member *m2 = &t2->_u.union_type.members.seq[i2];
-    if (m2->flags & DDS_XTypes_IS_DEFAULT)
-      continue;
     const struct xt_type *m2t = ddsi_xt_unalias (&m2->type->xt);
     for (uint32_t l2 = 0; l2 < m2->label_seq._length; l2++)
     {

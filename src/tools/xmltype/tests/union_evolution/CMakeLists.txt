@@ -90,3 +90,19 @@ xmltype_case(union_evolution_key_narrow_default_discriminator ${arm_vars} DEFAUL
   -q type-consistency key-arms.xml ${default_pair})
 xmltype_case(union_evolution_ordinary_narrow_default_discriminator ${arm_vars} DEFAULT_KIND=NarrowKind SLOT_KEY=false
   -e enum-first.xml key-arms.xml ${default_pair} enum-second.xml)
+
+# Writer values that select the writer's default member must select a
+# compatible reader member, also for an explicit label of that default
+# member, and for each label of a reader member separately. Otherwise the
+# endpoints match and the reader drops or truncates the case.
+set(default_vars -E RD_A_TYPE=int32 D_TYPE=int16)
+set(labelled DefaultLabels::DefaultLabelledW/DefaultLabels::DefaultLabelledR)
+set(reached DefaultLabels::DefaultReachedW/DefaultLabels::DefaultReachedR)
+xmltype_case(union_evolution_default_label_incompatible ${default_vars} RD_A_TYPE=string
+  -q type-consistency default-labels.xml ${labelled})
+xmltype_case(union_evolution_default_label ${default_vars}
+  -e default-labelled.xml default-labels.xml ${labelled} default-labelled.xml)
+xmltype_case(union_evolution_default_reached_incompatible ${default_vars} D_TYPE=int32
+  -q type-consistency default-labels.xml ${reached})
+xmltype_case(union_evolution_default_reached ${default_vars}
+  -e default-reached-rd.xml default-labels.xml ${reached} default-reached.xml)

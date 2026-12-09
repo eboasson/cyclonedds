@@ -177,6 +177,13 @@ label 9 is dropped as in an ordinary field. See
 [XTypes 1.3 §7.2.4.4.8, Table 19](https://www.omg.org/spec/DDS-XTypes/1.3/PDF#page=84)
 and the [key mapping cases](#key-mapping).
 
+The [default label cases](union_evolution/default-labels.xml) check each
+writer discriminator value that selects the writer's default member: an
+explicit label of that member, and a value that a reader member lists
+next to a label it shares with the writer. Before this check, both
+matched with an incompatible reader member, so the reader dropped or
+truncated the case.
+
 The [enum cases](union_evolution/key-arms.xml) also check a writer
 arm with two labels. Covering only one label is insufficient. Conversely,
 explicit reader cases can cover a writer default when they exhaust the

@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Writer discriminator values that reach the writer's default member.
+  DefaultLabelled: label 1 is an explicit label of the writer's default
+  member and selects the reader's member of type ${RD_A_TYPE}.
+  DefaultReached: writer value 4 selects the writer's default member, of
+  type ${D_TYPE}. The reader member of type int16 with label 3 also has
+  label 4.
+-->
+<dds>
+  <types>
+    <module name="DefaultLabels">
+      <union name="LabelledW" extensibility="mutable">
+        <discriminator type="int32"/>
+        <case>
+          <caseDiscriminator value="1"/>
+          <caseDiscriminator value="default"/>
+          <member name="a" id="1" type="int32"/>
+        </case>
+        <case>
+          <caseDiscriminator value="2"/>
+          <member name="x" id="2" type="int16"/>
+        </case>
+      </union>
+      <union name="LabelledR" extensibility="mutable">
+        <discriminator type="int32"/>
+        <case>
+          <caseDiscriminator value="1"/>
+          <member name="a" id="1" type="${RD_A_TYPE}"/>
+        </case>
+        <case>
+          <caseDiscriminator value="2"/>
+          <member name="x" id="2" type="int16"/>
+        </case>
+      </union>
+      <struct name="DefaultLabelledW" extensibility="mutable">
+        <member name="u" id="1" type="nonBasic" nonBasicTypeName="LabelledW"/>
+      </struct>
+      <struct name="DefaultLabelledR" extensibility="mutable">
+        <member name="u" id="1" type="nonBasic" nonBasicTypeName="LabelledR"/>
+      </struct>
+
+      <union name="ReachedW" extensibility="mutable">
+        <discriminator type="int32"/>
+        <case>
+          <caseDiscriminator value="3"/>
+          <member name="y" id="1" type="int16"/>
+        </case>
+        <case>
+          <caseDiscriminator value="default"/>
+          <member name="d" id="2" type="${D_TYPE}"/>
+        </case>
+      </union>
+      <union name="ReachedR" extensibility="mutable">
+        <discriminator type="int32"/>
+        <case>
+          <caseDiscriminator value="3"/>
+          <caseDiscriminator value="4"/>
+          <member name="y" id="1" type="int16"/>
+        </case>
+        <case>
+          <caseDiscriminator value="default"/>
+          <member name="d" id="2" type="${D_TYPE}"/>
+        </case>
+      </union>
+      <struct name="DefaultReachedW" extensibility="mutable">
+        <member name="u" id="1" type="nonBasic" nonBasicTypeName="ReachedW"/>
+      </struct>
+      <struct name="DefaultReachedR" extensibility="mutable">
+        <member name="u" id="1" type="nonBasic" nonBasicTypeName="ReachedR"/>
+      </struct>
+    </module>
+  </types>
+</dds>
