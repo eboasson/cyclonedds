@@ -90,10 +90,11 @@ static void show_sample (struct dyntypelib *dtl, const DDS_XTypes_CompleteTypeOb
     fprintf (stderr, "could not print %s: %s\n", label, err.errmsg);
 }
 
-bool xmltype_check_sample (struct dyntypelib *dtl, dds_entity_t ws, dds_entity_t rd, const struct dyntype *rdtype, const void *expected)
+bool xmltype_check_sample (struct dyntypelib *dtl, dds_entity_t ws, dds_entity_t rd, const struct dyntype *rdtype, const void *expected, dds_time_t control_timestamp)
 {
   const ddsrt_mtime_t deadline = ddsrt_mtime_add_duration (ddsrt_time_monotonic (), DDS_SECS (5));
   const DDS_XTypes_CompleteTypeObject *type = &rdtype->typeobj->_u.complete;
+  bool got_control = false;
   while (ddsrt_time_monotonic ().v < deadline.v)
   {
     void *actual = NULL;
@@ -103,13 +104,24 @@ bool xmltype_check_sample (struct dyntypelib *dtl, dds_entity_t ws, dds_entity_t
       return false;
     if (n == 0)
     {
+      /* Both writes have returned. KEEP_ALL retains the first write if it
+         was delivered, even if a different instance is taken first. */
+      if (got_control)
+        return true;
       if (!wait_for_event (ws, deadline, "a valid reader sample"))
         return false;
       continue;
     }
 
     bool equal = false;
-    if (si.valid_data)
+    if (si.valid_data && control_timestamp != DDS_TIME_INVALID && si.source_timestamp != control_timestamp)
+    {
+      fprintf (stderr, "sample marked for discard was delivered\n");
+      show_sample (dtl, type, "received", actual);
+    }
+    else if (si.valid_data && got_control)
+      fprintf (stderr, "received the control sample more than once\n");
+    else if (si.valid_data)
     {
       struct dyntypelib_error err = { .errmsg = "" };
       if (dtl_compare_samples_equal (dtl, true, expected, actual, type, &equal, &err) != DDS_RETCODE_OK)
@@ -127,7 +139,11 @@ bool xmltype_check_sample (struct dyntypelib *dtl, dds_entity_t ws, dds_entity_t
     if (!dds_ok ("dds_return_loan", dds_return_loan (rd, &actual, 1)))
       return false;
     if (si.valid_data)
-      return equal;
+    {
+      if (!equal || control_timestamp == DDS_TIME_INVALID)
+        return equal;
+      got_control = true;
+    }
   }
   fprintf (stderr, "timed out waiting for a valid reader sample\n");
   return false;

@@ -326,10 +326,26 @@ static bool is_assignment (const char *arg)
   return n > 0 && arg[n] == '=' && !(arg[0] >= '0' && arg[0] <= '9');
 }
 
+static bool write_sample (struct dyntypelib *dtl, const char *file, const struct dyntype *type,
+                          const dds_topic_descriptor_t *desc, bool diagnostic, const char *const *vars,
+                          dds_entity_t wr, uint32_t print_cdr_level, dds_time_t timestamp)
+{
+  void *sample = load_sample (dtl, file, type, desc, diagnostic, vars);
+  if (!sample)
+    return false;
+  if (print_cdr_level)
+    print_sample_cdr (wr, sample);
+  dds_return_t rc = timestamp == DDS_TIME_INVALID ? dds_write (wr, sample) : dds_write_ts (wr, sample, timestamp);
+  dds_sample_free (sample, desc, DDS_FREE_ALL);
+  if (rc != DDS_RETCODE_OK)
+    fprintf (stderr, "%s: can't write: %s\n", file, dds_strretcode (rc));
+  return rc == DDS_RETCODE_OK;
+}
+
 static void usage (const char *argv0)
 {
   fprintf (stderr, "usage: %s [OPTIONS] TYPELIB... TYPE DATA...\n\
-       %s [OPTIONS] -e EXPECTED.xml TYPELIB... WRITER[/READER] INPUT.xml\n\
+       %s [OPTIONS] [-d DISCARD.xml] -e EXPECTED.xml TYPELIB... WRITER[/READER] INPUT.xml\n\
        %s [OPTIONS] -q POLICY TYPELIB... WRITER[/READER]\n\
 \n\
 OPTIONS:\n\
@@ -342,6 +358,7 @@ OPTIONS:\n\
                 - force type validation\n\
 -C             print hexdump of CDR of sample/key before writing\n\
 -CC            also print generated descriptor opcode disassembly\n\
+-d FILE        with -e, first write FILE and require only INPUT.xml to reach the reader\n\
 -E [NAME=value ...]  expand variables in XML attributes and text, using\n\
                command-line values before the environment (last assignment wins)\n\
 -e FILE        require a match and a valid sample equal to FILE as the reader type\n\
@@ -369,6 +386,7 @@ int main (int argc, char **argv)
   size_t nvars = 0;
   const char *partition = NULL;
   const char *topicname = NULL;
+  const char *discard_file = NULL;
   const char *expected_file = NULL;
   uint32_t expected_policy = 0;
   uint32_t entity_sleep_seconds = 0;
@@ -381,7 +399,7 @@ int main (int argc, char **argv)
     /* Stop getopt at operands even on systems that normally reorder argv.
        An assignment can be followed by more options. A consumed -- ends both. */
     const int before = optind;
-    const int opt = getopt (argc, argv, "+c:CEe:f:i:MP:q:Rs:T:x:");
+    const int opt = getopt (argc, argv, "+c:CEd:e:f:i:MP:q:Rs:T:x:");
     if (opt == EOF)
     {
       if (vars && optind == before && optind < argc && is_assignment (argv[optind]))
@@ -408,6 +426,11 @@ int main (int argc, char **argv)
       case 'E':
         if (!vars)
           vars = ddsrt_calloc ((size_t) argc, sizeof (*vars));
+        break;
+      case 'd':
+        if (discard_file || !has_suffix (optarg, ".xml"))
+          usage (argv[0]);
+        discard_file = optarg;
         break;
       case 'e':
         if (expected_file || expected_policy || !optarg[0])
@@ -460,7 +483,7 @@ int main (int argc, char **argv)
     }
   }
 
-  if (argc - optind < 2)
+  if (argc - optind < 2 || (discard_file && !expected_file))
     usage (argv[0]);
 
   int first_type = optind;
@@ -539,6 +562,8 @@ int main (int argc, char **argv)
         dds_qset_data_representation (tpqos, 1, &datarep);
       }
       dds_qos_t *epqos = dds_create_qos ();
+      if (discard_file)
+        dds_qset_history (epqos, DDS_HISTORY_KEEP_ALL, 0);
       dds_qset_type_consistency (
               epqos, DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION,
               (tce >> 4) & 1,
@@ -635,19 +660,12 @@ release_pair_qos:
         exitfmt ("%s: data file given, but no writer type set yet\n", argv[argi]);
       assert (wrtype);
 
-      void *sample = load_sample (dtl, argv[argi], wrtype, wrdescriptor, !checking, vars);
-      if (sample == NULL)
+      /* Distinct source timestamps identify the writes even when their
+         values are identical. Whole seconds are exact RTPS timestamps. */
+      const dds_time_t control_timestamp = discard_file ? DDS_SECS (2) : DDS_TIME_INVALID;
+      if ((discard_file && !write_sample (dtl, discard_file, wrtype, wrdescriptor, false, vars, wr, print_cdr_level, DDS_SECS (1))) ||
+          !write_sample (dtl, argv[argi], wrtype, wrdescriptor, !checking, vars, wr, print_cdr_level, control_timestamp))
       {
-        success = false;
-        break;
-      }
-      if (print_cdr_level)
-        print_sample_cdr (wr, sample);
-      rc = dds_write (wr, sample);
-      dds_sample_free (sample, wrdescriptor, DDS_FREE_ALL);
-      if (rc != DDS_RETCODE_OK)
-      {
-        fprintf (stderr, "%s: can't write: %s\n", argv[argi], dds_strretcode (rc));
         success = false;
         break;
       }
@@ -655,7 +673,7 @@ release_pair_qos:
       if (expected_file)
       {
         void *expected = load_sample (dtl, expected_file, rdtype, rddescriptor, false, vars);
-        success = expected != NULL && xmltype_check_sample (dtl, ws, rd, rdtype, expected);
+        success = expected != NULL && xmltype_check_sample (dtl, ws, rd, rdtype, expected, control_timestamp);
         dds_sample_free (expected, rddescriptor, DDS_FREE_ALL);
         break;
       }

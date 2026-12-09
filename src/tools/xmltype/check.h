@@ -21,6 +21,8 @@ struct dyntypelib;
 /* A zero policy requests a match. Otherwise both endpoints must report the
    requested incompatible QoS policy. */
 bool xmltype_check_match (dds_entity_t ws, dds_entity_t wr, dds_entity_t rd, uint32_t expected_policy);
-bool xmltype_check_sample (struct dyntypelib *dtl, dds_entity_t ws, dds_entity_t rd, const struct dyntype *rdtype, const void *expected);
+/* With a control timestamp, this must be the only valid sample retained
+   from the two writes. DDS_TIME_INVALID selects a single sample check. */
+bool xmltype_check_sample (struct dyntypelib *dtl, dds_entity_t ws, dds_entity_t rd, const struct dyntype *rdtype, const void *expected, dds_time_t control_timestamp);
 
 #endif
