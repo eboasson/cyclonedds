@@ -278,6 +278,29 @@ static bool parse_policy (const char *arg, uint32_t *policy)
   return true;
 }
 
+/* A local representation restriction prevents endpoint matching altogether.
+   Report it separately only if the failed topic's descriptor confirms it. */
+static dds_entity_t create_pair_topic (dds_entity_t dp, const dds_topic_descriptor_t *desc,
+                                       const char *name, const dds_qos_t *qos, int xcdrv, bool checking)
+{
+  dds_entity_t topic = dds_create_topic (dp, desc, name, qos, NULL);
+  if (topic >= 0)
+    return topic;
+  if (checking && xcdrv && topic == DDS_RETCODE_BAD_PARAMETER)
+  {
+    uint32_t allowed = dds_stream_supported_data_representations (desc->m_ops);
+    if (desc->m_flagset & DDS_TOPIC_RESTRICT_DATA_REPRESENTATION)
+      allowed &= desc->restrict_data_representation;
+    const uint32_t requested = xcdrv == 1 ? DDS_DATA_REPRESENTATION_FLAG_XCDR1 : DDS_DATA_REPRESENTATION_FLAG_XCDR2;
+    if (!(allowed & requested))
+    {
+      fprintf (stderr, "dds_create_topic: XCDR%d unavailable for %s\n", xcdrv, desc->m_typename);
+      return 0;
+    }
+  }
+  exitfmt ("dds_create_topic: %s\n", dds_strretcode (topic));
+}
+
 static void *load_sample (struct dyntypelib *dtl, const char *file, const struct dyntype *type,
                           const dds_topic_descriptor_t *desc, bool diagnostic, const char *const *vars)
 {
@@ -485,6 +508,7 @@ int main (int argc, char **argv)
   }
 
   bool success = true;
+  bool representation_unavailable = false;
   struct dyntype *wrtype = NULL, *rdtype = NULL;
   dds_topic_descriptor_t *wrdescriptor = NULL, *rddescriptor = NULL;
   dds_entity_t wrtp = 0, rdtp = 0, wr = 0, rd = 0, ws = 0;
@@ -530,9 +554,8 @@ int main (int argc, char **argv)
         rc = dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, dp, wrtype->typeinfo, 0, &wrdescriptor);
         if (rc != 0)
           exitfmt ("dds_create_topic_descriptor: %s\n", dds_strretcode (rc));
-        wrtp = dds_create_topic (dp, wrdescriptor, topicname, tpqos, NULL);
-        if (wrtp < 0)
-          exitfmt ("dds_create_topic: %s\n", dds_strretcode (wrtp));
+        if (!(wrtp = create_pair_topic (dp, wrdescriptor, topicname, tpqos, xcdrv, checking)))
+          goto release_pair_qos;
         wr = dds_create_writer (dp, wrtp, epqos, NULL);
         if (wr < 0)
           exitfmt ("dds_create_writer: %s\n", dds_strretcode (wr));
@@ -544,9 +567,8 @@ int main (int argc, char **argv)
         rc = dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, dp, rdtype->typeinfo, 0, &rddescriptor);
         if (rc != 0)
           exitfmt ("dds_create_topic_descriptor: %s\n", dds_strretcode (rc));
-        rdtp = dds_create_topic (dp, rddescriptor, topicname, tpqos, NULL);
-        if (rdtp < 0)
-          exitfmt ("dds_create_topic: %s\n", dds_strretcode (rdtp));
+        if (!(rdtp = create_pair_topic (dp, rddescriptor, topicname, tpqos, xcdrv, checking)))
+          goto release_pair_qos;
         rd = dds_create_reader (dp, rdtp, epqos, NULL);
         if (rd < 0)
           exitfmt ("dds_create_reader: %s\n", dds_strretcode (rd));
@@ -563,8 +585,14 @@ int main (int argc, char **argv)
           exitfmt ("dds_waitset_attach writer: %s\n", dds_strretcode (rc));
       }
 
+release_pair_qos:
       dds_delete_qos (epqos);
       dds_delete_qos (tpqos);
+      if ((wrtype && !wrtp) || (rdtype && !rdtp))
+      {
+        representation_unavailable = true;
+        break;
+      }
 
       if (entity_sleep_seconds != 0)
         dds_sleepfor (DDS_SECS (entity_sleep_seconds));
@@ -734,5 +762,5 @@ int main (int argc, char **argv)
   dtl_free (dtl);
   dds_delete (dp);
   ddsrt_free (vars);
-  return success ? 0 : 1;
+  return representation_unavailable ? 77 : (success ? 0 : 1);
 }

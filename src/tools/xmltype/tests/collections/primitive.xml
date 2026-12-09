@@ -1,0 +1,17 @@
+<dds>
+  <types>
+    <module name="Collections">
+      <typedef name="PrimitiveRow" type="uint32" sequenceMaxLength="4"/>
+      <typedef name="PrimitiveRowShort" type="uint32" sequenceMaxLength="2"/>
+
+      <struct name="NestedPrimitive" extensibility="mutable">
+        <member name="values" id="0" type="nonBasic" nonBasicTypeName="PrimitiveRow" sequenceMaxLength="3"/>
+        <member name="guard" id="1" type="uint32"/>
+      </struct>
+      <struct name="NestedPrimitiveShort" extensibility="mutable">
+        <member name="values" id="0" type="nonBasic" nonBasicTypeName="PrimitiveRowShort" sequenceMaxLength="3"/>
+        <member name="guard" id="1" type="uint32"/>
+      </struct>
+    </module>
+  </types>
+</dds>

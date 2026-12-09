@@ -1,0 +1,14 @@
+<dds>
+  <types>
+    <module name="Collections">
+      <struct name="Renamed" extensibility="mutable">
+        <member name="reading" id="0" type="uint32"/>
+      </struct>
+      <typedef name="RowRenamed" type="nonBasic" nonBasicTypeName="Renamed" sequenceMaxLength="4"/>
+      <struct name="NestedRenamed" extensibility="mutable">
+        <member name="values" id="0" type="nonBasic" nonBasicTypeName="RowRenamed" sequenceMaxLength="3"/>
+        <member name="guard" id="1" type="uint32"/>
+      </struct>
+    </module>
+  </types>
+</dds>

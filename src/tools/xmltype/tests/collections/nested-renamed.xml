@@ -1,0 +1,13 @@
+<sample>
+  <values>
+    <item>
+      <item><reading>17</reading></item>
+      <item><reading>258</reading></item>
+    </item>
+    <item/>
+    <item>
+      <item><reading>66305</reading></item>
+    </item>
+  </values>
+  <guard>3735928559</guard>
+</sample>

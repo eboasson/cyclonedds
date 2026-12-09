@@ -1,0 +1,38 @@
+<dds>
+  <types>
+    <module name="Collections">
+      <typedef name="RowBase" type="nonBasic" nonBasicTypeName="Base" sequenceMaxLength="4"/>
+      <typedef name="RowAdded" type="nonBasic" nonBasicTypeName="Added" sequenceMaxLength="4"/>
+
+      <typedef name="RowShort" type="nonBasic" nonBasicTypeName="Base" sequenceMaxLength="2"/>
+      <struct name="SeqBase" extensibility="mutable">
+        <member name="values" id="0" type="nonBasic" nonBasicTypeName="Base" sequenceMaxLength="3"/>
+        <member name="guard" id="1" type="uint32"/>
+      </struct>
+      <struct name="SeqAdded" extensibility="mutable">
+        <member name="values" id="0" type="nonBasic" nonBasicTypeName="Added" sequenceMaxLength="3"/>
+        <member name="guard" id="1" type="uint32"/>
+      </struct>
+      <struct name="NestedBase" extensibility="mutable">
+        <member name="values" id="0" type="nonBasic" nonBasicTypeName="RowBase" sequenceMaxLength="3"/>
+        <member name="guard" id="1" type="uint32"/>
+      </struct>
+      <struct name="NestedAdded" extensibility="mutable">
+        <member name="values" id="0" type="nonBasic" nonBasicTypeName="RowAdded" sequenceMaxLength="3"/>
+        <member name="guard" id="1" type="uint32"/>
+      </struct>
+      <struct name="ArrayBase" extensibility="mutable">
+        <member name="values" id="0" type="nonBasic" nonBasicTypeName="Base" arrayDimensions="2"/>
+        <member name="guard" id="1" type="uint32"/>
+      </struct>
+      <struct name="ArrayAdded" extensibility="mutable">
+        <member name="values" id="0" type="nonBasic" nonBasicTypeName="Added" arrayDimensions="2"/>
+        <member name="guard" id="1" type="uint32"/>
+      </struct>
+      <struct name="NestedShort" extensibility="mutable">
+        <member name="values" id="0" type="nonBasic" nonBasicTypeName="RowShort" sequenceMaxLength="3"/>
+        <member name="guard" id="1" type="uint32"/>
+      </struct>
+    </module>
+  </types>
+</dds>

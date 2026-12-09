@@ -1,0 +1,13 @@
+<dds>
+  <types>
+    <module name="Collections">
+      <struct name="Base" extensibility="${XMLTYPE_EXTENSIBILITY:?set XMLTYPE_EXTENSIBILITY}">
+        <member name="v" id="0" type="uint32"/>
+      </struct>
+      <struct name="Added" extensibility="${XMLTYPE_EXTENSIBILITY:?set XMLTYPE_EXTENSIBILITY}">
+        <member name="v" id="0" type="uint32"/>
+        <member name="extra" id="1" type="uint32"/>
+      </struct>
+    </module>
+  </types>
+</dds>
