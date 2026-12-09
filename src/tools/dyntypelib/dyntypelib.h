@@ -90,6 +90,8 @@ void dtl_set_default_extensibility (struct dyntypelib *dtl, enum dds_dynamic_typ
 dds_return_t dtl_add_xml_type_library (struct dyntypelib *dtl, const char *xml_type_lib, struct dyntypelib_error *err);
 /* As above, optionally expanding environment variables in this file. */
 dds_return_t dtl_add_xml_type_library_with_options (struct dyntypelib *dtl, const char *xml_type_lib, bool expand_env, struct dyntypelib_error *err);
+/* Read a library with the same variable lookup as domtree_from_file_with_vars. */
+dds_return_t dtl_add_xml_type_library_with_vars (struct dyntypelib *dtl, const char *xml_type_lib, const char *const *vars, struct dyntypelib_error *err);
 dds_return_t dtl_add_typeid (struct dyntypelib *dtl, const dds_typeinfo_t *typeinfo, const DDS_XTypes_TypeObject **typeobj, struct dyntypelib_error *err);
 struct dyntype *dtl_lookup_typename (struct dyntypelib *dtl, const char *name);
 

@@ -1166,6 +1166,7 @@ int main (int argc, char **argv)
   ddsrt_unsetenv (ptr);
   ddsrt_expand_envvars (ptr, 0);
   ddsrt_expand_envvars_sh (ptr, 0);
+  ddsrt_expand_envvars_sh_with_overrides (ptr, 0, ptr);
 
   // ddsrt/retcode.h
   dds_strretcode (0);

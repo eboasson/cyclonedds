@@ -15,14 +15,14 @@
 struct proc_arg {
   const char *fname;
   struct elem *root;
-  bool expand_env;
+  const char *const *vars;
 };
 
 static char *copy_value (const struct proc_arg *arg, const char *value, int line)
 {
-  if (!arg->expand_env)
+  if (!arg->vars)
     return ddsrt_strdup (value);
-  char *text = ddsrt_expand_envvars_sh (value, UINT32_MAX);
+  char *text = ddsrt_expand_envvars_sh_with_overrides (value, UINT32_MAX, arg->vars);
   if (text == NULL)
     fprintf (stderr, "%s:%d: failed to expand environment variables in \"%.120s\"\n", arg->fname, line, value);
   return text;
@@ -133,7 +133,7 @@ const char *getattr (const struct elem *elem, const char *name)
   return NULL;
 }
 
-struct elem *domtree_from_file_with_options (const char *fname, bool expand_env)
+struct elem *domtree_from_file_with_vars (const char *fname, const char *const *vars)
 {
   FILE *fp = fopen (fname, "r");
   if (fp == NULL)
@@ -148,7 +148,7 @@ struct elem *domtree_from_file_with_options (const char *fname, bool expand_env)
   struct proc_arg proc_arg = {
     .fname = fname,
     .root = NULL,
-    .expand_env = expand_env
+    .vars = vars
   };
   struct ddsrt_xmlp_state *xmlp_st = ddsrt_xmlp_new_file (fp, &proc_arg, &xmlp_cb);
   if (ddsrt_xmlp_parse (xmlp_st) < 0 && proc_arg.root != NULL)
@@ -161,9 +161,15 @@ struct elem *domtree_from_file_with_options (const char *fname, bool expand_env)
   return proc_arg.root;
 }
 
+struct elem *domtree_from_file_with_options (const char *fname, bool expand_env)
+{
+  const char *const no_overrides[] = { NULL };
+  return domtree_from_file_with_vars (fname, expand_env ? no_overrides : NULL);
+}
+
 struct elem *domtree_from_file (const char *fname)
 {
-  return domtree_from_file_with_options (fname, false);
+  return domtree_from_file_with_vars (fname, NULL);
 }
 
 void domtree_print (const struct elem *root)

@@ -959,12 +959,18 @@ static void free_type (struct dyntype *t)
 
 dds_return_t dtl_add_xml_type_library (struct dyntypelib *dtl, const char *xml_type_lib, struct dyntypelib_error *err)
 {
-  return dtl_add_xml_type_library_with_options (dtl, xml_type_lib, false, err);
+  return dtl_add_xml_type_library_with_vars (dtl, xml_type_lib, NULL, err);
 }
 
 dds_return_t dtl_add_xml_type_library_with_options (struct dyntypelib *dtl, const char *xml_type_lib, bool expand_env, struct dyntypelib_error *err)
 {
-  struct elem *root = domtree_from_file_with_options (xml_type_lib, expand_env);
+  const char *const no_overrides[] = { NULL };
+  return dtl_add_xml_type_library_with_vars (dtl, xml_type_lib, expand_env ? no_overrides : NULL, err);
+}
+
+dds_return_t dtl_add_xml_type_library_with_vars (struct dyntypelib *dtl, const char *xml_type_lib, const char *const *vars, struct dyntypelib_error *err)
+{
+  struct elem *root = domtree_from_file_with_vars (xml_type_lib, vars);
   if (root == NULL)
   {
     dtl_set_error (err, NULL, "failed to load %s", xml_type_lib);

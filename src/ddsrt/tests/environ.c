@@ -201,6 +201,29 @@ CU_Theory((const char *var, const char *expect), ddsrt_environ, expand_sh)
   CU_ASSERT_EQ (rc, DDS_RETCODE_OK);
 }
 
+CU_Test(ddsrt_environ, expand_sh_with_overrides)
+{
+  const char *const vars[] = {
+    "DDSRT_TEST_VALUE=first", "DDSRT_TEST_VALUE=last=one", "CYCLONEDDS_PID=", NULL
+  };
+  CU_ASSERT_EQ_FATAL (ddsrt_setenv ("DDSRT_TEST_VALUE", "inherited"), DDS_RETCODE_OK);
+  char *result = ddsrt_expand_envvars_sh_with_overrides (
+    "$DDSRT_TEST_VALUE/${CYCLONEDDS_PID:-empty}", UINT32_MAX, vars);
+  CU_ASSERT_NEQ_FATAL (result, NULL);
+  CU_ASSERT_STREQ (result, "last=one/empty");
+  ddsrt_free (result);
+
+  /* The inherited value and built-ins still work outside the override list. */
+  result = ddsrt_expand_envvars_sh_with_overrides ("$DDSRT_TEST_VALUE/$$", UINT32_MAX, NULL);
+  char *expected = ddsrt_expand_envvars_sh ("inherited/$$", UINT32_MAX);
+  CU_ASSERT_NEQ_FATAL (result, NULL);
+  CU_ASSERT_NEQ_FATAL (expected, NULL);
+  CU_ASSERT_STREQ (result, expected);
+  ddsrt_free (result);
+  ddsrt_free (expected);
+  CU_ASSERT_EQ (ddsrt_unsetenv ("DDSRT_TEST_VALUE"), DDS_RETCODE_OK);
+}
+
 static const char *expand_lookup_test_vars (const char *name, void *data)
 {
   (void) data;

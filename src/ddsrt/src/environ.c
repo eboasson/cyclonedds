@@ -24,6 +24,7 @@
 struct expand_env_data
 {
     uint32_t domid;
+    const char *const *overrides;
     char idstr[20];
 };
 
@@ -31,6 +32,15 @@ static const char * expand_lookup_env(const char *name, void * data)
 {
     const char *env = NULL;
     struct expand_env_data * env_data = data;
+
+    if (env_data->overrides) {
+        const size_t n = strlen (name);
+        for (const char *const *p = env_data->overrides; *p; p++)
+            if (strncmp (*p, name, n) == 0 && (*p)[n] == '=')
+                env = *p + n + 1;
+        if (env)
+            return env;
+    }
 
     if (ddsrt_getenv (name, &env) == DDS_RETCODE_OK) {
         /* ok */
@@ -46,7 +56,12 @@ static const char * expand_lookup_env(const char *name, void * data)
 
 char *ddsrt_expand_envvars_sh (const char *string, uint32_t domid)
 {
-    struct expand_env_data env = { .domid = domid, .idstr = "" };
+    return ddsrt_expand_envvars_sh_with_overrides (string, domid, NULL);
+}
+
+char *ddsrt_expand_envvars_sh_with_overrides (const char *string, uint32_t domid, const char *const *overrides)
+{
+    struct expand_env_data env = { .domid = domid, .overrides = overrides };
     return ddsrt_expand_vars_sh(string, &expand_lookup_env, &env);
 }
 

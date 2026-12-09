@@ -141,6 +141,22 @@ ddsrt_expand_envvars_sh(
   const char *string,
   uint32_t domid);
 
+/**
+ * @brief Expand variables as in ddsrt_expand_envvars_sh with local overrides.
+ *
+ * @param[in] string String to expand.
+ * @param[in] domid Domain id, or UINT32_MAX for none.
+ * @param[in] overrides Optional NULL-terminated array of NAME=value strings.
+ * The last assignment for a name takes precedence over earlier assignments
+ * and the environment. An empty value is a valid override.
+ *
+ * @return Expanded string to free with ddsrt_free(), or NULL on failure.
+ */
+DDS_EXPORT char*
+ddsrt_expand_envvars_sh_with_overrides(
+  const char *string,
+  uint32_t domid,
+  const char *const *overrides);
 
 #if defined(__cplusplus)
 }
