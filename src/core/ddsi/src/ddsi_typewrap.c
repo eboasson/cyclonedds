@@ -3986,40 +3986,42 @@ static const struct xt_union_member *xt_union_selected_reader_member (const stru
 }
 
 ddsrt_nonnull_all
-static uint64_t xt_union_writer_invalid_disc_value_count (const struct xt_union_assignability_ctx *uctx)
+static uint64_t xt_union_writer_invalid_disc_value_count (const struct xt_type *t1_disc, const struct xt_type *t2_disc)
 {
+  if (t1_disc == t2_disc)
+    return 0;
   /* Strong discriminator assignability is normally same-kind here, but bitmask is
      special: xt_is_assignable_from_bitmask also accepts the matching unsigned integer
      type (XTypes is such a mess ...)  A uint writer can produce values with bits outside
      the reader bitmask, so those values follow the reader discriminator's
      @try_construct(DEFAULT) path.  A uint reader, conversely, can represent all values
      produced by a strongly-assignable bitmask writer. */
-  switch (uctx->t1_disc->_d)
+  switch (t1_disc->_d)
   {
     case DDS_XTypes_TK_ENUM: {
       uint64_t count = 0;
-      for (uint32_t n = 0; n < uctx->t2_disc->_u.enum_type.literals.length; n++)
+      for (uint32_t n = 0; n < t2_disc->_u.enum_type.literals.length; n++)
       {
-        const int32_t label = uctx->t2_disc->_u.enum_type.literals.seq[n].value;
-        if (!xt_union_label_in_enum (uctx->t1_disc, label))
+        const int32_t label = t2_disc->_u.enum_type.literals.seq[n].value;
+        if (!xt_union_label_in_enum (t1_disc, label))
           count++;
       }
       return count;
     }
     case DDS_XTypes_TK_BITMASK: {
-      const uint64_t t1_mask = xt_union_label_bitmask_allowed_mask (uctx->t1_disc);
-      if (uctx->t2_disc->_d == DDS_XTypes_TK_BITMASK)
+      const uint64_t t1_mask = xt_union_label_bitmask_allowed_mask (t1_disc);
+      if (t2_disc->_d == DDS_XTypes_TK_BITMASK)
       {
-        const uint64_t t2_mask = xt_union_label_bitmask_allowed_mask (uctx->t2_disc);
+        const uint64_t t2_mask = xt_union_label_bitmask_allowed_mask (t2_disc);
         if ((t2_mask & ~t1_mask) == 0)
           return 0;
         const uint64_t all_t2_values = xt_disc_value_count_from_bit_count (xt_popcount64 (t2_mask));
         const uint64_t valid_t1_values = xt_disc_value_count_from_bit_count (xt_popcount64 (t2_mask & t1_mask));
         return (all_t2_values > valid_t1_values) ? (all_t2_values - valid_t1_values) : UINT64_MAX;
       }
-      if (xt_type_is_uint (uctx->t2_disc))
+      if (xt_type_is_uint (t2_disc))
       {
-        const uint64_t t2_mask = xt_uint_max (uctx->t2_disc);
+        const uint64_t t2_mask = xt_uint_max (t2_disc);
         if ((t2_mask & ~t1_mask) == 0)
           return 0;
         const uint64_t all_t2_values = (t2_mask == UINT64_MAX) ? UINT64_MAX : t2_mask + 1;
@@ -4069,7 +4071,7 @@ static bool xt_union_writer_unlabeled_invalid_disc_values_assignable (struct dds
      the reader, and have no explicit writer case label.  The per-label loop
      above never sees them, but the reader may still normalize the discriminator
      to its default value and then expect a selected member payload. */
-  const uint64_t invalid_count = xt_union_writer_invalid_disc_value_count (uctx);
+  const uint64_t invalid_count = xt_union_writer_invalid_disc_value_count (uctx->t1_disc, uctx->t2_disc);
   if (invalid_count <= xt_union_writer_explicit_invalid_disc_label_count (uctx))
     return true;
 
@@ -4288,6 +4290,81 @@ static bool xt_is_assignable_from_union (struct ddsi_domaingv *gv, struct xt_ass
   return true;
 }
 
+ddsrt_nonnull ((1, 2, 3, 4, 6, 8))
+static bool xt_union_key_arm_assignable (struct ddsi_domaingv *gv, struct xt_assignability_context *context, const struct xt_type *t1, const struct xt_type *t2, const struct xt_union_member *m1, const struct xt_union_member *m2, int32_t label, const dds_type_consistency_enforcement_qospolicy_t *tce)
+{
+  const uint32_t i2 = (uint32_t) (m2 - t2->_u.union_type.members.seq);
+  if (!m1)
+    return xt_non_assignable_union_member (context, DDSI_NONASSIGN_MISSING_CASE, t1, t2, m2->id, NULL, 0, m2, i2, label);
+  const uint32_t i1 = (uint32_t) (m1 - t1->_u.union_type.members.seq);
+  const struct xt_type *m1t = ddsi_xt_unalias (&m1->type->xt), *m2t = ddsi_xt_unalias (&m2->type->xt);
+  struct xt_nonassign_path path;
+  xt_nonassign_path_push (context, &path, XT_NONASSIGN_PATH_UNION_MEMBER,
+                          xt_nonassign_member_ref (&m1->detail, m1->id, i1),
+                          xt_nonassign_member_ref (&m2->detail, m2->id, i2), label);
+  const bool result = xt_is_assignable_check_has_definition (context, m1t, t1, m1->id) &&
+                      xt_is_assignable_check_has_definition (context, m2t, t2, m2->id) &&
+                      xt_is_assignable_from_view (gv, context, m1t, m2t, tce, XT_ASSIGN_KEY_HOLDER);
+  xt_nonassign_path_pop (context, &path);
+  return result;
+}
+
+/* XTypes 1.3 Table 19: for a union-valued structure key, every discriminator
+   value selecting a writer member must select a reader member whose KeyHolder
+   is assignable from the writer member's KeyHolder. */
+ddsrt_nonnull_all
+static bool xt_union_key_arms_assignable (struct ddsi_domaingv *gv, struct xt_assignability_context *context, const struct xt_type *t1, const struct xt_type *t2, const dds_type_consistency_enforcement_qospolicy_t *tce)
+{
+  const struct xt_type *d1 = ddsi_xt_unalias (&t1->_u.union_type.disc_type->xt);
+  const struct xt_type *d2 = ddsi_xt_unalias (&t2->_u.union_type.disc_type->xt);
+  if (!xt_is_assignable_check_has_definition (context, d1, t1, 0) || !xt_is_assignable_check_has_definition (context, d2, t2, 0))
+    return false;
+  const struct xt_union_member *def1 = xt_union_default_member (t1), *def2 = xt_union_default_member (t2);
+  size_t nlabels = 0;
+  for (uint32_t i = 0; i < t2->_u.union_type.members.length; i++)
+  {
+    const struct xt_union_member *m2 = &t2->_u.union_type.members.seq[i];
+    nlabels += m2->label_seq._length;
+    for (uint32_t j = 0; j < m2->label_seq._length; j++)
+    {
+      const int32_t label = m2->label_seq._buffer[j];
+      const bool valid = d1 == d2 || xt_union_disc_value_valid (d1, label);
+      const struct xt_union_member *m1 = valid ? xt_union_selected_member (t1, def1, label) : NULL;
+      if (!xt_union_key_arm_assignable (gv, context, t1, t2, m1, m2, label, tce))
+        return false;
+    }
+  }
+  if (!def2)
+    return true;
+
+  /* A writer default selects a member for every remaining writer value.
+     Substituting a reader default discriminator would change the key. */
+  if (xt_union_writer_invalid_disc_value_count (d1, d2) != 0)
+    return xt_union_key_arm_assignable (gv, context, t1, t2, NULL, def2, 0, tce);
+  for (uint32_t i = 0; i < t1->_u.union_type.members.length; i++)
+  {
+    const struct xt_union_member *m1 = &t1->_u.union_type.members.seq[i];
+    for (uint32_t j = 0; j < m1->label_seq._length; j++)
+    {
+      const int32_t label = m1->label_seq._buffer[j];
+      if ((d1 == d2 || xt_union_disc_value_valid (d2, label)) && !xt_union_explicit_member_for_label (t2, label))
+      {
+        nlabels++;
+        if (!xt_union_key_arm_assignable (gv, context, t1, t2, m1, def2, label, tce))
+          return false;
+      }
+    }
+  }
+
+  /* Only values not accounted for by either set of explicit labels reach both
+     defaults. A finite writer domain may already be exhausted. */
+  struct xt_union_label_range range;
+  if (xt_union_label_range (d2, &range) != DDS_RETCODE_OK)
+    return xt_non_assignable (context, DDSI_NONASSIGN_INCOMPATIBLE_TYPE, d1, d2, 0);
+  return (nlabels > 0 && xt_union_labels_cover_domain (d2, &range, nlabels)) ||
+         xt_union_key_arm_assignable (gv, context, t1, t2, def1, def2, 0, tce);
+}
+
 ddsrt_nonnull_all
 static bool xt_is_assignable_from_struct (struct ddsi_domaingv *gv, struct xt_assignability_context *context, const struct xt_type *t1, const struct xt_type *t2, const dds_type_consistency_enforcement_qospolicy_t *tce)
 {
@@ -4433,50 +4510,11 @@ static bool xt_is_assignable_from_struct (struct ddsi_domaingv *gv, struct xt_as
           xt_nonassign_path_push (context, &key_holder_member_path, XT_NONASSIGN_PATH_STRUCT_MEMBER,
                                   xt_nonassign_member_ref (&m1->detail, m1->id, i1),
                                   xt_nonassign_member_ref (&m2->detail, m2->id, i2 % i2_max), 0);
-          bool kh_assignable = xt_is_assignable_from_view (gv, context, m1t, m2t, tce, XT_ASSIGN_KEY_HOLDER);
+          const bool kh_assignable = xt_is_assignable_from_view (gv, context, m1t, m2t, tce, XT_ASSIGN_KEY_HOLDER) &&
+            (m2t->_d != DDS_XTypes_TK_UNION || xt_union_key_arms_assignable (gv, context, m1t, m2t, tce));
           xt_nonassign_path_pop (context, &key_holder_member_path);
           if (!kh_assignable)
             goto struct_failed;
-        }
-        /* Rule: "For any union key member m2 in T2, the m1 member of T1 with the same member ID verifies that: For every discriminator value of m2.type
-            that selects a member m22 in m2.type, the discriminator value selects a member m11 in m1.type that verifies KeyHolder(m11.type)
-            is-assignable-from KeyHolder(m22.type)." */
-        if (m2_k && m2t->_d == DDS_XTypes_TK_UNION)
-        {
-          uint32_t ki1_max = m1t->_u.union_type.members.length, ki2_max = m2t->_u.union_type.members.length;
-          for (uint32_t ki1 = 0; ki1 < ki1_max; ki1++)
-          {
-            struct xt_union_member *km1 = &m1t->_u.union_type.members.seq[ki1];
-            for (uint32_t ki2 = ki1; ki2 < ki2_max + ki1; ki2++)
-            {
-              struct xt_union_member *km2 = &m2t->_u.union_type.members.seq[ki2 % ki2_max];
-              if (xt_union_label_selects (&km1->label_seq, &km2->label_seq))
-              {
-                const struct xt_type *km1_t = ddsi_xt_unalias (&km1->type->xt),
-                  *km2_t = ddsi_xt_unalias (&km2->type->xt);
-                struct xt_nonassign_path union_key_member_path, union_key_path;
-                xt_nonassign_path_push (context, &union_key_member_path, XT_NONASSIGN_PATH_STRUCT_MEMBER,
-                                        xt_nonassign_member_ref (&m1->detail, m1->id, i1),
-                                        xt_nonassign_member_ref (&m2->detail, m2->id, i2 % i2_max), 0);
-                xt_nonassign_path_push (context, &union_key_path, XT_NONASSIGN_PATH_UNION_MEMBER,
-                                        xt_nonassign_member_ref (&km1->detail, km1->id, ki1),
-                                        xt_nonassign_member_ref (&km2->detail, km2->id, ki2 % ki2_max),
-                                        km2->label_seq._length ? km2->label_seq._buffer[0] : 0);
-                if (!xt_is_assignable_check_has_definition (context, km1_t, t1, m1->id) ||
-                    !xt_is_assignable_check_has_definition (context, km2_t, t2, m2->id))
-                {
-                  xt_nonassign_path_pop (context, &union_key_path);
-                  xt_nonassign_path_pop (context, &union_key_member_path);
-                  goto struct_failed;
-                }
-                bool kh_assignable = xt_is_assignable_from_view (gv, context, km1_t, km2_t, tce, XT_ASSIGN_KEY_HOLDER);
-                xt_nonassign_path_pop (context, &union_key_path);
-                xt_nonassign_path_pop (context, &union_key_member_path);
-                if (!kh_assignable)
-                  goto struct_failed;
-              }
-            }
-          }
         }
         break;
       }

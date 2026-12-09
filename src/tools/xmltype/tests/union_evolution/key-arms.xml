@@ -1,0 +1,68 @@
+<dds>
+  <types>
+    <module name="KeyArms">
+      <enum name="Kind">
+        <enumerator name="COMMON" value="3"/>
+        <enumerator name="FIRST" value="9"/>
+        <enumerator name="SECOND" value="41"/>
+      </enum>
+      <struct name="Arm" extensibility="mutable">
+        <member name="id" id="1" type="uint32"/>
+      </struct>
+      <struct name="ExtendedArm" extensibility="mutable">
+        <member name="id" id="1" type="uint32"/>
+        <member name="detail" id="2" type="uint32"/>
+      </struct>
+      <union name="MultiChoice" extensibility="mutable">
+        <discriminator type="nonBasic" nonBasicTypeName="Kind"/>
+        <case>
+          <caseDiscriminator value="COMMON"/>
+          <member name="common" id="11" type="uint16"/>
+        </case>
+        <case>
+          <caseDiscriminator value="FIRST"/>
+          <caseDiscriminator value="SECOND"/>
+          <member name="extra" id="13" type="nonBasic" nonBasicTypeName="Arm"/>
+        </case>
+      </union>
+      <union name="PeerChoice" extensibility="mutable">
+        <discriminator type="nonBasic" nonBasicTypeName="Kind"/>
+        <case>
+          <caseDiscriminator value="COMMON"/>
+          <member name="common" id="11" type="uint16"/>
+        </case>
+        <case>
+          <caseDiscriminator value="${PEER_LABEL:-FIRST}"/>
+          <member name="extra" id="13" type="nonBasic" nonBasicTypeName="${PEER_ARM:-Arm}"/>
+        </case>
+      </union>
+      <enum name="NarrowKind">
+        <enumerator name="COMMON" value="3"/>
+        <enumerator name="FIRST" value="9" defaultLiteral="true"/>
+      </enum>
+      <union name="DefaultChoice" extensibility="mutable">
+        <discriminator type="nonBasic" nonBasicTypeName="${DEFAULT_KIND:-Kind}" tryConstruct="use_default"/>
+        <case>
+          <caseDiscriminator value="COMMON"/>
+          <member name="common" id="11" type="uint16"/>
+        </case>
+        <case>
+          <caseDiscriminator value="default"/>
+          <member name="extra" id="13" type="nonBasic" nonBasicTypeName="Arm"/>
+        </case>
+      </union>
+      <struct name="DefaultSlot" extensibility="mutable">
+        <member name="value" id="1" type="nonBasic" nonBasicTypeName="DefaultChoice" key="${SLOT_KEY:-true}"/>
+        <member name="guard" id="2" type="uint32"/>
+      </struct>
+      <struct name="Multi" extensibility="mutable">
+        <member name="value" id="1" type="nonBasic" nonBasicTypeName="MultiChoice" key="${SLOT_KEY:-true}"/>
+        <member name="guard" id="2" type="uint32"/>
+      </struct>
+      <struct name="Peer" extensibility="mutable">
+        <member name="value" id="1" type="nonBasic" nonBasicTypeName="PeerChoice" key="${SLOT_KEY:-true}"/>
+        <member name="guard" id="2" type="uint32"/>
+      </struct>
+    </module>
+  </types>
+</dds>

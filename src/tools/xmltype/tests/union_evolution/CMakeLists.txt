@@ -49,3 +49,41 @@ xmltype_case(union_evolution_key_covered_keyed_disc ${vars} ${keyed_disc} SLOT_K
 # key-holder checked. A discriminator-key mismatch prevents matching.
 xmltype_case(union_evolution_key_disc_key_differs ${vars} SLOT_KEY=true RD_LABEL=9 WR_DISC_KEY=true
   -q type-consistency types.xml ${slot})
+
+# Every active writer label must select a reader arm when the union is a key.
+xmltype_case(union_evolution_key_uncovered ${vars} SLOT_KEY=true
+  -q type-consistency types.xml ${slot})
+xmltype_case(union_evolution_key_uncovered_keyed_disc ${vars} ${keyed_disc} SLOT_KEY=true
+  -q type-consistency types.xml ${slot})
+xmltype_case(union_evolution_key_writer_default_uncovered ${vars} SLOT_KEY=true RD_LABEL=default
+  -q type-consistency types.xml UnionEvolution::ReaderSlot/UnionEvolution::WriterSlot)
+
+set(arm_vars -E SLOT_KEY=true PEER_LABEL=default PEER_ARM=Arm DEFAULT_KIND=Kind)
+set(multi KeyArms::Multi/KeyArms::Peer)
+set(peer KeyArms::Peer/KeyArms::Multi)
+set(default_pair KeyArms::Peer/KeyArms::DefaultSlot)
+
+# The writer's second arm has two labels. Both must be covered.
+xmltype_case(union_evolution_key_partly_covered_arm ${arm_vars} PEER_LABEL=FIRST
+  -q type-consistency key-arms.xml ${multi})
+# Explicit reader labels exhaust the writer enum, including its default.
+xmltype_case(union_evolution_key_writer_default_covered ${arm_vars}
+  -e enum-second.xml key-arms.xml ${peer} enum-second.xml)
+
+# Arm and ExtendedArm have compatible values. Their KeyHolders differ
+# because every field of these otherwise unkeyed structs becomes a key.
+xmltype_case(union_evolution_key_reader_default_arm_keys ${arm_vars} PEER_ARM=ExtendedArm
+  -q type-consistency key-arms.xml ${multi})
+xmltype_case(union_evolution_key_writer_default_arm_keys ${arm_vars} PEER_ARM=ExtendedArm
+  -q type-consistency key-arms.xml ${peer})
+# COMMON is the only explicit label on either side. FIRST and SECOND
+# select default arms with different KeyHolders.
+xmltype_case(union_evolution_key_both_default_arm_keys ${arm_vars} PEER_ARM=ExtendedArm
+  -q type-consistency key-arms.xml ${default_pair})
+
+# SECOND selects the writer default. USE_DEFAULT constructs FIRST at the
+# reader for an ordinary field. This conversion would change a struct key.
+xmltype_case(union_evolution_key_narrow_default_discriminator ${arm_vars} DEFAULT_KIND=NarrowKind
+  -q type-consistency key-arms.xml ${default_pair})
+xmltype_case(union_evolution_ordinary_narrow_default_discriminator ${arm_vars} DEFAULT_KIND=NarrowKind SLOT_KEY=false
+  -e enum-first.xml key-arms.xml ${default_pair} enum-second.xml)
