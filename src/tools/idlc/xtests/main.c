@@ -133,7 +133,7 @@ int main(int argc, char **argv)
       uint32_t actual_size = 0;
       bool swap = (DDSRT_ENDIAN == DDSRT_LITTLE_ENDIAN) ? (bo == BE) : (bo == LE);
       printf("cdr normalize (%sswap)\n", swap ? "" : "no ");
-      if (!dds_stream_normalize ((void *)is.m_buffer, os.m_index, swap, xcdrv, &cdrstream_desc, false, &actual_size))
+      if (dds_stream_normalize ((void *)is.m_buffer, os.m_index, swap, xcdrv, &cdrstream_desc, false, &actual_size) != DDS_STREAM_NORMALIZE_SUCCESS)
       {
         printf("cdr normalize failed\n");
         return 1;
