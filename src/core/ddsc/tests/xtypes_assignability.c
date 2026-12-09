@@ -841,6 +841,74 @@ CU_Theory ((const dds_topic_descriptor_t *rd_desc, const dds_topic_descriptor_t 
 #undef DL
 #undef I
 
+/* Enum width test cases: the bit bound selects the serialized width. All
+   the struct types have the same C layout, so XSpaceEnumWidth32_s serves for
+   writing and reading each of them. */
+#define DW(w) XSpaceEnumWidth ## w ## _s_desc
+CU_TheoryDataPoints (ddsc_xtypes_assignability, enum_width) = {
+  CU_DataPoints (const dds_topic_descriptor_t *, &DW(8),  &DW(8),  &DW(16), &DW(32), &DW(8),  &DW(32), &XSpaceEnumWidth8_s_alt_desc),
+  CU_DataPoints (const dds_topic_descriptor_t *, &DW(32), &DW(16), &DW(32), &DW(8),  &DW(7),  &DW(32), &DW(8)),
+  CU_DataPoints (bool,                          false,    false,   false,   false,   true,    true,    true)
+};
+
+CU_Theory ((const dds_topic_descriptor_t *rd_desc, const dds_topic_descriptor_t *wr_desc, bool assignable),
+    ddsc_xtypes_assignability, enum_width, .init = xtypes_assignability_init, .fini = xtypes_assignability_fini)
+{
+  tprintf ("Running test xtypes_enum_width: %s %s\n", wr_desc->m_typename, rd_desc->m_typename);
+  char topic_name[100];
+  create_unique_topic_name ("ddsc_xtypes_assignability", topic_name, sizeof (topic_name));
+  dds_entity_t topic_wr = dds_create_topic (g_participant1, wr_desc, topic_name, NULL, NULL);
+  CU_ASSERT_GT_FATAL (topic_wr, 0);
+  dds_entity_t topic_rd = dds_create_topic (g_participant2, rd_desc, topic_name, NULL, NULL);
+  CU_ASSERT_GT_FATAL (topic_rd, 0);
+  dds_qos_t *qos = dds_create_qos ();
+  dds_qset_reliability (qos, DDS_RELIABILITY_RELIABLE, DDS_SECS (10));
+  dds_qset_history (qos, DDS_HISTORY_KEEP_ALL, 0);
+  dds_qset_data_representation (qos, 1, (dds_data_representation_id_t[]) { DDS_DATA_REPRESENTATION_XCDR2 });
+  dds_entity_t writer = dds_create_writer (g_participant1, topic_wr, qos, NULL);
+  CU_ASSERT_GT_FATAL (writer, 0);
+  dds_entity_t reader = dds_create_reader (g_participant2, topic_rd, qos, NULL);
+  CU_ASSERT_GT_FATAL (reader, 0);
+  dds_delete_qos (qos);
+  if (!assignable)
+  {
+    no_sync_reader_writer (g_participant2, reader, g_participant1, writer, DDS_MSECS (200));
+    return;
+  }
+
+  /* Two writer instances that differ only in the second key field must be
+     two reader instances with the values the writer sent. */
+  sync_reader_writer (g_participant2, reader, g_participant1, writer);
+  dds_return_t ret = dds_set_status_mask (reader, DDS_DATA_AVAILABLE_STATUS);
+  CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+  for (uint8_t y = 5; y <= 6; y++)
+  {
+    ret = dds_write (writer, &(XSpaceEnumWidth32_s) { .k = XSpaceEnumWidth32_W1, .y = y });
+    CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+  }
+  XSpaceEnumWidth32_s samples[2];
+  void *ptrs[2] = { &samples[0], &samples[1] };
+  dds_sample_info_t infos[2];
+  int32_t n = 0;
+  dds_time_t tend = dds_time () + DDS_SECS (5);
+  while (n < 2 && dds_time () < tend)
+  {
+    reader_wait_for_status (g_participant2, reader, DDS_MSECS (100));
+    ret = dds_take (reader, ptrs + n, infos + n, 2 - (size_t) n, 2 - (uint32_t) n);
+    CU_ASSERT_GEQ_FATAL (ret, 0);
+    n += ret;
+  }
+  CU_ASSERT_EQ_FATAL (n, 2);
+  CU_ASSERT_NEQ (infos[0].instance_handle, infos[1].instance_handle);
+  for (int32_t i = 0; i < n; i++)
+  {
+    CU_ASSERT_FATAL (infos[i].valid_data);
+    CU_ASSERT_EQ (samples[i].k, XSpaceEnumWidth32_W1);
+  }
+  CU_ASSERT ((samples[0].y == 5 && samples[1].y == 6) || (samples[0].y == 6 && samples[1].y == 5));
+}
+#undef DW
+
 /* Bitmask extensibility test cases */
 #define DB(n) XSpaceBitmask_ ## n ## _desc
 CU_TheoryDataPoints (ddsc_xtypes_assignability, bitmask_extensibility) = {

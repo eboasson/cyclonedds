@@ -4099,6 +4099,11 @@ static bool xt_union_writer_unlabeled_invalid_disc_values_assignable (struct dds
   return result;
 }
 
+static uint32_t xt_enum_holder_size (DDS_XTypes_BitBound bit_bound)
+{
+  return (bit_bound > 16) ? 4 : (bit_bound > 8) ? 2 : 1;
+}
+
 ddsrt_nonnull_all
 static bool xt_is_assignable_from_enum (struct xt_assignability_context *context, const struct xt_type *t1, const struct xt_type *t2)
 {
@@ -4107,6 +4112,11 @@ static bool xt_is_assignable_from_enum (struct xt_assignability_context *context
   // Note: extensibility flags not defined, see https://issues.omg.org/issues/DDSXTY14-24
   if (xt_get_extensibility (t1) != xt_get_extensibility (t2))
     return xt_non_assignable (context, DDSI_NONASSIGN_DIFFERENT_EXTENSIBILITY, t1, t2, 0);
+  /* The bit bound selects the serialized width of the value. The reader
+     decodes the writer's data with its own width, so the widths must match
+     even though XTypes defines no such rule. */
+  if (xt_enum_holder_size (t1->_u.enum_type.bit_bound) != xt_enum_holder_size (t2->_u.enum_type.bit_bound))
+    return xt_non_assignable (context, DDSI_NONASSIGN_BOUND, t1, t2, 0);
   /* Members are ordered by increasing value (XTypes 1.3 spec 7.3.4.5) */
   uint32_t i1 = 0, i2 = 0, i1_max = t1->_u.enum_type.literals.length, i2_max = t2->_u.enum_type.literals.length;
   while (i1 < i1_max && i2 < i2_max)

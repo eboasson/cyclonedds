@@ -70,3 +70,27 @@ module XSpaceBitmask {
   @final struct wr_f_wide { bm_f_wide f1; };
   @final struct wr_a_wide { bm_a_wide f1; };
 };
+
+// The same enum at different bit bounds, which select the serialized width
+// (1, 2 or 4 bytes). Width differences must prevent matching: two final
+// struct keys of a wider writer would otherwise collapse at the reader.
+module XSpaceEnumWidth8 {
+  @appendable @bit_bound(8) enum e { W0, W1, W2 };
+  @final struct s { @key e k; @key uint8 y; };
+  @final struct s_alt { @key e k; @key uint8 y; };
+};
+
+module XSpaceEnumWidth7 {
+  @appendable @bit_bound(7) enum e { W0, W1, W2 };
+  @final struct s { @key e k; @key uint8 y; };
+};
+
+module XSpaceEnumWidth16 {
+  @appendable @bit_bound(16) enum e { W0, W1, W2 };
+  @final struct s { @key e k; @key uint8 y; };
+};
+
+module XSpaceEnumWidth32 {
+  @appendable enum e { W0, W1, W2 };
+  @final struct s { @key e k; @key uint8 y; };
+};
