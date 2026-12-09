@@ -80,6 +80,18 @@ xmltype_case(key_mapping_outside_key_sequence ${vars}
   -e items.xml types.xml KeyMapping::ItemsWide/KeyMapping::ItemsNarrow items.xml)
 xmltype_case(key_mapping_outside_key_union_topic ${vars}
   -e item-choice.xml types.xml KeyMapping::ItemChoiceWide/KeyMapping::ItemChoiceNarrow item-choice.xml)
+# An enum key member outside the topic key is ordinary data: the reader's
+# @try_construct handles a writer literal it lacks.
+xmltype_case(key_mapping_outside_key_enum ${vars}
+  -e enum-keys.xml types.xml KeyMapping::EnumKeysWide/KeyMapping::EnumKeysNarrow enum-keys.xml)
+xmltype_case(key_mapping_outside_key_enum_default ${vars}
+  -e enum-keys-default.xml types.xml KeyMapping::EnumKeysWide/KeyMapping::EnumKeysNarrow enum-keys-d.xml)
+xmltype_case(key_mapping_outside_key_enum_reverse ${vars}
+  -e enum-keys.xml types.xml KeyMapping::EnumKeysNarrow/KeyMapping::EnumKeysWide enum-keys.xml)
+# A derived struct is keyed by the key of its base, so its own members are
+# not part of its KeyHolder.
+xmltype_case(key_mapping_outside_key_derived ${vars}
+  -e id-keys.xml types.xml KeyMapping::IdKeysPlus/KeyMapping::IdKeys id-keys-plus.xml)
 # A nested struct with a key in its base is keyed by that key alone.
 xmltype_case(key_mapping_nested_base_key ${vars}
   -e id.xml types.xml KeyMapping::IdKeyPlus/KeyMapping::IdKey id-plus.xml)

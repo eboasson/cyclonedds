@@ -3528,6 +3528,22 @@ static bool xt_struct_has_key (const struct xt_type *t)
   return false;
 }
 
+/* Whether T or one of its base types has key members. An unresolved base
+   counts as having none: its missing definition fails the check later. */
+static bool xt_struct_has_key_in_chain (const struct xt_type *t)
+{
+  while (true)
+  {
+    if (xt_struct_has_key (t))
+      return true;
+    if (!xt_has_basetype (t))
+      return false;
+    t = ddsi_xt_unalias (&t->_u.structure.base_type->xt);
+    if (t->_d != DDS_XTypes_TK_STRUCTURE)
+      return false;
+  }
+}
+
 static bool xt_check_bound (uint32_t rd_bound, uint32_t wr_bound)
 {
   return !rd_bound || (wr_bound && rd_bound >= wr_bound);
@@ -3539,7 +3555,10 @@ static struct xt_type *xt_type_keyholder (struct ddsi_domaingv *gv, const struct
   switch (tkh->_d)
   {
     case DDS_XTypes_TK_STRUCTURE: {
-      if (xt_struct_has_key (tkh))
+      /* A derived struct has the keys of its base (XTypes 1.3 7.2.2.4.5).
+         The projection removes only its own non-key members: inherited
+         non-key members stay, and follow the ordinary rules. */
+      if (xt_struct_has_key_in_chain (tkh))
       {
         /* Rule: If T has any members designated as key members see 7.2.2.4.4.4.8), then KeyHolder(T) removes any
           members of T that are not designated as key members. */
@@ -4716,34 +4735,18 @@ static bool xt_is_assignable_from_struct (struct ddsi_domaingv *gv, struct xt_as
         else
         {
           /* A struct outside the topic key, reached as a collection element
-             or a union case, keeps the rules of Table 19 as written. Its key
-             members do not identify an instance. */
+             or a union case, keeps the rules of Table 19 except for the enum
+             literal rule. Its key members do not identify an instance. */
           /* Rule: "For any string key member m2 in T2, the m1 member of T1 with the same member ID verifies m1.type.length >= m2.type.length. */
           if (m2_k && xt_is_string (m2t) && !xt_check_bound (xt_string_bound (m1t), xt_string_bound (m2t)))
           {
             xt_non_assignable_struct_member (context, DDSI_NONASSIGN_KEY_INCOMPATIBLE, m1t, m2t, m1->id, m1, i1, m2, i2 % i2_max);
             goto struct_failed;
           }
-          /* Rule: "For any enumerated key member m2 in T2, the m1 member of T1 with the same member ID verifies that all
-              literals in m2.type appear as literals in m1.type" */
-          if (m2_k && xt_is_enumerated (m2t))
-          {
-            uint32_t ki1 = 0, ki2 = 0, ki1_max = m1t->_u.enum_type.literals.length, ki2_max = m2t->_u.enum_type.literals.length;
-            while (ki1 < ki1_max && ki2 < ki2_max)
-            {
-              struct xt_enum_literal *kl1 = &m1t->_u.enum_type.literals.seq[ki1],
-                *kl2 = &m2t->_u.enum_type.literals.seq[ki2];
-              if (kl1->value == kl2->value) {
-                ki1++;
-                ki2++;
-              } else if (kl1->value < kl2->value) {
-                ki1++;
-              } else {
-                xt_non_assignable_struct_member (context, DDSI_NONASSIGN_KEY_INCOMPATIBLE, m1t, m2t, m1->id, m1, i1, m2, i2 % i2_max);
-                goto struct_failed;
-              }
-            }
-          }
+          /* Not applied: "For any enumerated key member m2 in T2, the m1 member of T1 with the same member ID
+              verifies that all literals in m2.type appear as literals in m1.type". These keys do not identify
+              instances, so a writer value the reader cannot represent is handled by @try_construct, as for an
+              ordinary enum (or bitmask) member. */
 
           /* Rule: "For any sequence or map key member m2 in T2, the m1 member of T1 with the same member ID verifies m1.type.length >= m2.type.length" */
           if (m2_k && m2t->_d == DDS_XTypes_TK_SEQUENCE && !xt_check_bound (m1t->_u.seq.bound, m2t->_u.seq.bound))

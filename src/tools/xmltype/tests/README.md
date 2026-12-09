@@ -213,9 +213,12 @@ the reader. String and sequence keys need a reader bound at least as
 large as the writer's, even when the QoS ignores bounds. Map keys are
 rejected. A member of the topic struct must be a key on both sides or on
 neither, and each pair of union arms in a key also follows the ordinary
-rules. Data outside the key keeps the ordinary rules, including structs
-with keys of their own that occur as sequence elements or union cases
-outside the topic key.
+rules. Data outside the key keeps the ordinary rules. That includes
+structs with keys of their own that occur as sequence elements or union
+cases outside the topic key. XTypes applies its key rules to them, with
+the key of a derived struct taken from its base, except the rule that
+every writer enum literal must exist at the reader: there, as for any
+enum member, `@try_construct` handles a literal the reader lacks.
 
 Each of the [key mapping pairs](key_mapping/CMakeLists.txt) has a
 narrow and a wide type. The narrow reader rejects the wide writer, and

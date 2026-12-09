@@ -337,7 +337,7 @@
 
       <!-- Writer label 2 selects the writer's default case, but an explicit
            reader case with a final struct, which cannot hold the writer's
-           appendable struct. The ordinary union rules miss this pair. -->
+           appendable struct. -->
       <struct name="FinalCell" extensibility="final">
         <member name="a" id="1" type="int32"/>
       </struct>
@@ -380,7 +380,8 @@
 
       <!-- Structs with keys outside the topic key: sequence elements of a
            keyless topic, and the case of a union topic whose discriminator
-           is not a key. Their keys do not identify instances. -->
+           is not a key. Their keys do not identify instances. The last four
+           use EnumKey and IdKey outside the topic key. -->
       <struct name="ItemsNarrow" extensibility="mutable">
         <member name="items" id="1" type="nonBasic" nonBasicTypeName="KindSeqKeyNarrow" sequenceMaxLength="4"/>
       </struct>
@@ -401,6 +402,18 @@
           <member name="item" id="1" type="nonBasic" nonBasicTypeName="KindSeqKeyWide"/>
         </case>
       </union>
+      <struct name="EnumKeysNarrow" extensibility="mutable">
+        <member name="s" id="1" type="nonBasic" nonBasicTypeName="EnumKeyNarrow" sequenceMaxLength="4"/>
+      </struct>
+      <struct name="EnumKeysWide" extensibility="mutable">
+        <member name="s" id="1" type="nonBasic" nonBasicTypeName="EnumKeyWide" sequenceMaxLength="4"/>
+      </struct>
+      <struct name="IdKeys" extensibility="mutable">
+        <member name="s" id="1" type="nonBasic" nonBasicTypeName="IdKey" sequenceMaxLength="4"/>
+      </struct>
+      <struct name="IdKeysPlus" extensibility="mutable">
+        <member name="s" id="1" type="nonBasic" nonBasicTypeName="IdKeyPlus" sequenceMaxLength="4"/>
+      </struct>
     </module>
   </types>
 </dds>
