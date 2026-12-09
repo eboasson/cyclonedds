@@ -1306,7 +1306,7 @@ static void dds_stream_get_ops_info_count_mutable_member (struct dds_cdrstream_o
 }
 
 ddsrt_nonnull_all
-static const uint32_t *dds_stream_get_ops_info_plc_members (const uint32_t *ops, bool top_level_key_scope, struct dds_cdrstream_ops_info *info, bool in_xcdr1_delimited_scope, uint32_t value_bound_xcdrv, uint32_t tail_bound_xcdrv, bool in_recursive, uint32_t *mutable_member_count)
+static const uint32_t *dds_stream_get_ops_info_plc_members (const uint32_t *ops, bool top_level_key_scope, struct dds_cdrstream_ops_info *info, bool in_recursive, uint32_t *mutable_member_count)
 {
   uint32_t insn;
   while (info->ops_valid && (insn = *ops) != DDS_OP_RTS)
@@ -1320,13 +1320,14 @@ static const uint32_t *dds_stream_get_ops_info_plc_members (const uint32_t *ops,
         {
           assert (DDS_OP (plm_ops[0]) == DDS_OP_PLC);
           /* Inherited members share the derived type's normalization masks. */
-          (void) dds_stream_get_ops_info_plc_members (plm_ops + 1, top_level_key_scope, info, in_xcdr1_delimited_scope, value_bound_xcdrv, tail_bound_xcdrv, in_recursive, mutable_member_count);
+          (void) dds_stream_get_ops_info_plc_members (plm_ops + 1, top_level_key_scope, info, in_recursive, mutable_member_count);
         }
         else
         {
           dds_stream_get_ops_info_count_mutable_member (info, mutable_member_count);
+          /* A parameter header bounds this member in both representations. */
           if (!in_recursive)
-            dds_stream_get_ops_info1 (plm_ops, top_level_key_scope, info, in_xcdr1_delimited_scope, 0, XCDR12_REP, in_recursive);
+            dds_stream_get_ops_info1 (plm_ops, top_level_key_scope, info, true, XCDR12_REP, 0, in_recursive);
         }
         ops += 2;
         break;
@@ -1343,7 +1344,7 @@ static const uint32_t *dds_stream_get_ops_info_plc_members (const uint32_t *ops,
 }
 
 ddsrt_nonnull_all
-static const uint32_t *dds_stream_get_ops_info_plc (const uint32_t *ops, bool top_level_key_scope, struct dds_cdrstream_ops_info *info, bool in_xcdr1_delimited_scope, uint32_t value_bound_xcdrv, uint32_t tail_bound_xcdrv, bool in_recursive)
+static const uint32_t *dds_stream_get_ops_info_plc (const uint32_t *ops, bool top_level_key_scope, struct dds_cdrstream_ops_info *info, uint32_t value_bound_xcdrv, uint32_t tail_bound_xcdrv, bool in_recursive)
 {
   info->data_types |= DDS_DATA_TYPE_DEFAULTS_TO_XCDR2;
   if (op_is_union_adr (*ops))
@@ -1358,7 +1359,7 @@ static const uint32_t *dds_stream_get_ops_info_plc (const uint32_t *ops, bool to
   }
 
   uint32_t mutable_member_count = 0;
-  return dds_stream_get_ops_info_plc_members (ops, top_level_key_scope, info, in_xcdr1_delimited_scope, value_bound_xcdrv, tail_bound_xcdrv, in_recursive, &mutable_member_count);
+  return dds_stream_get_ops_info_plc_members (ops, top_level_key_scope, info, in_recursive, &mutable_member_count);
 }
 
 ddsrt_nonnull_all
@@ -1382,10 +1383,7 @@ static void dds_stream_get_ops_info1 (const uint32_t *ops, bool top_level_key_sc
         }
         const uint32_t adr_value_bound_xcdrv = value_bound_xcdrv | (op_type_optional (insn) ? XCDR1_REP : 0u);
         if (op_type_optional (insn))
-        {
           info->data_types |= DDS_DATA_TYPE_DEFAULTS_TO_XCDR2;
-          in_xcdr1_delimited_scope = true;
-        }
         switch (DDS_OP_TYPE (insn))
         {
           case DDS_SOP_VAL_BLN: case DDS_SOP_VAL_1BY: case DDS_SOP_VAL_2BY: case DDS_SOP_VAL_4BY: case DDS_SOP_VAL_8BY: case DDS_SOP_VAL_WCHAR: case DDS_SOP_VAL_16BY:
@@ -1417,8 +1415,9 @@ static void dds_stream_get_ops_info1 (const uint32_t *ops, bool top_level_key_sc
             break;
           }
           case DDS_SOP_VAL_EXT: {
-            if (!op_type_optional (insn))
-              in_xcdr1_delimited_scope = false;
+            /* An appendable base shares its enclosing DHEADER or XCDR1 bound.
+               Other nested values need a bound of their own in XCDR1. */
+            const bool xcdr1_delimited = (adr_value_bound_xcdrv & XCDR1_REP) || (op_type_base (insn) && in_xcdr1_delimited_scope);
             const uint32_t *jsr_ops = ops + DDS_OP_ADR_JSR (ops[2]);
             const uint32_t jmp = DDS_OP_ADR_JMP (ops[2]);
             const uint32_t *next_ops = ops + (jmp ? jmp : 3);
@@ -1426,7 +1425,7 @@ static void dds_stream_get_ops_info1 (const uint32_t *ops, bool top_level_key_sc
             const uint32_t ext_tail_bound_xcdrv = adr_value_bound_xcdrv | (at_tail ? tail_bound_xcdrv : 0u);
             bool recursive = DDS_OP_ADR_JSR (ops[2]) <= 0;
             if (!in_recursive)
-              dds_stream_get_ops_info1 (jsr_ops, false, info, in_xcdr1_delimited_scope, 0, ext_tail_bound_xcdrv, recursive);
+              dds_stream_get_ops_info1 (jsr_ops, false, info, xcdr1_delimited, 0, ext_tail_bound_xcdrv, recursive);
             ops = next_ops;
             break;
           }
@@ -1460,7 +1459,7 @@ static void dds_stream_get_ops_info1 (const uint32_t *ops, bool top_level_key_sc
         break;
       }
       case DDS_SOP_PLC: {
-        ops = dds_stream_get_ops_info_plc (ops + 1, top_level_key_scope, info, in_xcdr1_delimited_scope, value_bound_xcdrv, tail_bound_xcdrv, in_recursive);
+        ops = dds_stream_get_ops_info_plc (ops + 1, top_level_key_scope, info, value_bound_xcdrv, tail_bound_xcdrv, in_recursive);
         break;
       }
     }

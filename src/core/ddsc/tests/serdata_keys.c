@@ -1267,7 +1267,20 @@ CU_Test(ddsc_serdata, key_serialization)
     },
     { &SerdataKeyOrderMutableNestedAppendable_desc, init_SerdataKeyOrderMutableNestedAppendable,
       { {
-        0 // not supported
+        MAKE_ENCHDR(PL_CDR),
+        (raw){
+          SER_PHDR_EXT(0,4,3),10,0,0,0,
+          SER_PHDR_EXT(0,4,2),20,0,0,0,
+          SER_PHDR_EXT(0,16,1),
+            1,2,0,0,0,0,0,0,SER64(3),
+          SER_PHDR_END()
+        }, 64,
+        (raw){
+          SER_PHDR_EXT(0,4,3),10,0,0,0,
+          SER_PHDR_EXT(0,16,1),
+            1,0,0,0,0,0,0,0,SER64(3),
+          SER_PHDR_END()
+        }, 48
       }, {
         MAKE_ENCHDR(PL_CDR2),
         (raw){
@@ -1732,7 +1745,22 @@ CU_Test(ddsc_serdata, key_serialization)
     },
     { &SerdataKeyInheritMutable_desc, init_SerdataKeyInheritMutable,
       { {
-        0 // not supported
+        MAKE_ENCHDR(PL_CDR),
+        (raw){
+          // Inherited and derived members share one parameter list.
+          SER_PHDR_EXT(0,6,6),SER16(6),SER16(7),SER16(8),0,0,
+          SER_PHDR_EXT(0,4,5),SER16(9),0,0,
+          SER_PHDR_EXT(0,4,4),SER16(10),0,0,
+          SER_PHDR_EXT(0,6,3),SER16(1),SER16(2),SER16(3),0,0,
+          SER_PHDR_EXT(0,4,2),SER16(4),0,0,
+          SER_PHDR_EXT(0,4,1),SER16(5),0,0,
+          SER_PHDR_END()
+        }, 108,
+        (raw){
+          SER_PHDR_EXT(0,4,6),SER16(6),SER16(8),
+          SER_PHDR_EXT(0,4,4),SER16(10),0,0,
+          SER_PHDR_END()
+        }, 36
       }, {
         MAKE_ENCHDR(PL_CDR2),
         (raw){

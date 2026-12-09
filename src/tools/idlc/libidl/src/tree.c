@@ -1527,9 +1527,12 @@ idl_propagate_autoid(idl_pstate_t *pstate, void *list, idl_autoid_t autoid)
 static bool
 set_node_xcdr2_required(void *node, bool in_xcdr1_delimited_scope)
 {
-  if (idl_is_alias(node)) {
-    return set_node_xcdr2_required(idl_unalias(node), in_xcdr1_delimited_scope);
-  } else if (idl_is_sequence(node)) {
+  while (idl_is_alias(node)) {
+    if (idl_is_array(node))
+      in_xcdr1_delimited_scope = false;
+    node = idl_type_spec(node);
+  }
+  if (idl_is_sequence(node)) {
     return set_node_xcdr2_required(idl_type_spec(node), false);
   } else if (idl_is_struct(node)) {
     idl_struct_t *_struct = (idl_struct_t*)node;
@@ -1537,15 +1540,20 @@ set_node_xcdr2_required(void *node, bool in_xcdr1_delimited_scope)
       return false;
     _struct->requires_xcdr2 = IDL_REQUIRES_XCDR2_SETTING;
 
+    /* An appendable base shares the enclosing value's XCDR1 boundary. */
     bool ret = (!in_xcdr1_delimited_scope && idl_is_extensible(node, IDL_APPENDABLE))
         || (_struct->inherit_spec && set_node_xcdr2_required(idl_type_spec(_struct->inherit_spec), in_xcdr1_delimited_scope));
 
+    const bool is_mutable = idl_is_extensible(node, IDL_MUTABLE);
     idl_member_t *_member;
     IDL_FOREACH(_member, _struct->members) {
       bool is_array = false;
       for (idl_declarator_t *d = _member->declarators; d && !is_array; d = idl_next(d))
         is_array = idl_is_array(d);
-      if (set_node_xcdr2_required(idl_type_spec(_member), idl_is_optional(&_member->node) && !is_array)) {
+      /* A parameter header bounds a direct member value. It provides no
+         separate boundary for the elements of an array or sequence. */
+      const bool parameter = is_mutable || idl_is_optional(&_member->node);
+      if (set_node_xcdr2_required(idl_type_spec(_member), parameter && !is_array)) {
         ret = true;
         break;
       }

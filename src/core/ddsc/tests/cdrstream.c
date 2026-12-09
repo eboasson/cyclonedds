@@ -1293,6 +1293,8 @@ CU_Test (ddsc_cdrstream, supported_data_representations)
     { D(t_append_u), XCDR12_REP },
     { D(t_append_nested), DDS_DATA_REPRESENTATION_FLAG_XCDR2 },
     { D(t_append_nested_opt), XCDR12_REP },
+    { D(t_mut_append), XCDR12_REP },
+    { D(t_mut_append_nested), DDS_DATA_REPRESENTATION_FLAG_XCDR2 },
     { D(t_u_nested_append), DDS_DATA_REPRESENTATION_FLAG_XCDR2 },
     { D(t_append_nested_u), DDS_DATA_REPRESENTATION_FLAG_XCDR2 },
     { D(t_append_opt), XCDR12_REP },
@@ -1695,7 +1697,8 @@ CU_Test(ddsc_cdrstream, key_size)
     { D(t23), false, true, VAR, 12, true }, // key size: XCDR2: 4 (dh) + 4 (emh) + 4
     { D(t24), false, true, 0, 12, true }, // key size: XCDR2: 4 (dh) + 4 (dh) + 4
     { D(t25), false, false, VAR, VAR, true }, // key size: XCDR2: 4 (dh) + 4 (emh) + 4 (dh) + 4 (emh) + 4
-    { D(t26), false, false, 0, VAR, true }, // key size: XCDR2: 4 (dh) + 4 (emh) + 4 (emh-nextint) + 4 (dh) + 1
+    // XCDR1 bounds the nested value with a 12-byte parameter header: 12 + 1 + 3 (pad) + 4 (list end).
+    { D(t26), false, false, VAR, VAR, true }, // XCDR2: 4 (dh) + 4 (emh) + 4 (emh-nextint) + 4 (dh) + 1
     { D(t27), false, true, 0, 9, true }, // key size: XCDR2: 4 (dh) + 4 (dh) + 1
     { D(t28), false, true, VAR, 14, true }, // key size: XCDR2: 4 (dh) + 4 (emh) + 4 (dh) + 2 * 1
     { D(t29), false, true, VAR, 12, true }, // key size: XCDR2: 4 (dh) + 4 (emh) + 4

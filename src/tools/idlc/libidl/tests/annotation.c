@@ -1628,7 +1628,15 @@ CU_Test(idl_annotation, data_representation)
     {U("u","4"), IDL_RETCODE_OK, {4} },
     {U("u","XML"), IDL_RETCODE_OK, {XML} },
     //clashes with extensibility
-    {"@data_representation(XCDR1) @mutable struct a { long f1; };", IDL_RETCODE_SEMANTIC_ERROR },
+    {"@data_representation(XCDR1) @mutable struct a { long f1; };", IDL_RETCODE_OK, {XCDR1} },
+    {"@appendable struct inner { long v; }; @mutable @data_representation(XCDR1) struct topic { inner y; };",
+     IDL_RETCODE_OK, {DEFAULT, XCDR1} },
+    {"@appendable struct inner { long v; }; @data_representation(XCDR1) @mutable struct topic { inner y; };",
+     IDL_RETCODE_OK, {DEFAULT, XCDR1} },
+    {"@appendable struct inner { long v; }; @data_representation(XCDR1) @final struct topic { inner y; };",
+     IDL_RETCODE_SEMANTIC_ERROR },
+    {"@appendable struct inner { long v; }; @data_representation(XCDR1) @mutable struct topic { inner y[2]; };",
+     IDL_RETCODE_SEMANTIC_ERROR },
     {"@data_representation(XCDR1) @mutable union u switch (long) { case 1: long f1; };", IDL_RETCODE_SEMANTIC_ERROR },
     //default
     {"struct a { long f1; };", IDL_RETCODE_OK, {DEFAULT} },

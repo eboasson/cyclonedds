@@ -59,6 +59,18 @@ module MinXcdrVersion {
         @optional t_append f1;
     };
 
+    @topic @mutable
+    struct t_mut_append {
+        t_append f1;
+        long guard;
+    };
+
+    @topic @mutable
+    struct t_mut_append_nested {
+        t_append_nested f1;
+        long guard;
+    };
+
     @topic @final
     struct t_append_seq {
         @optional sequence<t_append> f1;

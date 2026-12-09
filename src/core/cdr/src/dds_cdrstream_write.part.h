@@ -913,11 +913,15 @@ static bool dds_stream_write_xcdr1_pl_memberBO (RESTRICT_OSTREAM_T *os, const st
   if (!(dds_stream_write_implBO (os, allocator, mid_table, data, ops, CDR_PL_MEMBER, cdr_kind)))
     return false;
 
-  // XTypes 1.3 says the parameter length in the header must be the exact length
-  // of the serialized data. However, Xtypes 1.1 said it should be a multiple of 4.
-  // RTI unfortunately sticks to XTypes 1.1 until very recently and doesn't handle
-  // well-formed XCDR1 (and neither does Wireshark).
-  dds_cdr_alignto_clear_and_resize_base (&os->x, allocator, dds_cdr_get_align (os->x.m_xcdr_version, 4), 0);
+  /* The parameter length is the only delimiter for an appendable value in
+     XCDR1. Including padding would make an omitted trailing member appear
+     present. The next parameter header (including list-end) aligns itself.
+     For other members keep the padded length used by XTypes 1.1 peers. */
+  const bool appendable = op_is_dlc (*ops) ||
+    (DDS_OP (*ops) == DDS_OP_ADR && DDS_OP_TYPE (*ops) == DDS_SOP_VAL_EXT &&
+     op_is_dlc (ops[DDS_OP_ADR_JSR (ops[2])]));
+  if (!appendable)
+    dds_cdr_alignto_clear_and_resize_base (&os->x, allocator, dds_cdr_get_align (os->x.m_xcdr_version, 4), 0);
   dds_stream_write_xcdr1_paramheader_closeBO (os, param_length_offs, os->x.m_index - param_length_offs, alignment_offset_by_4);
 
   return true;

@@ -431,7 +431,7 @@ validate_datarepresentation(
   idl_requires_xcdr2_t requires_xcdr2 = idl_is_struct(node) ? ((idl_struct_t *)node)->requires_xcdr2 : ((idl_union_t *)node)->requires_xcdr2;
   if (requires_xcdr2 == IDL_REQUIRES_XCDR2_TRUE && !(val & IDL_DATAREPRESENTATION_FLAG_XCDR2)) {
     idl_error(pstate, idl_location(node),
-      "Datarepresentation does not support XCDR2, but mutable extensibility set.");
+      "Type requires XCDR2, which is not an allowed data representation");
     return IDL_RETCODE_SEMANTIC_ERROR;
   }
 

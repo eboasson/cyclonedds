@@ -320,10 +320,13 @@ annotate_extensibility(
     }
   }
 
-  //check that extensibility does not clash with datarepresentation value
-  if (IDL_FINAL != extensibility && !(idl_allowable_data_representations(node) & IDL_DATAREPRESENTATION_FLAG_XCDR2)) {
+  /* XCDR1 eligibility for a structure or union depends on its member types
+     and framing. validate_datarepresentation checks the complete type. */
+  const allowable_data_representations_t reps = idl_allowable_data_representations(node);
+  const bool check_xcdr1 = (idl_is_struct(node) || idl_is_union(node)) && (reps & IDL_DATAREPRESENTATION_FLAG_XCDR1);
+  if (IDL_FINAL != extensibility && !(reps & IDL_DATAREPRESENTATION_FLAG_XCDR2) && !check_xcdr1) {
     idl_error(pstate, idl_location(annotation_appl),
-      "Non-final extensibility set while datarepresentation requires XCDR2");
+      "Non-final extensibility is incompatible with the allowed data representations");
     return IDL_RETCODE_SEMANTIC_ERROR;
   }
 
