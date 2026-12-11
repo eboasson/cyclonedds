@@ -35,6 +35,7 @@
 #include "ddsi__config_impl.h"
 #include "ddsi__misc.h"
 #include "ddsi__addrset.h"
+#include "ddsi__vendor.h"
 #include "dds/config.h"
 
 #define MAX_PATH_DEPTH 10 /* max nesting level of configuration elements */
@@ -1299,13 +1300,13 @@ static enum update_result uf_vendorid_list (struct ddsi_cfgst *cfgst, void *pare
   {
     int pos;
     unsigned min;
-    if (sscanf (tok, "1.%u%n", &min, &pos) != 1 || tok[pos] != 0 || min < 1 || min > 32)
+    if (sscanf (tok, "1.%u%n", &min, &pos) != 1 || tok[pos] != 0 || min < 1 || min > DDSI_VENDORID_MASK_MAX_MINOR)
     {
       cfg_error(cfgst, "'%s': invalid or out-of-range vendor id", tok);
       ddsrt_free (valuecopy);
       return URES_ERROR;
     }
-    *elem |= 1u << (min - 1);
+    *elem |= DDSI_VENDORID_MASK_BIT (min);
   }
   ddsrt_free (valuecopy);
   return URES_SUCCESS;
@@ -1318,11 +1319,12 @@ static void pf_vendorid_list (struct ddsi_cfgst *cfgst, void *parent, struct cfg
   // 1..9 : 4 chars each including comma => 36
   // 10..32 : 5 chars each including comma => 115
   // terminating 0 but no leading comma, so max = 151
+  DDSRT_STATIC_ASSERT (DDSI_VENDORID_MASK_MAX_MINOR == 32);
   char buf[151] = "", *bufp = buf;
   const char *sep = "";
-  for (int min = 1; min <= 32; min++)
+  for (int min = 1; min <= DDSI_VENDORID_MASK_MAX_MINOR; min++)
   {
-    if (*p & (1u << (min-1)))
+    if (*p & DDSI_VENDORID_MASK_BIT (min))
     {
       assert ((size_t) (bufp - buf) < sizeof (buf));
       const int n = snprintf (bufp, sizeof (buf) - (size_t) (bufp - buf), "%s1.%d", sep, min);

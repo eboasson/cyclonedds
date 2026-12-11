@@ -1206,7 +1206,7 @@ static struct cfgelem compatibility_cfgelems[] = {
       "TypeLookup and type library attack surface at the cost of interoperability "
       "with applications that use recursive types.</p>"
     )),
-  BOOL("IgnoreTypeInformation", NULL, 1, "",
+  STRING("IgnoreTypeInformation", NULL, 1, "",
     MEMBER(ignore_type_information),
     FUNCTIONS(0, uf_vendorid_list, 0, pf_vendorid_list),
     DESCRIPTION(
@@ -1217,7 +1217,7 @@ static struct cfgelem compatibility_cfgelems[] = {
       "<p>The vendor ids are specified using a comma-separated list of two decimal "
       "integers separated by a dot. E.g., to ignore them from Cyclone and RTI Connext "
       "set it to \"1.1,1.16\". Order doesn't matter.</p>"
-      "<p>The current implementation restricts them to the form 1.N, where 1<N<=32. "
+      "<p>The current implementation restricts them to the form 1.N, where 1<=N<=32. "
       "This covers all vendor ids currently allocated by the OMG.</p>"
     )),
   END_MARKER

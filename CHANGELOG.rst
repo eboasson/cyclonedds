@@ -113,6 +113,9 @@ Noteworthy bug fixes:
   API and from discovery.
 * Remote endpoints are no longer ignored if their type information lists
   dependencies without giving their number (a count of -1).
+* ``Compatibility/IgnoreTypeInformation`` is a string (a list of vendor
+  ids) in the XSD and RNC schemas and in the documentation, rather than a
+  boolean.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

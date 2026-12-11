@@ -129,13 +129,13 @@ The default value is: `tce`
 
 
 #### //CycloneDDS/Domain/Compatibility/IgnoreTypeInformation
-Boolean
+Text
 
 Setting option causes type information included in discovery messages from the listed vendor ids to be ignored. This reduces the type assignability check to a check of the type names. This may cause readers/writers to match when they shouldn't or not to match when they should. Use with care.
 
 The vendor ids are specified using a comma-separated list of two decimal integers separated by a dot. E.g., to ignore them from Cyclone and RTI Connext set it to "1.1,1.16". Order doesn't matter.
 
-The current implementation restricts them to the form 1.N, where 1<N<=32. This covers all vendor ids currently allocated by the OMG.
+The current implementation restricts them to the form 1.N, where 1<=N<=32. This covers all vendor ids currently allocated by the OMG.
 
 The default value is: `<empty>`
 
@@ -2183,8 +2183,8 @@ The categorisation of tracing output is incomplete and hence most of the verbosi
 
 The default value is: `none`
 <!--- generated from ddsi_config.h[a43cd8e6d8e92aad3c9ae6871dbe89eb4a006f98] -->
-<!--- generated from ddsi_config.c[a225dc7d8f3108dac476b4fa75d6c39983ccb172] -->
-<!--- generated from ddsi__cfgelems.h[7547265d6ae039b741e35d52d8888c248369c2ec] -->
+<!--- generated from ddsi_config.c[6fe191f4be50997fbf6608580efaae577ae51b06] -->
+<!--- generated from ddsi__cfgelems.h[b64d6624a4c6c8b6c96ab16ca8777d48c1ee4403] -->
 <!--- generated from cfgunits.h[05f093223fce107d24dd157ebaafa351dc9df752] -->
 <!--- generated from _confgen.h[6ce9b333d9f9482b592e5c3ee8363dcb8aa96978] -->
 <!--- generated from _confgen.c[f0cb14b75abca03c52b29273a2ef42ec1cf6f46d] -->

@@ -114,6 +114,69 @@ CU_Test (ddsc_config, explicit_qos)
   }
 }
 
+struct logged_option {
+  const char *name;
+  char value[200];
+};
+
+static void log_option_value (void *varg, const dds_log_data_t *data)
+{
+  struct logged_option * const arg = varg;
+  const char *p;
+  // "config: <path>: <value> {<sources>}"
+  if (strncmp (data->message, "config: ", 8) == 0 && (p = strstr (data->message, arg->name)) != NULL)
+  {
+    p += strlen (arg->name);
+    const char *end = strstr (p, " {");
+    if (end != NULL)
+      snprintf (arg->value, sizeof (arg->value), "%.*s", (int) (end - p), p);
+  }
+}
+
+CU_Test (ddsc_config, ignore_type_information)
+{
+  static const struct {
+    const char *value;
+    uint32_t expected;
+    const char *printed;
+  } cases[] = {
+    { "", 0, "" },
+    { "1.1", 0x1, "1.1" },
+    { "1.1,1.16", 0x8001, "1.1,1.16" },
+    { "1.32", 0x80000000, "1.32" },
+    { "1.32,1.1,1.16", 0x80008001, "1.1,1.16,1.32" }
+  };
+  struct ddsi_config defaults;
+  ddsi_config_init_default (&defaults);
+  CU_ASSERT_EQ (defaults.ignore_type_information, 0);
+  for (size_t i = 0; i < sizeof (cases) / sizeof (cases[0]); i++)
+  {
+    char config[256];
+    snprintf (config, sizeof (config), "<General><Transport>none</Transport></General>"
+              "<Compatibility><IgnoreTypeInformation>%s</IgnoreTypeInformation></Compatibility>"
+              "<Tracing><Category>config</Category></Tracing>", cases[i].value);
+    struct logged_option logged = { .name = "Compatibility/IgnoreTypeInformation/#text: ", .value = "(not logged)" };
+    dds_set_trace_sink (log_option_value, &logged);
+    dds_entity_t domain = dds_create_domain (0, config);
+    dds_set_trace_sink (NULL, NULL);
+    CU_ASSERT_GT_FATAL (domain, 0);
+    CU_ASSERT_EQ (get_domaingv (domain)->config.ignore_type_information, cases[i].expected);
+    CU_ASSERT_STREQ (logged.value, cases[i].printed);
+    CU_ASSERT_EQ_FATAL (dds_delete (domain), DDS_RETCODE_OK);
+  }
+  const char *invalid[] = { "1.0", "1.33", "2.1", "true", "1.1,,1.16", "1.x" };
+  for (size_t i = 0; i < sizeof (invalid) / sizeof (invalid[0]); i++)
+  {
+    char config[256];
+    snprintf (config, sizeof (config), "<General><Transport>none</Transport></General>"
+              "<Compatibility><IgnoreTypeInformation>%s</IgnoreTypeInformation></Compatibility>", invalid[i]);
+    dds_entity_t domain = dds_create_domain (0, config);
+    CU_ASSERT_LT (domain, 0);
+    if (domain > 0)
+      CU_ASSERT_EQ_FATAL (dds_delete (domain), DDS_RETCODE_OK);
+  }
+}
+
 CU_Test (ddsc_config, fakeudp_alternate_interface_names, .init = ddsrt_init, .fini = ddsrt_fini)
 {
 #ifndef DDS_HAS_FAKEUDP
