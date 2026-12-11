@@ -94,3 +94,16 @@ module XSpaceEnumWidth32 {
   @appendable enum e { W0, W1, W2 };
   @final struct s { @key e k; @key uint8 y; };
 };
+
+// Two structurally identical flat types with a bitmask that leaves bits of
+// its holder unnamed, for one topic: a reader of the other type gets the
+// samples through conversion, a reader of the same type without it.
+module XSpaceBmFlatP {
+  @final @bit_bound(8) bitmask F { F0, F1 };
+  @final struct S { F f; uint32 g; };
+};
+
+module XSpaceBmFlatQ {
+  @final @bit_bound(8) bitmask F { F0, F1 };
+  @final struct S { F f; uint32 g; };
+};

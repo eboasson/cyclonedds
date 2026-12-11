@@ -1345,13 +1345,13 @@ CU_Test (ddsc_cdrstream, check_optimize)
     { D(t6a),    0,    0, "CDR and memory have equal alignment but boolean prevents optimization" },
     { D(t7),     0,    0, "field f2 is 1-byte aligned in CDR (because of 1-byte type in nested type), but 2-byte in memory" },
     { D(t8),     0,    0, "type of f2 is appendable" },
-    { D(t9),     3,    0, "bitmask (bit bound 8) array (dheader in v2)" },
+    { D(t9),     0,    0, "bitmask array, not all bits named (and dheader in v2)" },
     { D(t10),   12,    0, "enum (bit bound 32) array (dheader in v2)" },
     { D(t11),  410,  410, "final type with array" },
     { D(t11a),   0,    0, "final type with array but boolean prevents optimization" },
-    { D(t12),    4,    4, "32 bits bitmask" },
-    { D(t13),    1,    1, "8 bit bitmask" },
-    { D(t14),    8,    8, "64 bits bitmask" },
+    { D(t12),    0,    0, "32 bits bitmask, not all bits named" },
+    { D(t13),    0,    0, "8 bit bitmask, not all bits named" },
+    { D(t14),    0,    0, "64 bits bitmask, not all bits named" },
     { D(t15),  100,  100, "2 levels of nesting with array in inner type" },
     { D(t16),    0,    0, "string member is ptr" },
     { D(t17),    0,    0, "string array is array of ptrs" },
@@ -1384,6 +1384,92 @@ CU_Test (ddsc_cdrstream, check_optimize)
 }
 #undef D
 
+
+static bool write_with_opt_size (struct dds_cdrstream_desc *desc, const void *sample, enum dds_cdr_enc_version xcdr_version)
+{
+  /* Set the optimised sizes as a sertype does: the writer copies memory if
+     they allow it */
+  desc->opt_size_xcdr1 = dds_stream_check_optimize (desc, DDSI_RTPS_CDR_ENC_VERSION_1);
+  desc->opt_size_xcdr2 = dds_stream_check_optimize (desc, DDSI_RTPS_CDR_ENC_VERSION_2);
+  dds_ostream_t os;
+  dds_ostream_init (&os, &dds_cdrstream_default_allocator, 0, xcdr_version);
+  const bool ret = dds_stream_write_sample (&os, &dds_cdrstream_default_allocator, sample, desc);
+  dds_ostream_fini (&os, &dds_cdrstream_default_allocator);
+  return ret;
+}
+
+CU_Test (ddsc_cdrstream, bitmask_check_optimize)
+{
+  /* Copying the memory of a sample would skip the writer's refusal of bits
+     that the bitmask does not name, so only types whose bitmasks name every
+     bit of their holder may be copied */
+  static const struct {
+    const dds_topic_descriptor_t *desc;
+    size_t opt_size_xcdr1;
+    size_t opt_size_xcdr2;
+  } tests[] = {
+    { &CdrStreamOptimizeBitmask_flat_part_desc, 0, 0 },
+    { &CdrStreamOptimizeBitmask_flat_full_desc, 8, 8 },
+    { &CdrStreamOptimizeBitmask_arr_part_desc, 0, 0 },
+    { &CdrStreamOptimizeBitmask_arr_full_desc, 3, 0 } // XCDR2 has a DHEADER
+  };
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    tprintf ("running test for desc %s\n", tests[i].desc->m_typename);
+    struct dds_cdrstream_desc desc;
+    CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, tests[i].desc), DDS_RETCODE_OK);
+    CU_ASSERT_EQ (dds_stream_check_optimize (&desc, XCDR1), tests[i].opt_size_xcdr1);
+    CU_ASSERT_EQ (dds_stream_check_optimize (&desc, XCDR2), tests[i].opt_size_xcdr2);
+    dds_cdrstream_desc_fini (&desc, &dds_cdrstream_default_allocator);
+  }
+
+  /* An unnamed bit is refused by the writer in both representations, also
+     in a type that would otherwise be copied */
+  struct dds_cdrstream_desc desc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, &CdrStreamOptimizeBitmask_flat_part_desc), DDS_RETCODE_OK);
+  const CdrStreamOptimizeBitmask_flat_part valid = { .f = CdrStreamOptimizeBitmask_P0, .g = 7 };
+  const CdrStreamOptimizeBitmask_flat_part invalid = { .f = 5, .g = 7 };
+  CU_ASSERT (write_with_opt_size (&desc, &valid, XCDR1));
+  CU_ASSERT (write_with_opt_size (&desc, &valid, XCDR2));
+  CU_ASSERT (!write_with_opt_size (&desc, &invalid, XCDR1));
+  CU_ASSERT (!write_with_opt_size (&desc, &invalid, XCDR2));
+  dds_cdrstream_desc_fini (&desc, &dds_cdrstream_default_allocator);
+
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, &CdrStreamOptimizeBitmask_arr_part_desc), DDS_RETCODE_OK);
+  const CdrStreamOptimizeBitmask_arr_part arr_invalid = { .f = { 1, 4, 2 } };
+  CU_ASSERT (!write_with_opt_size (&desc, &arr_invalid, XCDR1));
+  dds_cdrstream_desc_fini (&desc, &dds_cdrstream_default_allocator);
+}
+
+/* Bitmasks that no front end can declare: one without flags (16-bit holder)
+   and one that names every bit of a 64-bit holder */
+typedef struct CdrStreamBitmaskHolder16 { uint16_t r; } CdrStreamBitmaskHolder16;
+static const uint32_t CdrStreamBitmaskEmpty16_ops[] = {
+  DDS_OP_ADR | DDS_OP_TYPE_BMK | (1u << DDS_OP_FLAG_SZ_SHIFT), offsetof (CdrStreamBitmaskHolder16, r), 0u, 0u,
+  DDS_OP_RTS
+};
+typedef struct CdrStreamBitmaskHolder64 { uint64_t v; } CdrStreamBitmaskHolder64;
+static const uint32_t CdrStreamBitmaskFull64_ops[] = {
+  DDS_OP_ADR | DDS_OP_TYPE_BMK | (3u << DDS_OP_FLAG_SZ_SHIFT), offsetof (CdrStreamBitmaskHolder64, v), UINT32_MAX, UINT32_MAX,
+  DDS_OP_RTS
+};
+
+CU_Test (ddsc_cdrstream, bitmask_check_optimize_holder_size)
+{
+  struct dds_cdrstream_desc desc;
+  dds_cdrstream_desc_init_with_nops (&desc, &dds_cdrstream_default_allocator, sizeof (CdrStreamBitmaskHolder16), dds_alignof (CdrStreamBitmaskHolder16), 0, CdrStreamBitmaskEmpty16_ops, sizeof (CdrStreamBitmaskEmpty16_ops) / sizeof (CdrStreamBitmaskEmpty16_ops[0]), NULL, 0);
+  CU_ASSERT_EQ (dds_stream_check_optimize (&desc, XCDR1), 0u);
+  CU_ASSERT_EQ (dds_stream_check_optimize (&desc, XCDR2), 0u);
+  CU_ASSERT (write_with_opt_size (&desc, &(CdrStreamBitmaskHolder16) { .r = 0 }, XCDR2));
+  CU_ASSERT (!write_with_opt_size (&desc, &(CdrStreamBitmaskHolder16) { .r = 1 }, XCDR2));
+  dds_cdrstream_desc_fini (&desc, &dds_cdrstream_default_allocator);
+
+  dds_cdrstream_desc_init_with_nops (&desc, &dds_cdrstream_default_allocator, sizeof (CdrStreamBitmaskHolder64), dds_alignof (CdrStreamBitmaskHolder64), 0, CdrStreamBitmaskFull64_ops, sizeof (CdrStreamBitmaskFull64_ops) / sizeof (CdrStreamBitmaskFull64_ops[0]), NULL, 0);
+  CU_ASSERT_EQ (dds_stream_check_optimize (&desc, XCDR1), 8u);
+  CU_ASSERT_EQ (dds_stream_check_optimize (&desc, XCDR2), 8u);
+  CU_ASSERT (write_with_opt_size (&desc, &(CdrStreamBitmaskHolder64) { .v = UINT64_MAX }, XCDR2));
+  dds_cdrstream_desc_fini (&desc, &dds_cdrstream_default_allocator);
+}
 
 #define D(n) (&CdrStreamDataTypeInfo_ ## n ## _desc)
 CU_Test (ddsc_cdrstream, data_type_info)

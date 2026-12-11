@@ -924,6 +924,14 @@ static inline uint64_t bitmask_bits_hl (uint32_t bits_h, uint32_t bits_l)
   return ((uint64_t) bits_h << 32) | bits_l;
 }
 
+/* Whether every value of a holder of SZ bytes is a valid value of a bitmask
+   with flags BITS. Only then can copying the sample's memory not put an
+   unnamed bit on the wire. */
+static inline bool bitmask_covers_holder (uint32_t sz, uint64_t bits)
+{
+  return bits == ((sz == 8) ? UINT64_MAX : ((UINT64_C (1) << (8 * sz)) - 1));
+}
+
 static inline bool op_type_external (const uint32_t insn)
 {
   uint32_t typeflags = DDS_OP_TYPE_FLAGS (insn);
@@ -1062,6 +1070,11 @@ static uint32_t dds_stream_check_optimize1 (const struct dds_cdrstream_desc *des
         ops += 3;
         break;
       case DDS_SOP_VAL_BMK:
+        /* Copying memory skips the writer's refusal of unnamed bits, so a
+           bitmask that leaves a bit of its holder unnamed must go through
+           the ops */
+        if (!bitmask_covers_holder (DDS_OP_TYPE_SZ (insn), bitmask_bits_hl (ops[2], ops[3])))
+          return 0;
         if (!check_optimize_impl (xcdr_version, ops, DDS_OP_TYPE_SZ (insn), 1, &off, member_offs))
           return 0;
         ops += 4;
@@ -1086,6 +1099,8 @@ static uint32_t dds_stream_check_optimize1 (const struct dds_cdrstream_desc *des
             break;
           case DDS_SOP_VAL_BMK:
             if (xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_2) /* xcdr2 arrays have a dheader for non-primitive types */
+              return 0;
+            if (!bitmask_covers_holder (DDS_OP_TYPE_SZ (insn), bitmask_bits_hl (ops[3], ops[4])))
               return 0;
             if (!check_optimize_impl (xcdr_version, ops, DDS_OP_TYPE_SZ (insn), ops[2], &off, member_offs))
               return 0;

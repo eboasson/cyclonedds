@@ -97,3 +97,16 @@ module CdrStreamOptimize {
   @nested @final struct b30 { boolean b1; };
   @final struct t30 : b30 { long f1; };
 };
+
+// Copying the memory of a sample would bypass the writer's refusal of bits
+// that a bitmask does not name, so only bitmasks that name every bit of their
+// holder allow it.
+module CdrStreamOptimizeBitmask {
+  @final @bit_bound(8) bitmask part { P0, P1 };
+  @final @bit_bound(8) bitmask full8 { F0, F1, F2, F3, F4, F5, F6, F7 };
+
+  @final struct flat_part { part f; uint32 g; };
+  @final struct flat_full { full8 f; uint32 g; };
+  @final struct arr_part { part f[3]; };
+  @final struct arr_full { full8 f[3]; };
+};

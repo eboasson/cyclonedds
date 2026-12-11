@@ -985,6 +985,68 @@ CU_Theory ((const dds_topic_descriptor_t *rd_desc, const dds_topic_descriptor_t 
 
 #undef DB
 
+static void take_one_bm_flat (dds_entity_t reader, uint8_t f, uint32_t g)
+{
+  /* The writer is local, so everything that will arrive has arrived once
+     dds_write returns */
+  XSpaceBmFlatP_S samples[2];
+  void *ptrs[2] = { &samples[0], &samples[1] };
+  dds_sample_info_t infos[2];
+  const int32_t n = dds_take (reader, ptrs, infos, 2, 2);
+  CU_ASSERT_EQ_FATAL (n, 1);
+  CU_ASSERT_FATAL (infos[0].valid_data);
+  CU_ASSERT_EQ (samples[0].f, f);
+  CU_ASSERT_EQ (samples[0].g, g);
+}
+
+CU_Test (ddsc_xtypes_assignability, bitmask_write_unnamed_bit_flat, .init = xtypes_assignability_init, .fini = xtypes_assignability_fini)
+{
+  /* A writer refuses a bitmask value with a bit that the bitmask does not
+     name. That must hold for a flat type as well, whose samples could be
+     copied as they are, so that no reader sees the value: not a reader of
+     the same type, which gets the sample without conversion, and not one of
+     an identical type, which gets it after conversion. */
+  static const dds_data_representation_id_t reps[] = { DDS_DATA_REPRESENTATION_XCDR1, DDS_DATA_REPRESENTATION_XCDR2 };
+  for (size_t i = 0; i < sizeof (reps) / sizeof (reps[0]); i++)
+  {
+    tprintf ("data representation %d\n", (int) reps[i]);
+    char topic_name[100];
+    create_unique_topic_name ("ddsc_xtypes_assignability", topic_name, sizeof (topic_name));
+    dds_entity_t topic_p = dds_create_topic (g_participant1, &XSpaceBmFlatP_S_desc, topic_name, NULL, NULL);
+    CU_ASSERT_GT_FATAL (topic_p, 0);
+    dds_entity_t topic_q = dds_create_topic (g_participant1, &XSpaceBmFlatQ_S_desc, topic_name, NULL, NULL);
+    CU_ASSERT_GT_FATAL (topic_q, 0);
+
+    dds_qos_t *qos = dds_create_qos ();
+    dds_qset_reliability (qos, DDS_RELIABILITY_RELIABLE, DDS_SECS (10));
+    dds_qset_history (qos, DDS_HISTORY_KEEP_ALL, 0);
+    dds_qset_data_representation (qos, 2, reps);
+    dds_entity_t reader_p = dds_create_reader (g_participant1, topic_p, qos, NULL);
+    CU_ASSERT_GT_FATAL (reader_p, 0);
+    dds_entity_t reader_q = dds_create_reader (g_participant1, topic_q, qos, NULL);
+    CU_ASSERT_GT_FATAL (reader_q, 0);
+    dds_qset_data_representation (qos, 1, &reps[i]);
+    dds_entity_t writer = dds_create_writer (g_participant1, topic_p, qos, NULL);
+    CU_ASSERT_GT_FATAL (writer, 0);
+    dds_delete_qos (qos);
+    sync_reader_writer (g_participant1, reader_p, g_participant1, writer);
+    sync_reader_writer (g_participant1, reader_q, g_participant1, writer);
+
+    dds_return_t ret = dds_write (writer, &(XSpaceBmFlatP_S) { .f = XSpaceBmFlatP_F0 | 4, .g = 7 });
+    CU_ASSERT_NEQ (ret, DDS_RETCODE_OK);
+    ret = dds_write (writer, &(XSpaceBmFlatP_S) { .f = XSpaceBmFlatP_F0, .g = 8 });
+    CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+    take_one_bm_flat (reader_p, XSpaceBmFlatP_F0, 8);
+    take_one_bm_flat (reader_q, XSpaceBmFlatQ_F0, 8);
+
+    dds_delete (writer);
+    dds_delete (reader_q);
+    dds_delete (reader_p);
+    dds_delete (topic_q);
+    dds_delete (topic_p);
+  }
+}
+
 /* Union discriminator enum defaulting test cases */
 static void sample_init_enum_union_extra_explicit_long (void *ptr)
 {

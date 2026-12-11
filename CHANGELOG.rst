@@ -103,6 +103,15 @@ Limitations on backwards compatibility:
 * ``Compatibility/IgnoreTypeInformation`` now applies to vendor id 1.1
   (RTI), as documented. A configuration listing 1.1 now really ignores
   type information from RTI endpoints.
+* ``dds_write`` of a sample with a bitmask value that has a bit set that the
+  bitmask does not name now fails for flat types too, as it already did for
+  other types. It used to succeed for flat types, whose samples the writer
+  copies to the wire as they are in memory. Readers of the same type in the
+  same process then received the value, while other readers dropped the
+  sample or, with ``USE_DEFAULT``, received 0. Raw samples over a PSMX-only
+  path and ``dds_writecdr`` still bypass the check. Writing and reading flat
+  types with a bitmask that does not name every bit of its holder is now
+  somewhat slower, as such samples are no longer copied as a block.
 
 Noteworthy bug fixes:
 
