@@ -9695,39 +9695,50 @@ static void add_keyholder_layout (struct keyholder_builder *builder, const uint3
   table->has_keyholder_layouts = true;
 }
 
-static const uint32_t *dds_stream_get_memberid_table (const struct dds_cdrstream_allocator *allocator, const uint32_t *ops, struct dds_cdrstream_desc_mid_table *table)
+/* The functions below each parse one list of metadata in [ops,end). They return
+   a pointer to just past the RTS that ends the list, or NULL if the list is
+   malformed. Entries added to the table by then are freed along with it. */
+static const uint32_t *dds_stream_get_memberid_table (const struct dds_cdrstream_allocator *allocator, const uint32_t *ops, const uint32_t *end, struct dds_cdrstream_desc_mid_table *table)
 {
   uint32_t insn;
-  while ((insn = *ops) != DDS_OP_RTS)
+  while (ops < end && (insn = *ops) != DDS_OP_RTS)
   {
     switch (DDS_OP (insn))
     {
       case DDS_OP_MID: {
+        if (end - ops < 2)
+          return NULL;
         struct dds_cdrstream_desc_mid *m = dds_stream_get_op_meta (allocator, table, (uint32_t) (insn & DDS_MID_OFFSET_MASK));
         m->mid = ops[1];
         ops += 2;
         break;
       }
       default:
-        abort ();
+        return NULL;
     }
   }
-  return ++ops;
+  return (ops < end) ? ops + 1 : NULL;
 }
 
-static const uint32_t *dds_stream_get_enum_value_sets (const struct dds_cdrstream_allocator *allocator, const uint32_t *ops, struct dds_cdrstream_desc_mid_table *table)
+static const uint32_t *dds_stream_get_enum_value_sets (const struct dds_cdrstream_allocator *allocator, const uint32_t *ops, const uint32_t *end, struct dds_cdrstream_desc_mid_table *table)
 {
   if (table->enum_value_sets == NULL)
     table->enum_value_sets = ddsrt_hh_new (1, enum_value_set_hash, enum_value_set_equal);
   uint32_t insn;
-  while ((insn = *ops) != DDS_OP_RTS)
+  while (ops < end && (insn = *ops) != DDS_OP_RTS)
   {
     switch (insn & DDS_OP_MASK)
     {
       case DDS_OP_EVS: {
+        if (end - ops < 3 || ops[2] > (uint32_t) (end - ops) - 3)
+          return NULL;
         const uint32_t setid = (uint32_t) (insn & DDS_MID_OFFSET_MASK);
         const uint32_t default_value = ops[1];
         const uint32_t nvalues = ops[2];
+        /* Testing for membership relies on the values being sorted */
+        for (uint32_t n = 1; n < nvalues; n++)
+          if (ops[2 + n] >= ops[3 + n])
+            return NULL;
         if (default_value != 0)
           table->has_special_defaults = true;
         struct dds_cdrstream_desc_enum_value_set *s = allocator->malloc (sizeof (*s));
@@ -9737,10 +9748,7 @@ static const uint32_t *dds_stream_get_enum_value_sets (const struct dds_cdrstrea
         s->max = 0;
         s->values = nvalues ? allocator->malloc (nvalues * sizeof (*s->values)) : NULL;
         for (uint32_t n = 0; n < nvalues; n++)
-        {
           s->values[n] = ops[3 + n];
-          assert (n == 0 || s->values[n - 1] < s->values[n]);
-        }
         s->max = nvalues ? s->values[nvalues - 1] : 0;
         if (!ddsrt_hh_add (table->enum_value_sets, s))
         {
@@ -9752,36 +9760,39 @@ static const uint32_t *dds_stream_get_enum_value_sets (const struct dds_cdrstrea
         break;
       }
       default:
-        abort ();
+        return NULL;
     }
   }
-  return ++ops;
+  return (ops < end) ? ops + 1 : NULL;
 }
 
-static const uint32_t *dds_stream_get_enum_value_maps (const struct dds_cdrstream_allocator *allocator, const uint32_t *ops, struct dds_cdrstream_desc_mid_table *table)
+static const uint32_t *dds_stream_get_enum_value_maps (const struct dds_cdrstream_allocator *allocator, const uint32_t *ops, const uint32_t *end, struct dds_cdrstream_desc_mid_table *table)
 {
   if (table->enum_value_sets == NULL)
-    abort ();
+    return NULL;
   uint32_t insn;
-  while ((insn = *ops) != DDS_OP_RTS)
+  while (ops < end && (insn = *ops) != DDS_OP_RTS)
   {
     switch (insn & DDS_OP_MASK)
     {
       case DDS_OP_EVM: {
+        if (end - ops < 2)
+          return NULL;
         const uint32_t setid = ops[1];
         struct dds_cdrstream_desc_enum_value_set tmpl = { .setid = setid };
         const struct dds_cdrstream_desc_enum_value_set *s = ddsrt_hh_lookup (table->enum_value_sets, &tmpl);
-        assert (s != NULL);
+        if (s == NULL)
+          return NULL;
         struct dds_cdrstream_desc_mid *m = dds_stream_get_op_meta (allocator, table, (uint32_t) (insn & DDS_MID_OFFSET_MASK));
         m->enum_value_set = s;
         ops += 2;
         break;
       }
       default:
-        abort ();
+        return NULL;
     }
   }
-  return ++ops;
+  return (ops < end) ? ops + 1 : NULL;
 }
 
 static dds_return_t prepare_desc_metadata (struct dds_cdrstream_desc *desc, const struct dds_cdrstream_allocator *allocator,
@@ -9793,28 +9804,31 @@ static dds_return_t prepare_desc_metadata (struct dds_cdrstream_desc *desc, cons
   if (counted_ops < desc->ops.nops)
   {
     const uint32_t *aop = desc->ops.ops + counted_ops;
-    while (aop < desc->ops.ops + desc->ops.nops)
+    const uint32_t * const end = desc->ops.ops + desc->ops.nops;
+    while (aop < end)
     {
       switch (*aop & DDS_OP_MASK)
       {
         case DDS_OP_MID:
           /* Read the member ID table from the ops and store it in a hash table
             (member IDs for non-mutable types, used in XCDR1 member header) */
-          aop = dds_stream_get_memberid_table (allocator, aop, &desc->member_ids);
+          aop = dds_stream_get_memberid_table (allocator, aop, end, &desc->member_ids);
           break;
 
         case DDS_OP_EVS:
-          aop = dds_stream_get_enum_value_sets (allocator, aop, &desc->member_ids);
+          aop = dds_stream_get_enum_value_sets (allocator, aop, end, &desc->member_ids);
           break;
 
         case DDS_OP_EVM:
-          aop = dds_stream_get_enum_value_maps (allocator, aop, &desc->member_ids);
+          aop = dds_stream_get_enum_value_maps (allocator, aop, end, &desc->member_ids);
           break;
 
         default:
-          abort ();
+          aop = NULL;
           break;
       }
+      if (aop == NULL)
+        return DDS_RETCODE_BAD_PARAMETER;
     }
   }
 

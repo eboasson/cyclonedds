@@ -5506,6 +5506,52 @@ CU_Test (ddsc_cdrstream, mutable_empty_base_last)
   }
 }
 
+CU_Test (ddsc_cdrstream, desc_rejects_malformed_metadata)
+{
+#define OPS(...) (const uint32_t[]) { DDS_OP_ADR | DDS_OP_TYPE_ENU, 0u, 3u, DDS_OP_RTS, __VA_ARGS__ }, \
+    4 + sizeof ((const uint32_t[]) { __VA_ARGS__ }) / sizeof (uint32_t)
+  const struct {
+    const char *descr;
+    const uint32_t *ops;
+    size_t nops;
+    dds_return_t ret;
+  } tests[] = {
+    { "well-formed", OPS (
+        DDS_OP_MID | 0u, 7u, DDS_OP_RTS,
+        DDS_OP_EVS | 0u, 1u, 2u, 1u, 3u, DDS_OP_EVS | 1u, 0u, 0u, DDS_OP_RTS,
+        DDS_OP_EVM | 0u, 0u, DDS_OP_RTS), DDS_RETCODE_OK },
+    { "not metadata", OPS (DDS_OP_ADR | DDS_OP_TYPE_4BY, 0u), DDS_RETCODE_BAD_PARAMETER },
+    { "not metadata, truncated", OPS (DDS_OP_ADR | DDS_OP_TYPE_4BY), DDS_RETCODE_BAD_PARAMETER },
+    { "stray RTS", OPS (DDS_OP_RTS), DDS_RETCODE_BAD_PARAMETER },
+    { "junk after metadata", OPS (DDS_OP_MID | 0u, 7u, DDS_OP_RTS, DDS_OP_PLC), DDS_RETCODE_BAD_PARAMETER },
+    { "MID without RTS", OPS (DDS_OP_MID | 0u, 7u), DDS_RETCODE_BAD_PARAMETER },
+    { "MID truncated", OPS (DDS_OP_MID | 0u), DDS_RETCODE_BAD_PARAMETER },
+    { "other op among MIDs", OPS (DDS_OP_MID | 0u, 7u, DDS_OP_EVM | 0u, 0u, DDS_OP_RTS), DDS_RETCODE_BAD_PARAMETER },
+    { "EVS without RTS", OPS (DDS_OP_EVS | 0u, 0u, 2u, 0u, 3u), DDS_RETCODE_BAD_PARAMETER },
+    { "EVS truncated", OPS (DDS_OP_EVS | 0u, 0u), DDS_RETCODE_BAD_PARAMETER },
+    { "EVS values truncated", OPS (DDS_OP_EVS | 0u, 0u, 2u, 0u), DDS_RETCODE_BAD_PARAMETER },
+    { "EVS huge number of values", OPS (DDS_OP_EVS | 0u, 0u, UINT32_MAX, 0u, DDS_OP_RTS), DDS_RETCODE_BAD_PARAMETER },
+    { "EVS values unsorted", OPS (DDS_OP_EVS | 0u, 0u, 2u, 3u, 0u, DDS_OP_RTS), DDS_RETCODE_BAD_PARAMETER },
+    { "EVS duplicate value", OPS (DDS_OP_EVS | 0u, 0u, 2u, 3u, 3u, DDS_OP_RTS), DDS_RETCODE_BAD_PARAMETER },
+    { "other op among EVSs", OPS (DDS_OP_EVS | 0u, 0u, 1u, 0u, DDS_OP_MID | 0u, 7u, DDS_OP_RTS), DDS_RETCODE_BAD_PARAMETER },
+    { "EVM without EVS", OPS (DDS_OP_EVM | 0u, 0u, DDS_OP_RTS), DDS_RETCODE_BAD_PARAMETER },
+    { "EVM with unknown set", OPS (DDS_OP_EVS | 0u, 0u, 1u, 0u, DDS_OP_RTS, DDS_OP_EVM | 0u, 1u, DDS_OP_RTS), DDS_RETCODE_BAD_PARAMETER },
+    { "EVM without RTS", OPS (DDS_OP_EVS | 0u, 0u, 1u, 0u, DDS_OP_RTS, DDS_OP_EVM | 0u, 0u), DDS_RETCODE_BAD_PARAMETER },
+    { "EVM truncated", OPS (DDS_OP_EVS | 0u, 0u, 1u, 0u, DDS_OP_RTS, DDS_OP_EVM | 0u), DDS_RETCODE_BAD_PARAMETER },
+    { "other op among EVMs", OPS (DDS_OP_EVS | 0u, 0u, 1u, 0u, DDS_OP_RTS, DDS_OP_EVM | 0u, 0u, DDS_OP_MID | 0u, 7u, DDS_OP_RTS), DDS_RETCODE_BAD_PARAMETER }
+  };
+#undef OPS
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    tprintf ("running test %s\n", tests[i].descr);
+    struct dds_cdrstream_desc desc;
+    const dds_return_t ret = dds_cdrstream_desc_init_with_nops (&desc, &dds_cdrstream_default_allocator, sizeof (int32_t), dds_alignof (int32_t), 0, tests[i].ops, (uint32_t) tests[i].nops, NULL, 0);
+    CU_ASSERT_EQ (ret, tests[i].ret);
+    if (ret == DDS_RETCODE_OK)
+      dds_cdrstream_desc_fini (&desc, &dds_cdrstream_default_allocator);
+  }
+}
+
 CU_Test (ddsc_cdrstream, check_wstring_normalize)
 {
   // all illegal inputs, no need to worry much about unbounded/bounded, arrays or sequences:
