@@ -432,6 +432,13 @@ to load, too.
 
 Run them with `ctest --test-dir build -R '^xmltype_(check_)?try_construct_'`.
 
+## Preventing type widening
+
+The [widening cases](widening/CMakeLists.txt) set `prevent_type_widening`
+with `-c 11011`. An appendable reader with an optional member that the
+writer lacks receives the writer's samples with that member absent, also
+when the appendable type is nested in a mutable one.
+
 ## Tool behavior
 
 The [wide-discriminator union cases](unions/CMakeLists.txt) check that

@@ -13,7 +13,8 @@
 set(srcs_cdr
   "${CMAKE_CURRENT_LIST_DIR}/src/dds_cdrstream.c"
   "${CMAKE_CURRENT_LIST_DIR}/src/dds_cdrstream_keys.part.h"
-  "${CMAKE_CURRENT_LIST_DIR}/src/dds_cdrstream_write.part.h")
+  "${CMAKE_CURRENT_LIST_DIR}/src/dds_cdrstream_write.part.h"
+  "${CMAKE_CURRENT_LIST_DIR}/src/dds__cdrstream.h")
 
 set(hdrs_private_cdr
   "${CMAKE_CURRENT_LIST_DIR}/include/dds/cdr/dds_cdrstream.h")
@@ -21,6 +22,8 @@ set(hdrs_private_cdr
 if(TARGET ddsc)
   target_sources(ddsc PRIVATE ${srcs_cdr} ${hdrs_private_cdr})
   target_include_directories(ddsc PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_LIST_DIR}/include>")
+  # dds__cdrstream.h is for use within Cyclone only and is not installed
+  target_include_directories(ddsc PRIVATE "${CMAKE_CURRENT_LIST_DIR}/src")
 
   install(
     DIRECTORY "${CMAKE_CURRENT_LIST_DIR}/include/"

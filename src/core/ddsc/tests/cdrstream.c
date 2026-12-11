@@ -28,6 +28,7 @@
 #include "dds/ddsc/dds_internal_api.h"
 #include "dds/cdr/dds_cdrstream.h"
 #include "dds__serdata_default.h"
+#include "dds__cdrstream.h"
 #include "dds__topic.h"
 #include "test_util.h"
 #include "MinXcdrVersion.h"
@@ -6058,37 +6059,51 @@ CU_Test (ddsc_cdrstream, check_appendable_zero_payload_bounded_string)
 #define D(n) (&CdrStreamAppendable_ ## n ## _desc)
 CU_Test (ddsc_cdrstream, check_appendable_prevent_type_widening_normalize)
 {
+  // With prevent_type_widening, a reader rejects data that lacks a
+  // non-optional member of an appendable type, which it would have to give its
+  // default value. A missing optional member is simply absent, as it is in a
+  // mutable type. A reader that requires the writer's type to be its own also
+  // rejects a missing optional member, because a writer of that type would
+  // have sent it, if only as absent.
   const struct {
     const char *name;
     const dds_topic_descriptor_t *desc;
     enum dds_cdr_enc_version xcdr_version;
     bool normal_valid;
     bool strict_valid;
+    bool exact_valid;
     uint32_t cdrsize;
     const uint8_t *cdr;
   } tests[] = {
-    { "xcdr1-wide-missing-tail", D(wide), XCDR1, true, false, CDR(32,1) },
-    { "xcdr1-wide-complete", D(wide), XCDR1, true, true, CDR(32,1, 32,2) },
-    { "xcdr1-optional-missing", D(a2), XCDR1, true, false, CDR(32,1) },
-    { "xcdr1-optional-absent", D(a2), XCDR1, true, true, CDR(32,1, PHDR(1, 0)) },
-    { "xcdr2-wide-missing-tail", D(wide), XCDR2, true, false, CDR(DHDR(32,1)) },
-    { "xcdr2-wide-complete", D(wide), XCDR2, true, true, CDR(DHDR(32,1, 32,2)) },
-    { "nested-mu-missing", D(ordinary_mu), XCDR1, false, false, CDR(32,7, 32,1) },
-    { "nested-mu-missing", D(ordinary_mu), XCDR2, false, false, CDR(32,7, DHDR(32,1)) },
-    { "nested-mu-present", D(ordinary_mu), XCDR1, true, true, CDR(32,7, 32,1, 32,2) },
-    { "nested-mu-present", D(ordinary_mu), XCDR2, true, true, CDR(32,7, DHDR(32,1, 32,2)) },
-    { "nested-optional-mu-missing", D(ordinary_optional_mu), XCDR1, true, false, CDR(32,7, 32,1) },
-    { "nested-optional-mu-missing", D(ordinary_optional_mu), XCDR2, true, false, CDR(32,7, DHDR(32,1)) },
-    { "nested-optional-mu-absent", D(ordinary_optional_mu), XCDR1, true, true, CDR(32,7, 32,1, PHDR(1,0)) },
-    { "nested-optional-mu-absent", D(ordinary_optional_mu), XCDR2, true, true, CDR(32,7, DHDR(32,1, 8,0)) }
+    { "xcdr1-wide-missing-tail", D(wide), XCDR1, true, false, false, CDR(32,1) },
+    { "xcdr1-wide-complete", D(wide), XCDR1, true, true, true, CDR(32,1, 32,2) },
+    { "xcdr1-optional-missing", D(a2), XCDR1, true, true, false, CDR(32,1) },
+    { "xcdr1-optional-absent", D(a2), XCDR1, true, true, true, CDR(32,1, PHDR(1, 0)) },
+    { "xcdr2-wide-missing-tail", D(wide), XCDR2, true, false, false, CDR(DHDR(32,1)) },
+    { "xcdr2-wide-complete", D(wide), XCDR2, true, true, true, CDR(DHDR(32,1, 32,2)) },
+    { "xcdr2-optional-missing", D(a2), XCDR2, true, true, false, CDR(DHDR(32,1)) },
+    { "xcdr2-optional-absent", D(a2), XCDR2, true, true, true, CDR(DHDR(32,1, 8,0)) },
+    { "nested-mu-missing", D(ordinary_mu), XCDR1, false, false, false, CDR(32,7, 32,1) },
+    { "nested-mu-missing", D(ordinary_mu), XCDR2, false, false, false, CDR(32,7, DHDR(32,1)) },
+    { "nested-mu-present", D(ordinary_mu), XCDR1, true, true, true, CDR(32,7, 32,1, 32,2) },
+    { "nested-mu-present", D(ordinary_mu), XCDR2, true, true, true, CDR(32,7, DHDR(32,1, 32,2)) },
+    { "nested-optional-mu-missing", D(ordinary_optional_mu), XCDR1, true, true, false, CDR(32,7, 32,1) },
+    { "nested-optional-mu-missing", D(ordinary_optional_mu), XCDR2, true, true, false, CDR(32,7, DHDR(32,1)) },
+    { "nested-optional-mu-absent", D(ordinary_optional_mu), XCDR1, true, true, true, CDR(32,7, 32,1, PHDR(1,0)) },
+    { "nested-optional-mu-absent", D(ordinary_optional_mu), XCDR2, true, true, true, CDR(32,7, DHDR(32,1, 8,0)) }
   };
 
+  // The flags that the default sertype derives for a reader with
+  // prevent_type_widening, and in addition for DISALLOW_TYPE_COERCION
+  const uint32_t strict_flags = DDS_STREAM_NORMALIZE_FLAG_PREVENT_TYPE_WIDENING | DDS_STREAM_NORMALIZE_FLAG_REQUIRE_FULL_CONSUMPTION;
+  const uint32_t exact_flags = strict_flags | DDS_STREAM_NORMALIZE_PRIVATE_FLAG_EXACT_TYPE;
   for (uint32_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
   {
     uint32_t act_size;
     tprintf ("running test %s for type %s\n", tests[i].name, tests[i].desc->m_typename);
     run_test_normalize (tests[i].desc, tests[i].cdr, tests[i].cdrsize, tests[i].xcdr_version, tests[i].normal_valid, DDS_STREAM_NORMALIZE_FLAG_NONE, &act_size);
-    run_test_normalize (tests[i].desc, tests[i].cdr, tests[i].cdrsize, tests[i].xcdr_version, tests[i].strict_valid, DDS_STREAM_NORMALIZE_FLAG_PREVENT_TYPE_WIDENING, &act_size);
+    run_test_normalize (tests[i].desc, tests[i].cdr, tests[i].cdrsize, tests[i].xcdr_version, tests[i].strict_valid, strict_flags, &act_size);
+    run_test_normalize (tests[i].desc, tests[i].cdr, tests[i].cdrsize, tests[i].xcdr_version, tests[i].exact_valid, exact_flags, &act_size);
   }
 }
 #undef D

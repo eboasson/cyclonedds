@@ -21,6 +21,7 @@
 #include "dds/ddsrt/string.h"
 #include "dds/ddsrt/static_assert.h"
 #include "dds/cdr/dds_cdrstream.h"
+#include "dds__cdrstream.h"
 #include "dds/ddsc/dds_data_type_properties.h"
 
 typedef struct restrict_ostream_base {
@@ -6330,9 +6331,14 @@ static enum dds_stream_normalize_result stream_normalize_adr (struct normalize_s
 
 /* Find the end of the required prefix in the part of an appendable value that
    has no bytes left. Examining the opcodes here also supports descriptors in
-   which the DLC prefix includes declared keys outside the active topic key. */
+   which the DLC prefix includes declared keys outside the active topic key.
+
+   With prevent_type_widening, every non-optional member is required: the
+   writer did not send it, and the reader would have to give it its default
+   value. An optional member that the writer did not send is simply absent,
+   as for a mutable type (mutable_member_is_required). */
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
-static bool appendable_required_tail (const uint32_t *dlc, const uint32_t *op, bool outside_key, const uint32_t **required_end, const uint32_t **end)
+static bool appendable_required_tail (const uint32_t *dlc, const uint32_t *op, bool outside_key, bool prevent_widening, const uint32_t **required_end, const uint32_t **end)
 {
   const uint32_t *prefix_end = dlc + DDS_OP_DLC_REQUIRED_PREFIX (*dlc);
   *required_end = outside_key ? op : prefix_end;
@@ -6354,7 +6360,7 @@ static bool appendable_required_tail (const uint32_t *dlc, const uint32_t *op, b
         return false;
       required = (op == dlc + 1 && op < prefix_end) ||
                  (!outside_key && (*op & DDS_OP_FLAG_KEY)) ||
-                 ((*op & DDS_OP_FLAG_MU) && !op_type_optional (*op));
+                 (((*op & DDS_OP_FLAG_MU) || prevent_widening) && !op_type_optional (*op));
     }
     if (required && next > *required_end)
       *required_end = next;
@@ -6374,11 +6380,13 @@ static enum dds_stream_normalize_result stream_normalize_delimited_members (cons
   {
     if (st->cdr_kind == CDR_KIND_DATA && *off == st->size)
     {
-      if (end == NULL && !appendable_required_tail (dlc, *ops, st->outside_key, &required_end, &end))
+      const bool prevent_widening = (st->normalize_flags & DDS_STREAM_NORMALIZE_FLAG_PREVENT_TYPE_WIDENING) != 0;
+      if (end == NULL && !appendable_required_tail (dlc, *ops, st->outside_key, prevent_widening, &required_end, &end))
         return normalize_error ();
       if (*ops >= required_end)
       {
-        if (st->normalize_flags & DDS_STREAM_NORMALIZE_FLAG_PREVENT_TYPE_WIDENING)
+        /* A writer of the reader's own type sends the whole tail */
+        if (st->normalize_flags & DDS_STREAM_NORMALIZE_PRIVATE_FLAG_EXACT_TYPE)
           return normalize_error ();
         *ops = end;
         break;

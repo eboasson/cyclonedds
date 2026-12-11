@@ -25,6 +25,7 @@
 #include "dds/ddsi/ddsi_xt_typeinfo.h"
 #include "dds/ddsi/ddsi_typelib.h"
 #include "dds/cdr/dds_cdrstream.h"
+#include "dds__cdrstream.h"
 #include "dds__serdata_default.h"
 #include "dds__psmx.h"
 
@@ -231,8 +232,12 @@ static struct ddsi_sertype * sertype_default_derive_sertype (const struct ddsi_s
 {
   const struct dds_sertype_default *base_sertype_default = (const struct dds_sertype_default *) base_sertype;
   struct dds_sertype_default *derived_sertype = NULL;
+  /* A DISALLOW_TYPE_COERCION reader (prevent_type_widening is then always
+     set) also rejects a missing appendable tail of optional members, which
+     only a writer of a different type can send */
   const uint32_t required_normalize_flags = tce_qos.prevent_type_widening
-    ? (DDS_STREAM_NORMALIZE_FLAG_PREVENT_TYPE_WIDENING | DDS_STREAM_NORMALIZE_FLAG_REQUIRE_FULL_CONSUMPTION)
+    ? (DDS_STREAM_NORMALIZE_FLAG_PREVENT_TYPE_WIDENING | DDS_STREAM_NORMALIZE_FLAG_REQUIRE_FULL_CONSUMPTION |
+       (tce_qos.kind == DDS_TYPE_CONSISTENCY_DISALLOW_TYPE_COERCION ? DDS_STREAM_NORMALIZE_PRIVATE_FLAG_EXACT_TYPE : 0u))
     : DDS_STREAM_NORMALIZE_FLAG_NONE;
 
   assert (base_sertype);

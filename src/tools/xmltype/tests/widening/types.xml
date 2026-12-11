@@ -1,0 +1,31 @@
+<dds>
+  <types>
+    <module name="Widening">
+      <!-- An appendable reader with an optional member that a narrower writer
+           lacks -->
+      <struct name="AppA" extensibility="appendable">
+        <member name="a" id="0" type="int32"/>
+      </struct>
+      <struct name="AppAOpt" extensibility="appendable">
+        <member name="a" id="0" type="int32"/>
+        <member name="b" id="1" type="int32" optional="true"/>
+      </struct>
+      <!-- The same, nested in a mutable struct with a trailing guard -->
+      <struct name="InApp" extensibility="appendable">
+        <member name="a" id="0" type="int32"/>
+      </struct>
+      <struct name="InAppOpt" extensibility="appendable">
+        <member name="a" id="0" type="int32"/>
+        <member name="b" id="1" type="int32" optional="true"/>
+      </struct>
+      <struct name="OutW" extensibility="mutable">
+        <member name="i" id="0" type="nonBasic" nonBasicTypeName="InApp"/>
+        <member name="g" id="1" type="uint32"/>
+      </struct>
+      <struct name="OutR" extensibility="mutable">
+        <member name="i" id="0" type="nonBasic" nonBasicTypeName="InAppOpt"/>
+        <member name="g" id="1" type="uint32"/>
+      </struct>
+    </module>
+  </types>
+</dds>

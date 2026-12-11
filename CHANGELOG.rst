@@ -175,6 +175,14 @@ Noteworthy bug fixes:
   multiple of 4, a reader case that fits in the padding after the
   discriminator (up to 3 bytes after an octet discriminator) takes the padding
   as its value; a larger case still makes the reader drop the sample.
+* A reader with ``prevent_type_widening`` set in its type consistency policy
+  now receives the samples of a writer whose appendable type lacks some
+  trailing members of the reader's type, if all of those members are
+  ``@optional``. They are absent in the samples it receives. Type matching
+  already allowed this, but the reader dropped every sample. A missing
+  non-optional member still fails, as does a missing tail for a reader with
+  ``DISALLOW_TYPE_COERCION``, as a writer of the reader's own type always
+  sends the complete tail.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

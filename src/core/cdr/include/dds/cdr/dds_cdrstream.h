@@ -401,7 +401,8 @@ DDS_EXPORT enum dds_stream_normalize_result dds_stream_normalize (void *data, ui
  * @component cdr_serializer
  *
  * This is equivalent to @ref dds_stream_normalize, except that @p flags
- * controls additional validation rules.
+ * controls additional validation rules. Bits of @p flags outside
+ * @ref dds_stream_normalize_flags are reserved for internal use.
  */
 DDS_EXPORT enum dds_stream_normalize_result dds_stream_normalize_with_flags (void *data, uint32_t size, bool bswap, enum dds_cdr_enc_version xcdr_version, const struct dds_cdrstream_desc *desc, bool just_key, uint32_t flags, uint32_t *actual_size)
   ddsrt_attribute_warn_unused_result ddsrt_nonnull_all;
@@ -457,7 +458,8 @@ DDS_EXPORT enum dds_stream_normalize_result dds_stream_normalize_to_istream (dds
  * @component cdr_serializer
  *
  * This is equivalent to @ref dds_stream_normalize_to_istream, except
- * that @p flags controls additional validation rules.
+ * that @p flags controls additional validation rules. Bits of @p flags
+ * outside @ref dds_stream_normalize_flags are reserved for internal use.
  */
 DDS_EXPORT enum dds_stream_normalize_result dds_stream_normalize_to_istream_with_flags (dds_istream_t *is, void *data, uint32_t size, bool bswap, enum dds_cdr_enc_version xcdr_version, const struct dds_cdrstream_desc *desc, bool just_key, uint32_t flags, uint32_t *actual_size)
   ddsrt_attribute_warn_unused_result ddsrt_nonnull_all;
