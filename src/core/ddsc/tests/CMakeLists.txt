@@ -172,6 +172,9 @@ if(ENABLE_TYPELIB)
     "typebuilder.c"
     "dynamic_type.c"
     "typewrap.c"
+    "typewrap_common.c"
+    "typewrap_common.h"
+    "typewrap_validation.c"
   )
 endif()
 
