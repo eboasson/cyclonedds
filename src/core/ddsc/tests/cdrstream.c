@@ -7431,10 +7431,13 @@ CU_Test (ddsc_cdrstream, appendable_union_omitted_case_normalize)
     // An appendable union may end after a discriminator that selects a case
     { D(RdKey), XCDR2, true, CDR(DHDR(DHDR(8,3), PAD3, 32,7)) },
     { D(RdKey), XCDR2, true, CDR(DHDR(DHDR(8,3))) },
-    // but not with a partial case, nor without a DHEADER
+    // but not with a partial case
     { D(RdKey), XCDR2, false, CDR(DHDR(DHDR(8,3, 8,0))) },
     { D(RdKey), XCDR2, false, CDR(DHDR(DHDR(8,3, PAD3, 16,0))) },
-    { D(RdKey), XCDR1, false, CDR(8,3) },
+    // RdKey supports XCDR2 only. Without a DHEADER, a nested appendable value
+    // in XCDR1 data extends to the end of the data, and that end bounds the
+    // omitted case as well.
+    { D(RdKey), XCDR1, true, CDR(8,3) },
     { D(RdKey), XCDR1, true, CDR(8,3, PAD3, 32,7) },
     // A final union never omits a selected case, also not at the end of a
     // DHEADER of an appendable struct
@@ -7509,6 +7512,130 @@ CU_Test (ddsc_cdrstream, appendable_union_omitted_nested_case)
   }
   dds_cdrstream_desc_fini (&desc, a);
 }
+
+/* Normalizes CDR, which a writer of type WR_TDESC serialized, with reader
+   type RD_TDESC in XCDR1, and on success reads it into RD_SAMPLE and prints
+   it */
+static enum dds_stream_normalize_result normalize_read_xcdr1 (const dds_topic_descriptor_t *rd_tdesc, void *cdr, uint32_t cdrsize, void *rd_sample)
+{
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  struct dds_cdrstream_desc rd_desc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&rd_desc, rd_tdesc), DDS_RETCODE_OK);
+  uint32_t size;
+  const enum dds_stream_normalize_result res = dds_stream_normalize (cdr, cdrsize, false, XCDR1, &rd_desc, false, &size);
+  if (res == DDS_STREAM_NORMALIZE_SUCCESS)
+  {
+    CU_ASSERT_EQ (size, cdrsize);
+    dds_istream_t is;
+    dds_istream_init_well_formed (&is, size, cdr, XCDR1);
+    dds_stream_read_sample (&is, rd_sample, a, &rd_desc);
+    CU_ASSERT_EQ (is.m_index, size);
+    char buf[100];
+    dds_istream_init_well_formed (&is, size, cdr, XCDR1);
+    (void) dds_stream_print_sample (&is, &rd_desc, buf, sizeof (buf));
+    tprintf ("sample: %s\n", buf);
+    CU_ASSERT_EQ (is.m_index, size);
+  }
+  dds_cdrstream_desc_fini (&rd_desc, a);
+  return res;
+}
+
+/* Serializes WR_SAMPLE of type WR_TDESC in XCDR1 and passes it to
+   normalize_read_xcdr1 */
+static enum dds_stream_normalize_result write_normalize_read_xcdr1 (const dds_topic_descriptor_t *wr_tdesc, const void *wr_sample, const dds_topic_descriptor_t *rd_tdesc, void *rd_sample)
+{
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  struct dds_cdrstream_desc wr_desc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&wr_desc, wr_tdesc), DDS_RETCODE_OK);
+  dds_ostream_t os;
+  dds_ostream_init (&os, a, 0, XCDR1);
+  CU_ASSERT_FATAL (dds_stream_write_sample (&os, a, wr_sample, &wr_desc));
+  const enum dds_stream_normalize_result res = normalize_read_xcdr1 (rd_tdesc, os.m_buffer, os.m_index, rd_sample);
+  dds_ostream_fini (&os, a);
+  dds_cdrstream_desc_fini (&wr_desc, a);
+  return res;
+}
+
+/* XCDR1 has no DHEADER, but where a type supports XCDR1, something else
+   bounds an appendable union exactly. A reader can therefore recognise in
+   XCDR1 too that a writer sent no case, and give the case it selects its
+   default value (XTypes 1.3, Table 19). */
+#define D(n) (&CdrStreamUnionCaseXcdr1_ ## n ## _desc)
+CU_Test (ddsc_cdrstream, union_omitted_case_xcdr1)
+{
+  const uint32_t xcdr12 = DDS_DATA_REPRESENTATION_FLAG_XCDR1 | DDS_DATA_REPRESENTATION_FLAG_XCDR2;
+  CU_ASSERT_EQ (dds_stream_supported_data_representations (D(R)->m_ops), xcdr12);
+  CU_ASSERT_EQ (dds_stream_supported_data_representations (D(FOR)->m_ops), xcdr12);
+  CU_ASSERT_EQ (dds_stream_supported_data_representations (D(MR)->m_ops), xcdr12);
+  // Without such a bound, the union makes a type XCDR2 only
+  CU_ASSERT_EQ (dds_stream_supported_data_representations (D(FT)->m_ops), DDS_DATA_REPRESENTATION_FLAG_XCDR2);
+  CU_ASSERT_EQ (dds_stream_supported_data_representations (D(AT)->m_ops), DDS_DATA_REPRESENTATION_FLAG_XCDR2);
+
+  // Start from a different value in the case, to check that reading
+  // replaces it.
+
+  // Top-level union: the end of the data bounds it
+  {
+    const CdrStreamUnionCaseXcdr1_W w = { ._d = 3 };
+    CdrStreamUnionCaseXcdr1_R r = { ._d = 3, ._u.c = 0xdeadbeef };
+    CU_ASSERT_EQ_FATAL (write_normalize_read_xcdr1 (D(W), &w, D(R), &r), DDS_STREAM_NORMALIZE_SUCCESS);
+    CU_ASSERT_EQ (r._d, 3);
+    CU_ASSERT_EQ (r._u.c, 0);
+  }
+
+  // Optional member: the length in its member header bounds it
+  {
+    CdrStreamUnionCaseXcdr1_W wu = { ._d = 3 };
+    const CdrStreamUnionCaseXcdr1_FOW w = { .g = 5, .u = &wu, .h = 7 };
+    CdrStreamUnionCaseXcdr1_R ru = { ._d = 3, ._u.c = 0xdeadbeef };
+    CdrStreamUnionCaseXcdr1_FOR r = { .g = 0, .u = &ru, .h = 0 };
+    CU_ASSERT_EQ_FATAL (write_normalize_read_xcdr1 (D(FOW), &w, D(FOR), &r), DDS_STREAM_NORMALIZE_SUCCESS);
+    CU_ASSERT_EQ (r.g, 5);
+    CU_ASSERT_FATAL (r.u == &ru);
+    CU_ASSERT_EQ (r.u->_d, 3);
+    CU_ASSERT_EQ (r.u->_u.c, 0);
+    CU_ASSERT_EQ (r.h, 7);
+  }
+
+  // Member of a mutable struct: the parameter length bounds it
+  {
+    const CdrStreamUnionCaseXcdr1_MW w = { .u = { ._d = 3 }, .g = 7 };
+    CdrStreamUnionCaseXcdr1_MR r = { .u = { ._d = 3, ._u.c = 0xdeadbeef }, .g = 0 };
+    CU_ASSERT_EQ_FATAL (write_normalize_read_xcdr1 (D(MW), &w, D(MR), &r), DDS_STREAM_NORMALIZE_SUCCESS);
+    CU_ASSERT_EQ (r.u._d, 3);
+    CU_ASSERT_EQ (r.u._u.c, 0);
+    CU_ASSERT_EQ (r.g, 7);
+  }
+
+  // Some writers pad the length of an XCDR1 member header to a multiple of 4.
+  // After an octet discriminator, the padding leaves 3 bytes for the case.
+  // A reader requires the exact length: a 4-byte case does not fit, so the
+  // sample is invalid, as it would be with a partial case.
+  {
+    const struct { uint32_t size; const uint8_t *cdr; } t = { CDR(32,5, PHDR(1, 4), 8,3, 8,0x55, PAD2, 32,7) };
+    CdrStreamUnionCaseXcdr1_R ru = { ._d = 3, ._u.c = 0xdeadbeef };
+    CdrStreamUnionCaseXcdr1_FOR r = { .g = 0, .u = &ru, .h = 0 };
+    void *buf = ddsrt_memdup (t.cdr, t.size);
+    CU_ASSERT_EQ (normalize_read_xcdr1 (D(FOR), buf, t.size, &r), DDS_STREAM_NORMALIZE_ERROR);
+    ddsrt_free (buf);
+  }
+  // An octet case does fit, and the reader takes the first padding byte as
+  // its value. Nothing in the data distinguishes it from a case value.
+  {
+    const struct { uint32_t size; const uint8_t *cdr; } t = { CDR(32,5, PHDR(1, 4), 8,3, 8,0x55, PAD2, 32,7) };
+    CdrStreamUnionCaseXcdr1_R8 ru = { ._d = 3, ._u.c = 0 };
+    CdrStreamUnionCaseXcdr1_FOR8 r = { .g = 0, .u = &ru, .h = 0 };
+    void *buf = ddsrt_memdup (t.cdr, t.size);
+    CU_ASSERT_EQ_FATAL (normalize_read_xcdr1 (D(FOR8), buf, t.size, &r), DDS_STREAM_NORMALIZE_SUCCESS);
+    ddsrt_free (buf);
+    CU_ASSERT_EQ (r.g, 5);
+    CU_ASSERT_FATAL (r.u == &ru);
+    CU_ASSERT_EQ (r.u->_d, 3);
+    CU_ASSERT_EQ (r.u->_u.c, 0x55);
+    CU_ASSERT_EQ (r.h, 7);
+  }
+}
+#undef D
 
 /* Write a sample in which the case struct lacks key member b, and normalize
    it with the type that has b. */

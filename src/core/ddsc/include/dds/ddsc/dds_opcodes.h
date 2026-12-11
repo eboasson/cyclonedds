@@ -402,6 +402,18 @@ enum dds_stream_opcode {
            non-optional must-understand members. Declared keys only require
            presence on a topic key path. A value of 0 means there is no
            required prefix.
+
+     XCDR1 has no DHEADER. A type supports XCDR1 only if every delimited
+     scope in it is bounded exactly by something else:
+       - the top-level type, by the end of the serialized data;
+       - a value behind an XCDR1 optional member header, by its length;
+       - a member of a mutable type, by its parameter length;
+       - the base type of an appendable struct, by the bound of the derived
+         type, as they share the scope.
+     A delimited scope in any other position removes XCDR1 from the supported
+     data representations. Readers rely on this to recognise the end of an
+     appendable value in XCDR1, for example that of an appendable union whose
+     writer sent no case.
   */
   DDS_SOP_DLC = DDS_OP_DLC,
 

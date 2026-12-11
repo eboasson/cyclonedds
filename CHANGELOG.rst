@@ -165,6 +165,16 @@ Noteworthy bug fixes:
   ``USE_DEFAULT`` or ``TRIM`` in a received XCDR2 sample no longer writes
   an 8-byte value at an address that may be only 4-byte aligned. On platforms
   that do not allow such accesses this could crash the reader.
+* A reader now accepts an appendable union in XCDR1 data that has only a
+  discriminator, because the writer's type has no case for its value, also if
+  the reader's type does have a case for it. The case gets its default value
+  (XTypes 1.3 Table 19), as it already did with XCDR2. Previously the reader
+  dropped such samples. XCDR1 has no ``DHEADER``, but in all positions where
+  a type supports XCDR1 the length of the enclosing data, optional member or
+  mutable member bounds the union exactly. If a writer pads that length to a
+  multiple of 4, a reader case that fits in the padding after the
+  discriminator (up to 3 bytes after an octet discriminator) takes the padding
+  as its value; a larger case still makes the reader drop the sample.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

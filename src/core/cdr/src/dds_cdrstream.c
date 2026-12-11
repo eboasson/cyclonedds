@@ -240,7 +240,7 @@ struct normalize_state {
   bool bswap;                     // whether byteswap is needed
   bool dheader;                   // whether size is constrained because of a dheader
   bool outside_key;               // a containing field or union arm is excluded from the topic key
-  bool uni_case_may_be_absent;    // appendable union body: its DHEADER may end after the discriminator
+  bool uni_case_may_be_absent;    // appendable union body: its bound may end after the discriminator
   uint32_t max_align_lg2;         // lg2 of max align in stream (3 for XCDR1, 2 for XCDR2)
   enum dds_cdr_enc_version xcdr_version; // CDR version (XCDR1 or XCDR2)
   enum cdr_data_kind cdr_kind;    // key or data
@@ -1006,23 +1006,36 @@ static inline bool member_is_selected_key (uint32_t insn, enum cdr_member_scope 
 }
 
 /* A writer whose type has no case for the discriminator value serializes
-   an appendable union as only its DHEADER and discriminator. Normalization
-   accepts this in sample data and in a serialized key (not in a canonical
-   KeyHash form, which has no DHEADER) also if the reader type selects a case.
-   That case takes its default value (XTypes 1.3, Table 19). */
-static inline bool union_case_may_be_omitted (enum cdr_data_kind cdr_kind, enum dds_cdr_enc_version xcdr_version)
+   an appendable union as only its discriminator, in XCDR2 preceded by a
+   DHEADER. Normalization accepts this in sample data and in a serialized key
+   also if the reader type selects a case. That case takes its default value
+   (XTypes 1.3, Table 19). It does not accept it in the KeyHash form: that is
+   a canonical form in which nothing bounds the union.
+
+   In XCDR2 the DHEADER of the union bounds it. XCDR1 has no DHEADER, but a
+   type supports XCDR1 only if each of its appendable types is in a position
+   where something else bounds it exactly (see dds_stream_get_ops_info1):
+   - the top-level type, bounded by the end of the serialized data;
+   - a value behind an XCDR1 optional member header, bounded by its length;
+   - a member of a mutable type, bounded by its parameter length;
+   - the base type of an appendable struct, which shares the bound of the
+     derived type (this one never applies to a union).
+   Anywhere else an appendable type removes XCDR1 from the supported data
+   representations, so a writer can only send it in XCDR2. */
+static inline bool union_case_may_be_omitted (enum cdr_data_kind cdr_kind)
 {
-  return (cdr_kind == CDR_KIND_DATA || cdr_kind == CDR_KIND_KEY) && xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_2;
+  return cdr_kind == CDR_KIND_DATA || cdr_kind == CDR_KIND_KEY;
 }
 
 /* Paths that traverse normalized data check for an omitted case with the
    stream positioned after the discriminator. For an appendable union, the
-   DHEADER of the union bounds the stream. A final union is never accepted
-   with a missing case, so at most a case value of zero size ends there, and
-   it equals its default value. */
+   DHEADER of the union (XCDR2) or the bound of its position (XCDR1) bounds
+   the stream. A final union is never accepted with a missing case, so at
+   most a case value of zero size ends there, and it equals its default
+   value. */
 static inline bool union_case_omitted (const dds_istream_t *is, enum cdr_data_kind cdr_kind)
 {
-  return union_case_may_be_omitted (cdr_kind, is->m_xcdr_version) && is->m_index == is->m_size;
+  return union_case_may_be_omitted (cdr_kind) && is->m_index == is->m_size;
 }
 
 static inline const uint32_t *plc_unwrap_union_member (const uint32_t *ops)
@@ -5794,8 +5807,9 @@ static enum dds_stream_normalize_result normalize_uni (struct normalize_state co
     return normalize_success ();
   /* A writer omits the case if its own type has none for this value. The
      reader then constructs its case with the default value (XTypes 1.3,
-     Table 19). Only the DHEADER ending right after the discriminator shows
-     that the writer did so. */
+     Table 19). Only the end of the union's bound right after the
+     discriminator (its DHEADER in XCDR2, the bound of its position in XCDR1)
+     shows that the writer did so. */
   if (case_may_be_absent && jeq_op && *off == st->size)
     return normalize_success ();
   return normalize_union_case_value (st, off, jeq_op);
@@ -6375,10 +6389,11 @@ static enum dds_stream_normalize_result stream_normalize_delimited_members (cons
     switch (DDS_OP (insn))
     {
       case DDS_SOP_ADR:
-        if (*ops == dlc + 1 && op_is_union_adr (insn) && union_case_may_be_omitted (st->cdr_kind, st->xcdr_version))
+        if (*ops == dlc + 1 && op_is_union_adr (insn) && union_case_may_be_omitted (st->cdr_kind))
         {
-          /* The body of an appendable union, the DHEADER bounds exactly the
-             discriminator and the case. */
+          /* The body of an appendable union: its DHEADER (XCDR2) or the
+             bound of its position (XCDR1) bounds exactly the discriminator
+             and the case. */
           struct normalize_state uni = *st;
           uni.uni_case_may_be_absent = true;
           if ((res = stream_normalize_adr (&uni, off, ops, scope)) != DDS_STREAM_NORMALIZE_SUCCESS)

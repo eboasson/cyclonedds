@@ -77,3 +77,22 @@ module CdrStreamUnionKeyArmAppendable {
   @mutable union MutableTopic switch (long) { case 1: EA e; };
   @mutable union MutableTopicShort switch (long) { case 1: EAShort e; };
 };
+
+// XCDR1 has no DHEADER, but in the positions where a type supports XCDR1
+// something else bounds an appendable union exactly: the end of the data, an
+// optional member header or a mutable member's parameter length. A writer
+// with W sends only the discriminator for value 3, readers with R and R8
+// select a case for it.
+module CdrStreamUnionCaseXcdr1 {
+  @appendable union W switch (octet) { case 1: unsigned long a; };
+  @appendable union R switch (octet) { case 1: unsigned long a; case 3: unsigned long c; };
+  @appendable union R8 switch (octet) { case 1: unsigned long a; case 3: octet c; };
+  @final struct FOW { unsigned long g; @optional W u; unsigned long h; };
+  @final struct FOR { unsigned long g; @optional R u; unsigned long h; };
+  @final struct FOR8 { unsigned long g; @optional R8 u; unsigned long h; };
+  @mutable struct MW { W u; unsigned long g; };
+  @mutable struct MR { R u; unsigned long g; };
+  // Nothing bounds the union in XCDR1, so these types are XCDR2 only.
+  @final struct FT { unsigned long g; R u; };
+  @appendable struct AT { unsigned long g; R u; };
+};
