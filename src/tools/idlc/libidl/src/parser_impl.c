@@ -1365,6 +1365,27 @@ err:
   return ret;
 }
 
+/* An annotation between the name and the dimensions of an array declarator
+   applies to the elements of the array, as in
+   "string<4> a @try_construct(TRIM) [2]". This is a Cyclone extension of
+   IDL: XTypes 1.3 has try-construct flags for array elements, but IDL 4.2
+   has no place to write them. Only @try_construct is allowed there. */
+static idl_retcode_t
+check_declarator_annotations(
+  idl_parser_stream_t *stream,
+  const idl_annotation_appl_t *annotations)
+{
+  for (const idl_annotation_appl_t *a = annotations; a; a = idl_next(a)) {
+    if (strcmp(a->annotation->name->identifier, "try_construct") != 0) {
+      idl_error(stream->pstate, idl_location(a),
+        "@%s cannot be applied to array dimensions",
+        a->annotation->name->identifier);
+      return IDL_RETCODE_SEMANTIC_ERROR;
+    }
+  }
+  return IDL_RETCODE_OK;
+}
+
 static idl_retcode_t
 parse_declarator(
   idl_parser_stream_t *stream,
@@ -1372,6 +1393,7 @@ parse_declarator(
 {
   idl_pstate_t *pstate = stream->pstate;
   idl_declarator_t *declarator = NULL;
+  idl_annotation_appl_t *annotations = NULL;
   idl_const_expr_t *sizes = NULL;
   idl_name_t *name = NULL;
   idl_location_t location;
@@ -1381,6 +1403,10 @@ parse_declarator(
   if ((ret = parse_identifier(stream, &name)) != IDL_RETCODE_OK)
     return ret;
   last = name->symbol.location.last;
+  if ((ret = parse_annotation_applications(stream, &annotations)) != IDL_RETCODE_OK)
+    goto err;
+  if ((ret = check_declarator_annotations(stream, annotations)) != IDL_RETCODE_OK)
+    goto err;
   if (stream->token.code == '[' &&
       (ret = parse_fixed_array_sizes(stream, &sizes, &last)) != IDL_RETCODE_OK)
     goto err;
@@ -1390,10 +1416,19 @@ parse_declarator(
   if (ret != IDL_RETCODE_OK) {
     goto err;
   }
+  name = NULL;
+  sizes = NULL;
+
+  /* without dimensions, annotating the declarator fails */
+  if (annotations &&
+      (ret = idl_annotate(pstate, declarator, annotations)) != IDL_RETCODE_OK)
+    goto err;
 
   *declaratorp = declarator;
   return IDL_RETCODE_OK;
 err:
+  idl_delete_node(declarator);
+  idl_delete_node(annotations);
   idl_delete_node(sizes);
   idl_delete_name(name);
   return ret;
@@ -1480,6 +1515,10 @@ parse_typedef(idl_parser_stream_t *stream, void **nodep)
       break;
   }
   if ((ret = parse_declarators(stream, &declarators)) != IDL_RETCODE_OK)
+    goto err;
+
+  if ((ret = idl_validate_declarator_try_construct(
+        pstate, type_spec, declarators)) != IDL_RETCODE_OK)
     goto err;
 
   location = location_span(first, declarators_last_position(declarators));
@@ -1572,6 +1611,9 @@ parse_member(idl_parser_stream_t *stream, idl_member_t **memberp)
   if ((ret = parse_declarators(stream, &declarators)) != IDL_RETCODE_OK)
     goto err;
   if ((ret = expect(stream, ';', &semicolon_location)) != IDL_RETCODE_OK)
+    goto err;
+  if ((ret = idl_validate_declarator_try_construct(
+        pstate, type_spec, declarators)) != IDL_RETCODE_OK)
     goto err;
 
   location = location_span(first, semicolon_location.last);
@@ -1902,6 +1944,9 @@ parse_element_spec(
   if ((ret = parse_type_spec(stream, &type_spec)) != IDL_RETCODE_OK)
     goto err;
   if ((ret = parse_declarator(stream, &declarator)) != IDL_RETCODE_OK)
+    goto err;
+  if ((ret = idl_validate_declarator_try_construct(
+        pstate, type_spec, declarator)) != IDL_RETCODE_OK)
     goto err;
 
   location = location_span(first, idl_location(declarator)->last);

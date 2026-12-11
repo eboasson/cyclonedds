@@ -251,6 +251,220 @@ CU_Test(idlc_type_meta, recursive_scc_typeids)
 }
 
 
+#define TC_MASK (DDS_XTypes_TRY_CONSTRUCT1 | DDS_XTypes_TRY_CONSTRUCT2)
+#define TC_D DDS_XTypes_TRY_CONSTRUCT_DISCARD
+#define TC_U DDS_XTypes_TRY_CONSTRUCT_USE_DEFAULT
+#define TC_T DDS_XTypes_TRY_CONSTRUCT_TRIM
+
+struct array_tc_expect {
+  const char *member;
+  uint16_t member_flags;
+  const char *alias; // NULL if the member type is an anonymous array
+  uint16_t element_flags; // 0 if the member is not an array
+};
+
+static uint16_t plain_array_element_flags (const DDS_XTypes_TypeIdentifier *ti)
+{
+  switch (ti->_d)
+  {
+    case DDS_XTypes_TI_PLAIN_ARRAY_SMALL:
+      return ti->_u.array_sdefn.header.element_flags;
+    case DDS_XTypes_TI_PLAIN_ARRAY_LARGE:
+      return ti->_u.array_ldefn.header.element_flags;
+    default:
+      CU_FAIL ("not a plain array");
+      return 0;
+  }
+}
+
+static const struct type_meta *find_type_meta (const struct descriptor_type_meta *dtm, const char *scoped_name)
+{
+  for (const struct type_meta *tm = dtm->admin; tm; tm = tm->admin_next)
+    if (strcmp (tm->scoped_name, scoped_name) == 0)
+      return tm;
+  CU_FAIL_FATAL ("type not found");
+  return NULL;
+}
+
+/* The element flags of an array member or case: from the type identifier of
+   an anonymous array, or from the alias of a typedef'd array */
+static uint16_t array_element_flags (const struct descriptor_type_meta *dtm, const struct array_tc_expect *exp, const DDS_XTypes_TypeIdentifier *ti, bool minimal)
+{
+  if (exp->alias == NULL)
+    return plain_array_element_flags (ti);
+  const struct type_meta *tm = find_type_meta (dtm, exp->alias);
+  if (minimal)
+  {
+    CU_ASSERT_EQ_FATAL (tm->to_minimal->_u.minimal._d, DDS_XTypes_TK_ALIAS);
+    return plain_array_element_flags (&tm->to_minimal->_u.minimal._u.alias_type.body.common.related_type);
+  }
+  else
+  {
+    CU_ASSERT_EQ_FATAL (tm->to_complete->_u.complete._d, DDS_XTypes_TK_ALIAS);
+    return plain_array_element_flags (&tm->to_complete->_u.complete._u.alias_type.body.common.related_type);
+  }
+}
+
+static void check_array_tc_struct (const struct descriptor_type_meta *dtm, const struct type_meta *tm, size_t n, const struct array_tc_expect *exp)
+{
+  const DDS_XTypes_MinimalStructMemberSeq *mseq = &tm->to_minimal->_u.minimal._u.struct_type.member_seq;
+  const DDS_XTypes_CompleteStructMemberSeq *cseq = &tm->to_complete->_u.complete._u.struct_type.member_seq;
+  CU_ASSERT_EQ_FATAL (mseq->_length, n);
+  CU_ASSERT_EQ_FATAL (cseq->_length, n);
+  for (uint32_t i = 0; i < n; i++)
+  {
+    printf ("member %s\n", exp[i].member);
+    CU_ASSERT_STREQ_FATAL (cseq->_buffer[i].detail.name, exp[i].member);
+    CU_ASSERT_EQ (mseq->_buffer[i].common.member_flags & TC_MASK, exp[i].member_flags);
+    CU_ASSERT_EQ (cseq->_buffer[i].common.member_flags & TC_MASK, exp[i].member_flags);
+    if (exp[i].element_flags == 0)
+    {
+      // not an array
+      CU_ASSERT_EQ (cseq->_buffer[i].common.member_type_id._d, DDS_XTypes_TI_STRING8_SMALL);
+      continue;
+    }
+    CU_ASSERT_EQ (array_element_flags (dtm, &exp[i], &mseq->_buffer[i].common.member_type_id, true) & TC_MASK, exp[i].element_flags);
+    CU_ASSERT_EQ (array_element_flags (dtm, &exp[i], &cseq->_buffer[i].common.member_type_id, false) & TC_MASK, exp[i].element_flags);
+  }
+}
+
+static void check_array_tc_union (const struct descriptor_type_meta *dtm, const struct type_meta *tm, size_t n, const struct array_tc_expect *exp)
+{
+  const DDS_XTypes_MinimalUnionMemberSeq *mseq = &tm->to_minimal->_u.minimal._u.union_type.member_seq;
+  const DDS_XTypes_CompleteUnionMemberSeq *cseq = &tm->to_complete->_u.complete._u.union_type.member_seq;
+  CU_ASSERT_EQ_FATAL (mseq->_length, n);
+  CU_ASSERT_EQ_FATAL (cseq->_length, n);
+  for (uint32_t i = 0; i < n; i++)
+  {
+    printf ("case %s\n", exp[i].member);
+    CU_ASSERT_STREQ_FATAL (cseq->_buffer[i].detail.name, exp[i].member);
+    CU_ASSERT_EQ (mseq->_buffer[i].common.member_flags & TC_MASK, exp[i].member_flags);
+    CU_ASSERT_EQ (cseq->_buffer[i].common.member_flags & TC_MASK, exp[i].member_flags);
+    CU_ASSERT_EQ (array_element_flags (dtm, &exp[i], &mseq->_buffer[i].common.type_id, true) & TC_MASK, exp[i].element_flags);
+    CU_ASSERT_EQ (array_element_flags (dtm, &exp[i], &cseq->_buffer[i].common.type_id, false) & TC_MASK, exp[i].element_flags);
+  }
+}
+
+/* The try-construct flags of array members and cases, and of the elements of
+   the arrays, in the minimal and complete type objects. An annotation of the
+   member or case applies to the elements as well, an annotation between the
+   name and the dimensions only to the elements and takes precedence. The
+   elements of a typedef'd array take it from the typedef. */
+CU_Test(idlc_type_meta, array_try_construct)
+{
+  static const char idl[] =
+    "module m {"
+    "  typedef string<4> Arr[2];"
+    "  typedef string<4> ArrT @try_construct(TRIM) [2];"
+    "  typedef string<4> ArrU @try_construct(USE_DEFAULT) [2];"
+    "  @nested @final struct S {"
+    "    @try_construct(USE_DEFAULT) string<4> ud[2];"
+    "    @try_construct(TRIM) string<4> tr[2];"
+    "    string<4> de @try_construct(TRIM) [2];"
+    "    string<4> du @try_construct(USE_DEFAULT) [2];"
+    "    @try_construct(USE_DEFAULT) string<4> ov @try_construct(DISCARD) [2];"
+    "    @try_construct(TRIM) string<4> m1, m2 @try_construct(USE_DEFAULT) [2], m3[2];"
+    "    @try_construct(TRIM) Arr sa;"
+    "    @try_construct(USE_DEFAULT) Arr su;"
+    "    ArrT sat;"
+    "    @try_construct(USE_DEFAULT) ArrU sau;"
+    "  };"
+    "  @nested @final union U switch (long) {"
+    "    case 1: @try_construct(USE_DEFAULT) string<4> ud[3];"
+    "    case 2: string<4> du @try_construct(USE_DEFAULT) [3];"
+    "    case 3: @try_construct(USE_DEFAULT) string<4> ov @try_construct(DISCARD) [3];"
+    "    case 4: string<4> de @try_construct(TRIM) [3];"
+    "    case 5: ArrT sat;"
+    "  };"
+    "  @topic @final struct T { S s; U u; };"
+    "};";
+  static const struct array_tc_expect exp_s[] = {
+    { "ud", TC_U, NULL, TC_U },
+    { "tr", TC_T, NULL, TC_T },
+    { "de", TC_D, NULL, TC_T },
+    { "du", TC_D, NULL, TC_U },
+    { "ov", TC_U, NULL, TC_D },
+    { "m1", TC_T, NULL, 0 }, // not an array
+    { "m2", TC_T, NULL, TC_U },
+    { "m3", TC_T, NULL, TC_T },
+    { "sa", TC_T, "m::Arr", TC_D },
+    { "su", TC_U, "m::Arr", TC_D },
+    { "sat", TC_D, "m::ArrT", TC_T },
+    { "sau", TC_U, "m::ArrU", TC_U }
+  };
+  static const struct array_tc_expect exp_u[] = {
+    { "ud", TC_U, NULL, TC_U },
+    { "du", TC_D, NULL, TC_U },
+    { "ov", TC_U, NULL, TC_D },
+    { "de", TC_D, NULL, TC_T },
+    { "sat", TC_D, "m::ArrT", TC_T }
+  };
+
+  idl_pstate_t *pstate = NULL;
+  struct descriptor descriptor;
+  struct descriptor_type_meta dtm;
+  idl_retcode_t ret = idl_create_pstate (IDL_FLAG_EXTENDED_DATA_TYPES | IDL_FLAG_ANONYMOUS_TYPES | IDL_FLAG_ANNOTATIONS, NULL, &pstate);
+  CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
+  memset (&descriptor, 0, sizeof (descriptor));
+  ret = generate_test_descriptor (pstate, idl, &descriptor);
+  CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
+  ret = generate_descriptor_type_meta (pstate, descriptor.topic, &dtm);
+  CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
+
+  check_array_tc_struct (&dtm, find_type_meta (&dtm, "m::S"), sizeof (exp_s) / sizeof (exp_s[0]), exp_s);
+  check_array_tc_union (&dtm, find_type_meta (&dtm, "m::U"), sizeof (exp_u) / sizeof (exp_u[0]), exp_u);
+
+  descriptor_type_meta_fini (&dtm);
+  descriptor_fini (&descriptor);
+  idl_delete_pstate (pstate);
+}
+
+/* Type identifiers of a type with USE_DEFAULT on array members, as generated
+   before element try-construct could be written in IDL. The annotation
+   applies to the member and to the elements, and must keep doing so. */
+CU_Test(idlc_type_meta, array_try_construct_pinned)
+{
+  static const char idl[] =
+    "module pin { @topic @final struct P {"
+    "  @try_construct(USE_DEFAULT) string<4> a[2];"
+    "  @try_construct(USE_DEFAULT) sequence<long, 3> c[2];"
+    "  long d;"
+    "}; };";
+  static const DDS_XTypes_EquivalenceHash minimal = {
+    0xd6, 0xe0, 0x00, 0x91, 0xc7, 0xa8, 0xfc, 0x6e, 0xcc, 0x69, 0x29, 0x53, 0x5c, 0x04
+  };
+  static const DDS_XTypes_EquivalenceHash complete = {
+    0xa0, 0x83, 0xfd, 0xe7, 0x4a, 0xfb, 0x5b, 0xaa, 0xd3, 0xe9, 0x49, 0xfb, 0x63, 0x63
+  };
+
+  idl_pstate_t *pstate = NULL;
+  struct descriptor descriptor;
+  struct descriptor_type_meta dtm;
+  idl_retcode_t ret = idl_create_pstate (IDL_FLAG_EXTENDED_DATA_TYPES | IDL_FLAG_ANONYMOUS_TYPES | IDL_FLAG_ANNOTATIONS, NULL, &pstate);
+  CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
+  memset (&descriptor, 0, sizeof (descriptor));
+  ret = generate_test_descriptor (pstate, idl, &descriptor);
+  CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
+  ret = generate_descriptor_type_meta (pstate, descriptor.topic, &dtm);
+  CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
+
+  const struct type_meta *tm = find_type_meta (&dtm, "pin::P");
+  CU_ASSERT_EQ_FATAL (tm->ti_minimal->_d, DDS_XTypes_EK_MINIMAL);
+  CU_ASSERT_EQ_FATAL (tm->ti_complete->_d, DDS_XTypes_EK_COMPLETE);
+  CU_ASSERT_MEMEQ (tm->ti_minimal->_u.equivalence_hash, sizeof (minimal), minimal, sizeof (minimal));
+  CU_ASSERT_MEMEQ (tm->ti_complete->_u.equivalence_hash, sizeof (complete), complete, sizeof (complete));
+
+  descriptor_type_meta_fini (&dtm);
+  descriptor_fini (&descriptor);
+  idl_delete_pstate (pstate);
+}
+
+#undef TC_T
+#undef TC_U
+#undef TC_D
+#undef TC_MASK
+
+
 static void xcdr2_ser (const void *obj, const struct dds_cdrstream_desc *desc, dds_ostreamLE_t *os)
 {
   os->x.m_buffer = NULL;

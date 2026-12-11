@@ -4034,6 +4034,24 @@ bool idl_multiply_by_array_size(const void *node, uint32_t *dims)
   return true;
 }
 
+idl_try_construct_t idl_array_element_try_construct(const idl_declarator_t *declarator)
+{
+  /* A member or case annotation applies to both the member and the elements
+     of the array (XTypes 1.3 7.3.1.2.1.12 allows either reading), unless the
+     declarator has an annotation of its own for the elements. A typedef has
+     no member to take it from. */
+  assert(idl_is_array(declarator));
+  if (declarator->elem_try_construct.annotation)
+    return declarator->elem_try_construct.value;
+  const idl_node_t *parent = idl_parent(declarator);
+  if (idl_is_member(parent))
+    return ((const idl_member_t *)parent)->try_construct.value;
+  if (idl_is_case(parent))
+    return ((const idl_case_t *)parent)->try_construct.value;
+  assert(idl_is_typedef(parent));
+  return IDL_DISCARD;
+}
+
 bool idl_is_topic(const void *node, bool keylist)
 {
   if (keylist) {

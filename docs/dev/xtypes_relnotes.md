@@ -52,6 +52,29 @@ elements their own `@try_construct` contains such failures, as in
 where a string that is too long becomes empty and the sequence is still
 trimmed.
 
+## Try-construct of array elements
+
+XTypes 1.3 gives the elements of an array a try-construct setting of their
+own, separate from that of the member or union case, but IDL 4.2 has no place
+to write it. IDLC accepts `@try_construct` between the name and the dimensions
+of an array declarator as an extension, for members, union cases and
+typedefs. It sets the try-construct flags of the elements only.
+[DDS-XTypes 1.3, §7.3.1.2.1.12](https://www.omg.org/spec/DDS-XTypes/1.3/PDF)
+
+```idl
+typedef string<4> Names @try_construct(TRIM) [2];
+struct S {
+  string<4> a @try_construct(USE_DEFAULT) [2];
+  @try_construct(USE_DEFAULT) string<4> b @try_construct(DISCARD) [2];
+};
+```
+
+A `@try_construct` annotation on the member or case applies to its elements
+too, unless the declarator has one of its own. `TRIM` is only accepted for
+elements that are strings or sequences, or typedef'd arrays of those. Other
+IDL compilers reject this syntax, so IDL shared with them has to hide it
+behind a preprocessor condition.
+
 ## Type discovery
 
 TypeLookup neither requests nor answers `getTypeDependencies`. With an

@@ -570,23 +570,7 @@ static DDS_XTypes_CollectionElementFlag
 get_array_element_flags(const idl_node_t *node)
 {
   DDS_XTypes_CollectionElementFlag flags = 0u;
-
-  idl_try_construct_t tc = IDL_DISCARD;
-  if (idl_is_member (idl_parent (node))) {
-    const idl_member_t *m = (const idl_member_t *) idl_parent (node);
-    tc = m->try_construct.value;
-  } else if (idl_is_case (idl_parent (node))) {
-    const idl_case_t *m = (const idl_case_t *) idl_parent (node);
-    tc = m->try_construct.value;
-  } else if (idl_is_typedef (idl_parent (node))) {
-    //const idl_typedef_t *m = (const idl_typedef_t *) idl_parent (node);
-  } else {
-    printf ("get_member_or_case_try_construct_for_array: unexpected node type\n");
-  }
-
-  flags |= get_try_construct_flags (tc);
-
-  (void) node;
+  flags |= get_try_construct_flags (idl_array_element_try_construct ((const idl_declarator_t *) node));
   // FIXME: support @external for array element type
   // if (arr->external)
   //   flags |= DDS_XTypes_IS_EXTERNAL;

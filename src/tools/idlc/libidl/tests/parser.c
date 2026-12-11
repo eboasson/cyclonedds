@@ -1371,6 +1371,131 @@ CU_Test(idl_parser, array_declarator_rejects_oversized_bound)
     IDL_RETCODE_OUT_OF_RANGE);
 }
 
+/* A @try_construct annotation between the name and the dimensions of an
+   array declarator sets the try-construct of the elements of the array, a
+   Cyclone extension of IDL */
+CU_Test(idl_parser, declarator_try_construct)
+{
+  idl_pstate_t *pstate;
+  idl_struct_t *strct;
+  idl_member_t *member;
+  idl_declarator_t *declarator;
+  const char str[] =
+    "struct s {"
+    "  string<4> e @try_construct(USE_DEFAULT) [2];"
+    "  @try_construct(USE_DEFAULT) string<4> w @try_construct(DISCARD) [2][3];"
+    "  @try_construct(TRIM) string<4> a, b @try_construct [2], c[2];"
+    "  sequence<long> q @try_construct(TRIM) [2];"
+    "  string<4> plain[2];"
+    "};";
+
+  pstate = parse_string_flags(IDL_FLAG_ANNOTATIONS, str);
+  strct = (idl_struct_t *) pstate->root;
+  CU_ASSERT_FATAL(idl_is_struct(strct));
+
+  /* e: only the elements are annotated */
+  member = strct->members;
+  CU_ASSERT_EQ(member->try_construct.annotation, NULL);
+  declarator = member->declarators;
+  CU_ASSERT_FATAL(idl_is_array(declarator));
+  CU_ASSERT_NEQ(declarator->elem_try_construct.annotation, NULL);
+  CU_ASSERT_EQ(declarator->elem_try_construct.value, IDL_USE_DEFAULT);
+  CU_ASSERT_EQ(idl_array_element_try_construct(declarator), IDL_USE_DEFAULT);
+
+  /* w: the declarator overrides the member for the elements */
+  member = idl_next(member);
+  CU_ASSERT_EQ(member->try_construct.value, IDL_USE_DEFAULT);
+  declarator = member->declarators;
+  CU_ASSERT_EQ(declarator->elem_try_construct.value, IDL_DISCARD);
+  CU_ASSERT_EQ(idl_array_element_try_construct(declarator), IDL_DISCARD);
+  CU_ASSERT_EQ(((const idl_literal_t *) idl_next(declarator->const_expr))->value.uint32, 3u);
+
+  /* a, b, c: per declarator */
+  member = idl_next(member);
+  CU_ASSERT_EQ(member->try_construct.value, IDL_TRIM);
+  declarator = member->declarators;
+  CU_ASSERT_FATAL(!idl_is_array(declarator));
+  CU_ASSERT_EQ(declarator->elem_try_construct.annotation, NULL);
+  declarator = idl_next(declarator);
+  CU_ASSERT_STREQ(idl_identifier(declarator), "b");
+  CU_ASSERT_EQ(idl_array_element_try_construct(declarator), IDL_USE_DEFAULT);
+  declarator = idl_next(declarator);
+  CU_ASSERT_STREQ(idl_identifier(declarator), "c");
+  CU_ASSERT_EQ(declarator->elem_try_construct.annotation, NULL);
+  CU_ASSERT_EQ(idl_array_element_try_construct(declarator), IDL_TRIM);
+
+  /* TRIM applies to a sequence of any bound */
+  member = idl_next(member);
+  CU_ASSERT_EQ(idl_array_element_try_construct(member->declarators), IDL_TRIM);
+
+  member = idl_next(member);
+  CU_ASSERT_EQ(member->declarators->elem_try_construct.annotation, NULL);
+  CU_ASSERT_EQ(idl_array_element_try_construct(member->declarators), IDL_DISCARD);
+
+  idl_delete_pstate(pstate);
+}
+
+CU_Test(idl_parser, declarator_try_construct_typedef_and_case)
+{
+  idl_pstate_t *pstate;
+  idl_typedef_t *typedef_node;
+  idl_union_t *union_node;
+  idl_declarator_t *declarator;
+  const char str[] =
+    "typedef string<4> A @try_construct(TRIM) [2], B[2];"
+    "union u switch (long) {"
+    "  case 1: string<4> c @try_construct(USE_DEFAULT) [3];"
+    "  case 2: @try_construct(USE_DEFAULT) string<4> d[3];"
+    "};";
+
+  pstate = parse_string_flags(IDL_FLAG_ANNOTATIONS, str);
+  typedef_node = (idl_typedef_t *) pstate->root;
+  CU_ASSERT_FATAL(idl_is_typedef(typedef_node));
+  declarator = typedef_node->declarators;
+  CU_ASSERT_EQ(idl_array_element_try_construct(declarator), IDL_TRIM);
+  /* the other declarator of the typedef is not affected */
+  declarator = idl_next(declarator);
+  CU_ASSERT_EQ(idl_array_element_try_construct(declarator), IDL_DISCARD);
+
+  union_node = idl_next(typedef_node);
+  CU_ASSERT_FATAL(idl_is_union(union_node));
+  CU_ASSERT_EQ(union_node->cases->try_construct.annotation, NULL);
+  CU_ASSERT_EQ(idl_array_element_try_construct(union_node->cases->declarator), IDL_USE_DEFAULT);
+  /* a case annotation applies to the elements too */
+  CU_ASSERT_EQ(idl_array_element_try_construct(((const idl_case_t *) idl_next(union_node->cases))->declarator), IDL_USE_DEFAULT);
+
+  idl_delete_pstate(pstate);
+}
+
+CU_Test(idl_parser, declarator_try_construct_errors)
+{
+  static const char *tests[] = {
+    /* only on arrays */
+    "struct s { long a @try_construct(USE_DEFAULT); };",
+    "struct s { long a @try_construct(USE_DEFAULT), b[2]; };",
+    "union u switch (long) { case 1: long a @try_construct; };",
+    "typedef long A @try_construct(USE_DEFAULT);",
+    /* TRIM only on elements that have a length */
+    "struct s { long a @try_construct(TRIM) [2]; };",
+    "struct s { long b[2], a @try_construct(USE_DEFAULT) [2], c @try_construct(TRIM) [2]; };",
+    "union u switch (long) { case 1: long a @try_construct(TRIM) [2]; };",
+    "typedef long A @try_construct(TRIM) [2];",
+    "struct t { long x; }; struct s { t a @try_construct(TRIM) [2]; };",
+    /* nothing but @try_construct */
+    "struct s { long a @key [2]; };",
+    "struct s { long a @try_construct @optional [2]; };",
+    /* only before the dimensions */
+    "struct s { long a[2] @try_construct; };"
+  };
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++) {
+    idl_pstate_t *pstate = NULL;
+    CU_ASSERT_EQ_FATAL(idl_create_pstate(IDL_FLAG_ANNOTATIONS, NULL, &pstate), IDL_RETCODE_OK);
+    printf("%s\n", tests[i]);
+    CU_ASSERT_NEQ(idl_parse_string(pstate, tests[i]), IDL_RETCODE_OK);
+    idl_delete_pstate(pstate);
+  }
+}
+
 CU_Test(idl_parser, struct_with_string_and_wstring_members)
 {
   idl_pstate_t *pstate;

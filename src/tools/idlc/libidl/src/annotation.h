@@ -21,4 +21,13 @@ idl_annotate(
   void *node,
   idl_annotation_appl_t *annotations);
 
+/* Checks the try-construct annotations of array declarators (between the
+   name and the dimensions) against the element type TYPE_SPEC of the member,
+   union case or typedef that declares them, which is parsed before them */
+idl_retcode_t
+idl_validate_declarator_try_construct(
+  idl_pstate_t *pstate,
+  const idl_type_spec_t *type_spec,
+  const idl_declarator_t *declarators);
+
 #endif /* ANNOTATION_H */

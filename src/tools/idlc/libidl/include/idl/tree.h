@@ -316,6 +316,10 @@ struct idl_declarator {
   idl_const_expr_t *const_expr;
   /* metadata */
   IDL_ANNOTATABLE(uint32_t) id;
+  /* try-construct of the elements of an array, written between the name and
+   * the dimensions, a Cyclone extension of IDL; see
+   * idl_array_element_try_construct */
+  IDL_ANNOTATABLE(idl_try_construct_t) elem_try_construct;
 };
 
 typedef struct idl_member idl_member_t;
@@ -596,6 +600,10 @@ IDL_EXPORT bool idl_identifier_is(const void *node, const char *identifier);
 IDL_EXPORT const idl_name_t *idl_name(const void *node);
 IDL_EXPORT bool idl_array_size(const void *node, uint32_t *dims);
 IDL_EXPORT bool idl_multiply_by_array_size(const void *node, uint32_t *dims);
+/* try-construct setting of the elements of an array declarator: its own
+   annotation if it has one, else that of the member or union case that
+   declares it, or DISCARD for a typedef */
+IDL_EXPORT idl_try_construct_t idl_array_element_try_construct(const idl_declarator_t *declarator);
 IDL_EXPORT uint32_t idl_bound(const void *node);
 IDL_EXPORT const idl_literal_t *idl_default_value(const void *node);
 IDL_EXPORT bool idl_requires_xcdr2(const void *node);

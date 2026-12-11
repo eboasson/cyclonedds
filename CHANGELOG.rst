@@ -220,6 +220,14 @@ Noteworthy bug fixes:
   with a 16-bit ``wchar_t`` a trimming reader used to receive a lone high
   surrogate, and normalizing the trimmed or emptied data again rejected it as
   malformed.
+* ``idlc`` accepts ``@try_construct`` between the name and the dimensions of
+  an array declarator, as in ``string<4> a @try_construct(USE_DEFAULT) [2];``
+  and in typedefs. It sets the try-construct of the elements of the array in
+  the type information, which IDL could not express: an annotation of the
+  member or union case sets it for both, and the elements of a typedef'd
+  array always had ``DISCARD``. This is a Cyclone extension of IDL; ``TRIM``
+  is only accepted for elements that are strings or sequences, or typedef'd
+  arrays of those. Existing IDL gets the same type information as before.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

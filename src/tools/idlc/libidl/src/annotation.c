@@ -1062,6 +1062,20 @@ annotate_position(
   return IDL_RETCODE_OK;
 }
 
+/* TRIM only applies to values that have a length: strings and sequences
+   (XTypes 1.3 Table 11), bounded or not. On an unbounded one it has no
+   effect. idl_unalias also follows a typedef'd array to its element type, so
+   TRIM on such an array applies to its elements. */
+static bool
+is_trimmable(const idl_type_spec_t *type_spec)
+{
+  const idl_type_spec_t *uts = idl_unalias(type_spec);
+  return idl_is_xstring(uts) || idl_is_sequence(uts);
+}
+
+static const char trim_error_fmt[] =
+  "@try_construct(%s) can only be applied to strings and sequences";
+
 static idl_retcode_t
 annotate_try_construct(
   idl_pstate_t *pstate,
@@ -1081,7 +1095,21 @@ annotate_try_construct(
     str = idl_identifier(literal);
   }
 
-  if (idl_is_member(node)) {
+  if (idl_mask(node) & IDL_DECLARATOR) {
+    /* An annotation between the name and the dimensions of an array
+       declarator sets the try-construct of its elements. The declarator is
+       annotated before the member, case or typedef that gives the element
+       type exists, so idl_validate_declarator_try_construct checks TRIM
+       later. */
+    idl_declarator_t *decl = (idl_declarator_t*)node;
+    if (!decl->const_expr) {
+      idl_error(pstate, idl_location(annotation_appl),
+        "@try_construct on a declarator requires array dimensions");
+      return IDL_RETCODE_SEMANTIC_ERROR;
+    }
+    try_construct_p = &(decl->elem_try_construct.value);
+    annotation_appl_p = &(decl->elem_try_construct.annotation);
+  } else if (idl_is_member(node)) {
     idl_member_t *mem = (idl_member_t*)node;
     ts = mem->type_spec;
     try_construct_p = &(mem->try_construct.value);
@@ -1103,7 +1131,7 @@ annotate_try_construct(
     annotation_appl_p = &(ut->try_construct.annotation);
   } else {
     idl_error(pstate, idl_location(annotation_appl),
-      "@try_construct can only be applied to struct members, union cases and sequence element types");
+      "@try_construct can only be applied to struct members, union cases, sequence element types and array dimensions");
     return IDL_RETCODE_SEMANTIC_ERROR;
   }
 
@@ -1115,14 +1143,8 @@ annotate_try_construct(
   } else if (idl_strcasecmp(str, "discard") == 0) {
     *try_construct_p = IDL_DISCARD;
   } else if (idl_strcasecmp(str, "trim") == 0) {
-    /* TRIM only applies to values that have a length: strings and sequences
-       (XTypes 1.3 Table 11), bounded or not. On an unbounded one it has no
-       effect. idl_unalias also follows a typedef'd array to its element type,
-       so TRIM on such an array applies to its elements. */
-    const idl_type_spec_t *uts = idl_unalias(ts);
-    if (!idl_is_xstring(uts) && !idl_is_sequence(uts)) {
-      idl_error(pstate, idl_location(annotation_appl),
-      "@try_construct(%s) can only be applied to strings and sequences", str);
+    if (ts && !is_trimmable(ts)) {
+      idl_error(pstate, idl_location(annotation_appl), trim_error_fmt, str);
       return IDL_RETCODE_SEMANTIC_ERROR;
     }
     *try_construct_p = IDL_TRIM;
@@ -1134,6 +1156,25 @@ annotate_try_construct(
   }
 
   *annotation_appl_p = annotation_appl;
+  return IDL_RETCODE_OK;
+}
+
+idl_retcode_t
+idl_validate_declarator_try_construct(
+  idl_pstate_t *pstate,
+  const idl_type_spec_t *type_spec,
+  const idl_declarator_t *declarators)
+{
+  for (const idl_declarator_t *decl = declarators; decl; decl = idl_next(decl)) {
+    if (decl->elem_try_construct.annotation &&
+        decl->elem_try_construct.value == IDL_TRIM &&
+        !is_trimmable(type_spec))
+    {
+      idl_error(pstate, idl_location(decl->elem_try_construct.annotation),
+        trim_error_fmt, "TRIM");
+      return IDL_RETCODE_SEMANTIC_ERROR;
+    }
+  }
   return IDL_RETCODE_OK;
 }
 
