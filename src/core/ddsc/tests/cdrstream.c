@@ -6545,15 +6545,17 @@ CU_Test (ddsc_cdrstream, bitmask_use_default_64bit_unaligned)
   /* XCDR2 aligns 8-byte values to 4, so f (offset 4) and k (offset 12) are
      not 8-aligned in memory. Constructing a value must not assume they are:
      a misaligned 8-byte store is undefined behaviour, which UBSan reports.
-     The non-key f keeps its known bits, the key k gets its default. */
+     The non-key f keeps its known bits. The key k cannot be constructed,
+     which discards the sample whatever its try-construct setting. */
   const uint64_t valid = CdrStreamTryconstructBm64_L0 | CdrStreamTryconstructBm64_H40;
   const uint64_t invalid = valid | (UINT64_C (1) << 41) | (UINT64_C (1) << 1);
   const struct {
     uint64_t f, k;
+    enum dds_stream_normalize_result res;
     CdrStreamTryconstructBm64_t expected;
   } tests[] = {
-    { invalid, valid, { .a = 0x11223344, .f = valid, .k = valid } },
-    { valid, invalid, { .a = 0x11223344, .f = valid, .k = 0 } }
+    { invalid, valid, DDS_STREAM_NORMALIZE_SUCCESS, { .a = 0x11223344, .f = valid, .k = valid } },
+    { valid, invalid, DDS_STREAM_NORMALIZE_DISCARD, { .a = 0x11223344 } }
   };
   struct dds_cdrstream_desc desc;
   CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, &CdrStreamTryconstructBm64_t_desc), DDS_RETCODE_OK);
@@ -6569,7 +6571,9 @@ CU_Test (ddsc_cdrstream, bitmask_use_default_64bit_unaligned)
       put_cdr_uint32 (cdr.b + 20, 4, bswap);
       memcpy (cdr.b + 24, "ok!", 4);
       uint32_t size;
-      CU_ASSERT_EQ_FATAL (dds_stream_normalize (cdr.b, sizeof (cdr.b), bswap, XCDR2, &desc, false, &size), DDS_STREAM_NORMALIZE_SUCCESS);
+      CU_ASSERT_EQ_FATAL (dds_stream_normalize (cdr.b, sizeof (cdr.b), bswap, XCDR2, &desc, false, &size), tests[i].res);
+      if (tests[i].res != DDS_STREAM_NORMALIZE_SUCCESS)
+        continue;
       CU_ASSERT_EQ_FATAL (size, sizeof (cdr.b));
 
       dds_istream_t is;
@@ -6838,6 +6842,354 @@ CU_Test (ddsc_cdrstream, bitmask_key_array_trim_discards)
   dds_cdrstream_desc_fini (&wdesc, &dds_cdrstream_default_allocator);
   ddsrt_free (t_ops);
 }
+
+#define KL(n) CdrStreamTryconstructKeyLeaf_##n
+#define KEY_USE_REGULAR (DDS_TOPIC_KEY_APPENDABLE | DDS_TOPIC_KEY_MUTABLE | DDS_TOPIC_KEY_SEQUENCE | DDS_TOPIC_KEY_ARRAY_NONPRIM | DDS_TOPIC_KEY_UNION)
+
+/* Writes W of writer type WTD, as a sample or, if JUST_KEY, as a key, in
+   native or big-endian byte order, normalizes the result for reader type RTD
+   and, if that succeeds for a sample, reads it into R. */
+static enum dds_stream_normalize_result keyleaf_normalize (const dds_topic_descriptor_t *wtd, const dds_topic_descriptor_t *rtd, const void *w, enum dds_cdr_enc_version xcdr_version, bool big_endian, bool just_key, void *r)
+{
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  struct dds_cdrstream_desc wdesc, rdesc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&wdesc, wtd), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&rdesc, rtd), DDS_RETCODE_OK);
+  dds_ostream_t os;
+  if (big_endian)
+  {
+    dds_ostreamBE_t osbe;
+    dds_ostreamBE_init (&osbe, a, 0, xcdr_version);
+    CU_ASSERT_FATAL (just_key ? dds_stream_write_keyBE (&osbe, DDS_CDR_KEY_SERIALIZATION_SAMPLE, a, w, &wdesc) : dds_stream_write_sampleBE (&osbe, a, w, &wdesc));
+    os = osbe.x;
+  }
+  else
+  {
+    dds_ostream_init (&os, a, 0, xcdr_version);
+    CU_ASSERT_FATAL (just_key ? dds_stream_write_key (&os, DDS_CDR_KEY_SERIALIZATION_SAMPLE, a, w, &wdesc) : dds_stream_write_sample (&os, a, w, &wdesc));
+  }
+  const bool bswap = big_endian && DDSRT_ENDIAN == DDSRT_LITTLE_ENDIAN;
+  uint32_t size;
+  const enum dds_stream_normalize_result res = dds_stream_normalize (os.m_buffer, os.m_index, bswap, xcdr_version, &rdesc, just_key, &size);
+  if (res == DDS_STREAM_NORMALIZE_SUCCESS && !just_key)
+  {
+    dds_istream_t is;
+    dds_istream_init_well_formed (&is, size, os.m_buffer, xcdr_version);
+    dds_stream_read_sample (&is, r, a, &rdesc);
+    CU_ASSERT_EQ (is.m_index, size);
+  }
+  dds_ostream_fini (&os, a);
+  dds_cdrstream_desc_fini (&rdesc, a);
+  dds_cdrstream_desc_fini (&wdesc, a);
+  return res;
+}
+
+/* Runs a writer sample in every encoding and byte order, as a sample and as
+   a key. A failure in the key discards the sample and makes the key invalid.
+   Otherwise CHECK verifies the sample the reader constructed. */
+static void keyleaf_run (const dds_topic_descriptor_t *wtd, const dds_topic_descriptor_t *rtd, const void *w, size_t rsize, bool in_key, bool keyed, void (*check) (const void *r, int bad), int bad)
+{
+  static const enum dds_cdr_enc_version versions[] = { XCDR1, XCDR2 };
+  for (size_t v = 0; v < sizeof (versions) / sizeof (versions[0]); v++)
+  {
+    for (int big_endian = 0; big_endian <= 1; big_endian++)
+    {
+      tprintf ("%s case %d xcdr%d big_endian %d\n", rtd->m_typename, bad, versions[v] == XCDR1 ? 1 : 2, big_endian);
+      void *r = ddsrt_calloc (1, rsize);
+      const enum dds_stream_normalize_result res = keyleaf_normalize (wtd, rtd, w, versions[v], big_endian, false, r);
+      CU_ASSERT_EQ (res, in_key ? DDS_STREAM_NORMALIZE_DISCARD : DDS_STREAM_NORMALIZE_SUCCESS);
+      if (res == DDS_STREAM_NORMALIZE_SUCCESS)
+      {
+        if (!in_key)
+          check (r, bad);
+        dds_stream_free_sample (r, &dds_cdrstream_default_allocator, rtd->m_ops);
+      }
+      ddsrt_free (r);
+      if (keyed)
+        CU_ASSERT_EQ (keyleaf_normalize (wtd, rtd, w, versions[v], big_endian, true, NULL),
+                      in_key ? DDS_STREAM_NORMALIZE_ERROR : DDS_STREAM_NORMALIZE_SUCCESS);
+    }
+  }
+}
+
+static void keyleaf_flat_writer (KL(flatw) *w, int bad)
+{
+  memset (w, 0, sizeof (*w));
+  w->k1 = w->d1 = KL(EWA);
+  w->k2 = w->d2 = KL(W0);
+  strcpy (w->k3, "abc"); strcpy (w->k4, "abc"); strcpy (w->d3, "abc"); strcpy (w->d4, "abc");
+  wcscpy (w->k5, L"abc"); wcscpy (w->k6, L"abc"); wcscpy (w->d5, L"abc"); wcscpy (w->d6, L"abc");
+  w->k7[0] = w->d7[0] = KL(EWA);
+  w->k7[1] = w->d7[1] = KL(EWB);
+  switch (bad % 7)
+  {
+    case 0: *(bad < 7 ? &w->k1 : &w->d1) = KL(EWC); break;
+    case 1: *(bad < 7 ? &w->k2 : &w->d2) = KL(W0) | KL(W2); break;
+    case 2: strcpy (bad < 7 ? w->k3 : w->d3, "abcdefg"); break;
+    case 3: strcpy (bad < 7 ? w->k4 : w->d4, "abcdefg"); break;
+    case 4: wcscpy (bad < 7 ? w->k5 : w->d5, L"abcdefg"); break;
+    case 5: wcscpy (bad < 7 ? w->k6 : w->d6, L"abcdefg"); break;
+    case 6: (bad < 7 ? w->k7 : w->d7)[1] = KL(EWC); break;
+  }
+}
+
+static void keyleaf_flat_check (const void *vr, int bad)
+{
+  const KL(flat) *r = vr;
+  CU_ASSERT (r->k1 == KL(EA) && r->k2 == KL(B0) && strcmp (r->k3, "abc") == 0 && strcmp (r->k4, "abc") == 0);
+  CU_ASSERT (wcscmp (r->k5, L"abc") == 0 && wcscmp (r->k6, L"abc") == 0 && r->k7[0] == KL(EA) && r->k7[1] == KL(EB));
+  switch (bad)
+  {
+    case 7: CU_ASSERT_EQ (r->d1, KL(EA)); break;
+    case 8: CU_ASSERT_EQ (r->d2, KL(B0)); break;
+    case 9: CU_ASSERT_STREQ (r->d3, "abcde"); break;
+    case 10: CU_ASSERT_STREQ (r->d4, ""); break;
+    case 11: CU_ASSERT_EQ (wcscmp (r->d5, L"abcde"), 0); break;
+    case 12: CU_ASSERT_EQ (wcscmp (r->d6, L""), 0); break;
+    case 13: CU_ASSERT (r->d7[0] == KL(EA) && r->d7[1] == KL(EA)); break;
+    default: CU_ASSERT_FATAL (0);
+  }
+}
+
+static void keyleaf_nested_writer (KL(nestedw) *w, int bad)
+{
+  static int32_t valid[] = { 1, 2 }, toolong[] = { 1, 2, 3 };
+  static char strs[][9] = { "a" }, longstrs[][9] = { "abcdefg" };
+  memset (w, 0, sizeof (*w));
+  w->k1._length = w->k2._length = w->d1._length = w->d2._length = 2;
+  w->k1._buffer = w->k2._buffer = w->d1._buffer = w->d2._buffer = valid;
+  w->k3._length = w->d3._length = 1;
+  w->k3._buffer = w->d3._buffer = strs;
+  w->k4.a = w->d4.a = KL(EWA);
+  w->k4.b = w->d4.b = KL(W0);
+  strcpy (w->k4.c, "abc"); strcpy (w->d4.c, "abc");
+  w->k5._d = w->d5._d = 1;
+  w->k5._u.c1 = w->d5._u.c1 = KL(EWA);
+  w->k6.a = w->d6.a = 7;
+  w->k6.b = w->d6.b = KL(EWA);
+  w->k6.c = w->d6.c = KL(W0);
+  strcpy (w->k6.d, "abc"); strcpy (w->d6.d, "abc");
+  // 0-11 are key members, 12-23 the same ordinary members
+  KL(sw) * const s = bad < 12 ? &w->k4 : &w->d4;
+  KL(uw) * const u = bad < 12 ? &w->k5 : &w->d5;
+  KL(skw) * const sk = bad < 12 ? &w->k6 : &w->d6;
+  switch (bad % 12)
+  {
+    case 0: (bad < 12 ? &w->k1 : &w->d1)->_length = 3; (bad < 12 ? &w->k1 : &w->d1)->_buffer = toolong; break;
+    case 1: (bad < 12 ? &w->k2 : &w->d2)->_length = 3; (bad < 12 ? &w->k2 : &w->d2)->_buffer = toolong; break;
+    case 2: (bad < 12 ? &w->k3 : &w->d3)->_buffer = longstrs; break;
+    case 3: s->a = KL(EWC); break;
+    case 4: s->b = KL(W0) | KL(W2); break;
+    case 5: strcpy (s->c, "abcdefg"); break;
+    case 6: u->_u.c1 = KL(EWC); break;
+    case 7: u->_d = 2; u->_u.c2 = KL(W1) | KL(W2); break;
+    case 8: u->_d = 3; strcpy (u->_u.c3, "abcdefg"); break;
+    case 9: sk->b = KL(EWC); break;
+    case 10: sk->c = KL(W1) | KL(W2); break;
+    case 11: strcpy (sk->d, "abcdefg"); break;
+  }
+}
+
+static void keyleaf_nested_check (const void *vr, int bad)
+{
+  const KL(nested) *r = vr;
+  const KL(sk) *sk = bad < 12 ? &r->k6 : &r->d6;
+  switch (bad)
+  {
+    case 9: case 21: CU_ASSERT_EQ (sk->b, KL(EA)); break;
+    case 10: case 22: CU_ASSERT_EQ (sk->c, KL(B1)); break;
+    case 11: case 23: CU_ASSERT_STREQ (sk->d, "abcde"); break;
+    case 12: CU_ASSERT (r->d1._length == 2 && r->d1._buffer[1] == 2); break;
+    case 13: CU_ASSERT_EQ (r->d2._length, 0); break;
+    case 14: CU_ASSERT_FATAL (r->d3._length == 1); CU_ASSERT_STREQ (r->d3._buffer[0], "abcde"); break;
+    case 15: CU_ASSERT_EQ (r->d4.a, KL(EA)); break;
+    case 16: CU_ASSERT_EQ (r->d4.b, KL(B0)); break;
+    case 17: CU_ASSERT_STREQ (r->d4.c, "abcde"); break;
+    case 18: CU_ASSERT (r->d5._d == 1 && r->d5._u.c1 == KL(EA)); break;
+    case 19: CU_ASSERT (r->d5._d == 2 && r->d5._u.c2 == KL(B1)); break;
+    case 20: CU_ASSERT (r->d5._d == 3 && strcmp (r->d5._u.c3, "abcde") == 0); break;
+    default: CU_ASSERT_FATAL (0);
+  }
+}
+
+static void keyleaf_disc_writer (KL(discw) *w, int bad)
+{
+  static KL(ukw) elems[1];
+  memset (w, 0, sizeof (*w));
+  w->k1._d = KL(EWA); w->k1._u.a = 1;
+  w->k2._d = KL(EWA); w->k2._u.a = 2;
+  w->d1._d = KL(EWA); w->d1._u.a = 3;
+  elems[0]._d = KL(EWA); elems[0]._u.a = 4;
+  w->d2._length = 1; w->d2._buffer = elems;
+  w->d3._d = 1; w->d3._u.c._d = KL(EWA); w->d3._u.c._u.a = 5;
+  switch (bad)
+  {
+    case 0: w->k1._d = KL(EWC); break;
+    case 1: w->k2._d = KL(EWC); break;
+    case 2: w->d1._d = KL(EWC); break;
+    case 3: elems[0]._d = KL(EWC); break;
+    case 4: w->d3._u.c._d = KL(EWC); break;
+  }
+}
+
+static void keyleaf_disc_check (const void *vr, int bad)
+{
+  /* The discriminator gets its default, and the value of case EWC becomes
+     that of the default case */
+  const KL(disc) *r = vr;
+  switch (bad)
+  {
+    case 2: CU_ASSERT (r->d1._d == KL(EA) && r->d1._u.a == 3); break;
+    case 3: CU_ASSERT_FATAL (r->d2._length == 1); CU_ASSERT (r->d2._buffer[0]._d == KL(EA) && r->d2._buffer[0]._u.a == 4); break;
+    case 4: CU_ASSERT (r->d3._d == 1 && r->d3._u.c._d == KL(EA) && r->d3._u.c._u.a == 5); break;
+    default: CU_ASSERT_FATAL (0);
+  }
+}
+
+static void keyleaf_elems_writer (KL(elemsw) *w, int bad)
+{
+  static char kstrs[2][9], dstrs[2][9];
+  memset (w, 0, sizeof (*w));
+  strcpy (kstrs[0], "a"); strcpy (kstrs[1], "b");
+  strcpy (dstrs[0], "a"); strcpy (dstrs[1], "b");
+  strcpy (w->k1[0], "a"); strcpy (w->k1[1], "b"); strcpy (w->d1[0], "a"); strcpy (w->d1[1], "b");
+  wcscpy (w->k2[0], L"a"); wcscpy (w->k2[1], L"b"); wcscpy (w->d2[0], L"a"); wcscpy (w->d2[1], L"b");
+  w->k3._length = w->d3._length = 2;
+  w->k3._buffer = kstrs;
+  w->d3._buffer = dstrs;
+  strcpy (w->k4.a, "abc"); strcpy (w->d4.a, "abc");
+  w->k4.b = w->d4.b = KL(EWB);
+  wcscpy (w->k4.c, L"abc"); wcscpy (w->d4.c, L"abc");
+  // 0-5 are key members, 6-11 the same ordinary members
+  KL(saw) * const sa = bad < 6 ? &w->k4 : &w->d4;
+  switch (bad % 6)
+  {
+    case 0: strcpy ((bad < 6 ? w->k1 : w->d1)[1], "abcdefg"); break;
+    case 1: wcscpy ((bad < 6 ? w->k2 : w->d2)[1], L"abcdefg"); break;
+    case 2: strcpy ((bad < 6 ? kstrs : dstrs)[1], "abcdefg"); break;
+    case 3: strcpy (sa->a, "abcdefg"); break;
+    case 4: sa->b = KL(EWC); break;
+    case 5: wcscpy (sa->c, L"abcdefg"); break;
+  }
+}
+
+static void keyleaf_elems_check (const void *vr, int bad)
+{
+  const KL(elems) *r = vr;
+  switch (bad)
+  {
+    case 6: CU_ASSERT (strcmp (r->d1[0], "a") == 0 && strcmp (r->d1[1], "abcde") == 0); break;
+    case 7: CU_ASSERT (wcscmp (r->d2[0], L"a") == 0 && wcscmp (r->d2[1], L"") == 0); break;
+    case 8: CU_ASSERT_FATAL (r->d3._length == 2); CU_ASSERT (strcmp (r->d3._buffer[0], "a") == 0 && strcmp (r->d3._buffer[1], "") == 0); break;
+    case 9: CU_ASSERT (strcmp (r->d4.a, "abcde") == 0 && r->d4.b == KL(EB) && wcscmp (r->d4.c, L"abc") == 0); break;
+    case 10: CU_ASSERT (strcmp (r->d4.a, "abc") == 0 && r->d4.b == KL(EA) && wcscmp (r->d4.c, L"abc") == 0); break;
+    case 11: CU_ASSERT (strcmp (r->d4.a, "abc") == 0 && r->d4.b == KL(EB) && wcscmp (r->d4.c, L"") == 0); break;
+    default: CU_ASSERT_FATAL (0);
+  }
+}
+
+static void keyleaf_union_topic_check (const void *vr, int bad)
+{
+  const KL(u) *r = vr;
+  switch (bad)
+  {
+    case 0: CU_ASSERT (r->_d == 1 && r->_u.c1 == KL(EA)); break;
+    case 1: CU_ASSERT (r->_d == 2 && r->_u.c2 == KL(B1)); break;
+    case 2: CU_ASSERT (r->_d == 3 && strcmp (r->_u.c3, "abcde") == 0); break;
+    default: CU_ASSERT_FATAL (0);
+  }
+}
+
+static void keyleaf_key_union_topic_check (const void *vr, int bad)
+{
+  const KL(uk) *r = vr;
+  CU_ASSERT (bad == 0 && r->_d == KL(EB) && r->_u.b == 6);
+}
+
+CU_Test (ddsc_cdrstream, tryconstruct_key_leaf_discard)
+{
+  /* A value in the topic key that the reader cannot construct discards the
+     sample, whatever its try-construct setting, because a default or a
+     trimmed value could merge instances: with TRIM, "abcdeX" and "abcdeY"
+     would both become "abcde". As a key it is invalid. The same values
+     outside the topic key are constructed as before. */
+  struct dds_cdrstream_desc desc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, &KL(flat_desc)), DDS_RETCODE_OK);
+  CU_ASSERT ((desc.flagset & KEY_USE_REGULAR) == 0); // key normalized through key offsets
+  dds_cdrstream_desc_fini (&desc, &dds_cdrstream_default_allocator);
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, &KL(nested_desc)), DDS_RETCODE_OK);
+  CU_ASSERT ((desc.flagset & KEY_USE_REGULAR) != 0); // key normalized by walking the type
+  dds_cdrstream_desc_fini (&desc, &dds_cdrstream_default_allocator);
+
+  /* Enums and bitmasks with USE_DEFAULT, bounded strings and wide strings
+     with TRIM and USE_DEFAULT, an enum array with USE_DEFAULT elements */
+  for (int bad = 0; bad < 14; bad++)
+  {
+    KL(flatw) w;
+    keyleaf_flat_writer (&w, bad);
+    keyleaf_run (&KL(flatw_desc), &KL(flat_desc), &w, sizeof (KL(flat)), bad < 7, true, keyleaf_flat_check, bad);
+  }
+
+  /* Bounded sequences with TRIM and USE_DEFAULT, a sequence of strings with
+     TRIM, a struct without keys, a union and a struct with a key, as key
+     members (0-11) and as ordinary members (12-23). Of the struct with a key
+     (9-11) only that key is part of the topic key. A bitmask in the union
+     is masked outside the topic key (19), but not in it (7). */
+  for (int bad = 0; bad < 24; bad++)
+  {
+    KL(nestedw) w;
+    keyleaf_nested_writer (&w, bad);
+    keyleaf_run (&KL(nestedw_desc), &KL(nested_desc), &w, sizeof (KL(nested)), bad < 9, true, keyleaf_nested_check, bad);
+  }
+
+  /* A bounded string array element with TRIM, a bounded wide string array
+     element and a bounded string sequence element with USE_DEFAULT, and a
+     struct of which all members are keys, with TRIM on a string and
+     USE_DEFAULT on an enum and a wide string, as key members (0-5) and as
+     ordinary members (6-11) */
+  for (int bad = 0; bad < 12; bad++)
+  {
+    KL(elemsw) w;
+    keyleaf_elems_writer (&w, bad);
+    keyleaf_run (&KL(elemsw_desc), &KL(elems_desc), &w, sizeof (KL(elems)), bad < 6, true, keyleaf_elems_check, bad);
+  }
+
+  /* An enum discriminator with USE_DEFAULT, of a union in the topic key,
+     marked as a key (1) or not (0), and of unions outside the topic key that
+     are marked as a key: a member (2), a sequence element (3) and a union
+     case (4) */
+  for (int bad = 0; bad < 5; bad++)
+  {
+    KL(discw) w;
+    keyleaf_disc_writer (&w, bad);
+    keyleaf_run (&KL(discw_desc), &KL(disc_desc), &w, sizeof (KL(disc)), bad < 2, true, keyleaf_disc_check, bad);
+  }
+
+  /* A union topic whose discriminator is not a key has no key: its cases
+     are ordinary data, and a bitmask in them is masked */
+  for (int bad = 0; bad < 3; bad++)
+  {
+    KL(uw) w;
+    memset (&w, 0, sizeof (w));
+    switch (bad)
+    {
+      case 0: w._d = 1; w._u.c1 = KL(EWC); break;
+      case 1: w._d = 2; w._u.c2 = KL(W1) | KL(W2); break;
+      case 2: w._d = 3; strcpy (w._u.c3, "abcdefg"); break;
+    }
+    keyleaf_run (&KL(uw_desc), &KL(u_desc), &w, sizeof (KL(u)), false, false, keyleaf_union_topic_check, bad);
+  }
+
+  /* A union topic with a key discriminator: that discriminator is the key */
+  {
+    const KL(ukw) valid = { ._d = KL(EWB), ._u.b = 6 }, invalid = { ._d = KL(EWC), ._u.c = 6 };
+    keyleaf_run (&KL(ukw_desc), &KL(uk_desc), &valid, sizeof (KL(uk)), false, true, keyleaf_key_union_topic_check, 0);
+    keyleaf_run (&KL(ukw_desc), &KL(uk_desc), &invalid, sizeof (KL(uk)), true, true, keyleaf_key_union_topic_check, 1);
+  }
+}
+
+#undef KEY_USE_REGULAR
+#undef KL
 
 CU_Test (ddsc_cdrstream, tryconstruct_mutable_discard)
 {

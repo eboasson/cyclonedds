@@ -142,6 +142,15 @@ Limitations on backwards compatibility:
   it as ``DISCARD``, where an enum with ``TRIM`` used to act as
   ``USE_DEFAULT`` in some cases. ``idlc`` now accepts ``TRIM`` on unbounded
   strings and sequences, where it has no effect on the data.
+* A reader now discards a sample if a value in its key cannot be constructed,
+  whatever the ``@try_construct`` setting: an enum or bitmask value it does
+  not know, a bounded string, wide string or sequence beyond its bound, and a
+  discriminator of a union in the key. ``USE_DEFAULT`` and ``TRIM`` used to
+  apply there, so that samples of different instances could end up with the
+  same key. A bitmask in the key used to be set to 0 for ``USE_DEFAULT``, and a
+  received key used to be trimmed with ``TRIM``. Values outside the key,
+  including a key discriminator of a union that is not itself part of the
+  key, keep their ``@try_construct`` setting.
 
 Noteworthy bug fixes:
 

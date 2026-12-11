@@ -226,3 +226,104 @@ module CdrStreamTryconstructIdem {
     uw v;
   };
 };
+
+// In the topic key, a value that the reader cannot construct discards the
+// sample, whatever its try-construct setting: a default or trimmed value
+// could merge instances. Outside the topic key the setting applies as
+// before, and a bitmask keeps the bits that the reader names. The writer
+// types (suffix w) have more enumerators and bits, and longer strings and
+// sequences.
+module CdrStreamTryconstructKeyLeaf {
+  @appendable enum e { EA, EB };
+  @appendable enum ew { EWA, EWB, EWC };
+  @bit_bound(8) bitmask bm { B0, B1 };
+  @bit_bound(8) bitmask bmw { W0, W1, W2 };
+
+  // Only leaves in the key, so that a key is normalized by following the
+  // key offsets
+  @final struct flat {
+    @key @try_construct(USE_DEFAULT) e k1;
+    @key @try_construct(USE_DEFAULT) bm k2;
+    @key @try_construct(TRIM) string<5> k3;
+    @key @try_construct(USE_DEFAULT) string<5> k4;
+    @key @try_construct(TRIM) wstring<5> k5;
+    @key @try_construct(USE_DEFAULT) wstring<5> k6;
+    @key @try_construct(USE_DEFAULT) e k7[2];
+    @try_construct(USE_DEFAULT) e d1;
+    @try_construct(USE_DEFAULT) bm d2;
+    @try_construct(TRIM) string<5> d3;
+    @try_construct(USE_DEFAULT) string<5> d4;
+    @try_construct(TRIM) wstring<5> d5;
+    @try_construct(USE_DEFAULT) wstring<5> d6;
+    @try_construct(USE_DEFAULT) e d7[2];
+  };
+  @final struct flatw {
+    @key ew k1; @key bmw k2; @key string<8> k3; @key string<8> k4; @key wstring<8> k5; @key wstring<8> k6; @key ew k7[2];
+    ew d1; bmw d2; string<8> d3; string<8> d4; wstring<8> d5; wstring<8> d6; ew d7[2];
+  };
+
+  // Used as a key, all members of s are part of the topic key, of sk only a
+  @final struct s { @try_construct(USE_DEFAULT) e a; @try_construct(USE_DEFAULT) bm b; @try_construct(TRIM) string<5> c; };
+  @final struct sw { ew a; bmw b; string<8> c; };
+  @final struct sk { @key long a; @try_construct(USE_DEFAULT) e b; bm c; @try_construct(TRIM) string<5> d; };
+  @final struct skw { @key long a; ew b; bmw c; string<8> d; };
+  @final union u switch (short) {
+    case 1: @try_construct(USE_DEFAULT) e c1;
+    case 2: @try_construct(USE_DEFAULT) bm c2;
+    case 3: @try_construct(TRIM) string<5> c3;
+  };
+  @final union uw switch (short) { case 1: ew c1; case 2: bmw c2; case 3: string<8> c3; };
+  @final struct nested {
+    @key @try_construct(TRIM) sequence<long, 2> k1;
+    @key @try_construct(USE_DEFAULT) sequence<long, 2> k2;
+    @key sequence<@try_construct(TRIM) string<5>, 2> k3;
+    @key s k4;
+    @key u k5;
+    @key sk k6;
+    @try_construct(TRIM) sequence<long, 2> d1;
+    @try_construct(USE_DEFAULT) sequence<long, 2> d2;
+    sequence<@try_construct(TRIM) string<5>, 2> d3;
+    s d4;
+    u d5;
+    sk d6;
+  };
+  @final struct nestedw {
+    @key sequence<long, 3> k1; @key sequence<long, 3> k2; @key sequence<string<8>, 2> k3; @key sw k4; @key uw k5; @key skw k6;
+    sequence<long, 3> d1; sequence<long, 3> d2; sequence<string<8>, 2> d3; sw d4; uw d5; skw d6;
+  };
+
+  // Discriminators with USE_DEFAULT: ud's is not a key, uk's is
+  @final union ud switch (@try_construct(USE_DEFAULT) e) { case EA: long a; case EB: long b; };
+  @final union udw switch (ew) { case EWA: long a; case EWB: long b; case EWC: long c; };
+  @final union uk switch (@key @try_construct(USE_DEFAULT) e) { case EA: long a; case EB: long b; };
+  @final union ukw switch (@key ew) { case EWA: long a; case EWB: long b; case EWC: long c; };
+  @final union uc switch (short) { case 1: uk c; };
+  @final union ucw switch (short) { case 1: ukw c; };
+  @final struct disc { @key ud k1; @key uk k2; uk d1; sequence<uk> d2; uc d3; };
+  @final struct discw { @key udw k1; @key ukw k2; ukw d1; sequence<ukw> d2; ucw d3; };
+
+  // Arrays and sequences of bounded strings and wide strings, and a struct
+  // of which all members are keys with a try-construct setting, as key
+  // members (k) and as ordinary members (d). In the ordinary member d4 the
+  // keys of sa are not part of the topic key.
+  @final struct sa {
+    @key @try_construct(TRIM) string<5> a;
+    @key @try_construct(USE_DEFAULT) e b;
+    @key @try_construct(USE_DEFAULT) wstring<5> c;
+  };
+  @final struct saw { @key string<8> a; @key ew b; @key wstring<8> c; };
+  @final struct elems {
+    @key @try_construct(TRIM) string<5> k1[2];
+    @key @try_construct(USE_DEFAULT) wstring<5> k2[2];
+    @key sequence<@try_construct(USE_DEFAULT) string<5>, 2> k3;
+    @key sa k4;
+    @try_construct(TRIM) string<5> d1[2];
+    @try_construct(USE_DEFAULT) wstring<5> d2[2];
+    sequence<@try_construct(USE_DEFAULT) string<5>, 2> d3;
+    sa d4;
+  };
+  @final struct elemsw {
+    @key string<8> k1[2]; @key wstring<8> k2[2]; @key sequence<string<8>, 2> k3; @key saw k4;
+    string<8> d1[2]; wstring<8> d2[2]; sequence<string<8>, 2> d3; saw d4;
+  };
+};
