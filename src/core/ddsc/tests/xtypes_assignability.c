@@ -985,6 +985,32 @@ CU_Theory ((const dds_topic_descriptor_t *rd_desc, const dds_topic_descriptor_t 
 
 #undef DB
 
+static void sample_init_bm_wr_a_plus (void *ptr)
+{
+  XSpaceBitmask_wr_a_plus *sample = ptr;
+  sample->f1 = XSpaceBitmask_BMAP0 | XSpaceBitmask_BMAP2;
+}
+
+static void sample_check_bm_rd_a (void *wrptr, void *rdptr)
+{
+  (void) wrptr;
+  const XSpaceBitmask_rd_a *sample = rdptr;
+  CU_ASSERT_EQ (sample->f1, XSpaceBitmask_BMA0);
+}
+
+CU_Test (ddsc_xtypes_assignability, bitmask_unknown_flag_construction, .init = xtypes_assignability_init, .fini = xtypes_assignability_fini)
+{
+  /* XTypes 1.3 Table 18: a reader keeps the bits that both bitmasks name,
+     a flag that it does not know does not cost it the sample */
+  do_test (&XSpaceBitmask_rd_a_desc, NULL, &XSpaceBitmask_wr_a_plus_desc, NULL, true, sample_init_bm_wr_a_plus, true, sample_check_bm_rd_a);
+
+  /* A reader that wants no projection at all disallows type coercion */
+  dds_qos_t *qos = dds_create_qos ();
+  dds_qset_type_consistency (qos, DDS_TYPE_CONSISTENCY_DISALLOW_TYPE_COERCION, false, false, false, false, false);
+  do_test (&XSpaceBitmask_rd_a_desc, qos, &XSpaceBitmask_wr_a_plus_desc, NULL, false, 0, false, 0);
+  dds_delete_qos (qos);
+}
+
 static void take_one_bm_flat (dds_entity_t reader, uint8_t f, uint32_t g)
 {
   /* The writer is local, so everything that will arrive has arrived once

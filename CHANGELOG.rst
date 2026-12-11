@@ -112,6 +112,16 @@ Limitations on backwards compatibility:
   path and ``dds_writecdr`` still bypass the check. Writing and reading flat
   types with a bitmask that does not name every bit of its holder is now
   somewhat slower, as such samples are no longer copied as a block.
+* A reader now keeps the bits of a received bitmask value that its own type
+  names and drops the others, as XTypes 1.3 Table 18 specifies. It used to
+  drop the whole sample, or with ``@try_construct`` ``USE_DEFAULT`` or
+  ``TRIM`` set the value to 0. This applies to members, collection elements
+  and union cases outside the topic key, whatever their ``@try_construct``
+  setting. In a key or a union discriminator such a bit still fails
+  construction, and ``TRIM`` there now discards the sample instead of setting
+  the value to 0. ``DISALLOW_TYPE_COERCION`` prevents matching writers whose
+  bitmask has other flags; unnamed bits in data of the reader's own type are
+  masked as well.
 
 Noteworthy bug fixes:
 

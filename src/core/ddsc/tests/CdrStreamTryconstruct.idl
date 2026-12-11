@@ -119,3 +119,53 @@ module CdrStreamTryconstructBm64 {
     string s;
   };
 };
+
+// Outside the topic key a reader drops the bits that its bitmask does not
+// name (XTypes 1.3 Table 18). In a key and in a discriminator such a bit is
+// a construction failure. The writer types (suffix w) name one more bit, so
+// that they can write the values that the reader must handle.
+module CdrStreamTryconstructBmMask {
+  @bit_bound(8) bitmask bm { B0, B1 };
+  @bit_bound(64) bitmask bm64 { @position(0) L0, @position(40) H40 };
+  union u switch (short) { case 1: bm c; };
+  @final struct t {
+    bm f1;
+    sequence<bm> f2;
+    bm f3[2];
+    u f4;
+    @key bm k;
+    string f5;
+    bm64 f6;
+    sequence<bm64> f7;
+  };
+
+  @bit_bound(8) bitmask bmw { W0, W1, W2 };
+  @bit_bound(64) bitmask bm64w { @position(0) WL0, @position(1) WL1, @position(40) WH40, @position(41) WH41 };
+  union uw switch (short) { case 1: bmw c; };
+  @final struct tw {
+    bmw f1;
+    sequence<bmw> f2;
+    bmw f3[2];
+    uw f4;
+    @key bmw k;
+    string f5;
+    bm64w f6;
+    sequence<bm64w> f7;
+  };
+
+  union ud switch (bm) { case B0: long a; };
+  @final struct td { ud u; uint32 g; };
+
+  // Every member of n is part of the key of tn through k, none through m
+  @nested @final struct n { bm a; uint32 b; };
+  @final struct tn { @key n k; n m; uint32 g; };
+};
+
+// Every element of a key array of bitmasks is part of the key. The writer
+// type (suffix w) names one more bit.
+module CdrStreamTryconstructBmKeyArr {
+  @bit_bound(8) bitmask bm { B0, B1 };
+  @bit_bound(8) bitmask bmw { W0, W1, W2 };
+  @final struct t { @key bm ka[2]; uint32 g; };
+  @final struct tw { @key bmw ka[2]; uint32 g; };
+};

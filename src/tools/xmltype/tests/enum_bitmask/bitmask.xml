@@ -1,0 +1,35 @@
+<dds>
+  <types>
+    <module name="EnumBitmask">
+      <bitmask name="Flags2" bitBound="8">
+        <flag name="F0" position="0"/>
+        <flag name="F1" position="1"/>
+      </bitmask>
+      <bitmask name="Flags3" bitBound="8">
+        <flag name="F0" position="0"/>
+        <flag name="F1" position="1"/>
+        <flag name="F2" position="2"/>
+      </bitmask>
+      <struct name="BmR" extensibility="appendable">
+        <member name="f" type="nonBasic" nonBasicTypeName="Flags2" tryConstruct="${TC:-discard}"/>
+        <member name="g" type="uint32"/>
+      </struct>
+      <struct name="BmW" extensibility="appendable">
+        <member name="f" type="nonBasic" nonBasicTypeName="Flags3"/>
+        <member name="g" type="uint32"/>
+      </struct>
+      <struct name="BmU" extensibility="appendable">
+        <member name="f" type="uint8"/>
+        <member name="g" type="uint32"/>
+      </struct>
+      <struct name="BmKR" extensibility="appendable">
+        <member name="f" type="nonBasic" nonBasicTypeName="Flags2" key="true"/>
+        <member name="g" type="uint32"/>
+      </struct>
+      <struct name="BmKW" extensibility="appendable">
+        <member name="f" type="nonBasic" nonBasicTypeName="Flags3" key="true"/>
+        <member name="g" type="uint32"/>
+      </struct>
+    </module>
+  </types>
+</dds>

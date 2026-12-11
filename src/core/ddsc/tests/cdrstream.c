@@ -6402,12 +6402,13 @@ CU_Test (ddsc_cdrstream, tryconstruct)
     { D(t6), X(t6, CSEQ0, CSEQ0, CSEQ0, CSEQ0, CSEQ0, "6j"), // f5 w oversize str beyond bound
       CDR(DHDR(32,0), DHDR(32,0), DHDR(32,0), DHDR(32,0), DHDR(32,4, STR('a'),PAD2,STR('b'),PAD2,STR('c'),PAD2,STR('a','b','c','d')),
           PAD3, STR('6','j')) },
-    // t8 (bitmask try-construct)
+    // t8 (bitmask try-construct): outside the key an unknown bit is dropped,
+    // whatever the try-construct setting (XTypes 1.3 Table 18)
     { D(t8), X(t8, 1,2,1,2,"8a"), CDR(8,1, 8,2, 8,1, 8,2, STR('8','a')) },
-    { D(t8), X_DISCARD, CDR(8,4, 8,2, 8,1, 8,2, STR('8','b')) }, // final bitmask f1 -> discard
-    { D(t8), X(t8, 1,0,1,2,"8c"), CDR(8,1, 8,4, 8,1, 8,2, STR('8','c')) }, // final bitmask f2 -> use_default
-    { D(t8), X_DISCARD, CDR(8,1, 8,2, 8,4, 8,2, STR('8','d')) }, // appendable bitmask f3 -> discard
-    { D(t8), X(t8, 1,2,1,0,"8e"), CDR(8,1, 8,2, 8,1, 8,4, STR('8','e')) }, // appendable bitmask f4 -> use_default
+    { D(t8), X(t8, 1,2,1,2,"8b"), CDR(8,5, 8,2, 8,1, 8,2, STR('8','b')) }, // final bitmask f1, discard
+    { D(t8), X(t8, 1,1,1,2,"8c"), CDR(8,1, 8,5, 8,1, 8,2, STR('8','c')) }, // final bitmask f2, use_default
+    { D(t8), X(t8, 1,2,1,2,"8d"), CDR(8,1, 8,2, 8,5, 8,2, STR('8','d')) }, // appendable bitmask f3, discard
+    { D(t8), X(t8, 1,2,1,1,"8e"), CDR(8,1, 8,2, 8,1, 8,5, STR('8','e')) }, // appendable bitmask f4, use_default
   };
 
   for (uint32_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
@@ -6469,16 +6470,16 @@ static void put_cdr_uint64 (unsigned char *dst, uint64_t v, bool bswap)
 CU_Test (ddsc_cdrstream, bitmask_use_default_64bit_unaligned)
 {
   /* XCDR2 aligns 8-byte values to 4, so f (offset 4) and k (offset 12) are
-     not 8-aligned in memory. Constructing a USE_DEFAULT value must not
-     assume they are: a misaligned 8-byte store is undefined behaviour,
-     which UBSan reports. */
+     not 8-aligned in memory. Constructing a value must not assume they are:
+     a misaligned 8-byte store is undefined behaviour, which UBSan reports.
+     The non-key f keeps its known bits, the key k gets its default. */
   const uint64_t valid = CdrStreamTryconstructBm64_L0 | CdrStreamTryconstructBm64_H40;
   const uint64_t invalid = valid | (UINT64_C (1) << 41) | (UINT64_C (1) << 1);
   const struct {
     uint64_t f, k;
     CdrStreamTryconstructBm64_t expected;
   } tests[] = {
-    { invalid, valid, { .a = 0x11223344, .f = 0, .k = valid } },
+    { invalid, valid, { .a = 0x11223344, .f = valid, .k = valid } },
     { valid, invalid, { .a = 0x11223344, .f = valid, .k = 0 } }
   };
   struct dds_cdrstream_desc desc;
@@ -6512,6 +6513,263 @@ CU_Test (ddsc_cdrstream, bitmask_use_default_64bit_unaligned)
     }
   }
   dds_cdrstream_desc_fini (&desc, &dds_cdrstream_default_allocator);
+}
+
+static void bm_mask_init_writer (CdrStreamTryconstructBmMask_tw *w, uint8_t k)
+{
+  static CdrStreamTryconstructBmMask_bmw f2[] = {
+    CdrStreamTryconstructBmMask_W1 | CdrStreamTryconstructBmMask_W2,
+    CdrStreamTryconstructBmMask_W0
+  };
+  static CdrStreamTryconstructBmMask_bm64w f7[] = {
+    CdrStreamTryconstructBmMask_WL1 | CdrStreamTryconstructBmMask_WH40,
+    CdrStreamTryconstructBmMask_WL0 | CdrStreamTryconstructBmMask_WH41
+  };
+  memset (w, 0, sizeof (*w));
+  w->f1 = CdrStreamTryconstructBmMask_W0 | CdrStreamTryconstructBmMask_W2;
+  w->f2._length = w->f2._maximum = 2;
+  w->f2._buffer = f2;
+  w->f3[0] = CdrStreamTryconstructBmMask_W1;
+  w->f3[1] = CdrStreamTryconstructBmMask_W0 | CdrStreamTryconstructBmMask_W2;
+  w->f4._d = 1;
+  w->f4._u.c = CdrStreamTryconstructBmMask_W1 | CdrStreamTryconstructBmMask_W2;
+  w->k = k;
+  w->f5 = "ok";
+  w->f6 = CdrStreamTryconstructBmMask_WL0 | CdrStreamTryconstructBmMask_WL1 | CdrStreamTryconstructBmMask_WH40 | CdrStreamTryconstructBmMask_WH41;
+  w->f7._length = w->f7._maximum = 2;
+  w->f7._buffer = f7;
+}
+
+static enum dds_stream_normalize_result bm_mask_write_normalize (const struct dds_cdrstream_desc *wdesc, const struct dds_cdrstream_desc *rdesc, const CdrStreamTryconstructBmMask_tw *w, enum dds_cdr_enc_version xcdr_version, bool big_endian, CdrStreamTryconstructBmMask_t *r)
+{
+  dds_ostream_t os;
+  bool ok;
+  if (big_endian)
+  {
+    dds_ostreamBE_t osbe;
+    dds_ostreamBE_init (&osbe, &dds_cdrstream_default_allocator, 0, xcdr_version);
+    ok = dds_stream_write_sampleBE (&osbe, &dds_cdrstream_default_allocator, w, wdesc);
+    os = osbe.x;
+  }
+  else
+  {
+    dds_ostream_init (&os, &dds_cdrstream_default_allocator, 0, xcdr_version);
+    ok = dds_stream_write_sample (&os, &dds_cdrstream_default_allocator, w, wdesc);
+  }
+  CU_ASSERT_FATAL (ok);
+  const bool bswap = big_endian == (DDSRT_ENDIAN == DDSRT_LITTLE_ENDIAN);
+  uint32_t size;
+  const enum dds_stream_normalize_result res = dds_stream_normalize (os.m_buffer, os.m_index, bswap, xcdr_version, rdesc, false, &size);
+  if (res == DDS_STREAM_NORMALIZE_SUCCESS)
+  {
+    CU_ASSERT_EQ (size, os.m_index);
+    dds_istream_t is;
+    dds_istream_init_well_formed (&is, size, os.m_buffer, xcdr_version);
+    dds_stream_read_sample (&is, r, &dds_cdrstream_default_allocator, rdesc);
+    CU_ASSERT_EQ (is.m_index, size);
+  }
+  dds_ostream_fini (&os, &dds_cdrstream_default_allocator);
+  return res;
+}
+
+CU_Test (ddsc_cdrstream, bitmask_mask_unknown_bits)
+{
+  /* XTypes 1.3 Table 18 keeps the bits that both bitmasks name, without a
+     failure case. A reader therefore drops unknown bits from members,
+     sequence and array elements and union cases, in both words of a 64-bit
+     bitmask. In a key, an unknown bit discards the sample, because
+     dropping it could merge instances. */
+  struct dds_cdrstream_desc wdesc, rdesc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&wdesc, &CdrStreamTryconstructBmMask_tw_desc), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&rdesc, &CdrStreamTryconstructBmMask_t_desc), DDS_RETCODE_OK);
+  const enum dds_cdr_enc_version versions[] = { XCDR1, XCDR2 };
+  for (size_t v = 0; v < sizeof (versions) / sizeof (versions[0]); v++)
+  {
+    for (int big_endian = 0; big_endian <= 1; big_endian++)
+    {
+      tprintf ("xcdr%d big_endian %d\n", versions[v] == XCDR1 ? 1 : 2, big_endian);
+      CdrStreamTryconstructBmMask_tw w;
+      CdrStreamTryconstructBmMask_t r;
+
+      bm_mask_init_writer (&w, CdrStreamTryconstructBmMask_W0);
+      memset (&r, 0, sizeof (r));
+      CU_ASSERT_EQ_FATAL (bm_mask_write_normalize (&wdesc, &rdesc, &w, versions[v], big_endian, &r), DDS_STREAM_NORMALIZE_SUCCESS);
+      CU_ASSERT_EQ (r.f1, CdrStreamTryconstructBmMask_B0);
+      CU_ASSERT_EQ_FATAL (r.f2._length, 2);
+      CU_ASSERT_EQ (r.f2._buffer[0], CdrStreamTryconstructBmMask_B1);
+      CU_ASSERT_EQ (r.f2._buffer[1], CdrStreamTryconstructBmMask_B0);
+      CU_ASSERT_EQ (r.f3[0], CdrStreamTryconstructBmMask_B1);
+      CU_ASSERT_EQ (r.f3[1], CdrStreamTryconstructBmMask_B0);
+      CU_ASSERT_EQ (r.f4._d, 1);
+      CU_ASSERT_EQ (r.f4._u.c, CdrStreamTryconstructBmMask_B1);
+      CU_ASSERT_EQ (r.k, CdrStreamTryconstructBmMask_B0);
+      CU_ASSERT_STREQ (r.f5, "ok");
+      CU_ASSERT_EQ (r.f6, CdrStreamTryconstructBmMask_L0 | CdrStreamTryconstructBmMask_H40);
+      CU_ASSERT_EQ_FATAL (r.f7._length, 2);
+      CU_ASSERT_EQ (r.f7._buffer[0], CdrStreamTryconstructBmMask_H40);
+      CU_ASSERT_EQ (r.f7._buffer[1], CdrStreamTryconstructBmMask_L0);
+      dds_stream_free_sample (&r, &dds_cdrstream_default_allocator, rdesc.ops.ops);
+
+      bm_mask_init_writer (&w, CdrStreamTryconstructBmMask_W0 | CdrStreamTryconstructBmMask_W2);
+      CU_ASSERT_EQ (bm_mask_write_normalize (&wdesc, &rdesc, &w, versions[v], big_endian, &r), DDS_STREAM_NORMALIZE_DISCARD);
+    }
+  }
+  dds_cdrstream_desc_fini (&rdesc, &dds_cdrstream_default_allocator);
+  dds_cdrstream_desc_fini (&wdesc, &dds_cdrstream_default_allocator);
+}
+
+/* Returns a copy of the ops of TOPIC_DESC in which the single instruction
+   INSN also has FLAGS set. No front end produces TRIM on a bitmask, but
+   received types can carry it. */
+static uint32_t *bm_patch_ops (const dds_topic_descriptor_t *topic_desc, uint32_t insn, uint32_t flags)
+{
+  uint32_t *ops = ddsrt_memdup (topic_desc->m_ops, topic_desc->m_nops * sizeof (*ops));
+  uint32_t n = 0;
+  for (uint32_t i = 0; i < topic_desc->m_nops; i++)
+  {
+    if (ops[i] == insn)
+    {
+      ops[i] |= flags;
+      n++;
+    }
+  }
+  CU_ASSERT_EQ_FATAL (n, 1);
+  return ops;
+}
+
+static enum dds_stream_normalize_result bm_normalize_patched (const dds_topic_descriptor_t *topic_desc, const uint32_t *ops, unsigned char *cdr, uint32_t size, bool just_key)
+{
+  dds_topic_descriptor_t patched = *topic_desc;
+  patched.m_ops = ops;
+  struct dds_cdrstream_desc desc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, &patched), DDS_RETCODE_OK);
+  uint32_t actual_size;
+  const enum dds_stream_normalize_result res = dds_stream_normalize (cdr, size, false, XCDR2, &desc, just_key, &actual_size);
+  dds_cdrstream_desc_fini (&desc, &dds_cdrstream_default_allocator);
+  return res;
+}
+
+CU_Test (ddsc_cdrstream, bitmask_discriminator_strict)
+{
+  /* Dropping an unknown bit of a discriminator could select another case,
+     so the discriminator keeps its try-construct setting, and TRIM is read
+     as DISCARD there, as in type matching. */
+  const dds_topic_descriptor_t *td = &CdrStreamTryconstructBmMask_td_desc;
+  const uint32_t uni_insn = DDS_OP_ADR | DDS_OP_FLAG_MU | DDS_OP_TYPE_UNI | DDS_OP_SUBTYPE_BMK;
+  uint32_t *trim_ops = bm_patch_ops (td, uni_insn, DDS_OP_FLAG_SUBTYPE_TC_TRIM);
+  const uint32_t *ops[] = { td->m_ops, trim_ops };
+  for (size_t i = 0; i < sizeof (ops) / sizeof (ops[0]); i++)
+  {
+    union { uint32_t u[3]; unsigned char b[12]; } valid = { .u = { CdrStreamTryconstructBmMask_B0, 7, 9 } };
+    union { uint32_t u[3]; unsigned char b[12]; } invalid = { .u = { CdrStreamTryconstructBmMask_B0 | 4, 7, 9 } };
+    // the discriminator is 8 bits wide, followed by 3 bytes of padding
+    if (DDSRT_ENDIAN == DDSRT_BIG_ENDIAN)
+    {
+      valid.b[0] = (unsigned char) CdrStreamTryconstructBmMask_B0; valid.b[3] = 0;
+      invalid.b[0] = (unsigned char) (CdrStreamTryconstructBmMask_B0 | 4); invalid.b[3] = 0;
+    }
+    CU_ASSERT_EQ (bm_normalize_patched (td, ops[i], valid.b, sizeof (valid.b), false), DDS_STREAM_NORMALIZE_SUCCESS);
+    CU_ASSERT_EQ (bm_normalize_patched (td, ops[i], invalid.b, sizeof (invalid.b), false), DDS_STREAM_NORMALIZE_DISCARD);
+  }
+  ddsrt_free (trim_ops);
+}
+
+CU_Test (ddsc_cdrstream, bitmask_key_only_strict)
+{
+  /* Normalizing only the key is strict: an unknown bit rejects the key, also
+     with TRIM, rather than zeroing it. Key-only normalization reports any
+     failure as an error. */
+  const dds_topic_descriptor_t *t = &CdrStreamTryconstructBmMask_t_desc;
+  const uint32_t key_insn = DDS_OP_ADR | DDS_OP_FLAG_KEY | DDS_OP_TYPE_BMK;
+  uint32_t *trim_ops = bm_patch_ops (t, key_insn, DDS_OP_FLAG_TYPE_TC_TRIM);
+  const uint32_t *ops[] = { t->m_ops, trim_ops };
+  for (size_t i = 0; i < sizeof (ops) / sizeof (ops[0]); i++)
+  {
+    unsigned char valid[] = { CdrStreamTryconstructBmMask_B1 };
+    unsigned char invalid[] = { CdrStreamTryconstructBmMask_B1 | 4 };
+    CU_ASSERT_EQ (bm_normalize_patched (t, ops[i], valid, sizeof (valid), true), DDS_STREAM_NORMALIZE_SUCCESS);
+    CU_ASSERT_EQ (bm_normalize_patched (t, ops[i], invalid, sizeof (invalid), true), DDS_STREAM_NORMALIZE_ERROR);
+  }
+  ddsrt_free (trim_ops);
+}
+
+CU_Test (ddsc_cdrstream, bitmask_key_trim_discards)
+{
+  /* TRIM on a bitmask in the key must not zero the key (which would merge
+     instances), but discard the sample, as type matching treats TRIM as
+     DISCARD. This holds for an explicit key member and for a member of a
+     nested struct that is part of the key. The same nested struct outside
+     the key keeps the known bits. */
+  const uint32_t key_insn = DDS_OP_ADR | DDS_OP_FLAG_KEY | DDS_OP_TYPE_BMK;
+  const dds_topic_descriptor_t *tn = &CdrStreamTryconstructBmMask_tn_desc;
+  uint32_t *tn_ops = bm_patch_ops (tn, key_insn, DDS_OP_FLAG_TYPE_TC_TRIM);
+  // tn: k.a, k.b, m.a, m.b, g; a is 8 bits wide, followed by 3 bytes of padding
+  const uint32_t unknown = DDSRT_ENDIAN == DDSRT_LITTLE_ENDIAN ? 4 : (4u << 24);
+  const uint32_t b1 = DDSRT_ENDIAN == DDSRT_LITTLE_ENDIAN ? CdrStreamTryconstructBmMask_B1 : ((uint32_t) CdrStreamTryconstructBmMask_B1 << 24);
+  {
+    uint32_t cdr[] = { b1 | unknown, 3, b1, 5, 6 };
+    CU_ASSERT_EQ (bm_normalize_patched (tn, tn_ops, (unsigned char *) cdr, sizeof (cdr), false), DDS_STREAM_NORMALIZE_DISCARD);
+  }
+  {
+    uint32_t cdr[] = { b1, 3, b1 | unknown, 5, 6 };
+    CU_ASSERT_EQ (bm_normalize_patched (tn, tn_ops, (unsigned char *) cdr, sizeof (cdr), false), DDS_STREAM_NORMALIZE_SUCCESS);
+    CU_ASSERT_EQ (cdr[2], b1);
+  }
+  ddsrt_free (tn_ops);
+
+  const dds_topic_descriptor_t *t = &CdrStreamTryconstructBmMask_t_desc;
+  uint32_t *t_ops = bm_patch_ops (t, key_insn, DDS_OP_FLAG_TYPE_TC_TRIM);
+  struct dds_cdrstream_desc wdesc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&wdesc, &CdrStreamTryconstructBmMask_tw_desc), DDS_RETCODE_OK);
+  CdrStreamTryconstructBmMask_tw w;
+  bm_mask_init_writer (&w, CdrStreamTryconstructBmMask_W0 | CdrStreamTryconstructBmMask_W2);
+  // only the key has an unknown bit
+  w.f1 = CdrStreamTryconstructBmMask_W0;
+  w.f2._length = 0;
+  w.f3[1] = CdrStreamTryconstructBmMask_W0;
+  w.f4._u.c = CdrStreamTryconstructBmMask_W1;
+  w.f6 = CdrStreamTryconstructBmMask_WL0 | CdrStreamTryconstructBmMask_WH40;
+  w.f7._length = 0;
+  dds_ostream_t os;
+  dds_ostream_init (&os, &dds_cdrstream_default_allocator, 0, XCDR2);
+  CU_ASSERT_FATAL (dds_stream_write_sample (&os, &dds_cdrstream_default_allocator, &w, &wdesc));
+  CU_ASSERT_EQ (bm_normalize_patched (t, t_ops, os.m_buffer, os.m_index, false), DDS_STREAM_NORMALIZE_DISCARD);
+  dds_ostream_fini (&os, &dds_cdrstream_default_allocator);
+  dds_cdrstream_desc_fini (&wdesc, &dds_cdrstream_default_allocator);
+  ddsrt_free (t_ops);
+}
+
+CU_Test (ddsc_cdrstream, bitmask_key_array_trim_discards)
+{
+  /* The elements of a key array of bitmasks are part of the key, so TRIM on
+     them discards the sample like on a single key bitmask, rather than
+     zeroing the element with the unknown bit. */
+  const dds_topic_descriptor_t *t = &CdrStreamTryconstructBmKeyArr_t_desc;
+  const uint32_t arr_insn = DDS_OP_ADR | DDS_OP_FLAG_KEY | DDS_OP_TYPE_ARR | DDS_OP_SUBTYPE_BMK;
+  uint32_t *t_ops = bm_patch_ops (t, arr_insn, DDS_OP_FLAG_SUBTYPE_TC_TRIM);
+  dds_topic_descriptor_t patched = *t;
+  patched.m_ops = t_ops;
+  struct dds_cdrstream_desc wdesc, rdesc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&wdesc, &CdrStreamTryconstructBmKeyArr_tw_desc), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&rdesc, &patched), DDS_RETCODE_OK);
+  const CdrStreamTryconstructBmKeyArr_tw w = {
+    .ka = { CdrStreamTryconstructBmKeyArr_W0, CdrStreamTryconstructBmKeyArr_W0 | CdrStreamTryconstructBmKeyArr_W2 },
+    .g = 0x11223344
+  };
+  static const enum dds_cdr_enc_version versions[] = { XCDR1, XCDR2 };
+  for (size_t i = 0; i < sizeof (versions) / sizeof (versions[0]); i++)
+  {
+    tprintf ("XCDR%d\n", versions[i] == XCDR1 ? 1 : 2);
+    dds_ostream_t os;
+    dds_ostream_init (&os, &dds_cdrstream_default_allocator, 0, versions[i]);
+    CU_ASSERT_FATAL (dds_stream_write_sample (&os, &dds_cdrstream_default_allocator, &w, &wdesc));
+    uint32_t size;
+    CU_ASSERT_EQ (dds_stream_normalize (os.m_buffer, os.m_index, false, versions[i], &rdesc, false, &size), DDS_STREAM_NORMALIZE_DISCARD);
+    dds_ostream_fini (&os, &dds_cdrstream_default_allocator);
+  }
+  dds_cdrstream_desc_fini (&rdesc, &dds_cdrstream_default_allocator);
+  dds_cdrstream_desc_fini (&wdesc, &dds_cdrstream_default_allocator);
+  ddsrt_free (t_ops);
 }
 
 CU_Test (ddsc_cdrstream, tryconstruct_mutable_discard)

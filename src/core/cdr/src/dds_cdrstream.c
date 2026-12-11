@@ -4873,13 +4873,60 @@ static enum dds_stream_normalize_result normalize_enum (struct normalize_state c
   return read_normalize_enum (st, off, op, max, for_subtype, &val);
 }
 
+/* What a leaf value is in the data, as far as constructing it from a value
+   the reader's type does not know is concerned: ordinary data, part of the
+   topic key, or a union discriminator. */
+enum normalize_leaf_role {
+  LEAF_DATA,
+  LEAF_TOPIC_KEY,
+  LEAF_DISCRIMINATOR
+};
+
+/* The role of the value addressed by ADR instruction INSN, which is not a
+   discriminator. In key-only data everything is part of the topic key. In
+   full data, idlc and the type builder set the key flag on key members, also
+   on the members of a nested struct and the cases of a union that are part
+   of the key, and outside_key covers types that are shared between key and
+   non-key members. */
+static inline enum normalize_leaf_role normalize_leaf_role (const struct normalize_state *st, const uint32_t insn)
+{
+  if (st->cdr_kind != CDR_KIND_DATA || (!st->outside_key && (insn & DDS_OP_FLAG_KEY)))
+    return LEAF_TOPIC_KEY;
+  return LEAF_DATA;
+}
+
+/* XTypes 1.3 Table 18 keeps the bits of a bitmask that both types name and
+   has no failure case for bitmasks, so outside the topic key a reader drops
+   the bits it does not name, whatever the try-construct setting. Keys and
+   discriminators are strict: dropping bits could merge instances or select
+   another case, so there an unknown bit is a construction failure. */
+static inline bool bitmask_mask_unknown (const enum normalize_leaf_role role, const enum tryconstruct tc)
+{
+  return role == LEAF_DATA && tc != TC_REJECT;
+}
+
+/* TRIM has no meaning for a bitmask. In a key or a discriminator read it as
+   DISCARD, as the type matching does, rather than zeroing the value. */
+static inline enum tryconstruct bitmask_strict_tryconstruct (const enum normalize_leaf_role role, const enum tryconstruct tc)
+{
+  return (role != LEAF_DATA && tc == TC_TRIM) ? TC_DISCARD : tc;
+}
+
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
-static enum dds_stream_normalize_result read_normalize_bitmask_tryconstruct (const uint32_t insn, const uint64_t bits, unsigned char * restrict const post_data, const bool for_subtype, uint64_t * const val)
+static enum dds_stream_normalize_result read_normalize_bitmask_tryconstruct (const uint32_t insn, const uint64_t bits, unsigned char * restrict const post_data, const bool for_subtype, const enum normalize_leaf_role role, uint64_t * const val)
 {
   if (bitmask_value_valid (*val, bits))
     return normalize_success ();
+  const enum tryconstruct tc = tryconstruct_mode (insn, for_subtype);
+  if (bitmask_mask_unknown (role, tc))
+  {
+    const uint32_t sz = DDS_OP_TYPE_SZ (insn);
+    *val &= bits;
+    normalize_store_uint_value (post_data - sz, sz, *val);
+    return normalize_success ();
+  }
   // note: can't use normalize_from_tryconstruct becasue we're also reading the value
-  switch (tryconstruct_mode (insn, for_subtype))
+  switch (bitmask_strict_tryconstruct (role, tc))
   {
     case TC_REJECT:
       break;
@@ -4896,7 +4943,7 @@ static enum dds_stream_normalize_result read_normalize_bitmask_tryconstruct (con
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
-static enum dds_stream_normalize_result read_normalize_bitmask (struct normalize_state const * const st, uint32_t * restrict const off, const uint32_t *op, const uint64_t bits, const bool for_subtype, uint64_t * restrict const val)
+static enum dds_stream_normalize_result read_normalize_bitmask (struct normalize_state const * const st, uint32_t * restrict const off, const uint32_t *op, const uint64_t bits, const bool for_subtype, const enum normalize_leaf_role role, uint64_t * restrict const val)
 {
   const uint32_t insn = *op;
   switch (DDS_OP_TYPE_SZ (insn))
@@ -4933,14 +4980,14 @@ static enum dds_stream_normalize_result read_normalize_bitmask (struct normalize
       assert (0);
       return normalize_error ();
   }
-  return read_normalize_bitmask_tryconstruct (insn, bits, st->data + *off, for_subtype, val);
+  return read_normalize_bitmask_tryconstruct (insn, bits, st->data + *off, for_subtype, role, val);
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
-static enum dds_stream_normalize_result normalize_bitmask (struct normalize_state const * const st, uint32_t * restrict const off, const uint32_t *op, const uint64_t bits, const bool for_subtype)
+static enum dds_stream_normalize_result normalize_bitmask (struct normalize_state const * const st, uint32_t * restrict const off, const uint32_t *op, const uint64_t bits, const bool for_subtype, const enum normalize_leaf_role role)
 {
   uint64_t val;
-  return read_normalize_bitmask (st, off, op, bits, for_subtype, &val);
+  return read_normalize_bitmask (st, off, op, bits, for_subtype, role, &val);
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
@@ -5173,8 +5220,12 @@ static enum dds_stream_normalize_result normalize_enumarray (struct normalize_st
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
-static enum dds_stream_normalize_result normalize_bitmaskarray (struct normalize_state const * const st, uint32_t * restrict const off, const uint32_t bitmask_sz, const uint32_t num, const uint64_t bits, const enum tryconstruct tc)
+static enum dds_stream_normalize_result normalize_bitmaskarray (struct normalize_state const * const st, uint32_t * restrict const off, const uint32_t bitmask_sz, const uint32_t num, const uint64_t bits, const enum tryconstruct tc0, const enum normalize_leaf_role role)
 {
+  /* Elements follow the same rules as a single value (see
+     read_normalize_bitmask_tryconstruct) */
+  const bool mask = bitmask_mask_unknown (role, tc0);
+  const enum tryconstruct tc = bitmask_strict_tryconstruct (role, tc0);
   switch (bitmask_sz)
   {
     case 1: {
@@ -5183,7 +5234,9 @@ static enum dds_stream_normalize_result normalize_bitmaskarray (struct normalize
       uint8_t * const xs = (uint8_t *) (st->data + *off);
       for (uint32_t i = 0; i < num; i++) {
         if (!bitmask_value_valid (xs[i], bits)) {
-          if (tc == TC_REJECT || tc == TC_DISCARD)
+          if (mask)
+            xs[i] &= (uint8_t) bits;
+          else if (tc == TC_REJECT || tc == TC_DISCARD)
             return normalize_from_tryconstruct (tc);
           else
             xs[i] = 0;
@@ -5199,7 +5252,9 @@ static enum dds_stream_normalize_result normalize_bitmaskarray (struct normalize
       uint16_t * const xs = (uint16_t *) (st->data + *off);
       for (uint32_t i = 0; i < num; i++) {
         if (!bitmask_value_valid (xs[i], bits)) {
-          if (tc == TC_REJECT || tc == TC_DISCARD)
+          if (mask)
+            xs[i] &= (uint16_t) bits;
+          else if (tc == TC_REJECT || tc == TC_DISCARD)
             return normalize_from_tryconstruct (tc);
           else
             xs[i] = 0;
@@ -5215,7 +5270,9 @@ static enum dds_stream_normalize_result normalize_bitmaskarray (struct normalize
       uint32_t * const xs = (uint32_t *) (st->data + *off);
       for (uint32_t i = 0; i < num; i++) {
         if (!bitmask_value_valid (xs[i], bits)) {
-          if (tc == TC_REJECT || tc == TC_DISCARD)
+          if (mask)
+            xs[i] &= (uint32_t) bits;
+          else if (tc == TC_REJECT || tc == TC_DISCARD)
             return normalize_from_tryconstruct (tc);
           else
             xs[i] = 0;
@@ -5238,7 +5295,17 @@ static enum dds_stream_normalize_result normalize_bitmaskarray (struct normalize
 #endif
         if (!bitmask_value_valid (val, bits))
         {
-          if (tc == TC_REJECT || tc == TC_DISCARD)
+          if (mask)
+          {
+#if DDSRT_ENDIAN == DDSRT_LITTLE_ENDIAN
+            xs[2*i] &= (uint32_t) bits;
+            xs[2*i+1] &= (uint32_t) (bits >> 32);
+#else
+            xs[2*i] &= (uint32_t) (bits >> 32);
+            xs[2*i+1] &= (uint32_t) bits;
+#endif
+          }
+          else if (tc == TC_REJECT || tc == TC_DISCARD)
             return normalize_from_tryconstruct (tc);
           else
             xs[2*i] = xs[2*i+1] = 0;
@@ -5337,10 +5404,11 @@ static enum dds_stream_normalize_result normalize_seq_arr_body (struct normalize
     }
     case DDS_SOP_VAL_BMK: {
       const enum tryconstruct tc = tryconstruct_mode (**ops, true);
+      const enum normalize_leaf_role role = normalize_leaf_role (st1, **ops);
       const uint32_t sz = DDS_OP_TYPE_SZ (**ops);
       const uint64_t bits = bitmask_bits_hl ((*ops)[2 + x0], (*ops)[3 + x0]);
       *ops += 4 + x0;
-      if ((res = normalize_bitmaskarray (st1, off, sz, num, bits, tc)) != DDS_STREAM_NORMALIZE_SUCCESS)
+      if ((res = normalize_bitmaskarray (st1, off, sz, num, bits, tc, role)) != DDS_STREAM_NORMALIZE_SUCCESS)
         return res;
       break;
     }
@@ -5556,7 +5624,8 @@ static enum dds_stream_normalize_result read_normalize_uni_disc (struct normaliz
     case DDS_SOP_VAL_BMK: {
       uint64_t val64;
       const uint64_t bits = bitmask_bits_hl (ops[4], ops[5]);
-      switch (read_normalize_bitmask (st, off, ops, bits, true, &val64))
+      /* Dropping bits of a discriminator could select another case */
+      switch (read_normalize_bitmask (st, off, ops, bits, true, LEAF_DISCRIMINATOR, &val64))
       {
         case DDS_STREAM_NORMALIZE_SUCCESS:
           *val = val64;
@@ -6088,7 +6157,7 @@ static enum dds_stream_normalize_result stream_normalize_adr_impl (struct normal
       const uint32_t *op = *ops;
       const uint64_t bits = bitmask_bits_hl ((*ops)[2], (*ops)[3]);
       *ops += 4;
-      return normalize_bitmask (st, off, op, bits, false);
+      return normalize_bitmask (st, off, op, bits, false, normalize_leaf_role (st, *op));
     }
     case DDS_SOP_VAL_EXT: {
       const uint32_t jmp = DDS_OP_ADR_JMP ((*ops)[2]);
@@ -6741,7 +6810,7 @@ static enum dds_stream_normalize_result stream_normalize_key_impl (struct normal
     case DDS_SOP_VAL_2BY: if (!normalize_uint16 (st, offs)) return normalize_error (); break;
     case DDS_SOP_VAL_4BY: if (!normalize_uint32 (st, offs)) return normalize_error (); break;
     case DDS_SOP_VAL_ENU: if ((res = normalize_enum (st, offs, ops, ops[2], false)) != DDS_STREAM_NORMALIZE_SUCCESS) return res; break;
-    case DDS_SOP_VAL_BMK: if ((res = normalize_bitmask (st, offs, ops, bitmask_bits_hl (ops[2], ops[3]), false)) != DDS_STREAM_NORMALIZE_SUCCESS) return res; break;
+    case DDS_SOP_VAL_BMK: if ((res = normalize_bitmask (st, offs, ops, bitmask_bits_hl (ops[2], ops[3]), false, LEAF_TOPIC_KEY)) != DDS_STREAM_NORMALIZE_SUCCESS) return res; break;
     case DDS_SOP_VAL_8BY: if (!normalize_uint64 (st, offs)) return normalize_error (); break;
     case DDS_SOP_VAL_16BY: if (!normalize_uint128 (st, offs)) return normalize_error (); break;
     case DDS_SOP_VAL_STR: if ((res = normalize_string (st, offs, SIZE_MAX, TC_REJECT)) != DDS_STREAM_NORMALIZE_SUCCESS) return res; break;
