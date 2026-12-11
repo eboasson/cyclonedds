@@ -903,12 +903,10 @@ dds_return_t ddsi_dynamic_type_add_union_member (struct ddsi_type *type, struct 
     }
   }
   else
-  {
-    // The 4 most significant bits in the member id are reserved (used in EMHEADER)
-    if (params.id & ~DDSI_DYNAMIC_TYPE_MEMBERID_MASK)
-      return DDS_RETCODE_BAD_PARAMETER;
     member_id = params.id;
-  }
+  // The 4 most significant bits in the member id are reserved (used in EMHEADER)
+  if (member_id & ~DDSI_DYNAMIC_TYPE_MEMBERID_MASK)
+    return DDS_RETCODE_BAD_PARAMETER;
   if ((type->xt._u.union_type.flags & DDS_XTypes_IS_MUTABLE) && member_id == 0)
     return DDS_RETCODE_BAD_PARAMETER;
   if (params.n_labels > 0 && params.labels == NULL)

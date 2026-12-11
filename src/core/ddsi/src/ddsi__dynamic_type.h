@@ -13,12 +13,13 @@
 
 #include "dds/export.h"
 #include "dds/features.h"
+#include "ddsi__xt_impl.h"
 
 #if defined (__cplusplus)
 extern "C" {
 #endif
 
-#define DDSI_DYNAMIC_TYPE_MEMBERID_MASK 0x0fffffffu
+#define DDSI_DYNAMIC_TYPE_MEMBERID_MASK XT_MEMBERID_MAX
 
 /**
  * @brief Calculate aggregate type member ID

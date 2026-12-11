@@ -1148,6 +1148,14 @@ static uint64_t xt_union_label_bitmask_allowed_mask (const struct xt_type *disc_
   return mask;
 }
 
+static bool xt_valid_member_id (struct ddsi_domaingv *gv, DDS_XTypes_MemberId id)
+{
+  if (id <= XT_MEMBERID_MAX)
+    return true;
+  GVTRACE ("member id 0x%"PRIx32" out of range\n", id);
+  return false;
+}
+
 static dds_return_t xt_valid_struct_member_ids (struct ddsi_domaingv *gv, const struct xt_type *t)
 {
   assert (ddsi_xt_has_definition (t) && t->_d == DDS_XTypes_TK_STRUCTURE);
@@ -1178,7 +1186,14 @@ static dds_return_t xt_valid_struct_member_ids (struct ddsi_domaingv *gv, const 
   for (const struct xt_type *t1 = t; t1; )
   {
     for (uint32_t n = 0; n < t1->_u.structure.members.length; n++)
+    {
+      if (!xt_valid_member_id (gv, t1->_u.structure.members.seq[n].id))
+      {
+        ret = DDS_RETCODE_BAD_PARAMETER;
+        goto failed_duplicate;
+      }
       ids[--cnt1] = t1->_u.structure.members.seq[n].id;
+    }
     if ((ret = xt_resolve_valid_struct_base_type (gv, t1, &t1)) != DDS_RETCODE_OK)
       goto failed_duplicate;
   }
@@ -1227,6 +1242,11 @@ static dds_return_t xt_valid_union_member_ids (struct ddsi_domaingv *gv, const s
     if (mutable_union && t->_u.union_type.members.seq[n].id == 0)
     {
       GVTRACE ("member id 0 in mutable union is reserved for discriminator\n");
+      ret = DDS_RETCODE_BAD_PARAMETER;
+      goto failed_duplicate;
+    }
+    if (!xt_valid_member_id (gv, t->_u.union_type.members.seq[n].id))
+    {
       ret = DDS_RETCODE_BAD_PARAMETER;
       goto failed_duplicate;
     }

@@ -1060,3 +1060,33 @@ CU_Test (ddsc_typewrap, non_primitive_typekind_identifier, .init = typewrap_init
   check_member_type_identifier (&(struct DDS_XTypes_TypeIdentifier) {
       ._d = DDS_XTypes_TI_STRING16_LARGE, ._u.string_ldefn = { .bound = 300 } }, DDS_RETCODE_OK);
 }
+
+/* Member ids have 28 bits: the other four bits of an EMHEADER are flags and
+   the length code */
+CU_Test (ddsc_typewrap, member_id_range, .init = typewrap_init, .fini = typewrap_fini)
+{
+  static const struct { uint32_t id; dds_return_t ret; } tests[] = {
+    { 0x0fffbfffu, DDS_RETCODE_OK },
+    { 0x0fffc000u, DDS_RETCODE_OK },
+    { 0x0fffffffu, DDS_RETCODE_OK },
+    { 0x10000000u, DDS_RETCODE_BAD_PARAMETER },
+    { 0xffffffffu, DDS_RETCODE_BAD_PARAMETER }
+  };
+  struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    tprintf ("member id 0x%"PRIx32"\n", tests[i].id);
+    const struct struct_member struct_members[] = { { "a", 1 }, { "b", tests[i].id } };
+    check_struct_typeobject ("MemberIdRangeStruct", struct_members, 2, tests[i].ret);
+    const struct union_member union_members[] = { { "a", 1, 1 }, { "b", tests[i].id, 2 } };
+    check_final_union_typeobject ("MemberIdRangeUnion", DDS_XTypes_TK_INT32, union_members, 2, tests[i].ret);
+
+    struct ddsi_type int32_type = { .refc = 1, .xt = { ._d = DDS_XTypes_TK_INT32 } }, base, derived;
+    struct xt_struct_member base_member = { .id = tests[i].id, .flags = DDS_XTypes_TRY_CONSTRUCT1, .type = &int32_type };
+    struct xt_struct_member derived_member = { .id = 1, .flags = DDS_XTypes_TRY_CONSTRUCT1, .type = &int32_type };
+    init_assignability_struct (&base, 1, DDS_XTypes_IS_FINAL, 1, &base_member);
+    init_assignability_struct (&derived, 2, DDS_XTypes_IS_FINAL, 1, &derived_member);
+    derived.xt._u.structure.base_type = &base;
+    CU_ASSERT_EQ (ddsi_xt_validate (gv, &derived), tests[i].ret);
+  }
+}
