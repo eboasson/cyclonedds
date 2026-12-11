@@ -726,6 +726,20 @@ CU_Test(idl_annotation, id)
      "case 0: @id(0) char c;\n"
      "default: long l;\n"
      "};",                                    IDL_RETCODE_SEMANTIC_ERROR, {0},              {0},    {0}},         // 0 reserved for discriminator
+    {"struct s { @id(0x0ffffffe) long a; long b; };",
+                                              IDL_RETCODE_OK,             {IDL_SEQUENTIAL}, {true}, {0x0ffffffeu, 0x0fffffffu}}, // largest id
+    {"struct s { @id(0x0fffffff) long a; long b; };",
+                                              IDL_RETCODE_SEMANTIC_ERROR, {0},              {0},    {0}},         // no id left for s::b
+    {"struct s { @id(0x0fffffff) long a; @id(1) long b; long c; };",
+                                              IDL_RETCODE_OK,             {IDL_SEQUENTIAL}, {true, true}, {0x0fffffffu, 1, 2}}, // explicit id after largest id
+    {"@autoid(HASH) struct s { @id(0x0fffffff) long a; char c; };",
+                                              IDL_RETCODE_OK,             {IDL_HASH},       {true}, {0x0fffffffu, 0x00088a4au}}, // hashed id after largest id
+    {"struct s { @id(0x0fffffff) long a; }; struct d : s { long b; };",
+                                              IDL_RETCODE_SEMANTIC_ERROR, {0},              {0},    {0}},         // no id left for d::b
+    {"union u switch(long) {\n"
+     "case 0: @id(0x0fffffff) char c;\n"
+     "default: long l;\n"
+     "};",                                    IDL_RETCODE_SEMANTIC_ERROR, {0},              {0},    {0}},         // no id left for u::l
   };
 
   for (size_t i = 0; i < sizeof(tests)/sizeof(id_test_t); i++)

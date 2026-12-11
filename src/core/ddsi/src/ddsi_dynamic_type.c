@@ -783,7 +783,10 @@ static uint32_t next_struct_member_id (const struct ddsi_type *type, uint32_t in
         if (index > members->length)
           index = members->length;
         if (index > 0)
-          return (members->seq[index - 1].id + 1) & DDSI_DYNAMIC_TYPE_MEMBERID_MASK;
+        {
+          const uint32_t prev = members->seq[index - 1].id;
+          return prev < DDSI_DYNAMIC_TYPE_MEMBERID_MASK ? prev + 1 : DDS_DYNAMIC_MEMBER_ID_INVALID;
+        }
         index = DDS_DYNAMIC_MEMBER_INDEX_END;
       }
       else

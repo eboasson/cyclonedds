@@ -83,6 +83,9 @@ Limitations on backwards compatibility:
 * Types from discovery are now invalid, and so do not match, if they have more
   than one extensibility, use a bare string type kind as type identifier,
   or have a member id above ``0x0fffffff``.
+* ``idlc`` and the Dynamic Type API now report an error if a sequential member
+  id would exceed ``0x0fffffff``. The id used to wrap around to 0. Give the
+  member an explicit id instead.
 
 Noteworthy bug fixes:
 

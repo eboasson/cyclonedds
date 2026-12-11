@@ -234,6 +234,16 @@ CU_Test (ddsc_dynamic_type, struct_member_id, .init = dynamic_type_init, .fini =
   CU_ASSERT_EQ_FATAL (type->xt._u.structure.members.seq[4].id, ddsi_dynamic_type_member_hashid ("m3"));
 
   dds_dynamic_type_unref (&dstruct);
+
+  /* There is no sequential id after the largest one */
+  dstruct = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "t" });
+  dds_return_t ret = dds_dynamic_type_add_member (&dstruct, DDS_DYNAMIC_MEMBER_ID_PRIM(DDS_DYNAMIC_UINT16, "m1", 0x0ffffffeu));
+  CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+  ret = dds_dynamic_type_add_member (&dstruct, DDS_DYNAMIC_MEMBER_ID_PRIM(DDS_DYNAMIC_UINT16, "m2", DDS_DYNAMIC_MEMBER_ID_SEQUENTIAL));
+  CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+  ret = dds_dynamic_type_add_member (&dstruct, DDS_DYNAMIC_MEMBER_ID_PRIM(DDS_DYNAMIC_UINT16, "m3", DDS_DYNAMIC_MEMBER_ID_SEQUENTIAL));
+  CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_BAD_PARAMETER);
+  dds_dynamic_type_unref (&dstruct);
 }
 
 CU_Test (ddsc_dynamic_type, inherited_sequential_member_id, .init = dynamic_type_init, .fini = dynamic_type_fini)

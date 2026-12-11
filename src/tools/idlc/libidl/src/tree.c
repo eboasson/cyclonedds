@@ -1334,8 +1334,9 @@ static int compare_declarator(const void *lhs, const void *rhs)
     return 0;
 }
 
-static void
+static idl_retcode_t
 assign_id(
+  idl_pstate_t *pstate,
   idl_declarator_t *declarator,
   const idl_declarator_t *last,
   idl_autoid_t autoid,
@@ -1345,17 +1346,24 @@ assign_id(
 
   /* id assigned through @id or @hashid annotation */
   if (declarator->id.annotation)
-    return;
+    return IDL_RETCODE_OK;
 
   assert(declarator->name);
   assert(declarator->name->identifier);
 
   if (autoid == IDL_HASH)
     declarator->id.value = idl_hashid(declarator->name->identifier);
-  else if (last) /* identifiers silently overflow */
-    declarator->id.value = (last->id.value + 1) & IDL_FIELDID_MASK;
-  else
+  else if (!last)
     declarator->id.value = first_sequential_id;
+  else if (last->id.value < IDL_FIELDID_MASK)
+    declarator->id.value = last->id.value + 1;
+  else {
+    idl_error(pstate, idl_location(declarator),
+      "Sequential member id after 0x%.07x for '%s' is out of range",
+      last->id.value, declarator->name->identifier);
+    return IDL_RETCODE_SEMANTIC_ERROR;
+  }
+  return IDL_RETCODE_OK;
 }
 
 static idl_declarator_t *
@@ -1453,8 +1461,9 @@ assign_field_ids(idl_pstate_t *pstate, void *node)
   /* assign field identifiers */
   while ((declarator = iterate(node, declarator))) {
     assert(declarator->node.parent);
-    if (((const idl_node_t *)declarator->node.parent)->parent == node)
-      assign_id(declarator, last, autoid, first_sequential_id);
+    if (((const idl_node_t *)declarator->node.parent)->parent == node
+        && (ret = assign_id(pstate, declarator, last, autoid, first_sequential_id)) != IDL_RETCODE_OK)
+      return ret;
     last = declarator;
     length++;
   }

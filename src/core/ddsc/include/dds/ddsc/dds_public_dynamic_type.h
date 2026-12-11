@@ -61,8 +61,8 @@ typedef struct dds_dynamic_type {
  * declaration-order rule in DDS-XTypes 1.3, clause 7.3.1.2.1.1: use the ID of the
  * member preceding the insertion index plus one, including inherited members,
  * or zero if there is no preceding member. For example, appending after IDs
- * [7, 2] gives 3 with SEQUENTIAL and 8 with AUTO. Wrapping modulo 2^28 is a
- * Cyclone/IDLC implementation choice, not a requirement of that clause.
+ * [7, 2] gives 3 with SEQUENTIAL and 8 with AUTO. Member IDs have 28 bits, so
+ * adding a member fails if this would give an ID greater than 0x0fffffff.
  *
  * When adding a member with DDS_DYNAMIC_TYPE_AUTOID_HASH, both selectors instead
  * hash the member's name; DDS_DYNAMIC_MEMBER_ID_SEQUENTIAL does not force numeric
