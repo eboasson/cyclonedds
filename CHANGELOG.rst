@@ -92,6 +92,14 @@ Limitations on backwards compatibility:
   This changes the type identifier of structs derived from an appendable or
   mutable one without an explicit extensibility: they now match the equivalent
   IDL type, and no longer match the same type in older versions.
+* Readers that favour source-specific multicast (SSM) now announce this
+  with an Eclipse vendor-specific parameter (``0x801e``) instead of
+  parameter id ``0x0072``, which the OMG assigns to ``TypeObjectV1``.
+  Writers in Cyclone DDS 11.1 and older do not recognise it. If the SSM
+  address comes from a network partition, they deliver to such readers by
+  unicast or ordinary multicast instead. Readers in older versions keep
+  SSM with new writers. Parameter id ``0x0072`` from other vendors is now
+  ignored.
 
 Noteworthy bug fixes:
 

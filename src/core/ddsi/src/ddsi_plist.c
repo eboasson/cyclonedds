@@ -2042,9 +2042,6 @@ static const struct piddesc piddesc_omg[] = {
   PP  (BUILTIN_ENDPOINT_SET,                builtin_endpoint_set, Xu),
   PP  (KEYHASH,                             keyhash, XK),
   PPV (ENDPOINT_GUID,                       endpoint_guid, XG),
-#ifdef DDSRT_HAVE_SSM
-  PPV (READER_FAVOURS_SSM,                  reader_favours_ssm, Xu),
-#endif
 #ifdef DDS_HAS_SECURITY
   PP  (ENDPOINT_SECURITY_INFO,              endpoint_security_info, Xu, Xu),
   PP  (PARTICIPANT_SECURITY_INFO,           participant_security_info, Xu, Xu),
@@ -2113,6 +2110,9 @@ static const struct piddesc piddesc_eclipse[] = {
   PP  (CYCLONE_RECEIVE_BUFFER_SIZE,      cyclone_receive_buffer_size, Xu),
   PP  (CYCLONE_REQUESTS_KEYHASH,         cyclone_requests_keyhash, Xb),
   PP  (CYCLONE_REDUNDANT_NETWORKING,     cyclone_redundant_networking, Xb),
+#ifdef DDSRT_HAVE_SSM
+  PPV (CYCLONE_READER_FAVOURS_SSM,       reader_favours_ssm, Xu),
+#endif
   { DDSI_PID_SENTINEL, 0, 0, NULL, 0, 0, { .desc = { XSTOP } }, 0 }
 };
 
@@ -2184,8 +2184,14 @@ struct piddesc_index {
 #define SECURITY_PROC_ARRAY_SIZE               0
 #endif
 
+#ifdef DDSRT_HAVE_SSM
+#define ECLIPSE_PIDS_ARRAY_SIZE                (DDSI_PID_CYCLONE_READER_FAVOURS_SSM - DDSI_PID_VENDORSPECIFIC_FLAG + 1)
+#else
+#define ECLIPSE_PIDS_ARRAY_SIZE                (DDSI_PID_CYCLONE_REDUNDANT_NETWORKING - DDSI_PID_VENDORSPECIFIC_FLAG + 1)
+#endif
+
 static const struct piddesc *piddesc_omg_index[DEFAULT_OMG_PIDS_ARRAY_SIZE + SECURITY_OMG_PIDS_ARRAY_SIZE];
-static const struct piddesc *piddesc_eclipse_index[30];
+static const struct piddesc *piddesc_eclipse_index[ECLIPSE_PIDS_ARRAY_SIZE];
 static const struct piddesc *piddesc_adlink_index[17];
 
 #define INDEX_ANY(vendorid_, tab_) [vendorid_] = { \
@@ -2944,6 +2950,19 @@ static dds_return_t init_one_parameter (ddsi_plist_t *plist, uint64_t pwanted, u
       break;
     case DDSI_PLIST_CONTEXT_QOS_DISALLOWED:
       return DDS_RETCODE_BAD_PARAMETER;
+  }
+
+  /* TypeObjectV1 is not interpreted and so must not be validated either, but older
+     versions of Cyclone used the same PID for "reader favours SSM" */
+  if (pid == DDSI_PID_TYPE_OBJECT_V1)
+  {
+#ifdef DDSRT_HAVE_SSM
+    if (!ddsi_vendor_is_eclipse (dd->vendorid))
+      return 0;
+    pid = DDSI_PID_CYCLONE_READER_FAVOURS_SSM;
+#else
+    return 0;
+#endif
   }
 
   const struct piddesc_index *index;

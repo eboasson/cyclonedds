@@ -333,6 +333,95 @@ CU_Test (ddsi_plist, type_information_empty, .init = ddsi_plist_init_tables)
 #endif
 }
 
+struct parameter_0x72_case {
+  uint8_t vendor_minor;
+  bool little_endian;
+  unsigned char cdr[28];
+  dds_return_t ret;
+  bool present;
+  uint32_t state;
+};
+
+#define FAVOURS_SSM(pid, x) HDR (pid, 4), SER32BE (x)
+#define SENTINEL HDR (DDSI_PID_SENTINEL, 0)
+
+static void check_parameter_0x72_cases (const struct parameter_0x72_case *cases, size_t n)
+{
+  struct ddsi_domaingv gv;
+  setup (&gv, 0);
+  for (size_t i = 0; i < n; i++)
+  {
+    // parameter lists are 4-byte aligned in a message
+    uint32_t cdr[sizeof (cases[i].cdr) / sizeof (uint32_t)];
+    memcpy (cdr, cases[i].cdr, sizeof (cdr));
+    const ddsi_plist_src_t src = {
+      .protocol_version = { 2, 5 },
+      .vendorid = { { 1, cases[i].vendor_minor } },
+      .encoding = cases[i].little_endian ? DDSI_RTPS_PL_CDR_LE : DDSI_RTPS_PL_CDR_BE,
+      .buf = (const unsigned char *) cdr,
+      .bufsz = sizeof (cdr),
+      .strict = false
+    };
+    printf ("case %zu: vendor 1.%u\n", i, cases[i].vendor_minor);
+    ddsi_plist_t plist;
+    const dds_return_t ret = ddsi_plist_init_frommsg (&plist, NULL, ~(uint64_t)0, ~(uint64_t)0, &src, &gv, DDSI_PLIST_CONTEXT_ENDPOINT);
+    CU_ASSERT_EQ (ret, cases[i].ret);
+    if (ret != DDS_RETCODE_OK)
+      continue;
+    CU_ASSERT_EQ (plist.qos.present, 0);
+#ifdef DDSRT_HAVE_SSM
+    CU_ASSERT_EQ (plist.present, cases[i].present ? PP_CYCLONE_READER_FAVOURS_SSM : 0);
+    if (cases[i].present && plist.present == PP_CYCLONE_READER_FAVOURS_SSM)
+      CU_ASSERT_EQ (plist.reader_favours_ssm.state, cases[i].state);
+#else
+    CU_ASSERT_EQ (plist.present, 0);
+#endif
+    ddsi_plist_fini (&plist);
+  }
+  teardown (&gv);
+}
+
+CU_Test (ddsi_plist, reader_favours_ssm_deser, .init = ddsi_plist_init_tables)
+{
+#ifdef DDSRT_HAVE_SSM
+  static const struct parameter_0x72_case cases[] = {
+    // Eclipse: PID 0x72 as sent by older versions and the current PID
+    { 16, false, { FAVOURS_SSM (0x72, 1), SENTINEL }, DDS_RETCODE_OK, true, 1 },
+    { 16, true, { 0x72,0, 4,0, 1,0,0,0, 1,0, 0,0 }, DDS_RETCODE_OK, true, 1 },
+    { 16, false, { FAVOURS_SSM (0x72, 2), SENTINEL }, DDS_RETCODE_OK, true, 0 },
+    { 16, false, { FAVOURS_SSM (0x801e, 1), SENTINEL }, DDS_RETCODE_OK, true, 1 },
+    { 16, true, { 0x1e,0x80, 4,0, 1,0,0,0, 1,0, 0,0 }, DDS_RETCODE_OK, true, 1 },
+    // Both mean the same, so this is a duplicate
+    { 16, false, { FAVOURS_SSM (0x72, 1), FAVOURS_SSM (0x801e, 1), SENTINEL }, DDS_RETCODE_BAD_PARAMETER, false, 0 },
+    { 16, false, { HDR (0x72, 0), SENTINEL }, DDS_RETCODE_BAD_PARAMETER, false, 0 },
+    // Others: PID 0x72 is something else, PID 0x801e is specific to the vendor
+    { 1, false, { FAVOURS_SSM (0x72, 1), SENTINEL }, DDS_RETCODE_OK, false, 0 },
+    { 2, false, { FAVOURS_SSM (0x72, 1), SENTINEL }, DDS_RETCODE_OK, false, 0 },
+    { 15, false, { HDR (0x72, 16), SER32BE (1), SER32BE (0), SER32BE (0), SER32BE (0), SENTINEL }, DDS_RETCODE_OK, false, 0 },
+    { 1, false, { FAVOURS_SSM (0x801e, 1), SENTINEL }, DDS_RETCODE_OK, false, 0 }
+  };
+  check_parameter_0x72_cases (cases, sizeof (cases) / sizeof (cases[0]));
+#else
+  CU_PASS ("SSM not included in build");
+#endif
+}
+
+CU_Test (ddsi_plist, type_object_v1_ignored, .init = ddsi_plist_init_tables)
+{
+  // Cyclone doesn't interpret TypeObjectV1, nothing about it may invalidate the
+  // parameter list
+  static const struct parameter_0x72_case cases[] = {
+    { 1, false, { HDR (0x72, 0), SENTINEL }, DDS_RETCODE_OK, false, 0 },
+    { 1, false, { FAVOURS_SSM (0x72, 1), SENTINEL }, DDS_RETCODE_OK, false, 0 },
+    { 1, false, { FAVOURS_SSM (0x72, 1), FAVOURS_SSM (0x72, 1), SENTINEL }, DDS_RETCODE_OK, false, 0 },
+#ifndef DDSRT_HAVE_SSM
+    { 16, false, { FAVOURS_SSM (0x72, 1), SENTINEL }, DDS_RETCODE_OK, false, 0 },
+    { 16, false, { FAVOURS_SSM (0x801e, 1), SENTINEL }, DDS_RETCODE_OK, false, 0 },
+#endif
+  };
+  check_parameter_0x72_cases (cases, sizeof (cases) / sizeof (cases[0]));
+}
+
 static void empty_parameter_logger (void *arg, const dds_log_data_t *data)
 {
   unsigned int *seen = arg;

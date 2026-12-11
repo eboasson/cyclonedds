@@ -191,7 +191,7 @@ static int sedp_write_endpoint_impl
       assert (rd);
       if (rd->favours_ssm)
       {
-        ps.present |= PP_READER_FAVOURS_SSM;
+        ps.present |= PP_CYCLONE_READER_FAVOURS_SSM;
         ps.reader_favours_ssm.state = 1u;
       }
     }
@@ -535,7 +535,7 @@ void ddsi_handle_sedp_alive_endpoint (const struct ddsi_receiver_state *rst, dds
   ssm = 0;
   if (sedp_kind == SEDP_KIND_WRITER)
     ssm = ddsi_addrset_contains_ssm (gv, as);
-  else if (datap->present & PP_READER_FAVOURS_SSM)
+  else if (datap->present & PP_CYCLONE_READER_FAVOURS_SSM)
     ssm = (datap->reader_favours_ssm.state != 0);
   GVLOGDISC (" ssm=%u", ssm);
 #endif

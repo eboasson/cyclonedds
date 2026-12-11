@@ -297,11 +297,14 @@ typedef union ddsi_rtps_submessage {
 #define DDSI_PID_PARTICIPANT_SECURITY_INFO           0x1005u
 #define DDSI_PID_IDENTITY_STATUS_TOKEN               0x1006u
 
-#ifdef DDSRT_HAVE_SSM
-/* To indicate whether a reader favours the use of SSM.  Iff the
-   reader favours SSM, it will use SSM if available. */
-#define DDSI_PID_READER_FAVOURS_SSM                  0x72u
-#endif
+/* XTypes 1.3, 7.6.3.2.2 assigns this one to TypeObjectV1, the optional type
+   object in the XTypes 1.1 format.  Cyclone does not interpret it.
+
+   Cyclone DDS 11.1 and older (and probably OpenSplice's DDSI2E) used it for
+   what is now DDSI_PID_CYCLONE_READER_FAVOURS_SSM.  For this reason it is always
+   treated as that parameter if the vendor is Eclipse and ignored otherwise.  It
+   follows that Cyclone must never send it again, not even as TypeObjectV1. */
+#define DDSI_PID_TYPE_OBJECT_V1                      0x72u
 
 /* Deprecated parameter IDs (accepted but ignored) */
 #define DDSI_PID_PERSISTENCE                         0x03u
@@ -364,6 +367,11 @@ typedef union ddsi_rtps_submessage {
 #define DDSI_PID_CYCLONE_TOPIC_GUID                  (DDSI_PID_VENDORSPECIFIC_FLAG | 0x1bu)
 #define DDSI_PID_CYCLONE_REQUESTS_KEYHASH            (DDSI_PID_VENDORSPECIFIC_FLAG | 0x1cu)
 #define DDSI_PID_CYCLONE_REDUNDANT_NETWORKING        (DDSI_PID_VENDORSPECIFIC_FLAG | 0x1du)
+/* To indicate whether a reader favours the use of SSM.  Iff the reader favours
+   SSM, it will use SSM if available.  This deliberately doesn't set the
+   "unrecognized incompatible" flag: older versions must ignore it and fall back
+   to not using SSM for this reader, rather than ignore the reader. */
+#define DDSI_PID_CYCLONE_READER_FAVOURS_SSM          (DDSI_PID_VENDORSPECIFIC_FLAG | 0x1eu)
 
 
 #if defined (__cplusplus)

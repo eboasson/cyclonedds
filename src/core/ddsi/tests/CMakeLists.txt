@@ -19,6 +19,7 @@ set(ddsi_test_sources
     "plist_generic.c"
     "plist.c"
     "plist_leasedur.c"
+    "plist_vendor.c"
     "pmd_message.c"
     "radmin.c"
     "receive_packet.c"
