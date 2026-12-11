@@ -76,6 +76,10 @@ Limitations on backwards compatibility:
   when a struct with no explicit keys is itself a key field. Older
   descriptors place all inherited key members first in the RTPS key
   hash.
+* Types made with the Dynamic Type API get another type identifier if their
+  extensibility is set to mutable first and to something else later. They used
+  to have both extensibilities. Setting an enum or bitmask to mutable now fails
+  immediately.
 
 Noteworthy bug fixes:
 

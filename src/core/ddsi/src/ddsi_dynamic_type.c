@@ -704,7 +704,7 @@ dds_return_t ddsi_dynamic_type_set_extensibility (struct ddsi_type *type, enum d
     flag = DDS_XTypes_IS_MUTABLE;
   else
     abort ();
-  return set_type_flags (type, flag, DDS_DYNAMIC_TYPE_EXT_FINAL | DDS_DYNAMIC_TYPE_EXT_APPENDABLE | DDS_DYNAMIC_TYPE_EXT_MUTABLE);
+  return set_type_flags (type, flag, DDS_XTypes_IS_FINAL | DDS_XTypes_IS_APPENDABLE | DDS_XTypes_IS_MUTABLE);
 }
 
 dds_return_t ddsi_dynamic_type_set_nested (struct ddsi_type *type, bool is_nested)

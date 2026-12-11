@@ -377,9 +377,15 @@ dds_return_t dds_dynamic_type_set_extensibility (dds_dynamic_type_t *type, enum 
   {
     case DDS_DYNAMIC_STRUCTURE:
     case DDS_DYNAMIC_UNION:
+      type->ret = ddsi_dynamic_type_set_extensibility (get_dtype_complete (type), extensibility);
+      break;
     case DDS_DYNAMIC_ENUMERATION:
     case DDS_DYNAMIC_BITMASK:
-      type->ret = ddsi_dynamic_type_set_extensibility (get_dtype_complete (type), extensibility);
+      /* These can only be final or appendable */
+      if (extensibility == DDS_DYNAMIC_TYPE_EXT_MUTABLE)
+        type->ret = DDS_RETCODE_BAD_PARAMETER;
+      else
+        type->ret = ddsi_dynamic_type_set_extensibility (get_dtype_complete (type), extensibility);
       break;
     default:
       type->ret = DDS_RETCODE_BAD_PARAMETER;

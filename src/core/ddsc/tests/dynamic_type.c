@@ -302,6 +302,18 @@ CU_Test (ddsc_dynamic_type, extensibility_invalid, .init = dynamic_type_init, .f
   ret = dds_dynamic_type_set_extensibility (&dstruct, DDS_DYNAMIC_TYPE_EXT_APPENDABLE);
   CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_PRECONDITION_NOT_MET);
   dds_dynamic_type_unref (&dstruct);
+
+  // Enums and bitmasks can be final or appendable, but not mutable
+  static const dds_dynamic_type_kind_t no_mutable[] = { DDS_DYNAMIC_ENUMERATION, DDS_DYNAMIC_BITMASK };
+  for (uint32_t i = 0; i < sizeof (no_mutable) / sizeof (no_mutable[0]); i++)
+  {
+    dds_dynamic_type_t dtype = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = no_mutable[i], .name = "t" });
+    ret = dds_dynamic_type_set_extensibility (&dtype, DDS_DYNAMIC_TYPE_EXT_APPENDABLE);
+    CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+    ret = dds_dynamic_type_set_extensibility (&dtype, DDS_DYNAMIC_TYPE_EXT_MUTABLE);
+    CU_ASSERT_EQ (ret, DDS_RETCODE_BAD_PARAMETER);
+    dds_dynamic_type_unref (&dtype);
+  }
 }
 
 CU_Test (ddsc_dynamic_type, extensibility_valid, .init = dynamic_type_init, .fini = dynamic_type_fini)
@@ -328,6 +340,23 @@ CU_Test (ddsc_dynamic_type, extensibility_valid, .init = dynamic_type_init, .fin
     uint16_t exp_xt_ext = tests[i].default_ext ? DDS_XTypes_IS_FINAL : tests[i].xt_ext;
     CU_ASSERT_NEQ_FATAL (type->xt._u.structure.flags & exp_xt_ext, 0);
 
+    dds_dynamic_type_unref (&dstruct);
+  }
+
+  /* Setting the extensibility again replaces the earlier setting */
+  static const struct { enum dds_dynamic_type_extensibility first, second; uint16_t xt_ext; } again[] = {
+    { DDS_DYNAMIC_TYPE_EXT_MUTABLE, DDS_DYNAMIC_TYPE_EXT_FINAL, DDS_XTypes_IS_FINAL },
+    { DDS_DYNAMIC_TYPE_EXT_MUTABLE, DDS_DYNAMIC_TYPE_EXT_APPENDABLE, DDS_XTypes_IS_APPENDABLE },
+    { DDS_DYNAMIC_TYPE_EXT_FINAL, DDS_DYNAMIC_TYPE_EXT_MUTABLE, DDS_XTypes_IS_MUTABLE }
+  };
+  for (uint32_t i = 0; i < sizeof (again) / sizeof (again[0]); i++)
+  {
+    dds_dynamic_type_t dstruct = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "t" });
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&dstruct, again[i].first), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&dstruct, again[i].second), DDS_RETCODE_OK);
+    dds_dynamic_type_add_member (&dstruct, DDS_DYNAMIC_MEMBER_PRIM(DDS_DYNAMIC_UINT16, "m1"));
+    const struct ddsi_type *type = get_ddsi_type (&dstruct);
+    CU_ASSERT_EQ (type->xt._u.structure.flags, again[i].xt_ext);
     dds_dynamic_type_unref (&dstruct);
   }
 }
