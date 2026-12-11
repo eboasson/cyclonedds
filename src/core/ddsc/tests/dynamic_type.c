@@ -524,6 +524,22 @@ CU_Test (ddsc_dynamic_type, bitmask, .init = dynamic_type_init, .fini = dynamic_
   dds_dynamic_type_unref (&dbitmask);
 }
 
+CU_Test (ddsc_dynamic_type, bitmask_no_fields, .init = dynamic_type_init, .fini = dynamic_type_fini)
+{
+  dds_dynamic_type_t dbitmask = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_BITMASK, .name = "b" });
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_bit_bound (&dbitmask, 16), DDS_RETCODE_OK);
+  dds_dynamic_type_t dstruct = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "s" });
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&dstruct, DDS_DYNAMIC_MEMBER (dbitmask, "m")), DDS_RETCODE_OK);
+
+  const struct ddsi_type *type = get_ddsi_type (&dstruct);
+  CU_ASSERT_EQ (type->state, DDSI_TYPE_RESOLVED);
+  const struct xt_type *bitmask = &type->xt._u.structure.members.seq[0].type->xt;
+  CU_ASSERT_EQ (bitmask->_d, DDS_XTypes_TK_BITMASK);
+  CU_ASSERT_EQ (bitmask->_u.bitmask.bit_bound, 16);
+  CU_ASSERT_EQ (bitmask->_u.bitmask.bitflags.length, 0);
+  dds_dynamic_type_unref (&dstruct);
+}
+
 CU_Test (ddsc_dynamic_type, bitmask_field_invalid, .init = dynamic_type_init, .fini = dynamic_type_fini)
 {
   // Bitmask type NULL

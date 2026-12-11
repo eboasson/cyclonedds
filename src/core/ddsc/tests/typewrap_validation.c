@@ -666,7 +666,13 @@ CU_Test (ddsc_typewrap, invalid_bitmask_typeobject, .init = typewrap_init, .fini
   check_bitmask_typeobject ("TooLargeForSixtyFourBitBitmask", 64, too_large_sixty_four_bits,
       sizeof (too_large_sixty_four_bits) / sizeof (too_large_sixty_four_bits[0]), DDS_RETCODE_BAD_PARAMETER);
 
-  check_bitmask_typeobject ("NoBitflags", 8, NULL, 0, DDS_RETCODE_BAD_PARAMETER);
+  /* Unlike an enum, a bitmask need not have any flags */
+  check_bitmask_typeobject ("NoBitflags", 8, NULL, 0, DDS_RETCODE_OK);
+  check_bitmask_typeobject ("NoBitflagsOneBit", 1, NULL, 0, DDS_RETCODE_OK);
+  check_bitmask_typeobject ("NoBitflagsSixteenBit", 16, NULL, 0, DDS_RETCODE_OK);
+  check_bitmask_typeobject ("NoBitflagsSixtyFourBit", 64, NULL, 0, DDS_RETCODE_OK);
+  check_bitmask_typeobject ("NoBitflagsZeroBit", 0, NULL, 0, DDS_RETCODE_BAD_PARAMETER);
+  check_bitmask_typeobject ("NoBitflagsTooManyBits", 65, NULL, 0, DDS_RETCODE_BAD_PARAMETER);
 
   const struct bitflag valid_positions[] = {
     { "ValidFirst", 0 },
@@ -675,6 +681,26 @@ CU_Test (ddsc_typewrap, invalid_bitmask_typeobject, .init = typewrap_init, .fini
   };
   check_bitmask_typeobject ("ValidSixtyFourBitBitmask", 64, valid_positions,
       sizeof (valid_positions) / sizeof (valid_positions[0]), DDS_RETCODE_OK);
+}
+
+CU_Test (ddsc_typewrap, empty_bitmask_assignability, .init = typewrap_init, .fini = typewrap_fini)
+{
+  struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+  const dds_type_consistency_enforcement_qospolicy_t tce = { .kind = DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION };
+  static const uint16_t bit_bound[] = { 16, 16, 8 };
+  struct ddsi_type bitmask[3];
+  for (uint8_t i = 0; i < 3; i++)
+  {
+    bitmask[i] = (struct ddsi_type) { .refc = 1, .xt = {
+      .kind = DDSI_TYPEID_KIND_COMPLETE, ._d = DDS_XTypes_TK_BITMASK,
+      ._u.bitmask = { .flags = DDS_XTypes_IS_FINAL, .bit_bound = bit_bound[i] } } };
+    init_test_hash_id (&bitmask[i].xt.id, (uint8_t) (i + 1));
+    CU_ASSERT_EQ (ddsi_xt_validate (gv, &bitmask[i]), DDS_RETCODE_OK);
+  }
+  struct ddsi_non_assignability_reason reason;
+  CU_ASSERT (ddsi_xt_is_assignable_from (gv, &bitmask[0].xt, &bitmask[1].xt, &tce, &reason, 0));
+  CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &bitmask[0].xt, &bitmask[2].xt, &tce, &reason, 0));
+  CU_ASSERT_EQ (reason.code, DDSI_NONASSIGN_BOUND);
 }
 
 CU_Test (ddsc_typewrap, invalid_bitset_typeobject_hash)

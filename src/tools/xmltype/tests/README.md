@@ -411,6 +411,12 @@ for x in 1 2; do
 done
 ```
 
+## Enumerations and bitmasks
+
+The [enumeration and bitmask cases](enum_bitmask/CMakeLists.txt) include a
+16-bit bitmask without any flags. The value zero and the guard that follows
+the bitmask were preserved in both XCDR1 and XCDR2.
+
 ## Tool behavior
 
 The [wide-discriminator union cases](unions/CMakeLists.txt) check that

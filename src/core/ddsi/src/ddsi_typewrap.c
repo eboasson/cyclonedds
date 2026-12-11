@@ -1492,12 +1492,10 @@ static dds_return_t xt_valid_bitmask_positions (struct ddsi_domaingv *gv, const 
   assert (ddsi_xt_has_definition (t) && t->_d == DDS_XTypes_TK_BITMASK);
   dds_return_t ret = DDS_RETCODE_OK;
   uint32_t cnt = t->_u.bitmask.bitflags.length;
+  /* The type system and the XML representation allow a bitmask without flags
+     (XTypes 1.3 figure 13 and annex A), only the IDL grammar does not */
   if (cnt == 0)
-  {
-    GVTRACE ("bitmask has no bitflags\n");
-    ret = DDS_RETCODE_BAD_PARAMETER;
-    goto failed;
-  }
+    return DDS_RETCODE_OK;
 
   uint16_t *positions = ddsrt_malloc_s (cnt * sizeof (*positions));
   if (positions == NULL)

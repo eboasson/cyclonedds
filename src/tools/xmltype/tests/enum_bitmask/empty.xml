@@ -1,0 +1,11 @@
+<dds>
+  <types>
+    <module name="EnumBitmask">
+      <bitmask name="Reserved" bitBound="16"/>
+      <struct name="Empty">
+        <member name="r" type="nonBasic" nonBasicTypeName="Reserved"/>
+        <member name="guard" type="uint32"/>
+      </struct>
+    </module>
+  </types>
+</dds>
