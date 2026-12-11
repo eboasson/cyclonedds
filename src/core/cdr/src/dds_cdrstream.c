@@ -234,6 +234,23 @@ enum tryconstruct {
 #define MUTABLE_MEMBER_LIMIT 512
 #define MUTABLE_MEMBER_MASK_WORDS ((MUTABLE_MEMBER_LIMIT + 31) / 32)
 
+/* Where a value is with respect to the topic key, as far as constructing it
+   is concerned. A member with an ADR instruction of its own is part of the
+   topic key if that instruction has the key flag and no containing member is
+   excluded from the key. idlc and the type builder set the key flag on the
+   members of a nested type in the key that act as a key, and only on those:
+   in "@key S s" with "S { @key long a; E e; }", e is not part of the topic
+   key. A union discriminator and a case value that is in its JEQ4
+   instruction have no such flag, and for those in_key tells whether the
+   containing member is part of the topic key.
+
+   Normalize keeps the context in its state, read passes it along, and both
+   update it with the construct_ctx_enter functions. */
+struct construct_ctx {
+  bool in_key;      // a containing member is part of the topic key, unless outside_key
+  bool outside_key; // a containing member or union case is excluded from the topic key
+};
+
 struct normalize_state {
   unsigned char * restrict data;  // payload
   uint32_t size;                  // data[0 .. size-1] is valid
@@ -278,10 +295,10 @@ static void dds_stream_extract_keyBE_from_data1 (dds_istream_t *is, restrict_ost
 static enum dds_stream_normalize_result stream_normalize_data_impl (struct normalize_state const * restrict const st, uint32_t * restrict const off, const uint32_t **ops, enum cdr_member_scope scope)
   ddsrt_attribute_warn_unused_result ddsrt_nonnull_all;
 
-static const uint32_t *dds_stream_read_impl (dds_istream_t *is, char * restrict data, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, enum cdr_member_scope scope, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state)
+static const uint32_t *dds_stream_read_impl (dds_istream_t *is, char * restrict data, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, enum cdr_member_scope scope, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state, struct construct_ctx ctx)
   ddsrt_nonnull_all;
 
-static const uint32_t *dds_stream_read_delimited_members (dds_istream_t *is, char * restrict data, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state, enum cdr_member_scope scope)
+static const uint32_t *dds_stream_read_delimited_members (dds_istream_t *is, char * restrict data, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state, enum cdr_member_scope scope, struct construct_ctx ctx)
   ddsrt_nonnull_all;
 
 static uint32_t dds_stream_enum_default_value (const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *op, uint32_t max)
@@ -1045,6 +1062,147 @@ static inline bool union_case_omitted (const dds_istream_t *is, enum cdr_data_ki
 static inline const uint32_t *plc_unwrap_union_member (const uint32_t *ops)
 {
   return DDS_OP (ops[0]) == DDS_OP_PLC && op_is_union_adr (ops[1]) ? ops + 1 : ops;
+}
+
+/* The key flag of INSN, if it is an ADR instruction. (JEQ4 instructions
+   have no flags in that position.) */
+static inline bool construct_ctx_key_flag (const uint32_t insn)
+{
+  return DDS_OP (insn) == DDS_OP_ADR && (insn & DDS_OP_FLAG_KEY);
+}
+
+/* The context for the value of a member with ADR instruction INSN in data of
+   kind KIND. Inside a key member everything stays in the topic key until a
+   member that is not a key excludes it. A struct, sequence or array member
+   that is not a key excludes everything inside it, also if its type is
+   shared with key members. Only full data needs a context: a serialized key
+   contains nothing but the key. */
+static inline struct construct_ctx construct_ctx_enter_adr (struct construct_ctx c, const enum cdr_data_kind kind, const uint32_t insn)
+{
+  if (kind != CDR_KIND_DATA || c.outside_key)
+    return c;
+  if (construct_ctx_key_flag (insn))
+    c.in_key = true;
+  else
+  {
+    switch (DDS_OP_TYPE (insn))
+    {
+      case DDS_SOP_VAL_EXT: case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: case DDS_SOP_VAL_ARR:
+        c.outside_key = true;
+        c.in_key = false;
+        break;
+      default:
+        break;
+    }
+  }
+  return c;
+}
+
+/* The context for the case of the union with UNI instruction UNI_INSN, in
+   data of kind KIND. A key discriminator makes the discriminator the topic
+   key of the union, and so excludes the case. */
+static inline struct construct_ctx construct_ctx_enter_arm (struct construct_ctx c, const enum cdr_data_kind kind, const uint32_t uni_insn)
+{
+  if (kind == CDR_KIND_DATA && !c.outside_key && construct_ctx_key_flag (uni_insn))
+  {
+    c.outside_key = true;
+    c.in_key = false;
+  }
+  return c;
+}
+
+/* What a leaf value is in the data, as far as constructing it from a value
+   the reader's type does not know is concerned: ordinary data, part of the
+   topic key, or a union discriminator that is not part of the topic key. */
+enum normalize_leaf_role {
+  LEAF_DATA,
+  LEAF_TOPIC_KEY,
+  LEAF_DISCRIMINATOR
+};
+
+/* The role of the value addressed by ADR instruction INSN in context C, in
+   data of kind KIND, if it is not a discriminator. In key-only data
+   everything is part of the topic key. In full data, idlc and the type
+   builder set the key flag on key members, also on the members of a nested
+   struct and the cases of a union that are part of the key, and outside_key
+   covers types that are shared between key and non-key members. */
+static inline enum normalize_leaf_role construct_ctx_leaf_role (const struct construct_ctx c, const enum cdr_data_kind kind, const uint32_t insn)
+{
+  if (kind != CDR_KIND_DATA || (!c.outside_key && construct_ctx_key_flag (insn)))
+    return LEAF_TOPIC_KEY;
+  return LEAF_DATA;
+}
+
+/* The role of a union case value that is in its JEQ4 instruction, rather than
+   in an ADR instruction of its own. It has no key flag, but it is part of the
+   topic key if the union is. */
+static inline enum normalize_leaf_role construct_ctx_case_value_role (const struct construct_ctx c, const enum cdr_data_kind kind)
+{
+  if (kind != CDR_KIND_DATA || (!c.outside_key && c.in_key))
+    return LEAF_TOPIC_KEY;
+  return LEAF_DATA;
+}
+
+/* The role of the discriminator of the union with UNI instruction UNI_INSN,
+   from the context on entry to the union: the context of its case excludes a
+   key discriminator. The discriminator is part of the topic key if it is a
+   key and the union is not excluded from the topic key, and also if the union
+   itself is part of the topic key, key discriminator or not. */
+static inline enum normalize_leaf_role construct_ctx_discriminator_role (const struct construct_ctx c, const enum cdr_data_kind kind, const uint32_t uni_insn)
+{
+  if (kind != CDR_KIND_DATA || (!c.outside_key && (construct_ctx_key_flag (uni_insn) || c.in_key)))
+    return LEAF_TOPIC_KEY;
+  return LEAF_DISCRIMINATOR;
+}
+
+/* The context at the start of data of kind KIND with instructions OPS. The
+   ops of a union topic start with its UNI instruction: idlc and the type
+   builder only ever reference a union from a struct member through EXT. Its
+   cases are reached through JEQ4 instead of a member ADR, and so nothing
+   marks them as outside the topic key on entering them. If the discriminator
+   of a union topic is not a key, the topic has no key and nothing in it is
+   part of one. If it is, entering the case excludes it, and the
+   discriminator itself is the topic key. Normalizing and reading the data
+   must start from the same context. */
+static inline struct construct_ctx construct_ctx_initial (const enum cdr_data_kind kind, const uint32_t *ops)
+{
+  const uint32_t *topic_uni = union_value_adr (ops);
+  return (struct construct_ctx) {
+    .in_key = false,
+    .outside_key = kind == CDR_KIND_DATA && topic_uni != NULL && !(*topic_uni & DDS_OP_FLAG_KEY)
+  };
+}
+
+static inline struct construct_ctx normalize_construct_ctx (const struct normalize_state *st)
+{
+  return (struct construct_ctx) { .in_key = st->in_key, .outside_key = st->outside_key };
+}
+
+/* Returns ST if its context is C, else X, initialized as a copy of ST with
+   context C */
+static inline const struct normalize_state *normalize_state_with_ctx (const struct normalize_state *st, struct normalize_state *x, const struct construct_ctx c)
+{
+  if (st->in_key == c.in_key && st->outside_key == c.outside_key)
+    return st;
+  *x = *st;
+  x->in_key = c.in_key;
+  x->outside_key = c.outside_key;
+  return x;
+}
+
+static inline enum normalize_leaf_role normalize_leaf_role (const struct normalize_state *st, const uint32_t insn)
+{
+  return construct_ctx_leaf_role (normalize_construct_ctx (st), st->cdr_kind, insn);
+}
+
+static inline enum normalize_leaf_role normalize_case_value_role (const struct normalize_state *st)
+{
+  return construct_ctx_case_value_role (normalize_construct_ctx (st), st->cdr_kind);
+}
+
+static inline enum normalize_leaf_role normalize_discriminator_role (const struct normalize_state *st, const uint32_t uni_insn)
+{
+  return construct_ctx_discriminator_role (normalize_construct_ctx (st), st->cdr_kind, uni_insn);
 }
 
 ddsrt_nonnull_all
@@ -3545,8 +3703,135 @@ static const uint32_t *dds_stream_skip_sequence (dds_istream_t *is, const uint32
 static void dds_stream_skip_data (dds_istream_t *is, const uint32_t *ops, enum cdr_data_kind cdr_kind, enum cdr_member_scope scope)
   ddsrt_nonnull_all;
 
+#ifndef NDEBUG
+/* Normalization discards a sample in which a value in the topic key cannot
+   be constructed, whatever its try-construct setting, and only outside the
+   topic key does it leave such a value for reading to construct. Reading
+   follows the topic key with the same context, so a value that reading
+   considers part of the topic key must be valid as it is. Only full data
+   needs checking: in a serialized key everything is part of the topic key,
+   whatever the context. */
+static bool dds_stream_read_key_leaf_valid (dds_istream_t *is, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *op, enum dds_stream_typecode type, uint32_t sz, const uint32_t *args)
+{
+  switch (type)
+  {
+    case DDS_SOP_VAL_BST: case DDS_SOP_VAL_BWSTR: {
+      // The bound includes the terminator, the CDR of a wide string not
+      const uint32_t len = dds_is_get4 (is);
+      is->m_index += len;
+      return len <= (type == DDS_SOP_VAL_BST ? args[0] : 2 * (args[0] - 1));
+    }
+    case DDS_SOP_VAL_ENU: {
+      uint32_t val = 0;
+      switch (sz)
+      {
+        case 1: val = dds_is_get1 (is); break;
+        case 2: val = dds_is_get2 (is); break;
+        case 4: val = dds_is_get4 (is); break;
+        default: abort ();
+      }
+      const struct dds_cdrstream_desc_enum_value_set *set;
+      return dds_stream_enum_value_set (mid_table, op, args[0], &set) && dds_stream_enum_value_valid (set, args[0], val);
+    }
+    case DDS_SOP_VAL_BMK: {
+      uint64_t val = 0;
+      switch (sz)
+      {
+        case 1: val = dds_is_get1 (is); break;
+        case 2: val = dds_is_get2 (is); break;
+        case 4: val = dds_is_get4 (is); break;
+        case 8: val = dds_is_get8 (is); break;
+        default: abort ();
+      }
+      return bitmask_value_valid (val, bitmask_bits_hl (args[0], args[1]));
+    }
+    default:
+      abort ();
+  }
+  return false;
+}
+
+static bool dds_stream_read_key_leaf_type (enum dds_stream_typecode type)
+{
+  return type == DDS_SOP_VAL_BST || type == DDS_SOP_VAL_BWSTR || type == DDS_SOP_VAL_ENU || type == DDS_SOP_VAL_BMK;
+}
+
+/* Checks the value of the member with ADR instruction OPS[0] at the position
+   of IS, if ROLE says it is part of the topic key: a leaf, a bounded
+   sequence, or the leaves in a sequence or an array. Aggregates in a
+   sequence or an array are checked as they are read. */
+static void dds_stream_read_assert_key_value (const dds_istream_t *is0, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, enum normalize_leaf_role role, enum cdr_data_kind cdr_kind)
+{
+  if (role != LEAF_TOPIC_KEY || cdr_kind != CDR_KIND_DATA)
+    return;
+  const uint32_t insn = ops[0];
+  const enum dds_stream_typecode type = DDS_OP_TYPE (insn);
+  dds_istream_t is = *is0;
+  if (dds_stream_read_key_leaf_type (type))
+  {
+    assert (dds_stream_read_key_leaf_valid (&is, mid_table, ops, type, DDS_OP_TYPE_SZ (insn), ops + 2));
+    return;
+  }
+  if (type != DDS_SOP_VAL_SEQ && type != DDS_SOP_VAL_BSQ && type != DDS_SOP_VAL_ARR)
+    return;
+  const enum dds_stream_typecode subtype = DDS_OP_SUBTYPE (insn);
+  if (is_dheader_needed (subtype, is.m_xcdr_version))
+    (void) dds_is_get4 (&is);
+  /* The element arguments follow the bound of a sequence, and the number of
+     elements and, for strings, the element size of an array */
+  uint32_t num;
+  const uint32_t *args;
+  if (type == DDS_SOP_VAL_ARR)
+  {
+    num = ops[2];
+    args = ops + ((subtype == DDS_SOP_VAL_BST || subtype == DDS_SOP_VAL_BWSTR) ? 4 : 3);
+  }
+  else
+  {
+    num = dds_is_get4 (&is);
+    assert (type != DDS_SOP_VAL_BSQ || num <= ops[2]);
+    args = ops + ((type == DDS_SOP_VAL_BSQ) ? 3 : 2);
+  }
+  if (!dds_stream_read_key_leaf_type (subtype))
+    return;
+  for (uint32_t i = 0; i < num; i++)
+    assert (dds_stream_read_key_leaf_valid (&is, mid_table, ops, subtype, DDS_OP_TYPE_SZ (insn), args));
+}
+
+/* Checks the discriminator of the union with UNI instruction OPS[0], at the
+   position of IS, if ROLE says it is part of the topic key */
+static void dds_stream_read_assert_key_discriminator (const dds_istream_t *is0, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, enum normalize_leaf_role role, enum cdr_data_kind cdr_kind)
+{
+  const enum dds_stream_typecode subtype = DDS_OP_SUBTYPE (ops[0]);
+  if (role != LEAF_TOPIC_KEY || cdr_kind != CDR_KIND_DATA || (subtype != DDS_SOP_VAL_ENU && subtype != DDS_SOP_VAL_BMK))
+    return;
+  dds_istream_t is = *is0;
+  assert (dds_stream_read_key_leaf_valid (&is, mid_table, ops, subtype, DDS_OP_TYPE_SZ (ops[0]), ops + 4));
+}
+
+/* Checks the value of the union case with instruction JEQ_OP[0] at the
+   position of IS, if it is in that instruction and ROLE says it is part of
+   the topic key */
+static void dds_stream_read_assert_key_case_value (const dds_istream_t *is0, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *jeq_op, enum normalize_leaf_role role, enum cdr_data_kind cdr_kind)
+{
+  if (role != LEAF_TOPIC_KEY || cdr_kind != CDR_KIND_DATA || DDS_JEQ_TYPE (jeq_op[0]) != DDS_SOP_VAL_ENU)
+    return;
+  dds_istream_t is = *is0;
+  assert (dds_stream_read_key_leaf_valid (&is, mid_table, jeq_op, DDS_SOP_VAL_ENU, DDS_OP_TYPE_SZ (jeq_op[0]), jeq_op + 3));
+}
+#else
+/* The arguments are evaluated and discarded, so that a parameter that is only
+   passed to these does not become unused */
+#define dds_stream_read_assert_key_value(is, mid_table, ops, role, cdr_kind) \
+  ((void) (is), (void) (mid_table), (void) (ops), (void) (role), (void) (cdr_kind))
+#define dds_stream_read_assert_key_discriminator(is, mid_table, ops, role, cdr_kind) \
+  ((void) (is), (void) (mid_table), (void) (ops), (void) (role), (void) (cdr_kind))
+#define dds_stream_read_assert_key_case_value(is, mid_table, jeq_op, role, cdr_kind) \
+  ((void) (is), (void) (mid_table), (void) (jeq_op), (void) (role), (void) (cdr_kind))
+#endif
+
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
-static const uint32_t *dds_stream_read_seq (dds_istream_t *is, char * restrict addr, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, uint32_t insn, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state)
+static const uint32_t *dds_stream_read_seq (dds_istream_t *is, char * restrict addr, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, uint32_t insn, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state, struct construct_ctx ctx)
 {
   dds_sequence_t * const seq = (dds_sequence_t *) addr;
   const enum dds_stream_typecode subtype = DDS_OP_SUBTYPE (insn);
@@ -3690,7 +3975,7 @@ static const uint32_t *dds_stream_read_seq (dds_istream_t *is, char * restrict a
         return ops;
       char *ptr = (char *) seq->_buffer;
       for (uint32_t i = 0; i < seq->_length; i++)
-        (void) dds_stream_read_impl (is, ptr + i * elem_size, allocator, mid_table, jsr_ops, key_scope_for_type (subtype), cdr_kind, sample_state);
+        (void) dds_stream_read_impl (is, ptr + i * elem_size, allocator, mid_table, jsr_ops, key_scope_for_type (subtype), cdr_kind, sample_state, ctx);
       if (seq->_length < num_cdr)
       {
         // XCDR2 delimits the entire collection. XCDR1 requires walking each remaining element.
@@ -3711,7 +3996,7 @@ static const uint32_t *dds_stream_read_seq (dds_istream_t *is, char * restrict a
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
-static const uint32_t *dds_stream_read_arr (dds_istream_t *is, char * restrict addr, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, uint32_t insn, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state)
+static const uint32_t *dds_stream_read_arr (dds_istream_t *is, char * restrict addr, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, uint32_t insn, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state, struct construct_ctx ctx)
 {
   const enum dds_stream_typecode subtype = DDS_OP_SUBTYPE (insn);
   if (is_dheader_needed (subtype, is->m_xcdr_version))
@@ -3787,7 +4072,7 @@ static const uint32_t *dds_stream_read_arr (dds_istream_t *is, char * restrict a
       const uint32_t jmp = DDS_OP_ADR_JMP (ops[3]);
       const uint32_t elem_size = ops[4];
       for (uint32_t i = 0; i < num; i++)
-        (void) dds_stream_read_impl (is, addr + i * elem_size, allocator, mid_table, jsr_ops, key_scope_for_type (subtype), cdr_kind, sample_state);
+        (void) dds_stream_read_impl (is, addr + i * elem_size, allocator, mid_table, jsr_ops, key_scope_for_type (subtype), cdr_kind, sample_state, ctx);
       return ops + (jmp ? jmp : 5);
     }
     case DDS_SOP_VAL_EXT: {
@@ -3799,7 +4084,7 @@ static const uint32_t *dds_stream_read_arr (dds_istream_t *is, char * restrict a
 }
 
 ddsrt_nonnull_all
-static void dds_stream_read_union_case_value (dds_istream_t *is, char * restrict baseaddr, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, uint32_t const * const jeq_op, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state)
+static void dds_stream_read_union_case_value (dds_istream_t *is, char * restrict baseaddr, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, uint32_t const * const jeq_op, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state, struct construct_ctx ctx)
 {
   const enum dds_stream_typecode valtype = DDS_JEQ_TYPE (jeq_op[0]);
   void *valaddr = baseaddr + jeq_op[2];
@@ -3817,6 +4102,7 @@ static void dds_stream_read_union_case_value (dds_istream_t *is, char * restrict
     sample_state = SAMPLE_DATA_INITIALIZED;
   }
 
+  dds_stream_read_assert_key_case_value (is, mid_table, jeq_op, construct_ctx_case_value_role (ctx, cdr_kind), cdr_kind);
   switch (valtype)
   {
     case DDS_SOP_VAL_BLN: case DDS_SOP_VAL_1BY: *((uint8_t *) valaddr) = dds_is_get1 (is); break;
@@ -3841,11 +4127,11 @@ static void dds_stream_read_union_case_value (dds_istream_t *is, char * restrict
       *(wchar_t **) valaddr = dds_stream_reuse_wstring (is, *((wchar_t **) valaddr), allocator, sample_state);
       break;
     case DDS_SOP_VAL_BST: case DDS_SOP_VAL_BWSTR: case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: case DDS_SOP_VAL_ARR: case DDS_SOP_VAL_BMK:
-      (void) dds_stream_read_impl (is, valaddr, allocator, mid_table, jeq_op + DDS_OP_ADR_JSR (jeq_op[0]), key_scope_for_type (valtype), cdr_kind, sample_state);
+      (void) dds_stream_read_impl (is, valaddr, allocator, mid_table, jeq_op + DDS_OP_ADR_JSR (jeq_op[0]), key_scope_for_type (valtype), cdr_kind, sample_state, ctx);
       break;
     case DDS_SOP_VAL_UNI: case DDS_SOP_VAL_STU: {
       const uint32_t *jsr_ops = jeq_op + DDS_OP_ADR_JSR (jeq_op[0]);
-      (void) dds_stream_read_impl (is, valaddr, allocator, mid_table, jsr_ops, key_scope_for_type (valtype), cdr_kind, sample_state);
+      (void) dds_stream_read_impl (is, valaddr, allocator, mid_table, jsr_ops, key_scope_for_type (valtype), cdr_kind, sample_state, ctx);
       break;
     }
     case DDS_SOP_VAL_EXT: {
@@ -3881,9 +4167,10 @@ static bool stream_read_xcdr2_mmember_header (dds_istream_t *is, uint32_t *m_id,
   return *next_off <= is->m_size;
 }
 
-static const uint32_t *dds_stream_read_union_discriminant (dds_istream_t *is, char *discaddr, char *baseaddr, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, enum cdr_data_kind cdr_kind, enum sample_data_state *sample_state)
+static const uint32_t *dds_stream_read_union_discriminant (dds_istream_t *is, char *discaddr, char *baseaddr, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, enum cdr_data_kind cdr_kind, enum sample_data_state *sample_state, struct construct_ctx ctx)
 {
   const uint32_t insn = *ops;
+  dds_stream_read_assert_key_discriminator (is, mid_table, ops, construct_ctx_discriminator_role (ctx, cdr_kind, insn), cdr_kind);
   const uint64_t disc = read_union_discriminant (is, insn);
   const bool discriminator_only = !union_has_serialized_case (insn, cdr_kind);
   if (discriminator_only && *sample_state == SAMPLE_DATA_INITIALIZED && disc == load_union_discriminant (discaddr, insn))
@@ -3895,7 +4182,7 @@ static const uint32_t *dds_stream_read_union_discriminant (dds_istream_t *is, ch
   return jeq_op;
 }
 
-static const uint32_t *dds_stream_read_mutable_uni_xcdr2 (dds_istream_t *is, char * restrict discaddr, char * restrict baseaddr, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, uint32_t insn, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state)
+static const uint32_t *dds_stream_read_mutable_uni_xcdr2 (dds_istream_t *is, char * restrict discaddr, char * restrict baseaddr, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, uint32_t insn, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state, struct construct_ctx ctx)
 {
   uint32_t pl_sz = dds_is_get4 (is);
   const uint32_t pl_end = is->m_index + pl_sz;
@@ -3906,7 +4193,7 @@ static const uint32_t *dds_stream_read_mutable_uni_xcdr2 (dds_istream_t *is, cha
   (void) stream_read_xcdr2_mmember_header (&is1, &m_id, &next_off);
   dds_istream_t disc_is = is1;
   disc_is.m_size = next_off;
-  const uint32_t *jeq_op = dds_stream_read_union_discriminant (&disc_is, discaddr, baseaddr, allocator, mid_table, ops, cdr_kind, &sample_state);
+  const uint32_t *jeq_op = dds_stream_read_union_discriminant (&disc_is, discaddr, baseaddr, allocator, mid_table, ops, cdr_kind, &sample_state, ctx);
   is1.m_index = next_off;
   ops += DDS_OP_ADR_JMP (ops[3]);
 
@@ -3916,7 +4203,7 @@ static const uint32_t *dds_stream_read_mutable_uni_xcdr2 (dds_istream_t *is, cha
     dds_istream_t member_is = is1;
     member_is.m_size = next_off;
     if (jeq_op)
-      dds_stream_read_union_case_value (&member_is, baseaddr, allocator, mid_table, jeq_op, cdr_kind, sample_state);
+      dds_stream_read_union_case_value (&member_is, baseaddr, allocator, mid_table, jeq_op, cdr_kind, sample_state, construct_ctx_enter_arm (ctx, cdr_kind, insn));
     is1.m_index = next_off;
   }
   else if (union_has_serialized_case (insn, cdr_kind) && jeq_op)
@@ -3926,7 +4213,7 @@ static const uint32_t *dds_stream_read_mutable_uni_xcdr2 (dds_istream_t *is, cha
   return ops;
 }
 
-static const uint32_t *dds_stream_read_mutable_uni_xcdr1 (dds_istream_t *is, char * restrict discaddr, char * restrict baseaddr, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, uint32_t insn, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state)
+static const uint32_t *dds_stream_read_mutable_uni_xcdr1 (dds_istream_t *is, char * restrict discaddr, char * restrict baseaddr, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, uint32_t insn, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state, struct construct_ctx ctx)
 {
   uint32_t param_mid, param_len;
   const bool have_disc = stream_read_xcdr1_paramheader (is, &param_mid, &param_len);
@@ -3937,7 +4224,7 @@ static const uint32_t *dds_stream_read_mutable_uni_xcdr1 (dds_istream_t *is, cha
   disc_is.m_buffer += disc_is.m_index;
   disc_is.m_index = 0;
   disc_is.m_size = param_len;
-  const uint32_t *jeq_op = dds_stream_read_union_discriminant (&disc_is, discaddr, baseaddr, allocator, mid_table, ops, cdr_kind, &sample_state);
+  const uint32_t *jeq_op = dds_stream_read_union_discriminant (&disc_is, discaddr, baseaddr, allocator, mid_table, ops, cdr_kind, &sample_state, ctx);
   is->m_index += param_len;
   ops += DDS_OP_ADR_JMP (ops[3]);
 
@@ -3948,7 +4235,7 @@ static const uint32_t *dds_stream_read_mutable_uni_xcdr1 (dds_istream_t *is, cha
     member_is.m_index = 0;
     member_is.m_size = param_len;
     if (union_has_serialized_case (insn, cdr_kind) && jeq_op)
-      dds_stream_read_union_case_value (&member_is, baseaddr, allocator, mid_table, jeq_op, cdr_kind, sample_state);
+      dds_stream_read_union_case_value (&member_is, baseaddr, allocator, mid_table, jeq_op, cdr_kind, sample_state, construct_ctx_enter_arm (ctx, cdr_kind, insn));
     is->m_index += param_len;
     const bool have_extra_member = stream_read_xcdr1_paramheader (is, &param_mid, &param_len);
     assert (!have_extra_member);
@@ -3960,24 +4247,24 @@ static const uint32_t *dds_stream_read_mutable_uni_xcdr1 (dds_istream_t *is, cha
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
-static const uint32_t *dds_stream_read_uni (dds_istream_t *is, char * restrict discaddr, char * restrict baseaddr, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, uint32_t insn, bool mutable_union, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state)
+static const uint32_t *dds_stream_read_uni (dds_istream_t *is, char * restrict discaddr, char * restrict baseaddr, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, uint32_t insn, bool mutable_union, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state, struct construct_ctx ctx)
 {
   if (mutable_union)
   {
     if (is->m_xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_2)
-      return dds_stream_read_mutable_uni_xcdr2 (is, discaddr, baseaddr, allocator, mid_table, ops, insn, cdr_kind, sample_state);
+      return dds_stream_read_mutable_uni_xcdr2 (is, discaddr, baseaddr, allocator, mid_table, ops, insn, cdr_kind, sample_state, ctx);
     else
-      return dds_stream_read_mutable_uni_xcdr1 (is, discaddr, baseaddr, allocator, mid_table, ops, insn, cdr_kind, sample_state);
+      return dds_stream_read_mutable_uni_xcdr1 (is, discaddr, baseaddr, allocator, mid_table, ops, insn, cdr_kind, sample_state, ctx);
   }
 
-  const uint32_t *jeq_op = dds_stream_read_union_discriminant (is, discaddr, baseaddr, allocator, mid_table, ops, cdr_kind, &sample_state);
+  const uint32_t *jeq_op = dds_stream_read_union_discriminant (is, discaddr, baseaddr, allocator, mid_table, ops, cdr_kind, &sample_state, ctx);
   ops += DDS_OP_ADR_JMP (ops[3]);
   if (!union_has_serialized_case (insn, cdr_kind) || jeq_op == NULL)
     return ops;
   if (union_case_omitted (is, cdr_kind))
     dds_stream_default_union_case (baseaddr, allocator, mid_table, jeq_op, sample_state);
   else
-    dds_stream_read_union_case_value (is, baseaddr, allocator, mid_table, jeq_op, cdr_kind, sample_state);
+    dds_stream_read_union_case_value (is, baseaddr, allocator, mid_table, jeq_op, cdr_kind, sample_state, construct_ctx_enter_arm (ctx, cdr_kind, insn));
   return ops;
 }
 
@@ -4012,9 +4299,11 @@ static inline const uint32_t *stream_skip_member_insns (uint32_t insn, char * re
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
-static inline const uint32_t *dds_stream_read_adr (uint32_t insn, dds_istream_t *is, char * restrict data, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, enum cdr_member_scope scope, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state)
+static inline const uint32_t *dds_stream_read_adr (uint32_t insn, dds_istream_t *is, char * restrict data, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, enum cdr_member_scope scope, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state, struct construct_ctx ctx)
 {
   void *addr = data + ops[1];
+  /* The same context as normalize has for this member's value */
+  ctx = construct_ctx_enter_adr (ctx, cdr_kind, insn);
 
   // In case of reading key CDR, we don't initialize non-key members. This includes not
   // malloc'ing external members (which should always be non-NULL), because it would
@@ -4047,6 +4336,7 @@ static inline const uint32_t *dds_stream_read_adr (uint32_t insn, dds_istream_t 
   if (op_type_external (insn))
     dds_stream_alloc_external (ops, insn, &addr, allocator, cdr_kind, &sample_state);
 
+  dds_stream_read_assert_key_value (&is1, mid_table, ops, construct_ctx_leaf_role (ctx, cdr_kind, insn), cdr_kind);
   switch (DDS_OP_TYPE (insn))
   {
     case DDS_SOP_VAL_BLN: case DDS_SOP_VAL_1BY: *((uint8_t *) addr) = dds_is_get1 (&is1); ops += 2; break;
@@ -4059,9 +4349,9 @@ static inline const uint32_t *dds_stream_read_adr (uint32_t insn, dds_istream_t 
     case DDS_SOP_VAL_WSTR: *((wchar_t **) addr) = dds_stream_reuse_wstring (&is1, *((wchar_t **) addr), allocator, sample_state); ops += 2; break;
     case DDS_SOP_VAL_BST: (void) dds_stream_reuse_string_bound (&is1, (char *) addr, ops[2]); ops += 3; break;
     case DDS_SOP_VAL_BWSTR: (void) dds_stream_reuse_wstring_bound (&is1, (wchar_t *) addr, ops[2]); ops += 3; break;
-    case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: ops = dds_stream_read_seq (&is1, addr, allocator, mid_table, ops, insn, cdr_kind, sample_state); break;
-    case DDS_SOP_VAL_ARR: ops = dds_stream_read_arr (&is1, addr, allocator, mid_table, ops, insn, cdr_kind, sample_state); break;
-    case DDS_SOP_VAL_UNI: ops = dds_stream_read_uni (&is1, addr, data, allocator, mid_table, ops, insn, false, cdr_kind, sample_state); break;
+    case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: ops = dds_stream_read_seq (&is1, addr, allocator, mid_table, ops, insn, cdr_kind, sample_state, ctx); break;
+    case DDS_SOP_VAL_ARR: ops = dds_stream_read_arr (&is1, addr, allocator, mid_table, ops, insn, cdr_kind, sample_state, ctx); break;
+    case DDS_SOP_VAL_UNI: ops = dds_stream_read_uni (&is1, addr, data, allocator, mid_table, ops, insn, false, cdr_kind, sample_state, ctx); break;
     case DDS_SOP_VAL_ENU: {
       switch (DDS_OP_TYPE_SZ (insn))
       {
@@ -4093,12 +4383,12 @@ static inline const uint32_t *dds_stream_read_adr (uint32_t insn, dds_istream_t 
          DHEADER and must leave the following derived members for its caller. */
       const bool appendable_base = op_type_base (insn) && op_is_dlc (*jsr_ops);
       if (appendable_base && cdr_kind == CDR_KIND_DATA)
-        (void) dds_stream_read_delimited_members (&is1, addr, allocator, mid_table, jsr_ops, cdr_kind, sample_state, CDR_FIELDS);
+        (void) dds_stream_read_delimited_members (&is1, addr, allocator, mid_table, jsr_ops, cdr_kind, sample_state, CDR_FIELDS, ctx);
       else
       {
         if (appendable_base)
           jsr_ops++;
-        (void) dds_stream_read_impl (&is1, addr, allocator, mid_table, jsr_ops, key_scope_for_value (cdr_kind, jsr_ops), cdr_kind, sample_state);
+        (void) dds_stream_read_impl (&is1, addr, allocator, mid_table, jsr_ops, key_scope_for_value (cdr_kind, jsr_ops), cdr_kind, sample_state, ctx);
       }
       ops += jmp ? jmp : 3;
       break;
@@ -4291,7 +4581,7 @@ static const uint32_t *dds_stream_skip_insns_default (char * restrict data, cons
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
-static const uint32_t *dds_stream_read_delimited_members (dds_istream_t *is, char * restrict data, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state, enum cdr_member_scope scope)
+static const uint32_t *dds_stream_read_delimited_members (dds_istream_t *is, char * restrict data, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state, enum cdr_member_scope scope, struct construct_ctx ctx)
 {
   uint32_t insn;
   ops++; // skip DLC op
@@ -4303,12 +4593,12 @@ static const uint32_t *dds_stream_read_delimited_members (dds_istream_t *is, cha
         /* A serialized key contains every selected field. An external key
            with zero wire width still needs storage at the end of a DHEADER. */
         ops = (cdr_kind != CDR_KIND_DATA || is->m_index < is->m_size)
-          ? dds_stream_read_adr (insn, is, data, allocator, mid_table, ops, scope, cdr_kind, sample_state)
+          ? dds_stream_read_adr (insn, is, data, allocator, mid_table, ops, scope, cdr_kind, sample_state, ctx)
           : dds_stream_skip_adr_insns_default (insn, data, allocator, mid_table, ops, sample_state);
         break;
       }
       case DDS_SOP_JSR: {
-        (void) dds_stream_read_impl (is, data, allocator, mid_table, ops + DDS_OP_JUMP (insn), scope, cdr_kind, sample_state);
+        (void) dds_stream_read_impl (is, data, allocator, mid_table, ops + DDS_OP_JUMP (insn), scope, cdr_kind, sample_state, ctx);
         ops++;
         break;
       }
@@ -4322,7 +4612,7 @@ static const uint32_t *dds_stream_read_delimited_members (dds_istream_t *is, cha
 }
 
 ddsrt_nonnull_all
-static bool dds_stream_read_pl_member (dds_istream_t *is, char * restrict data, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, uint32_t m_id, const uint32_t *ops, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state)
+static bool dds_stream_read_pl_member (dds_istream_t *is, char * restrict data, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, uint32_t m_id, const uint32_t *ops, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state, struct construct_ctx ctx)
 {
   uint32_t insn, ops_csr = 0;
   bool found = false;
@@ -4338,11 +4628,11 @@ static bool dds_stream_read_pl_member (dds_istream_t *is, char * restrict data, 
     {
       assert (DDS_OP (plm_ops[0]) == DDS_OP_PLC);
       plm_ops++; /* skip PLC to go to first PLM from base type */
-      found = dds_stream_read_pl_member (is, data, allocator, mid_table, m_id, plm_ops, cdr_kind, sample_state);
+      found = dds_stream_read_pl_member (is, data, allocator, mid_table, m_id, plm_ops, cdr_kind, sample_state, ctx);
     }
     else if (ops[ops_csr + 1] == m_id)
     {
-      (void) dds_stream_read_impl (is, data, allocator, mid_table, plm_ops, CDR_PL_MEMBER, cdr_kind, sample_state);
+      (void) dds_stream_read_impl (is, data, allocator, mid_table, plm_ops, CDR_PL_MEMBER, cdr_kind, sample_state, ctx);
       found = true;
       break;
     }
@@ -4352,7 +4642,7 @@ static bool dds_stream_read_pl_member (dds_istream_t *is, char * restrict data, 
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
-static const uint32_t *dds_stream_read_xcdr1_pl (dds_istream_t *is, char * restrict data, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state)
+static const uint32_t *dds_stream_read_xcdr1_pl (dds_istream_t *is, char * restrict data, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state, struct construct_ctx ctx)
 {
   uint32_t param_mid, param_len;
   while (stream_read_xcdr1_paramheader (is, &param_mid, &param_len))
@@ -4368,7 +4658,7 @@ static const uint32_t *dds_stream_read_xcdr1_pl (dds_istream_t *is, char * restr
     is1.m_size = param_len;
 
     // find member and deserialize
-    (void) dds_stream_read_pl_member (&is1, data, allocator, mid_table, param_mid, ops, cdr_kind, sample_state);
+    (void) dds_stream_read_pl_member (&is1, data, allocator, mid_table, param_mid, ops, cdr_kind, sample_state, ctx);
 
     // forward index in CDR by param_len if found, and also in case member not known
     is->m_index += param_len;
@@ -4382,7 +4672,7 @@ static const uint32_t *dds_stream_read_xcdr1_pl (dds_istream_t *is, char * restr
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
-static const uint32_t *dds_stream_read_xcdr2_pl (dds_istream_t *is, char * restrict data, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state)
+static const uint32_t *dds_stream_read_xcdr2_pl (dds_istream_t *is, char * restrict data, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state, struct construct_ctx ctx)
 {
   /* read DHEADER */
   uint32_t pl_sz = dds_is_get4 (is), pl_offs = is->m_index;
@@ -4417,7 +4707,7 @@ static const uint32_t *dds_stream_read_xcdr2_pl (dds_istream_t *is, char * restr
     is1.m_size = next_off;
 
     /* find member and deserialize */
-    if (dds_stream_read_pl_member (&is1, data, allocator, mid_table, m_id, ops, cdr_kind, sample_state))
+    if (dds_stream_read_pl_member (&is1, data, allocator, mid_table, m_id, ops, cdr_kind, sample_state, ctx))
       assert (next_off == is1.m_index);
     is->m_index = next_off;
   }
@@ -4429,13 +4719,13 @@ static const uint32_t *dds_stream_read_xcdr2_pl (dds_istream_t *is, char * restr
   return ops;
 }
 
-static const uint32_t *dds_stream_read_plc (dds_istream_t *is, char * restrict data, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state, enum cdr_member_scope scope)
+static const uint32_t *dds_stream_read_plc (dds_istream_t *is, char * restrict data, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state, enum cdr_member_scope scope, struct construct_ctx ctx)
 {
   if (op_is_union_adr (*ops))
   {
     if (cdr_kind != CDR_KIND_DATA && !member_is_selected_key (*ops, scope))
       return dds_stream_skip_adr_insns (*ops, ops);
-    return dds_stream_read_uni (is, data + ops[1], data, allocator, mid_table, ops, *ops, true, cdr_kind, sample_state);
+    return dds_stream_read_uni (is, data + ops[1], data, allocator, mid_table, ops, *ops, true, cdr_kind, sample_state, ctx);
   }
 
   /* Full samples can omit members. A key contains every selected member,
@@ -4446,12 +4736,12 @@ static const uint32_t *dds_stream_read_plc (dds_istream_t *is, char * restrict d
     sample_state = SAMPLE_DATA_INITIALIZED;
   }
   if (is->m_xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_2)
-    return dds_stream_read_xcdr2_pl (is, data, allocator, mid_table, ops, cdr_kind, sample_state);
+    return dds_stream_read_xcdr2_pl (is, data, allocator, mid_table, ops, cdr_kind, sample_state, ctx);
   else
-    return dds_stream_read_xcdr1_pl (is, data, allocator, mid_table, ops, cdr_kind, sample_state);
+    return dds_stream_read_xcdr1_pl (is, data, allocator, mid_table, ops, cdr_kind, sample_state, ctx);
 }
 
-static const uint32_t *dds_stream_read_impl (dds_istream_t *is, char * restrict data, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, enum cdr_member_scope scope, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state)
+static const uint32_t *dds_stream_read_impl (dds_istream_t *is, char * restrict data, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, enum cdr_member_scope scope, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state, struct construct_ctx ctx)
 {
   if (cdr_kind == CDR_KIND_KEYHASH)
   {
@@ -4462,7 +4752,7 @@ static const uint32_t *dds_stream_read_impl (dds_istream_t *is, char * restrict 
       for (uint32_t i = 0; i < layout->n; i++)
       {
         const struct keyholder_member *m = &layout->members[i];
-        const uint32_t *next = dds_stream_read_adr (*m->op, is, data + m->base_offset, allocator, mid_table, m->op, CDR_FIELDS, cdr_kind, sample_state);
+        const uint32_t *next = dds_stream_read_adr (*m->op, is, data + m->base_offset, allocator, mid_table, m->op, CDR_FIELDS, cdr_kind, sample_state, ctx);
         assert (next == dds_stream_skip_adr_insns (*m->op, m->op));
         (void) next;
       }
@@ -4475,10 +4765,10 @@ static const uint32_t *dds_stream_read_impl (dds_istream_t *is, char * restrict 
     switch (DDS_OP (insn))
     {
       case DDS_SOP_ADR:
-        ops = dds_stream_read_adr (insn, is, data, allocator, mid_table, ops, scope, cdr_kind, sample_state);
+        ops = dds_stream_read_adr (insn, is, data, allocator, mid_table, ops, scope, cdr_kind, sample_state, ctx);
         break;
       case DDS_SOP_JSR:
-        (void) dds_stream_read_impl (is, data, allocator, mid_table, ops + DDS_OP_JUMP (insn), scope, cdr_kind, sample_state);
+        (void) dds_stream_read_impl (is, data, allocator, mid_table, ops + DDS_OP_JUMP (insn), scope, cdr_kind, sample_state, ctx);
         ops++;
         break;
       case DDS_SOP_RTS: case DDS_SOP_JEQ: case DDS_SOP_JEQ4: case DDS_SOP_KOF: case DDS_SOP_PLM: case DDS_SOP_MID:
@@ -4492,11 +4782,11 @@ static const uint32_t *dds_stream_read_impl (dds_istream_t *is, char * restrict 
           is1.m_size = is1.m_index + size;
         }
         is->m_index = is1.m_size; /* skip any trailing writer-only fields */
-        ops = dds_stream_read_delimited_members (&is1, data, allocator, mid_table, ops, cdr_kind, sample_state, delimited_scope (scope));
+        ops = dds_stream_read_delimited_members (&is1, data, allocator, mid_table, ops, cdr_kind, sample_state, delimited_scope (scope), ctx);
         break;
       }
       case DDS_SOP_PLC:
-        ops = dds_stream_read_plc (is, data, allocator, mid_table, ops + 1, cdr_kind, sample_state, scope);
+        ops = dds_stream_read_plc (is, data, allocator, mid_table, ops + 1, cdr_kind, sample_state, scope, ctx);
         break;
     }
   }
@@ -4505,7 +4795,7 @@ static const uint32_t *dds_stream_read_impl (dds_istream_t *is, char * restrict 
 
 const uint32_t *dds_stream_read (dds_istream_t *is, char * restrict data, const struct dds_cdrstream_allocator *allocator, const uint32_t *ops)
 {
-  return dds_stream_read_impl (is, data, allocator, &static_empty_mid_table, ops, CDR_FIELDS, CDR_KIND_DATA, SAMPLE_DATA_INITIALIZED);
+  return dds_stream_read_impl (is, data, allocator, &static_empty_mid_table, ops, CDR_FIELDS, CDR_KIND_DATA, SAMPLE_DATA_INITIALIZED, construct_ctx_initial (CDR_KIND_DATA, ops));
 }
 
 /*******************************************************************************************
@@ -4543,131 +4833,6 @@ static inline enum dds_stream_normalize_result normalize_from_tryconstruct (enum
   }
   assert (0);
   return DDS_STREAM_NORMALIZE_ERROR;
-}
-
-/* Where a value is with respect to the topic key, as far as constructing it
-   is concerned. A member with an ADR instruction of its own is part of the
-   topic key if that instruction has the key flag and no containing member is
-   excluded from the key. idlc and the type builder set the key flag on the
-   members of a nested type in the key that act as a key, and only on those:
-   in "@key S s" with "S { @key long a; E e; }", e is not part of the topic
-   key. A union discriminator and a case value that is in its JEQ4
-   instruction have no such flag, and for those in_key tells whether the
-   containing member is part of the topic key.
-
-   Normalize keeps the context in its state and updates it with the
-   functions below, which do not depend on that state. */
-struct construct_ctx {
-  bool in_key;      // a containing member is part of the topic key, unless outside_key
-  bool outside_key; // a containing member or union case is excluded from the topic key
-};
-
-/* The key flag of INSN, if it is an ADR instruction. (JEQ4 instructions
-   have no flags in that position.) */
-static inline bool construct_ctx_key_flag (const uint32_t insn)
-{
-  return DDS_OP (insn) == DDS_OP_ADR && (insn & DDS_OP_FLAG_KEY);
-}
-
-/* The context for the value of a member with ADR instruction INSN in data of
-   kind KIND. Inside a key member everything stays in the topic key until a
-   member that is not a key excludes it. A struct, sequence or array member
-   that is not a key excludes everything inside it, also if its type is
-   shared with key members. Only full data needs a context: a serialized key
-   contains nothing but the key. */
-static inline struct construct_ctx construct_ctx_enter_adr (struct construct_ctx c, const enum cdr_data_kind kind, const uint32_t insn)
-{
-  if (kind != CDR_KIND_DATA || c.outside_key)
-    return c;
-  if (construct_ctx_key_flag (insn))
-    c.in_key = true;
-  else
-  {
-    switch (DDS_OP_TYPE (insn))
-    {
-      case DDS_SOP_VAL_EXT: case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: case DDS_SOP_VAL_ARR:
-        c.outside_key = true;
-        c.in_key = false;
-        break;
-      default:
-        break;
-    }
-  }
-  return c;
-}
-
-/* The context for the case of the union with UNI instruction UNI_INSN, in
-   data of kind KIND. A key discriminator makes the discriminator the topic
-   key of the union, and so excludes the case. */
-static inline struct construct_ctx construct_ctx_enter_arm (struct construct_ctx c, const enum cdr_data_kind kind, const uint32_t uni_insn)
-{
-  if (kind == CDR_KIND_DATA && !c.outside_key && construct_ctx_key_flag (uni_insn))
-  {
-    c.outside_key = true;
-    c.in_key = false;
-  }
-  return c;
-}
-
-static inline struct construct_ctx normalize_construct_ctx (const struct normalize_state *st)
-{
-  return (struct construct_ctx) { .in_key = st->in_key, .outside_key = st->outside_key };
-}
-
-/* Returns ST if its context is C, else X, initialized as a copy of ST with
-   context C */
-static inline const struct normalize_state *normalize_state_with_ctx (const struct normalize_state *st, struct normalize_state *x, const struct construct_ctx c)
-{
-  if (st->in_key == c.in_key && st->outside_key == c.outside_key)
-    return st;
-  *x = *st;
-  x->in_key = c.in_key;
-  x->outside_key = c.outside_key;
-  return x;
-}
-
-/* What a leaf value is in the data, as far as constructing it from a value
-   the reader's type does not know is concerned: ordinary data, part of the
-   topic key, or a union discriminator that is not part of the topic key. */
-enum normalize_leaf_role {
-  LEAF_DATA,
-  LEAF_TOPIC_KEY,
-  LEAF_DISCRIMINATOR
-};
-
-/* The role of the value addressed by ADR instruction INSN, which is not a
-   discriminator. In key-only data everything is part of the topic key. In
-   full data, idlc and the type builder set the key flag on key members, also
-   on the members of a nested struct and the cases of a union that are part
-   of the key, and outside_key covers types that are shared between key and
-   non-key members. */
-static inline enum normalize_leaf_role normalize_leaf_role (const struct normalize_state *st, const uint32_t insn)
-{
-  if (st->cdr_kind != CDR_KIND_DATA || (!st->outside_key && construct_ctx_key_flag (insn)))
-    return LEAF_TOPIC_KEY;
-  return LEAF_DATA;
-}
-
-/* The role of a union case value that is in its JEQ4 instruction, rather than
-   in an ADR instruction of its own. It has no key flag, but it is part of the
-   topic key if the union is. */
-static inline enum normalize_leaf_role normalize_case_value_role (const struct normalize_state *st)
-{
-  if (st->cdr_kind != CDR_KIND_DATA || (!st->outside_key && st->in_key))
-    return LEAF_TOPIC_KEY;
-  return LEAF_DATA;
-}
-
-/* The role of the discriminator of the union with UNI instruction UNI_INSN,
-   from the state on entry to the union: the state of its case excludes a key
-   discriminator. The discriminator is part of the topic key if it is a key
-   and the union is not excluded from the topic key, and also if the union
-   itself is part of the topic key, key discriminator or not. */
-static inline enum normalize_leaf_role normalize_discriminator_role (const struct normalize_state *st, const uint32_t uni_insn)
-{
-  if (st->cdr_kind != CDR_KIND_DATA || (!st->outside_key && (construct_ctx_key_flag (uni_insn) || st->in_key)))
-    return LEAF_TOPIC_KEY;
-  return LEAF_DISCRIMINATOR;
 }
 
 /* A leaf value that cannot be constructed and has try-construct DISCARD.
@@ -7050,11 +7215,15 @@ enum dds_stream_normalize_result dds_stream_normalize_xcdr2_data (char * restric
   assert (dds_stream_mutable_member_counts_within_limit (ops));
   const struct dds_cdrstream_desc_mid_table empty_mid_table = { .table = (struct ddsrt_hh *) &ddsrt_hh_empty, .op0 = ops };
   const uint32_t *tmp_ops = ops;
+  /* The same context as dds_stream_read uses for reading the result */
+  const struct construct_ctx ctx = construct_ctx_initial (CDR_KIND_DATA, ops);
   const struct normalize_state st = {
     .data = (unsigned char * restrict) data,
     .size = size,
     .bswap = bswap,
     .dheader = false,
+    .outside_key = ctx.outside_key,
+    .in_key = ctx.in_key,
     .max_align_lg2 = 2,
     .xcdr_version = DDSI_RTPS_CDR_ENC_VERSION_2,
     .cdr_kind = CDR_KIND_DATA,
@@ -7162,23 +7331,18 @@ enum dds_stream_normalize_result dds_stream_normalize_with_flags (void *data, ui
   if (size > CDR_SIZE_MAX)
     return normalize_error ();
 
-  /* The ops of a union topic start with its UNI instruction: idlc and the
-     type builder only ever reference a union from a struct member through
-     EXT. Its cases are reached through JEQ4 instead of a member ADR, and so
-     nothing below marks them as outside the topic key. */
-  const uint32_t *topic_uni = union_value_adr (desc->ops.ops);
+  const enum cdr_data_kind cdr_kind = just_key ? CDR_KIND_KEY : CDR_KIND_DATA;
+  const struct construct_ctx ctx = construct_ctx_initial (cdr_kind, desc->ops.ops);
   const struct normalize_state st = {
     .data = (unsigned char * restrict) data,
     .size = size,
     .bswap = bswap,
     .dheader = false,
-    /* If the discriminator of a union topic is not a key, the topic has no
-       key and nothing in it is part of one. If it is, normalize_uni excludes
-       the cases, and the discriminator itself is the topic key. */
-    .outside_key = !just_key && topic_uni != NULL && !(*topic_uni & DDS_OP_FLAG_KEY),
+    .outside_key = ctx.outside_key,
+    .in_key = ctx.in_key,
     .max_align_lg2 = (xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_1) ? 3 : 2,
     .xcdr_version = xcdr_version,
-    .cdr_kind = just_key ? CDR_KIND_KEY : CDR_KIND_DATA,
+    .cdr_kind = cdr_kind,
     .normalize_flags = flags,
     .mid_table = &desc->member_ids
 #ifndef NDEBUG
@@ -8034,7 +8198,7 @@ void dds_stream_read_sample (dds_istream_t *is, void *data, const struct dds_cdr
   }
   else
   {
-    (void) dds_stream_read_impl (is, data, allocator, &desc->member_ids, desc->ops.ops, CDR_FIELDS, CDR_KIND_DATA, SAMPLE_DATA_INITIALIZED);
+    (void) dds_stream_read_impl (is, data, allocator, &desc->member_ids, desc->ops.ops, CDR_FIELDS, CDR_KIND_DATA, SAMPLE_DATA_INITIALIZED, construct_ctx_initial (CDR_KIND_DATA, desc->ops.ops));
   }
 }
 
@@ -8142,7 +8306,7 @@ bool dds_stream_read_key (dds_istream_t *is, char *sample, const struct dds_cdrs
   {
     /* For key fields that need key-mode traversal, use the regular read
        functions. */
-    (void) dds_stream_read_impl (is, sample, allocator, &desc->member_ids, desc->ops.ops, CDR_FIELDS, CDR_KIND_KEY, SAMPLE_DATA_INITIALIZED);
+    (void) dds_stream_read_impl (is, sample, allocator, &desc->member_ids, desc->ops.ops, CDR_FIELDS, CDR_KIND_KEY, SAMPLE_DATA_INITIALIZED, construct_ctx_initial (CDR_KIND_KEY, desc->ops.ops));
   }
   else
   {
@@ -8286,7 +8450,7 @@ bool dds_stream_read_keyhash (const unsigned char keyhash[DDS_FIXED_KEY_MAX_SIZE
     dds_istream_t is;
     dds_istream_init_well_formed (&is, off, buf.data, DDSI_RTPS_CDR_ENC_VERSION_2);
     is.m_index = start;
-    op = dds_stream_read_adr (*op, &is, base, allocator, &desc->member_ids, op, op_is_union_adr (*op) ? CDR_SELECTED_UNION : CDR_PL_MEMBER, cdr_kind, SAMPLE_DATA_INITIALIZED);
+    op = dds_stream_read_adr (*op, &is, base, allocator, &desc->member_ids, op, op_is_union_adr (*op) ? CDR_SELECTED_UNION : CDR_PL_MEMBER, cdr_kind, SAMPLE_DATA_INITIALIZED, construct_ctx_initial (cdr_kind, desc->ops.ops));
     if (op != next_op || is.m_index != off)
       return false;
   }

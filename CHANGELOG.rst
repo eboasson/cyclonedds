@@ -170,6 +170,11 @@ Noteworthy bug fixes:
   default value. Previously the reader dropped the samples of a matched writer
   that left such a member out, for example because it is ``@optional`` in the
   writer's type.
+* ``dds_stream_normalize_xcdr2_data`` now also treats a union topic whose
+  discriminator is not a key as having no key, as ``dds_stream_normalize``
+  does. It treated the ``@key`` members of a case struct as part of the key,
+  so that it dropped data in which such a member was left out or could not
+  be constructed, where ``@try_construct`` applies.
 * Replacing an invalid value of a 64-bit bitmask with ``@try_construct``
   ``USE_DEFAULT`` or ``TRIM`` in a received XCDR2 sample no longer writes
   an 8-byte value at an address that may be only 4-byte aligned. On platforms

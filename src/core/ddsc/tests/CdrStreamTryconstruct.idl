@@ -327,3 +327,21 @@ module CdrStreamTryconstructKeyLeaf {
     string<8> d1[2]; wstring<8> d2[2]; sequence<string<8>, 2> d3; saw d4;
   };
 };
+
+// Key members outside the topic key: in the case of a union topic, whether
+// its discriminator is a key or not, and in a member that is not a key. Their
+// try-construct settings apply as to other data, and reading must agree with
+// normalization that they are not part of the topic key. The writer types
+// (suffix w) have longer strings and more enumerators.
+module CdrStreamTryconstructReadCtx {
+  @appendable enum e { EA, EB };
+  @appendable enum ew { EWA, EWB, EWC };
+  @final struct s { @key @try_construct(TRIM) string<3> a; @key @try_construct(USE_DEFAULT) e b; };
+  @final struct sw { @key string<8> a; @key ew b; };
+  @final union u switch (short) { case 1: s c; };
+  @final union uw switch (short) { case 1: sw c; };
+  @final union uk switch (@key short) { case 1: s c; };
+  @final union ukw switch (@key short) { case 1: sw c; };
+  @final struct t { @key long id; s m; sequence<s> q; u v; };
+  @final struct tw { @key long id; sw m; sequence<sw> q; uw v; };
+};

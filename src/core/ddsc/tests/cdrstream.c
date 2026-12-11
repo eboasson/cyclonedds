@@ -7188,6 +7188,65 @@ CU_Test (ddsc_cdrstream, tryconstruct_key_leaf_discard)
   }
 }
 
+#define RC(n) CdrStreamTryconstructReadCtx_##n
+
+static void readctx_check_s (const RC(s) *r)
+{
+  CU_ASSERT_STREQ (r->a, "abc");
+  CU_ASSERT_EQ (r->b, RC(EA));
+}
+
+static void readctx_check_t (const void *vr, int bad)
+{
+  const RC(t) *r = vr;
+  (void) bad;
+  CU_ASSERT_EQ (r->id, 1);
+  readctx_check_s (&r->m);
+  CU_ASSERT_FATAL (r->q._length == 1);
+  readctx_check_s (&r->q._buffer[0]);
+  CU_ASSERT_FATAL (r->v._d == 1);
+  readctx_check_s (&r->v._u.c);
+}
+
+static void readctx_check_u (const void *vr, int bad)
+{
+  const RC(u) *r = vr;
+  (void) bad;
+  CU_ASSERT_FATAL (r->_d == 1);
+  readctx_check_s (&r->_u.c);
+}
+
+static void readctx_check_uk (const void *vr, int bad)
+{
+  const RC(uk) *r = vr;
+  (void) bad;
+  CU_ASSERT_FATAL (r->_d == 1);
+  readctx_check_s (&r->_u.c);
+}
+
+CU_Test (ddsc_cdrstream, tryconstruct_read_key_context)
+{
+  /* Key members that are not part of the topic key: the members of the case
+     of a union topic, with or without a key discriminator, and of a member
+     that is not a key. Normalization trims and defaults their values as for
+     any other data. Reading follows the topic key in the same way, which a
+     debug build checks: if it considered such a value part of the topic key,
+     the value would be invalid there. */
+  RC(sw) sw = { .a = "abcdefg", .b = RC(EWC) };
+  RC(sw) qbuf[1] = { { .a = "abcdefg", .b = RC(EWC) } };
+  const RC(tw) tw = {
+    .id = 1, .m = sw,
+    .q = { ._length = 1, ._maximum = 1, ._buffer = qbuf },
+    .v = { ._d = 1, ._u.c = sw }
+  };
+  const RC(uw) uw = { ._d = 1, ._u.c = sw };
+  const RC(ukw) ukw = { ._d = 1, ._u.c = sw };
+  keyleaf_run (&RC(tw_desc), &RC(t_desc), &tw, sizeof (RC(t)), false, true, readctx_check_t, 0);
+  keyleaf_run (&RC(uw_desc), &RC(u_desc), &uw, sizeof (RC(u)), false, false, readctx_check_u, 0);
+  keyleaf_run (&RC(ukw_desc), &RC(uk_desc), &ukw, sizeof (RC(uk)), false, true, readctx_check_uk, 0);
+}
+
+#undef RC
 #undef KEY_USE_REGULAR
 #undef KL
 
