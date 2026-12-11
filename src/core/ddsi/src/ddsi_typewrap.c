@@ -1156,6 +1156,24 @@ static bool xt_valid_member_id (struct ddsi_domaingv *gv, DDS_XTypes_MemberId id
   return false;
 }
 
+static dds_return_t xt_valid_struct_inheritance (struct ddsi_domaingv *gv, const struct xt_type *t)
+{
+  assert (ddsi_xt_has_definition (t) && t->_d == DDS_XTypes_TK_STRUCTURE);
+  const struct xt_type *b;
+  dds_return_t ret;
+  if ((ret = xt_resolve_valid_struct_base_type (gv, t, &b)) != DDS_RETCODE_OK)
+    return ret;
+  /* If the base is still missing, its arrival causes another validation */
+  if (b && ((t->_u.structure.flags ^ b->_u.structure.flags) & XT_FLAG_EXTENSIBILITY_MASK))
+  {
+    /* A dynamic type has no identifier yet, a minimal type object has no name */
+    GVWARNING ("type " PTYPEIDFMT " %s: extensibility differs from that of its base %s (XTypes 1.3 7.2.2.4.5)\n",
+        PTYPEID (t->id.x), t->_u.structure.detail.type_name, b->_u.structure.detail.type_name);
+    return DDS_RETCODE_BAD_PARAMETER;
+  }
+  return DDS_RETCODE_OK;
+}
+
 static dds_return_t xt_valid_struct_member_ids (struct ddsi_domaingv *gv, const struct xt_type *t)
 {
   assert (ddsi_xt_has_definition (t) && t->_d == DDS_XTypes_TK_STRUCTURE);
@@ -1866,6 +1884,7 @@ static dds_return_t xt_validate_impl (struct ddsi_domaingv *gv, struct xt_valida
       if ((ret = xt_valid_type_flags (gv, t->_u.structure.flags, t->_d))
           || (ret = xt_valid_struct_member_flags_raw (gv, t))
           || (t->_u.structure.base_type && (ret = xt_validate_impl (gv, context, &t->_u.structure.base_type->xt, in_key, XT_VALIDATE_EDGE_AGGREGATE, false, depth + 1)))
+          || (ret = xt_valid_struct_inheritance (gv, t))
           || (ret = xt_valid_struct_member_ids (gv, t)))
         return ret;
 

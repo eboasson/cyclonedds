@@ -416,6 +416,26 @@ CU_Theory ((int extensibility, bool base_first), ddsc_dynamic_type, derived_inhe
   dds_dynamic_type_unref (&base);
 }
 
+/* Setting another extensibility is an error, which is found on registration */
+CU_Test (ddsc_dynamic_type, derived_extensibility_mismatch, .init = dynamic_type_init, .fini = dynamic_type_fini)
+{
+  for (int ext = DDS_DYNAMIC_TYPE_EXT_FINAL; ext <= DDS_DYNAMIC_TYPE_EXT_MUTABLE; ext++)
+  {
+    dds_dynamic_type_t base = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "Base" });
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&base, DDS_DYNAMIC_TYPE_EXT_MUTABLE), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&base, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_UINT32, "a")), DDS_RETCODE_OK);
+    dds_dynamic_type_t derived = create_derived_struct ("Derived", base);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&derived, (enum dds_dynamic_type_extensibility) ext), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&derived, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_UINT32, "b")), DDS_RETCODE_OK);
+    dds_typeinfo_t *type_info = NULL;
+    const dds_return_t ret = dds_dynamic_type_register (&derived, &type_info);
+    CU_ASSERT_EQ (ret, ext == DDS_DYNAMIC_TYPE_EXT_MUTABLE ? DDS_RETCODE_OK : DDS_RETCODE_BAD_PARAMETER);
+    if (ret == DDS_RETCODE_OK)
+      dds_free_typeinfo (type_info);
+    dds_dynamic_type_unref (&derived);
+  }
+}
+
 /* Here a type is derived from one that contains it. When registration starts at
    the base, it reaches the derived type before it is done with the base. */
 CU_Test (ddsc_dynamic_type, recursive_derived_inherits_extensibility, .init = dynamic_type_init, .fini = dynamic_type_fini)

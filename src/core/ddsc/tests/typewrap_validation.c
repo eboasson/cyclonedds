@@ -8,6 +8,7 @@
 //
 // SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
 
+#include <stdio.h>
 #include <string.h>
 
 #include "CUnit/Theory.h"
@@ -1180,4 +1181,134 @@ CU_Test (ddsc_typewrap, recursive_map_assignability, .init = typewrap_init, .fin
   CU_ASSERT (ddsi_xt_is_assignable_from (gv, &node[0].xt, &node[1].xt, &tce, &reason, 0));
   members[1][1].type = &bool_type;
   CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &node[0].xt, &node[1].xt, &tce, &reason, 0));
+}
+
+static void count_extensibility_warnings (void *varg, const dds_log_data_t *data)
+{
+  uint32_t *count = varg;
+  if (data->priority == DDS_LC_WARNING && strstr (data->message, "extensibility differs from that of its base"))
+    (*count)++;
+  (void) fputs (data->message, stdout);
+}
+
+CU_Test (ddsc_typewrap, validate_derived_extensibility, .init = typewrap_init, .fini = typewrap_fini)
+{
+  struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+  struct ddsi_type int32_type = { .refc = 1, .xt = { ._d = DDS_XTypes_TK_INT32 } };
+  struct ddsi_type root, middle, alias, leaf;
+  struct xt_struct_member members[3];
+  for (uint32_t i = 0; i < 3; i++)
+    members[i] = (struct xt_struct_member) { .id = i, .flags = DDS_XTypes_TRY_CONSTRUCT1, .type = &int32_type };
+  init_assignability_struct (&root, 1, 0, 1, &members[0]);
+  init_assignability_struct (&middle, 2, 0, 1, &members[1]);
+  init_assignability_struct (&leaf, 3, 0, 1, &members[2]);
+  alias = (struct ddsi_type) { .refc = 1, .xt = { .kind = DDSI_TYPEID_KIND_COMPLETE, ._d = DDS_XTypes_TK_ALIAS, ._u.alias.related_type = &middle } };
+  init_test_hash_id (&alias.xt.id, 4);
+  middle.xt._u.structure.base_type = &root;
+  leaf.xt._u.structure.base_type = &alias;
+
+  static const struct { uint16_t root, middle, leaf; bool middle_ok, leaf_ok; } tests[] = {
+    { DDS_XTypes_IS_FINAL, DDS_XTypes_IS_FINAL, DDS_XTypes_IS_FINAL, true, true },
+    { DDS_XTypes_IS_APPENDABLE, DDS_XTypes_IS_APPENDABLE, DDS_XTypes_IS_APPENDABLE, true, true },
+    /* The other flags need not be the same */
+    { DDS_XTypes_IS_MUTABLE | DDS_XTypes_IS_NESTED, DDS_XTypes_IS_MUTABLE, DDS_XTypes_IS_MUTABLE | DDS_XTypes_IS_AUTOID_HASH, true, true },
+    { DDS_XTypes_IS_FINAL, DDS_XTypes_IS_FINAL, DDS_XTypes_IS_MUTABLE, true, false },
+    { DDS_XTypes_IS_MUTABLE, DDS_XTypes_IS_MUTABLE, DDS_XTypes_IS_FINAL, true, false },
+    { DDS_XTypes_IS_FINAL, DDS_XTypes_IS_APPENDABLE, DDS_XTypes_IS_APPENDABLE, false, false }
+  };
+  uint32_t warnings = 0;
+  dds_set_log_sink (count_extensibility_warnings, &warnings);
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    tprintf ("test %zu\n", i);
+    root.xt._u.structure.flags = tests[i].root;
+    middle.xt._u.structure.flags = tests[i].middle;
+    leaf.xt._u.structure.flags = tests[i].leaf;
+    warnings = 0;
+    CU_ASSERT_EQ (ddsi_xt_validate (gv, &root), DDS_RETCODE_OK);
+    CU_ASSERT_EQ (ddsi_xt_validate (gv, &middle), tests[i].middle_ok ? DDS_RETCODE_OK : DDS_RETCODE_BAD_PARAMETER);
+    CU_ASSERT_EQ (warnings, tests[i].middle_ok ? 0 : 1);
+    warnings = 0;
+    CU_ASSERT_EQ (ddsi_xt_validate (gv, &leaf), tests[i].leaf_ok ? DDS_RETCODE_OK : DDS_RETCODE_BAD_PARAMETER);
+    CU_ASSERT_EQ (warnings, tests[i].leaf_ok ? 0 : 1);
+  }
+  dds_set_log_sink (NULL, NULL);
+
+  /* That a derived struct has key members does not make it invalid */
+  root.xt._u.structure.flags = middle.xt._u.structure.flags = leaf.xt._u.structure.flags = DDS_XTypes_IS_MUTABLE;
+  members[2].flags |= DDS_XTypes_IS_KEY;
+  CU_ASSERT_EQ (ddsi_xt_validate (gv, &leaf), DDS_RETCODE_OK);
+  members[0].flags |= DDS_XTypes_IS_KEY;
+  CU_ASSERT_EQ (ddsi_xt_validate (gv, &leaf), DDS_RETCODE_OK);
+}
+
+static void init_struct_typeobject (struct DDS_XTypes_TypeObject *typeobj, struct DDS_XTypes_CompleteStructMember *member,
+    const char *type_name, uint16_t flags, uint32_t member_id, const ddsi_typeid_t *member_type, const ddsi_typeid_t *base_type)
+{
+  *member = (struct DDS_XTypes_CompleteStructMember) {
+    .common = { .member_id = member_id, .member_flags = DDS_XTypes_TRY_CONSTRUCT1, .member_type_id = member_type->x }
+  };
+  (void) snprintf (member->detail.name, sizeof (member->detail.name), "m%"PRIu32, member_id);
+  *typeobj = (struct DDS_XTypes_TypeObject) {
+    ._d = DDS_XTypes_EK_COMPLETE,
+    ._u.complete = {
+      ._d = DDS_XTypes_TK_STRUCTURE,
+      ._u.struct_type = {
+        .struct_flags = flags,
+        .member_seq = { ._maximum = 1, ._length = 1, ._buffer = member }
+      }
+    }
+  };
+  if (base_type)
+    typeobj->_u.complete._u.struct_type.header.base_type = base_type->x;
+  ddsrt_strlcpy (typeobj->_u.complete._u.struct_type.header.detail.type_name, type_name,
+      sizeof (typeobj->_u.complete._u.struct_type.header.detail.type_name));
+}
+
+/* The check needs the definition of the base, which may come last */
+CU_TheoryDataPoints (ddsc_typewrap, deferred_derived_extensibility) = {
+  CU_DataPoints (bool, false, true, false, true),
+  CU_DataPoints (bool, false, false, true, true)
+};
+CU_Theory ((bool base_first, bool equal), ddsc_typewrap, deferred_derived_extensibility, .init = typewrap_init, .fini = typewrap_fini)
+{
+  enum { BASE, DERIVED, OUTER, NTYPES };
+  const ddsi_typeid_t int32_id = { .x = { ._d = DDS_XTypes_TK_INT32 } };
+  struct DDS_XTypes_TypeObject objects[NTYPES];
+  struct DDS_XTypes_CompleteStructMember members[NTYPES];
+  ddsi_typeid_t ids[NTYPES];
+  init_struct_typeobject (&objects[BASE], &members[BASE], "Base", DDS_XTypes_IS_FINAL, 1, &int32_id, NULL);
+  CU_ASSERT_EQ_FATAL (ddsi_typeobj_get_hash_id (&objects[BASE], &ids[BASE]), DDS_RETCODE_OK);
+  init_struct_typeobject (&objects[DERIVED], &members[DERIVED], "Derived",
+      equal ? DDS_XTypes_IS_FINAL : DDS_XTypes_IS_MUTABLE, 2, &int32_id, &ids[BASE]);
+  CU_ASSERT_EQ_FATAL (ddsi_typeobj_get_hash_id (&objects[DERIVED], &ids[DERIVED]), DDS_RETCODE_OK);
+  init_struct_typeobject (&objects[OUTER], &members[OUTER], "Outer", DDS_XTypes_IS_FINAL, 1, &ids[DERIVED], NULL);
+  CU_ASSERT_EQ_FATAL (ddsi_typeobj_get_hash_id (&objects[OUTER], &ids[OUTER]), DDS_RETCODE_OK);
+
+  struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+  uint32_t warnings = 0;
+  dds_set_log_sink (count_extensibility_warnings, &warnings);
+  struct ddsi_type *types[NTYPES];
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  for (uint32_t n = 0; n < NTYPES; n++)
+    CU_ASSERT_EQ_FATAL (ddsi_type_ref_id_locked (gv, &types[n], &ids[n]), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (ddsi_type_add_typeobj (gv, types[OUTER], &objects[OUTER]), DDS_RETCODE_OK);
+  if (base_first)
+    CU_ASSERT_EQ (ddsi_type_add_typeobj (gv, types[BASE], &objects[BASE]), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (ddsi_type_add_typeobj (gv, types[DERIVED], &objects[DERIVED]),
+      (base_first && !equal) ? DDS_RETCODE_BAD_PARAMETER : DDS_RETCODE_OK);
+  if (!base_first)
+  {
+    CU_ASSERT_EQ (types[DERIVED]->state, DDSI_TYPE_PARTIAL_RESOLVED);
+    CU_ASSERT_EQ (types[OUTER]->state, DDSI_TYPE_PARTIAL_RESOLVED);
+    CU_ASSERT_EQ (ddsi_type_add_typeobj (gv, types[BASE], &objects[BASE]), DDS_RETCODE_OK);
+  }
+  CU_ASSERT_EQ (types[BASE]->state, DDSI_TYPE_RESOLVED);
+  CU_ASSERT_EQ (types[DERIVED]->state, equal ? DDSI_TYPE_RESOLVED : DDSI_TYPE_INVALID);
+  CU_ASSERT_EQ (types[OUTER]->state, equal ? DDSI_TYPE_RESOLVED : DDSI_TYPE_INVALID);
+  ddsrt_mutex_unlock (&gv->typelib_lock);
+  dds_set_log_sink (NULL, NULL);
+  CU_ASSERT_EQ (warnings, equal ? 0 : 1);
+  for (uint32_t n = 0; n < NTYPES; n++)
+    ddsi_type_unref (gv, types[n]);
 }
