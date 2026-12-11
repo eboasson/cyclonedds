@@ -119,6 +119,32 @@ inline bool ddsi_vendor_is_eclipse_or_adlink (ddsi_vendorid_t vendor) {
   return ddsi_vendor_is_eclipse (vendor) || ddsi_vendor_is_adlink (vendor);
 }
 
+/** @brief Largest N for which vendor id 1.N can be represented in a vendor id mask
+ * @component vendor_codes */
+#define DDSI_VENDORID_MASK_MAX_MINOR 32
+
+/** @brief Bit for vendor id 1.N in a vendor id mask, 1 <= N <= DDSI_VENDORID_MASK_MAX_MINOR
+ * @component vendor_codes
+ *
+ * This is a macro because the configuration code needs it, and that is also linked
+ * into a tool that doesn't include ddsi_vendor.c */
+#define DDSI_VENDORID_MASK_BIT(minor_) ((uint32_t) 1 << ((minor_) - 1))
+
+/** @brief Bit representing a vendor id in a vendor id mask
+ * @component vendor_codes
+ * @return the bit, or 0 if the vendor id cannot be represented */
+inline uint32_t ddsi_vendor_mask_bit (ddsi_vendorid_t vendor) {
+  if (vendor.id[0] != 1 || vendor.id[1] < 1 || vendor.id[1] > DDSI_VENDORID_MASK_MAX_MINOR)
+    return 0;
+  return DDSI_VENDORID_MASK_BIT (vendor.id[1]);
+}
+
+/** @brief Whether a vendor id is in a vendor id mask
+ * @component vendor_codes */
+inline bool ddsi_vendor_in_mask (ddsi_vendorid_t vendor, uint32_t mask) {
+  return (ddsi_vendor_mask_bit (vendor) & mask) != 0;
+}
+
 #if defined (__cplusplus)
 }
 #endif

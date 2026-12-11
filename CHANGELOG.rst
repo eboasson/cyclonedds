@@ -100,6 +100,9 @@ Limitations on backwards compatibility:
   unicast or ordinary multicast instead. Readers in older versions keep
   SSM with new writers. Parameter id ``0x0072`` from other vendors is now
   ignored.
+* ``Compatibility/IgnoreTypeInformation`` now applies to vendor id 1.1
+  (RTI), as documented. A configuration listing 1.1 now really ignores
+  type information from RTI endpoints.
 
 Noteworthy bug fixes:
 

@@ -198,13 +198,8 @@ static bool serdata_plist_untyped_to_sample (const struct ddsi_sertype *tpcmn, c
   };
   const enum ddsi_plist_context_kind context_kind = get_plist_context_kind (tp->keyparam);
   uint64_t pwanted = ~(uint64_t)0, qwanted = ~(uint64_t)0;
-  if (gv->config.ignore_type_information)
-  {
-    if (d->vendorid.id[0] == 1 && 1 < d->vendorid.id[1] && d->vendorid.id[1] <= 32 &&
-        gv->config.ignore_type_information & (1u << (d->vendorid.id[1] - 1))) {
-      qwanted &= ~DDSI_QP_TYPE_INFORMATION;
-    }
-  }
+  if (ddsi_vendor_in_mask (d->vendorid, gv->config.ignore_type_information))
+    qwanted &= ~DDSI_QP_TYPE_INFORMATION;
   const dds_return_t rc = ddsi_plist_init_frommsg (sample, NULL, pwanted, qwanted, &src, gv, context_kind);
   // FIXME: need a more informative return type
   if (rc != DDS_RETCODE_OK && rc != DDS_RETCODE_UNSUPPORTED)

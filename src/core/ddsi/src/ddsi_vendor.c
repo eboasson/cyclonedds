@@ -23,3 +23,5 @@ extern inline bool ddsi_vendor_is_cloud (ddsi_vendorid_t vendor);
 extern inline bool ddsi_vendor_is_eclipse (ddsi_vendorid_t vendor);
 extern inline bool ddsi_vendor_is_eclipse_or_opensplice (ddsi_vendorid_t vendor);
 extern inline bool ddsi_vendor_is_eclipse_or_adlink (ddsi_vendorid_t vendor);
+extern inline uint32_t ddsi_vendor_mask_bit (ddsi_vendorid_t vendor);
+extern inline bool ddsi_vendor_in_mask (ddsi_vendorid_t vendor, uint32_t mask);

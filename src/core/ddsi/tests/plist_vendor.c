@@ -17,9 +17,12 @@
 #include "dds/ddsi/ddsi_domaingv.h"
 #include "dds/ddsi/ddsi_thread.h"
 #include "dds/ddsi/ddsi_init.h"
+#include "dds/ddsi/ddsi_serdata.h"
+#include "dds/features.h"
 #include "ddsi__plist.h"
 #include "ddsi__protocol.h"
 #include "ddsi__radmin.h"
+#include "ddsi__serdata_plist.h"
 #include "ddsi__vendor.h"
 #include "ddsi__xmsg.h"
 #include "mem_ser.h"
@@ -99,3 +102,60 @@ CU_Test (ddsi_plist_vendor, reader_favours_ssm_ser, .init = setup, .fini = teard
   CU_PASS ("SSM not included in build");
 #endif
 }
+
+CU_Test (ddsi_plist_vendor, mask_bit)
+{
+  static const struct {
+    ddsi_vendorid_t vendor;
+    uint32_t bit;
+  } cases[] = {
+    { { { 0, 0 } }, 0 },
+    { { { 1, 0 } }, 0 },
+    { { { 1, 1 } }, 0x1 },
+    { { { 1, 16 } }, 0x8000 },
+    { { { 1, 32 } }, 0x80000000 },
+    { { { 1, 33 } }, 0 },
+    { { { 2, 1 } }, 0 }
+  };
+  for (size_t i = 0; i < sizeof (cases) / sizeof (cases[0]); i++)
+  {
+    CU_ASSERT_EQ (ddsi_vendor_mask_bit (cases[i].vendor), cases[i].bit);
+    CU_ASSERT (!ddsi_vendor_in_mask (cases[i].vendor, 0));
+    CU_ASSERT (!ddsi_vendor_in_mask (cases[i].vendor, ~cases[i].bit));
+    CU_ASSERT_EQ (ddsi_vendor_in_mask (cases[i].vendor, ~(uint32_t)0), cases[i].bit != 0);
+  }
+}
+
+#ifdef DDS_HAS_TYPELIB
+CU_TheoryDataPoints (ddsi_plist_vendor, ignore_type_information) = {
+  CU_DataPoints (uint8_t, 1, 1, 2, 2, 15, 15, 16, 16, 32, 32),
+  CU_DataPoints (bool, false, true, false, true, false, true, false, true, false, true)
+};
+
+CU_Theory ((uint8_t minor, bool listed), ddsi_plist_vendor, ignore_type_information, .init = setup, .fini = teardown)
+{
+  // The type information is invalid, so the sample can only be deserialized if
+  // the type information is ignored
+  const unsigned char data[] = {
+    0, 2, 0, 0, // PL_CDR_BE
+    HDR (DDSI_PID_ENDPOINT_GUID, 16), SER32BE (1), SER32BE (2), SER32BE (3), SER32BE (DDSI_ENTITYID_KIND_READER_NO_KEY),
+    HDR (DDSI_PID_TYPE_INFORMATION, 0),
+    SENTINEL
+  };
+  const ddsrt_iovec_t iov = { .iov_base = (void *) data, .iov_len = sizeof (data) };
+  struct ddsi_serdata *sd = ddsi_serdata_from_ser_iov (gv.sedp_reader_type, SDK_DATA, 1, &iov, sizeof (data));
+  CU_ASSERT_NEQ_FATAL (sd, NULL);
+  ((struct ddsi_serdata_plist *) sd)->vendorid = (ddsi_vendorid_t) { { 1, minor } };
+
+  gv.config.ignore_type_information = listed ? (uint32_t) 1 << (minor - 1) : 0;
+  ddsi_plist_t plist;
+  const bool ok = ddsi_serdata_to_sample (sd, &plist, NULL, NULL);
+  CU_ASSERT_EQ (ok, listed);
+  if (ok)
+  {
+    CU_ASSERT_EQ (plist.qos.present & DDSI_QP_TYPE_INFORMATION, 0);
+    ddsi_plist_fini (&plist);
+  }
+  ddsi_serdata_unref (sd);
+}
+#endif
