@@ -855,7 +855,8 @@ CU_Test (ddsc_dynamic_type, union_discriminator_member_id, .init = dynamic_type_
   ret = dds_dynamic_type_add_member (&dunion,
       DDS_DYNAMIC_UNION_MEMBER_ID_PRIM(DDS_DYNAMIC_INT32, "m0", 0, 1, ((int32_t[]) { 1 })));
   CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
-  ret = dds_dynamic_member_set_try_construct (&dunion, 0, DDS_DYNAMIC_MEMBER_TRY_CONSTRUCT_TRIM);
+  // TRIM is not allowed on an int32 case (see member_try_construct_trim)
+  ret = dds_dynamic_member_set_try_construct (&dunion, 0, DDS_DYNAMIC_MEMBER_TRY_CONSTRUCT_USE_DEFAULT);
   CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
   ret = dds_dynamic_member_set_try_construct (&dunion, DDS_DYNAMIC_MEMBER_ID_DISCRIMINATOR, DDS_DYNAMIC_MEMBER_TRY_CONSTRUCT_DISCARD);
   CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
@@ -867,7 +868,7 @@ CU_Test (ddsc_dynamic_type, union_discriminator_member_id, .init = dynamic_type_
   struct ddsi_type *type = get_ddsi_type (&dunion);
   CU_ASSERT_EQ_FATAL (type->xt._u.union_type.disc_flags & (DDS_XTypes_TRY_CONSTRUCT1 | DDS_XTypes_TRY_CONSTRUCT2), DDS_XTypes_TRY_CONSTRUCT_DISCARD);
   CU_ASSERT_NEQ_FATAL (type->xt._u.union_type.disc_flags & DDS_XTypes_IS_KEY, 0);
-  CU_ASSERT_EQ_FATAL (type->xt._u.union_type.members.seq[0].flags & (DDS_XTypes_TRY_CONSTRUCT1 | DDS_XTypes_TRY_CONSTRUCT2), DDS_XTypes_TRY_CONSTRUCT_TRIM);
+  CU_ASSERT_EQ_FATAL (type->xt._u.union_type.members.seq[0].flags & (DDS_XTypes_TRY_CONSTRUCT1 | DDS_XTypes_TRY_CONSTRUCT2), DDS_XTypes_TRY_CONSTRUCT_USE_DEFAULT);
   CU_ASSERT_NEQ_FATAL (type->xt._u.union_type.members.seq[0].flags & DDS_XTypes_IS_EXTERNAL, 0);
   dds_dynamic_type_unref (&dunion);
 
@@ -940,6 +941,150 @@ CU_Test (ddsc_dynamic_type, union_discriminator_trim, .init = dynamic_type_init,
     ret = dds_dynamic_type_register (&dunion, &type_info);
     CU_ASSERT_EQ (ret, DDS_RETCODE_BAD_PARAMETER);
     dds_dynamic_type_unref (&dunion);
+  }
+}
+
+enum trim_member_kind {
+  TMK_INT32, TMK_ENUM, TMK_BITMASK, TMK_STRUCT, TMK_INT32_ARRAY,
+  TMK_STRING, TMK_BOUNDED_STRING, TMK_WSTRING, TMK_SEQUENCE, TMK_BOUNDED_SEQUENCE,
+  TMK_STRING_ARRAY, TMK_ALIASED_STRING_ARRAY
+};
+
+static dds_dynamic_type_spec_t trim_member_type (enum trim_member_kind kind)
+{
+  uint32_t bound4[] = { 4 }, bound2[] = { 2 };
+  dds_dynamic_type_t t;
+  switch (kind)
+  {
+    case TMK_INT32:
+      return DDS_DYNAMIC_TYPE_SPEC_PRIM (DDS_DYNAMIC_INT32);
+    case TMK_ENUM:
+      t = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_ENUMERATION, .name = "e" });
+      dds_dynamic_type_add_enum_literal (&t, "E0", DDS_DYNAMIC_ENUM_LITERAL_VALUE_AUTO, false);
+      break;
+    case TMK_BITMASK:
+      t = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_BITMASK, .name = "b" });
+      dds_dynamic_type_add_bitmask_field (&t, "B0", DDS_DYNAMIC_BITMASK_POSITION_AUTO);
+      break;
+    case TMK_STRUCT:
+      t = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "s" });
+      dds_dynamic_type_add_member (&t, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_INT32, "x"));
+      break;
+    case TMK_INT32_ARRAY:
+      t = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) {
+        .kind = DDS_DYNAMIC_ARRAY, .name = "a", .element_type = DDS_DYNAMIC_TYPE_SPEC_PRIM (DDS_DYNAMIC_INT32), .bounds = bound2, .num_bounds = 1 });
+      break;
+    case TMK_STRING:
+      t = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRING8, .name = "str" });
+      break;
+    case TMK_BOUNDED_STRING:
+      t = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRING8, .name = "str", .bounds = bound4, .num_bounds = 1 });
+      break;
+    case TMK_WSTRING:
+      t = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRING16, .name = "wstr" });
+      break;
+    case TMK_SEQUENCE:
+      t = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) {
+        .kind = DDS_DYNAMIC_SEQUENCE, .name = "seq", .element_type = DDS_DYNAMIC_TYPE_SPEC_PRIM (DDS_DYNAMIC_INT32) });
+      break;
+    case TMK_BOUNDED_SEQUENCE:
+      t = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) {
+        .kind = DDS_DYNAMIC_SEQUENCE, .name = "seq", .element_type = DDS_DYNAMIC_TYPE_SPEC_PRIM (DDS_DYNAMIC_INT32), .bounds = bound4, .num_bounds = 1 });
+      break;
+    case TMK_STRING_ARRAY:
+    case TMK_ALIASED_STRING_ARRAY: {
+      dds_dynamic_type_t str = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRING8, .name = "str", .bounds = bound4, .num_bounds = 1 });
+      if (kind == TMK_ALIASED_STRING_ARRAY)
+        str = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_ALIAS, .name = "S", .base_type = DDS_DYNAMIC_TYPE_SPEC (str) });
+      t = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) {
+        .kind = DDS_DYNAMIC_ARRAY, .name = "a", .element_type = DDS_DYNAMIC_TYPE_SPEC (str), .bounds = bound2, .num_bounds = 1 });
+      if (kind == TMK_ALIASED_STRING_ARRAY)
+        t = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_ALIAS, .name = "SA", .base_type = DDS_DYNAMIC_TYPE_SPEC (t) });
+      break;
+    }
+    default:
+      CU_FAIL_FATAL ("unexpected member kind");
+      return DDS_DYNAMIC_TYPE_SPEC_PRIM (DDS_DYNAMIC_INT32);
+  }
+  CU_ASSERT_EQ_FATAL (t.ret, DDS_RETCODE_OK);
+  return DDS_DYNAMIC_TYPE_SPEC (t);
+}
+
+/* TRIM only applies to values that have a length (XTypes 1.3 Table 11):
+   strings and sequences, also as the innermost elements of an array. The
+   Dynamic Type API refuses it elsewhere, also on bitmasks, whose unknown bits
+   a reader drops anyway. The error is kept in the type. */
+CU_Test (ddsc_dynamic_type, member_try_construct_trim, .init = dynamic_type_init, .fini = dynamic_type_fini)
+{
+  static const struct { enum trim_member_kind kind; bool ok; } tests[] = {
+    { TMK_INT32, false }, { TMK_ENUM, false }, { TMK_BITMASK, false }, { TMK_STRUCT, false }, { TMK_INT32_ARRAY, false },
+    { TMK_STRING, true }, { TMK_BOUNDED_STRING, true }, { TMK_WSTRING, true }, { TMK_SEQUENCE, true },
+    { TMK_BOUNDED_SEQUENCE, true }, { TMK_STRING_ARRAY, true }, { TMK_ALIASED_STRING_ARRAY, true }
+  };
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    for (int as_union = 0; as_union <= 1; as_union++)
+    {
+      tprintf ("member kind %d in %s\n", (int) tests[i].kind, as_union ? "union" : "struct");
+      dds_dynamic_type_t dtype;
+      dds_return_t ret;
+      if (!as_union)
+      {
+        dtype = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "t" });
+        ret = dds_dynamic_type_add_member (&dtype, (dds_dynamic_member_descriptor_t) {
+          .type = trim_member_type (tests[i].kind), .name = "m", .id = 1, .index = DDS_DYNAMIC_MEMBER_INDEX_END });
+      }
+      else
+      {
+        dtype = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) {
+          .kind = DDS_DYNAMIC_UNION, .name = "u", .discriminator_type = DDS_DYNAMIC_TYPE_SPEC_PRIM (DDS_DYNAMIC_INT32) });
+        ret = dds_dynamic_type_add_member (&dtype, (dds_dynamic_member_descriptor_t) {
+          .type = trim_member_type (tests[i].kind), .name = "m", .id = 1, .index = DDS_DYNAMIC_MEMBER_INDEX_END,
+          .num_labels = 1, .labels = (int32_t[]) { 1 } });
+      }
+      CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+      ret = dds_dynamic_member_set_try_construct (&dtype, 1, DDS_DYNAMIC_MEMBER_TRY_CONSTRUCT_TRIM);
+      CU_ASSERT_EQ (ret, tests[i].ok ? DDS_RETCODE_OK : DDS_RETCODE_BAD_PARAMETER);
+      if (tests[i].ok)
+      {
+        const struct ddsi_type *type = get_ddsi_type (&dtype);
+        const uint16_t flags = as_union ? type->xt._u.union_type.members.seq[0].flags : type->xt._u.structure.members.seq[0].flags;
+        CU_ASSERT_EQ (flags & (DDS_XTypes_TRY_CONSTRUCT1 | DDS_XTypes_TRY_CONSTRUCT2), DDS_XTypes_TRY_CONSTRUCT_TRIM);
+      }
+      else
+      {
+        // sticky: the type can no longer be changed or registered
+        CU_ASSERT_EQ (dds_dynamic_member_set_try_construct (&dtype, 1, DDS_DYNAMIC_MEMBER_TRY_CONSTRUCT_DISCARD), DDS_RETCODE_BAD_PARAMETER);
+        dds_typeinfo_t *type_info;
+        CU_ASSERT_EQ (dds_dynamic_type_register (&dtype, &type_info), DDS_RETCODE_BAD_PARAMETER);
+      }
+      dds_dynamic_type_unref (&dtype);
+    }
+  }
+}
+
+/* The same for the elements of a sequence */
+CU_Test (ddsc_dynamic_type, element_try_construct_trim, .init = dynamic_type_init, .fini = dynamic_type_fini)
+{
+  static const struct { enum trim_member_kind kind; enum dds_dynamic_type_try_construct tc; bool ok; } tests[] = {
+    { TMK_INT32, DDS_DYNAMIC_MEMBER_TRY_CONSTRUCT_TRIM, false },
+    { TMK_ENUM, DDS_DYNAMIC_MEMBER_TRY_CONSTRUCT_TRIM, false },
+    { TMK_BITMASK, DDS_DYNAMIC_MEMBER_TRY_CONSTRUCT_TRIM, false },
+    { TMK_INT32, DDS_DYNAMIC_MEMBER_TRY_CONSTRUCT_USE_DEFAULT, true },
+    { TMK_BOUNDED_STRING, DDS_DYNAMIC_MEMBER_TRY_CONSTRUCT_TRIM, true },
+    { TMK_SEQUENCE, DDS_DYNAMIC_MEMBER_TRY_CONSTRUCT_TRIM, true },
+    { TMK_ALIASED_STRING_ARRAY, DDS_DYNAMIC_MEMBER_TRY_CONSTRUCT_TRIM, true }
+  };
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    tprintf ("element kind %d try-construct %d\n", (int) tests[i].kind, (int) tests[i].tc);
+    dds_dynamic_type_t dseq = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) {
+      .kind = DDS_DYNAMIC_SEQUENCE, .name = "q", .element_type = trim_member_type (tests[i].kind) });
+    CU_ASSERT_EQ_FATAL (dseq.ret, DDS_RETCODE_OK);
+    dds_return_t ret = dds_dynamic_type_set_try_construct (&dseq, tests[i].tc);
+    CU_ASSERT_EQ (ret, tests[i].ok ? DDS_RETCODE_OK : DDS_RETCODE_BAD_PARAMETER);
+    CU_ASSERT_EQ (dseq.ret, ret);
+    dds_dynamic_type_unref (&dseq);
   }
 }
 

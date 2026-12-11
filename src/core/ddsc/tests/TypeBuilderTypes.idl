@@ -1194,3 +1194,15 @@ module TypeBuilderTypes {
     uint16 valueE;
   };
 };
+
+// TRIM on unbounded strings and sequences is allowed, but they are never too
+// long, so it appears in the TypeObject and not in the ops
+module TypeBuilderTrim {
+  @final struct unbounded {
+    @try_construct(TRIM) string s;
+    @try_construct(TRIM) wstring w;
+    @try_construct(TRIM) sequence<long> q;
+    sequence<@try_construct(TRIM) string> e;
+    @try_construct(TRIM) string<3> b;
+  };
+};

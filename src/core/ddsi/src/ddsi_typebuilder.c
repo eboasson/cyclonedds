@@ -21,6 +21,7 @@
 #include "ddsi__xt_impl.h"
 #include "ddsi__list_tmpl.h"
 #include "ddsi__typelib.h"
+#include "ddsi__typewrap.h"
 #include "dds/cdr/dds_cdrstream.h"
 
 #define OPS_CHUNK_SZ 100u
@@ -751,7 +752,15 @@ static dds_return_t typebuilder_get_type_layout (struct typebuilder_layout_cache
   return ret;
 }
 
-static enum typebuilder_try_construct get_tc (uint16_t flags)
+/* The try-construct mode for the ops of a value of type TYPE with member or
+   element flags FLAGS. This never fails: type validation accepts TRIM where
+   it has no meaning, except on a discriminator, so that deployed peers keep
+   matching, and such a TRIM is built as DISCARD. That includes enums, which
+   used to read it as USE_DEFAULT in some paths, and bitmasks, of which a
+   reader keeps the known bits outside keys and discriminators anyway. TRIM
+   on an array applies to its innermost elements: the array itself gets
+   DISCARD and the elements get the mode passed down. */
+static enum typebuilder_try_construct typebuilder_tc_for (uint16_t flags, const struct ddsi_type *type, enum ddsi_xt_tc_role role)
 {
   switch (flags & (DDS_XTypes_TRY_CONSTRUCT1 | DDS_XTypes_TRY_CONSTRUCT2))
   {
@@ -762,7 +771,7 @@ static enum typebuilder_try_construct get_tc (uint16_t flags)
     case DDS_XTypes_TRY_CONSTRUCT_USE_DEFAULT:
       return TYPEBUILDER_TC_USE_DEFAULT;
     case DDS_XTypes_TRY_CONSTRUCT_TRIM:
-      return TYPEBUILDER_TC_TRIM;
+      return ddsi_xt_tc_valid_for (&type->xt, flags, role) ? TYPEBUILDER_TC_TRIM : TYPEBUILDER_TC_DISCARD;
   }
   return TYPEBUILDER_TC_REJECT;
 }
@@ -913,7 +922,7 @@ static dds_return_t typebuilder_add_type_metadata (struct typebuilder_data *tbd,
         goto err;
       }
       if ((ret = typebuilder_add_type (tbd, tb_type->args.collection_args.element_type.type, type->xt._u.seq.c.element_type, false, false,
-              get_tc (type->xt._u.seq.c.element_flags))) != DDS_RETCODE_OK)
+              typebuilder_tc_for (type->xt._u.seq.c.element_flags, type->xt._u.seq.c.element_type, DDSI_XT_TC_ELEMENT))) != DDS_RETCODE_OK)
       {
         goto err;
       }
@@ -1060,7 +1069,7 @@ static dds_return_t typebuilder_add_struct (struct typebuilder_data *tbd, struct
     bool is_key = type->xt._u.structure.members.seq[n].flags & DDS_XTypes_IS_KEY;
     bool is_mu = type->xt._u.structure.members.seq[n].flags & DDS_XTypes_IS_MUST_UNDERSTAND;
     bool is_opt = type->xt._u.structure.members.seq[n].flags & DDS_XTypes_IS_OPTIONAL;
-    enum typebuilder_try_construct tc = get_tc (type->xt._u.structure.members.seq[n].flags);
+    enum typebuilder_try_construct tc = typebuilder_tc_for (type->xt._u.structure.members.seq[n].flags, type->xt._u.structure.members.seq[n].type, DDSI_XT_TC_MEMBER);
     if (is_key)
       tb_aggrtype->has_explicit_key = true;
     tb_aggrtype->detail._struct.members[n] = (struct typebuilder_struct_member) {
@@ -1112,13 +1121,9 @@ static dds_return_t typebuilder_add_union (struct typebuilder_data *tbd, struct 
     return DDS_RETCODE_OUT_OF_RESOURCES;
   tb_aggrtype->extensibility = get_extensibility (tbd->gv, type->xt._u.union_type.flags);
 
-  /* Type validation refuses a TRIM discriminator, but the descriptor must
-     not depend on that: a discriminator cannot be trimmed, so treat it as
-     DISCARD rather than emit ops that read it as USE_DEFAULT in some paths
-     and reject it in others. */
-  enum typebuilder_try_construct tc = get_tc (type->xt._u.union_type.disc_flags);
-  if (tc == TYPEBUILDER_TC_TRIM)
-    tc = TYPEBUILDER_TC_DISCARD;
+  /* Type validation refuses a TRIM discriminator, but the descriptor does
+     not depend on that */
+  enum typebuilder_try_construct tc = typebuilder_tc_for (type->xt._u.union_type.disc_flags, type->xt._u.union_type.disc_type, DDSI_XT_TC_DISCRIMINATOR);
   if ((ret = typebuilder_add_type (tbd, &tb_aggrtype->detail._union.disc_type, type->xt._u.union_type.disc_type, false, false, tc)) != DDS_RETCODE_OK)
     goto err;
   tb_aggrtype->detail._union.disc_size = tb_aggrtype->detail._union.disc_type.size;
@@ -1156,7 +1161,7 @@ static dds_return_t typebuilder_add_union (struct typebuilder_data *tbd, struct 
       label->is_default = l == member->label_seq._length;
       label->is_last_label = l == n_labels - 1;
       label->disc_value = label->is_default ? 0 : union_case_label_to_disc_value (&tb_aggrtype->detail._union.disc_type, member->label_seq._buffer[l]);
-      if ((ret = typebuilder_add_type (tbd, &label->type, member->type, label->is_external, false, get_tc (member->flags))) != DDS_RETCODE_OK)
+      if ((ret = typebuilder_add_type (tbd, &label->type, member->type, label->is_external, false, typebuilder_tc_for (member->flags, member->type, DDSI_XT_TC_MEMBER))) != DDS_RETCODE_OK)
         goto err;
       const struct typebuilder_layout member_layout = { label->type.size, label->type.align };
       typebuilder_layout_union_add (&members, &member_layout);

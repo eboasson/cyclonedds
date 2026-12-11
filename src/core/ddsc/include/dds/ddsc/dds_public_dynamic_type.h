@@ -403,15 +403,21 @@ DDS_EXPORT dds_return_t dds_dynamic_type_set_bit_bound (dds_dynamic_type_t *type
  * @ingroup dynamic_type
  * @component dynamic_type_api
  *
- * @param[in,out] type Dynamic Type to set the try-construct value for. This must be a bounded sequence type.
+ * `DDS_DYNAMIC_MEMBER_TRY_CONSTRUCT_TRIM` only applies to values that have a
+ * length (XTypes 1.3 Table 11), so it requires an element type that is a string,
+ * a sequence, or an array of those, also through typedefs.
+ *
+ * @param[in,out] type Dynamic Type to set the try-construct value for. This must be a sequence type.
  * @param[in] try_construct The try-construct value to set.
  *
  * @return dds_return_t Return code. In case of an error, the return code field in the provided type is also set to this value.
+ * That error is kept: every later operation on the type except dds_dynamic_type_unref fails with it, so the type can no longer be registered.
  *
  * @retval DDS_RETCODE_OK
  *            The try-construct value is set successfully on the element type.
  * @retval DDS_RETCODE_BAD_PARAMETER
- *            One or more of the provided parameters are invalid.
+ *            One or more of the provided parameters are invalid, or the try-construct value is TRIM and
+ *            the element type cannot be trimmed.
  * @retval DDS_RETCODE_PRECONDITION_NOT_MET
  *            The provided type is not in the CONSTRUCTING state.
  */
@@ -635,17 +641,24 @@ DDS_EXPORT dds_return_t dds_dynamic_member_set_must_understand (dds_dynamic_type
  * @ingroup dynamic_type
  * @component dynamic_type_api
  *
+ * `DDS_DYNAMIC_MEMBER_TRY_CONSTRUCT_TRIM` only applies to values that have a
+ * length (XTypes 1.3 Table 11), so it requires a member of a string type, a
+ * sequence type, or an array of those, also through typedefs. It is not
+ * allowed on a union discriminator, nor on an enum or bitmask member.
+ *
  * @param[in,out] type Dynamic Type that contains the member to set the try-construct mode for (must be a structure or union type).
  * @param[in] member_id The ID of the member to set the try-construct mode for. Use DDS_DYNAMIC_MEMBER_ID_DISCRIMINATOR
  * for a union discriminator.
  * @param[in] try_construct The try-construct value to set.
  *
  * @return dds_return_t Return code. In case of an error, the return code field in the provided type is also set to this value.
+ * That error is kept: every later operation on the type except dds_dynamic_type_unref fails with it, so the type can no longer be registered.
  *
  * @retval DDS_RETCODE_OK
  *            The flag is updated successfully.
  * @retval DDS_RETCODE_BAD_PARAMETER
- *            One or more of the provided parameters are invalid.
+ *            One or more of the provided parameters are invalid, or the try-construct value is TRIM and
+ *            the member cannot be trimmed.
  * @retval DDS_RETCODE_PRECONDITION_NOT_MET
  *            The provided type is not in the CONSTRUCTING state.
  */

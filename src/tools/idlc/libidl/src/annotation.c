@@ -1115,10 +1115,14 @@ annotate_try_construct(
   } else if (idl_strcasecmp(str, "discard") == 0) {
     *try_construct_p = IDL_DISCARD;
   } else if (idl_strcasecmp(str, "trim") == 0) {
-    /*TRIM can only be used on bounded sequences/strings*/
-    if (!idl_is_bounded(idl_unalias(ts))) {
+    /* TRIM only applies to values that have a length: strings and sequences
+       (XTypes 1.3 Table 11), bounded or not. On an unbounded one it has no
+       effect. idl_unalias also follows a typedef'd array to its element type,
+       so TRIM on such an array applies to its elements. */
+    const idl_type_spec_t *uts = idl_unalias(ts);
+    if (!idl_is_xstring(uts) && !idl_is_sequence(uts)) {
       idl_error(pstate, idl_location(annotation_appl),
-      "@try_construct(%s) can not be applied to types which cannot have bounds", str);
+      "@try_construct(%s) can only be applied to strings and sequences", str);
       return IDL_RETCODE_SEMANTIC_ERROR;
     }
     *try_construct_p = IDL_TRIM;

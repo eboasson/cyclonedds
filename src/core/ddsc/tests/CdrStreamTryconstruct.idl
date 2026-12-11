@@ -178,4 +178,9 @@ module CdrStreamTryconstructOps {
   union ul switch (long) { case 1: long a; };
   @mutable union um switch (e) { case EA: long a; };
   @final struct t { ue f1; ul f2; };
+  @bit_bound(8) bitmask bm { B0 };
+  union uc switch (short) { case 1: e c; };
+  @final struct t2 {
+    e f1; sequence<e> f2; e f3[2]; sequence<long> f4; sequence<long, 2> f5; string<3> f6[2]; bm f7; uc f8;
+  };
 };

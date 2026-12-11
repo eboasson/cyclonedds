@@ -162,6 +162,27 @@ void ddsi_xt_copy (struct ddsi_domaingv *gv, struct xt_type *dst, const struct x
 void ddsi_xt_get_namehash (DDS_XTypes_NameHash name_hash, const char *name)
   ddsrt_nonnull_all;
 
+/** @brief The position of a try-construct setting, for ddsi_xt_tc_valid_for */
+enum ddsi_xt_tc_role {
+  DDSI_XT_TC_MEMBER,        /**< struct member or union case */
+  DDSI_XT_TC_ELEMENT,       /**< collection element */
+  DDSI_XT_TC_DISCRIMINATOR  /**< union discriminator */
+};
+
+/** @brief Whether the try-construct setting in FLAGS has a meaning for a value
+ * of type T in the given role.
+ *
+ * Only TRIM is restricted: it applies to strings, sequences and maps, also as
+ * the innermost elements of an array, and never to a discriminator. Received
+ * types are not checked for this, apart from discriminators: the type builder
+ * reads TRIM where it has no meaning as DISCARD.
+ *
+ * @param[in] t     type of the value; may be NULL for a discriminator
+ * @param[in] flags member or element flags holding the try-construct setting
+ * @param[in] role  position of the setting
+ * @component xtypes_wrapper */
+bool ddsi_xt_tc_valid_for (const struct xt_type *t, uint16_t flags, enum ddsi_xt_tc_role role);
+
 #if defined (__cplusplus)
 }
 #endif

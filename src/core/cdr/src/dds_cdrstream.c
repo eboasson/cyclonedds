@@ -1179,6 +1179,14 @@ static struct ddsrt_ehh *union_arm_cache (struct ddsrt_ehh **cache, uint32_t nla
 ddsrt_nonnull_all
 static void dds_stream_get_ops_info1 (const uint32_t *ops, bool top_level_key_scope, struct dds_cdrstream_ops_info *info, bool in_xcdr1_delimited_scope, uint32_t value_bound_xcdrv, uint32_t tail_bound_xcdrv, bool in_recursive);
 
+/* TRIM only applies to failures caused by a length (XTypes 1.3 Table 11).
+   An enum value has none, and DEF|TRIM is reject (final enums), so TRIM
+   alone on an enum is invalid. Neither idlc nor the type builder emits it. */
+static bool enum_tryconstruct_valid (uint32_t insn, bool for_subtype)
+{
+  return tryconstruct_mode (insn, for_subtype) != TC_TRIM;
+}
+
 ddsrt_nonnull_all
 static const uint32_t *dds_stream_get_ops_info_seq (const uint32_t *ops, uint32_t insn, bool top_level_key_scope, struct dds_cdrstream_ops_info *info, bool in_recursive)
 {
@@ -1194,7 +1202,15 @@ static const uint32_t *dds_stream_get_ops_info_seq (const uint32_t *ops, uint32_
       info->data_types &= ~DDS_DATA_TYPE_IS_MEMCPY_SAFE;
       ops += 2 + bound_op;
       break;
-    case DDS_SOP_VAL_BST: case DDS_SOP_VAL_BWSTR: case DDS_SOP_VAL_ENU:
+    case DDS_SOP_VAL_ENU:
+      if (!enum_tryconstruct_valid (insn, true))
+      {
+        info->ops_valid = false;
+        break;
+      }
+      ops += 3 + bound_op;
+      break;
+    case DDS_SOP_VAL_BST: case DDS_SOP_VAL_BWSTR:
       ops += 3 + bound_op;
       break;
     case DDS_SOP_VAL_BMK:
@@ -1240,6 +1256,11 @@ static const uint32_t *dds_stream_get_ops_info_arr (const uint32_t *ops, uint32_
       ops += 3;
       break;
     case DDS_SOP_VAL_ENU:
+      if (!enum_tryconstruct_valid (insn, true))
+      {
+        info->ops_valid = false;
+        break;
+      }
       ops += 4;
       break;
     case DDS_SOP_VAL_BST: case DDS_SOP_VAL_BWSTR: case DDS_SOP_VAL_BMK:
@@ -1286,7 +1307,7 @@ static const uint32_t *dds_stream_get_ops_info_uni (const uint32_t *ops, bool to
     info->ops_valid = false;
     return ops;
   }
-  if ((disc_type == DDS_SOP_VAL_ENU || disc_type == DDS_SOP_VAL_BMK) && (disc_tc == TC_USE_DEFAULT || disc_tc == TC_TRIM))
+  if ((disc_type == DDS_SOP_VAL_ENU || disc_type == DDS_SOP_VAL_BMK) && disc_tc == TC_USE_DEFAULT)
   {
     info->supported_data_representations &= union_bound_xcdrv;
     if (!(info->supported_data_representations & XCDR1_REP))
@@ -1305,8 +1326,12 @@ static const uint32_t *dds_stream_get_ops_info_uni (const uint32_t *ops, bool to
     }
     switch (valtype)
     {
+      case DDS_SOP_VAL_ENU:
+        if (!enum_tryconstruct_valid (jeq_op[0], false))
+          info->ops_valid = false;
+        break;
       case DDS_SOP_VAL_BLN: case DDS_SOP_VAL_1BY: case DDS_SOP_VAL_2BY: case DDS_SOP_VAL_4BY: case DDS_SOP_VAL_8BY:
-      case DDS_SOP_VAL_WCHAR: case DDS_SOP_VAL_ENU: case DDS_SOP_VAL_16BY:
+      case DDS_SOP_VAL_WCHAR: case DDS_SOP_VAL_16BY:
         break;
       case DDS_SOP_VAL_STR: case DDS_SOP_VAL_WSTR:
         info->descriptor_flags &= ~DDS_TOPIC_FIXED_SIZE;
@@ -1442,13 +1467,28 @@ static void dds_stream_get_ops_info1 (const uint32_t *ops, bool top_level_key_sc
             info->data_types &= ~DDS_DATA_TYPE_IS_MEMCPY_SAFE;
             ops += 2;
             break;
-          case DDS_SOP_VAL_BST: case DDS_SOP_VAL_BWSTR: case DDS_SOP_VAL_ENU:
+          case DDS_SOP_VAL_ENU:
+            if (!enum_tryconstruct_valid (insn, false))
+            {
+              info->ops_valid = false;
+              break;
+            }
+            ops += 3;
+            break;
+          case DDS_SOP_VAL_BST: case DDS_SOP_VAL_BWSTR:
             ops += 3;
             break;
           case DDS_SOP_VAL_BMK:
             ops += 4;
             break;
           case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ:
+            /* An unbounded sequence is never too long, so TRIM has no effect
+               on it, and idlc and the type builder never emit it */
+            if (DDS_OP_TYPE (insn) == DDS_OP_VAL_SEQ && (insn & DDS_OP_FLAG_TYPE_TC_TRIM))
+            {
+              info->ops_valid = false;
+              break;
+            }
             info->descriptor_flags &= ~DDS_TOPIC_FIXED_SIZE;
             info->data_types &= ~DDS_DATA_TYPE_IS_MEMCPY_SAFE;
             ops = dds_stream_get_ops_info_seq (ops, insn, top_level_key_scope, info, in_recursive);

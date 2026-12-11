@@ -175,6 +175,7 @@ if(ENABLE_TYPELIB)
     "typewrap_common.c"
     "typewrap_common.h"
     "typewrap_validation.c"
+    "typewrap_tryconstruct.c"
   )
 endif()
 

@@ -131,6 +131,17 @@ Limitations on backwards compatibility:
   topic descriptors with ``TRIM`` on a discriminator are rejected. ``idlc``
   never accepted it. Such a discriminator used to act as ``USE_DEFAULT`` in
   some cases and as ``DISCARD`` in others.
+* ``@try_construct`` ``TRIM`` is now only accepted where a value has a length
+  to trim: on strings and sequences, also as the elements of an array (XTypes
+  1.3 Table 11). The Dynamic Type API returns ``DDS_RETCODE_BAD_PARAMETER``
+  for it on members and sequence elements of other types, including enums and
+  bitmasks, and keeps that error in the type, so it can no longer be
+  registered. An XML type library with such a ``tryConstruct="trim"`` fails
+  to load, and topic descriptors with ``TRIM`` on an enum or on an unbounded
+  sequence are rejected. Received types with it still match; a reader treats
+  it as ``DISCARD``, where an enum with ``TRIM`` used to act as
+  ``USE_DEFAULT`` in some cases. ``idlc`` now accepts ``TRIM`` on unbounded
+  strings and sequences, where it has no effect on the data.
 
 Noteworthy bug fixes:
 

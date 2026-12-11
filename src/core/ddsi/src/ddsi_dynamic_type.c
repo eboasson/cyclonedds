@@ -1300,10 +1300,14 @@ dds_return_t ddsi_dynamic_type_member_set_hashid (struct ddsi_type *type, uint32
   return ret;
 }
 
-static void set_try_construct (uint16_t * const flags, enum dds_dynamic_type_try_construct try_construct)
+/* Sets the try-construct bits in FLAGS of a value of type T. TRIM is refused
+   where it has no meaning (see ddsi_xt_tc_valid_for). Rejecting it here
+   rather than at registration makes the error point at the call that caused
+   it. */
+static dds_return_t set_try_construct (uint16_t * const flags, const struct ddsi_type *t, enum ddsi_xt_tc_role role, enum dds_dynamic_type_try_construct try_construct)
 {
   const uint16_t tc_mask = (uint16_t)(DDS_XTypes_TRY_CONSTRUCT1 | DDS_XTypes_TRY_CONSTRUCT2);
-  uint16_t tc_set = 0;
+  uint16_t tc_set;
   switch (try_construct)
   {
     case DDS_DYNAMIC_MEMBER_TRY_CONSTRUCT_DISCARD:
@@ -1315,8 +1319,13 @@ static void set_try_construct (uint16_t * const flags, enum dds_dynamic_type_try
     case DDS_DYNAMIC_MEMBER_TRY_CONSTRUCT_TRIM:
       tc_set = DDS_XTypes_TRY_CONSTRUCT_TRIM;
       break;
+    default:
+      return DDS_RETCODE_BAD_PARAMETER;
   }
+  if (!ddsi_xt_tc_valid_for (t ? &t->xt : NULL, tc_set, role))
+    return DDS_RETCODE_BAD_PARAMETER;
   *flags = (uint16_t) ((*flags & ~tc_mask) | tc_set);
+  return DDS_RETCODE_OK;
 }
 
 dds_return_t ddsi_dynamic_type_member_set_try_construct (struct ddsi_type *type, uint32_t member_id, enum dds_dynamic_type_try_construct try_construct)
@@ -1327,32 +1336,28 @@ dds_return_t ddsi_dynamic_type_member_set_try_construct (struct ddsi_type *type,
   uint32_t member_index;
   if (type->xt._d == DDS_XTypes_TK_STRUCTURE)
   {
-    if ((ret = find_struct_member (type, member_id, &member_index)) == DDS_RETCODE_OK)
-      set_try_construct (&type->xt._u.structure.members.seq[member_index].flags, try_construct);
+    if ((ret = find_struct_member (type, member_id, &member_index)) != DDS_RETCODE_OK)
+      return ret;
+    struct xt_struct_member * const m = &type->xt._u.structure.members.seq[member_index];
+    return set_try_construct (&m->flags, m->type, DDSI_XT_TC_MEMBER, try_construct);
   }
   else
   {
     enum dynamic_union_member_selection selection;
     if ((ret = find_union_member (type, member_id, &selection, &member_index)) != DDS_RETCODE_OK)
       return ret;
-    /* A discriminator has no length that could be trimmed (XTypes 1.3
-       Table 11), and type validation rejects a TRIM discriminator. */
-    if (selection == DYNAMIC_UNION_MEMBER_DISCRIMINATOR && try_construct == DDS_DYNAMIC_MEMBER_TRY_CONSTRUCT_TRIM)
-      return DDS_RETCODE_BAD_PARAMETER;
-    uint16_t * const flags = (selection == DYNAMIC_UNION_MEMBER_DISCRIMINATOR)
-      ? &type->xt._u.union_type.disc_flags
-      : &type->xt._u.union_type.members.seq[member_index].flags;
-    set_try_construct (flags, try_construct);
+    if (selection == DYNAMIC_UNION_MEMBER_DISCRIMINATOR)
+      return set_try_construct (&type->xt._u.union_type.disc_flags, type->xt._u.union_type.disc_type, DDSI_XT_TC_DISCRIMINATOR, try_construct);
+    struct xt_union_member * const m = &type->xt._u.union_type.members.seq[member_index];
+    return set_try_construct (&m->flags, m->type, DDSI_XT_TC_MEMBER, try_construct);
   }
-  return ret;
 }
 
 dds_return_t ddsi_dynamic_type_set_try_construct (struct ddsi_type *type, enum dds_dynamic_type_try_construct try_construct)
 {
   assert (type->state == DDSI_TYPE_CONSTRUCTING);
   assert (type->xt._d == DDS_XTypes_TK_SEQUENCE);
-  set_try_construct (&type->xt._u.seq.c.element_flags, try_construct);
-  return DDS_RETCODE_OK;
+  return set_try_construct (&type->xt._u.seq.c.element_flags, type->xt._u.seq.c.element_type, DDSI_XT_TC_ELEMENT, try_construct);
 }
 
 /* A previously installed graph can still be awaiting validation. Registration

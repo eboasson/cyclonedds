@@ -988,6 +988,34 @@ static const struct xt_type *ddsi_xt_unalias (const struct xt_type *t)
   return t->_d == DDS_XTypes_TK_ALIAS ? ddsi_xt_unalias (&t->_u.alias.related_type->xt) : t;
 }
 
+bool ddsi_xt_tc_valid_for (const struct xt_type *t, uint16_t flags, enum ddsi_xt_tc_role role)
+{
+  if ((flags & (DDS_XTypes_TRY_CONSTRUCT1 | DDS_XTypes_TRY_CONSTRUCT2)) != DDS_XTypes_TRY_CONSTRUCT_TRIM)
+    return true;
+  /* XTypes 1.3 Table 11 defines TRIM only for failures caused by the length
+     of a string, sequence or map. A discriminator never has a length. */
+  if (role == DDSI_XT_TC_DISCRIMINATOR)
+    return false;
+  assert (t != NULL);
+  /* TRIM on an array means TRIM on its innermost elements, which is how
+     Cyclone has always handled it, and how older idlc publishes it */
+  t = ddsi_xt_unalias (t);
+  while (t->_d == DDS_XTypes_TK_ARRAY)
+    t = ddsi_xt_unalias (&t->_u.array.c.element_type->xt);
+  switch (t->_d)
+  {
+    case DDS_XTypes_TK_STRING8:
+    case DDS_XTypes_TK_STRING16:
+    case DDS_XTypes_TK_SEQUENCE:
+    case DDS_XTypes_TK_MAP:
+      return true;
+    default:
+      /* A bitmask has no length either: outside keys and discriminators a
+         reader keeps the bits it knows, whatever the setting (Table 18) */
+      return false;
+  }
+}
+
 static bool xt_definition_in_progress (const struct ddsi_type *type)
 {
   return (type->state == DDSI_TYPE_CONSTRUCTING || type->state == DDSI_TYPE_COMPLETING) && !ddsi_typeid_is_none (&type->xt.id);
@@ -1649,12 +1677,10 @@ static dds_return_t xt_valid_member_flags (struct ddsi_domaingv *gv, uint16_t fl
         ret = DDS_RETCODE_BAD_PARAMETER;
       if ((flags & (T1|T2)) == 0 && !gv->config.allow_invalid_try_construct)
         ret = DDS_RETCODE_BAD_PARAMETER;
-      /* TRIM only applies to values that have a length (strings, sequences and
-         maps, XTypes 1.3 Table 11), and a discriminator is never such a value.
-         Cyclone used to accept it and then misread data, so a TRIM
-         discriminator invalidates the type, whatever AllowInvalidTryConstruct
-         says: that option is only about the 00 encoding. */
-      if ((flags & (T1|T2)) == (T1|T2))
+      /* Cyclone used to accept TRIM on a discriminator and then misread data,
+         so it invalidates the type, whatever AllowInvalidTryConstruct says:
+         that option is only about the 00 encoding. */
+      if (!ddsi_xt_tc_valid_for (NULL, flags, DDSI_XT_TC_DISCRIMINATOR))
         ret = DDS_RETCODE_BAD_PARAMETER;
       if (in_key && (flags & O))
         ret = DDS_RETCODE_BAD_PARAMETER;

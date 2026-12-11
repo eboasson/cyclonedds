@@ -290,6 +290,16 @@ static dds_return_t get_typespec (const struct make_context *ctxt, const struct 
     return rc;
   if (seqmaxlength != 0)
   {
+    // FIXME: spec doesn't define a way to specify try-construct for a sequence element, this is my own hack
+    // Read it before creating the sequence, so that an unknown value leaves
+    // nothing to clean up but the element type
+    enum dds_dynamic_type_try_construct tc;
+    if ((rc = get_try_construct (m, "elementTryConstruct", &tc, err)) != 0)
+    {
+      if (mtspec.kind == DDS_DYNAMIC_TYPE_KIND_DEFINITION)
+        (void) dds_dynamic_type_unref (&mtspec.type.type);
+      return rc;
+    }
     char *seqname;
     ddsrt_asprintf (&seqname, "dds_sequence_%s", type);
     for (char *c = seqname; *c; c++)
@@ -301,17 +311,13 @@ static dds_return_t get_typespec (const struct make_context *ctxt, const struct 
       .bounds = (uint32_t[]) { seqmaxlength },
       .num_bounds = (seqmaxlength == UINT32_MAX) ? 0 : 1
     });
-    // FIXME: spec doesn't define a way to specify try-construct for a sequence element, this is my own hack
-    enum dds_dynamic_type_try_construct tc;
-    if ((rc = get_try_construct (m, "elementTryConstruct", &tc, err)) != 0)
-    {
-      ddsrt_free (seqname);
-      return rc;
-    }
     rc = dds_dynamic_type_set_try_construct (&dseq, tc);
     ddsrt_free (seqname);
     if (rc != DDS_RETCODE_OK)
-      return dtl_set_error (err, m, "set_try_construct failed: %s\n", dds_strretcode (rc));
+    {
+      (void) dds_dynamic_type_unref (&dseq);
+      return dtl_set_error (err, m, "set_try_construct failed for sequence element: %s\n", dds_strretcode (rc));
+    }
     mtspec = DDS_DYNAMIC_TYPE_SPEC (dseq);
   }
 

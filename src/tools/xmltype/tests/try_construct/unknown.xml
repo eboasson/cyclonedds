@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  An unknown try-construct value for the elements of a sequence of bounded
+  strings fails to load, without leaking the string or the sequence type.
+-->
+<dds>
+  <types>
+    <module name="TryConstruct">
+      <struct name="Unknown" extensibility="appendable">
+        <member name="q" type="string" stringMaxLength="4" sequenceMaxLength="-1" elementTryConstruct="bogus"/>
+      </struct>
+    </module>
+  </types>
+</dds>

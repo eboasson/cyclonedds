@@ -417,6 +417,21 @@ The [enumeration and bitmask cases](enum_bitmask/CMakeLists.txt) include a
 16-bit bitmask without any flags. The value zero and the guard that follows
 the bitmask were preserved in both XCDR1 and XCDR2.
 
+## Try-construct placement
+
+The [try-construct cases](try_construct/CMakeLists.txt) check where
+`tryConstruct="trim"` is allowed. TRIM only applies to values that have a
+length (XTypes 1.3 Table 11): strings and sequences, also as the elements
+of an array. Loading the type library fails if TRIM is set on a union
+discriminator, an `int32` member, an enum or bitmask member, a union case,
+or the elements of an `int32` sequence. DISCARD and USE_DEFAULT on the
+discriminator load. TRIM on an array of bounded strings trims each element:
+a writer's string longer than the reader's bound of four reaches the reader
+as its first four characters. An unknown `elementTryConstruct` value fails
+to load, too.
+
+Run them with `ctest --test-dir build -R '^xmltype_(check_)?try_construct_'`.
+
 ## Tool behavior
 
 The [wide-discriminator union cases](unions/CMakeLists.txt) check that

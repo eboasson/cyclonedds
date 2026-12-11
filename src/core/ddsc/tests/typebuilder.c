@@ -21,6 +21,8 @@
 #include "dds/ddsi/ddsi_typelib.h"
 #include "dds/ddsi/ddsi_typebuilder.h"
 #include "ddsi__xt_impl.h"
+#include "ddsi__typelib.h"
+#include "ddsi__typewrap.h"
 #include "dds__types.h"
 #include "dds__topic.h"
 #include "CdrStreamKeySize.h"
@@ -153,7 +155,8 @@ CU_TheoryDataPoints (ddsc_typebuilder, topic_desc) = {
                  &D(EmptyExternal), &SerdataKeyStringBounded_desc, &SerdataEmptyExternalFinal_desc, &SerdataOnlyEmptyExternal_desc,
                  &CdrStreamKeySize_shared_union_key_desc, &CdrStreamKeySize_shared_union_key_offsets_desc,
                  &CdrStreamMutable_newer_desc, &CdrStreamMutable_declared_desc,
-                 &TypeBuilderKeylist_selected_first_desc, &TypeBuilderKeylist_ordinary_first_desc ),
+                 &TypeBuilderKeylist_selected_first_desc, &TypeBuilderKeylist_ordinary_first_desc,
+                 &TypeBuilderTrim_unbounded_desc ),
 };
 #undef D
 
@@ -1244,4 +1247,143 @@ CU_Theory ((bool disc_is_key), ddsc_typebuilder, union_member_key,
   dds_delete_topic_descriptor (desc);
   dds_free_typeinfo (type_info);
   dds_dynamic_type_unref (&dstruct);
+}
+
+/* Adds a received complete type object to the type library, returns the type
+   with a reference */
+static struct ddsi_type *add_received_typeobj (struct ddsi_domaingv *gv, const struct DDS_XTypes_TypeObject *to, ddsi_typeid_t *id)
+{
+  CU_ASSERT_EQ_FATAL (ddsi_typeobj_get_hash_id (to, id), DDS_RETCODE_OK);
+  struct ddsi_type *type;
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  CU_ASSERT_EQ_FATAL (ddsi_type_ref_id_locked (gv, &type, id), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (ddsi_type_add_typeobj (gv, type, to), DDS_RETCODE_OK);
+  ddsrt_mutex_unlock (&gv->typelib_lock);
+  return type;
+}
+
+/* Type validation accepts TRIM where it has no meaning on received members
+   and elements, so that deployed peers keep matching. The type builder must
+   then build them as DISCARD: TRIM on an enum used to act as USE_DEFAULT in
+   some paths, and the ops validation refuses it. TRIM on a bitmask becomes
+   DISCARD as well. TRIM on strings, including unbounded ones, and on arrays
+   of strings is kept where it has an effect. */
+CU_Test (ddsc_typebuilder, invalid_trim_maps_to_discard, .init = typebuilder_init, .fini = typebuilder_fini)
+{
+  struct ddsi_domaingv *gv = get_domaingv (g_participant);
+  const uint16_t trim = DDS_XTypes_TRY_CONSTRUCT_TRIM;
+
+  struct DDS_XTypes_CompleteEnumeratedLiteral literals[] = {
+    { .common = { .value = 0, .flags = DDS_XTypes_IS_DEFAULT }, .detail.name = "A" },
+    { .common = { .value = 1 }, .detail.name = "B" }
+  };
+  struct DDS_XTypes_TypeObject enum_to = { ._d = DDS_XTypes_EK_COMPLETE, ._u.complete = { ._d = DDS_XTypes_TK_ENUM,
+    ._u.enumerated_type = { .enum_flags = DDS_XTypes_IS_APPENDABLE,
+      .header = { .common.bit_bound = 32, .detail.type_name = "TrimEnum" },
+      .literal_seq = { ._maximum = 2, ._length = 2, ._buffer = literals } } } };
+  struct DDS_XTypes_CompleteBitflag bitflags[] = { { .common.position = 0, .detail.name = "F0" } };
+  struct DDS_XTypes_TypeObject bitmask_to = { ._d = DDS_XTypes_EK_COMPLETE, ._u.complete = { ._d = DDS_XTypes_TK_BITMASK,
+    ._u.bitmask_type = { .bitmask_flags = DDS_XTypes_IS_FINAL,
+      .header = { .common.bit_bound = 8, .detail.type_name = "TrimBitmask" },
+      .flag_seq = { ._maximum = 1, ._length = 1, ._buffer = bitflags } } } };
+  ddsi_typeid_t enum_id, bitmask_id, struct_id;
+  struct ddsi_type *enum_type = add_received_typeobj (gv, &enum_to, &enum_id);
+  struct ddsi_type *bitmask_type = add_received_typeobj (gv, &bitmask_to, &bitmask_id);
+
+  struct DDS_XTypes_TypeIdentifier enum_seq = { ._d = DDS_XTypes_TI_PLAIN_SEQUENCE_SMALL, ._u.seq_sdefn = {
+    .header = { .equiv_kind = DDS_XTypes_EK_COMPLETE, .element_flags = trim }, .element_identifier = &enum_id.x } };
+  struct DDS_XTypes_TypeIdentifier bstring = { ._d = DDS_XTypes_TI_STRING8_SMALL, ._u.string_sdefn.bound = 4 };
+  DDS_XTypes_SBound dims[] = { 2 };
+  struct DDS_XTypes_TypeIdentifier bstring_array = { ._d = DDS_XTypes_TI_PLAIN_ARRAY_SMALL, ._u.array_sdefn = {
+    .header = { .equiv_kind = DDS_XTypes_EK_BOTH, .element_flags = trim },
+    .array_bound_seq = { ._maximum = 1, ._length = 1, ._buffer = dims }, .element_identifier = &bstring } };
+  const struct {
+    const char *name;
+    struct DDS_XTypes_TypeIdentifier type_id;
+    uint16_t flags;
+    uint32_t ops_tc;
+  } members[] = {
+    { "e", enum_id.x, trim, 0 },
+    { "b", bitmask_id.x, trim, 0 },
+    { "q", enum_seq, DDS_XTypes_TRY_CONSTRUCT_DISCARD, 0 },
+    { "s", bstring, trim, DDS_OP_FLAG_TYPE_TC_TRIM },
+    { "a", bstring_array, trim, DDS_OP_FLAG_SUBTYPE_TC_TRIM },
+    { "u", { ._d = DDS_XTypes_TI_STRING8_SMALL }, trim, 0 },
+    { "d", enum_id.x, DDS_XTypes_TRY_CONSTRUCT_USE_DEFAULT, DDS_OP_FLAG_TYPE_TC_DEF }
+  };
+  enum { NMEMBERS = sizeof (members) / sizeof (members[0]) };
+  struct DDS_XTypes_CompleteStructMember struct_members[NMEMBERS];
+  memset (struct_members, 0, sizeof (struct_members));
+  for (uint32_t n = 0; n < NMEMBERS; n++)
+  {
+    struct_members[n].common = (struct DDS_XTypes_CommonStructMember) { .member_id = n, .member_flags = members[n].flags, .member_type_id = members[n].type_id };
+    ddsrt_strlcpy (struct_members[n].detail.name, members[n].name, sizeof (struct_members[n].detail.name));
+  }
+  struct DDS_XTypes_TypeObject struct_to = { ._d = DDS_XTypes_EK_COMPLETE, ._u.complete = { ._d = DDS_XTypes_TK_STRUCTURE,
+    ._u.struct_type = { .struct_flags = DDS_XTypes_IS_FINAL, .header.detail.type_name = "TrimStruct",
+      .member_seq = { ._maximum = NMEMBERS, ._length = NMEMBERS, ._buffer = struct_members } } } };
+  struct ddsi_type *struct_type = add_received_typeobj (gv, &struct_to, &struct_id);
+  CU_ASSERT_EQ_FATAL (struct_type->state, DDSI_TYPE_RESOLVED);
+
+  dds_topic_descriptor_t generated = { 0 };
+  CU_ASSERT_EQ_FATAL (ddsi_topic_descriptor_from_type (gv, &generated, struct_type), DDS_RETCODE_OK);
+  uint32_t n = 0;
+  for (uint32_t i = 0; i < generated.m_nops && n < NMEMBERS; i++)
+  {
+    if (DDS_OP (generated.m_ops[i]) != DDS_OP_ADR)
+      continue;
+    tprintf ("member %s ops 0x%08"PRIx32"\n", members[n].name, generated.m_ops[i]);
+    const uint32_t tc = generated.m_ops[i] & (DDS_OP_FLAG_TYPE_TC_DEF | DDS_OP_FLAG_TYPE_TC_TRIM | DDS_OP_FLAG_SUBTYPE_TC_DEF | DDS_OP_FLAG_SUBTYPE_TC_TRIM);
+    CU_ASSERT_EQ (tc, members[n].ops_tc);
+    n++;
+  }
+  CU_ASSERT_EQ (n, NMEMBERS);
+
+  /* The ops validation accepts the result */
+  struct dds_cdrstream_desc desc;
+  CU_ASSERT_EQ (dds_cdrstream_desc_from_topic_desc (&desc, &generated), DDS_RETCODE_OK);
+  dds_cdrstream_desc_fini (&desc, &dds_cdrstream_default_allocator);
+  ddsi_topic_descriptor_fini (&generated);
+
+  ddsi_type_unref (gv, struct_type);
+  ddsi_type_unref (gv, bitmask_type);
+  ddsi_type_unref (gv, enum_type);
+}
+
+/* idlc accepts TRIM on unbounded strings and sequences. It is published in
+   the TypeObject, but an unbounded value is never too long, so the ops do
+   not carry it (the topic_desc test checks the type builder does the same) */
+CU_Test (ddsc_typebuilder, unbounded_trim, .init = typebuilder_init, .fini = typebuilder_fini)
+{
+  const dds_topic_descriptor_t *desc = &TypeBuilderTrim_unbounded_desc;
+  char topic_name[100];
+  create_unique_topic_name ("typebuilder_unbounded_trim", topic_name, sizeof (topic_name));
+  const dds_entity_t topic = dds_create_topic (g_participant, desc, topic_name, NULL, NULL);
+  CU_ASSERT_GT_FATAL (topic, 0);
+  struct ddsi_type *type;
+  topic_type_ref (topic, &type);
+  const uint16_t tc_mask = DDS_XTypes_TRY_CONSTRUCT1 | DDS_XTypes_TRY_CONSTRUCT2;
+  const struct xt_struct_member_seq *members = &type->xt._u.structure.members;
+  CU_ASSERT_EQ_FATAL (members->length, 5);
+  CU_ASSERT_EQ (members->seq[0].flags & tc_mask, DDS_XTypes_TRY_CONSTRUCT_TRIM);
+  CU_ASSERT_EQ (members->seq[1].flags & tc_mask, DDS_XTypes_TRY_CONSTRUCT_TRIM);
+  CU_ASSERT_EQ (members->seq[2].flags & tc_mask, DDS_XTypes_TRY_CONSTRUCT_TRIM);
+  CU_ASSERT_EQ (members->seq[3].flags & tc_mask, DDS_XTypes_TRY_CONSTRUCT_DISCARD);
+  CU_ASSERT_EQ_FATAL (members->seq[3].type->xt._d, DDS_XTypes_TK_SEQUENCE);
+  CU_ASSERT_EQ (members->seq[3].type->xt._u.seq.c.element_flags & tc_mask, DDS_XTypes_TRY_CONSTRUCT_TRIM);
+  CU_ASSERT_EQ (members->seq[4].flags & tc_mask, DDS_XTypes_TRY_CONSTRUCT_TRIM);
+  topic_type_unref (topic, type);
+
+  const uint32_t tc_ops = DDS_OP_FLAG_TYPE_TC_DEF | DDS_OP_FLAG_TYPE_TC_TRIM | DDS_OP_FLAG_SUBTYPE_TC_DEF | DDS_OP_FLAG_SUBTYPE_TC_TRIM;
+  uint32_t n = 0;
+  for (uint32_t i = 0; i < desc->m_nops && n < 5; i++)
+  {
+    if (DDS_OP (desc->m_ops[i]) != DDS_OP_ADR)
+      continue;
+    // only the bounded string has a length that can be trimmed
+    CU_ASSERT_EQ (desc->m_ops[i] & tc_ops, (n == 4) ? DDS_OP_FLAG_TYPE_TC_TRIM : 0);
+    n++;
+  }
+  CU_ASSERT_EQ (n, 5);
+  CU_ASSERT_EQ (dds_delete (topic), DDS_RETCODE_OK);
 }

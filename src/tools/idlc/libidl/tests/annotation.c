@@ -1341,6 +1341,24 @@ CU_Test(idl_annotation, try_construct)
       IDL_RETCODE_SEMANTIC_ERROR},
     {S("@try_construct(TRIM)", "string", "<5>"),
       IDL_RETCODE_OK, false, IDL_TRIM},
+    /* TRIM applies to strings and sequences, bounded or not (XTypes 1.3
+       Table 11). Unbounded ones are never too long, so it has no effect. */
+    {S("@try_construct(TRIM)", "string", ""),
+      IDL_RETCODE_OK, false, IDL_TRIM},
+    {S("@try_construct(TRIM)", "wstring", ""),
+      IDL_RETCODE_OK, false, IDL_TRIM},
+    {S("@try_construct(TRIM)", "sequence<long>", ""),
+      IDL_RETCODE_OK, false, IDL_TRIM},
+    {U("@try_construct(TRIM)", "string"),
+      IDL_RETCODE_OK, false, IDL_TRIM},
+    {U_L("@try_construct(TRIM)"),
+      IDL_RETCODE_SEMANTIC_ERROR},
+    {"enum e { E0 }; struct s { @try_construct(TRIM) e mem; };",
+      IDL_RETCODE_SEMANTIC_ERROR},
+    {"bitmask b { B0 }; struct s { @try_construct(TRIM) b mem; };",
+      IDL_RETCODE_SEMANTIC_ERROR},
+    {"union u switch(@try_construct(TRIM) long) { case 1: long l; };",
+      IDL_RETCODE_SEMANTIC_ERROR},
   };
 
   for (size_t i = 0; i < sizeof(tests)/sizeof(tests[0]); i++) {

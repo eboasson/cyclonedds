@@ -9,8 +9,13 @@
 # SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
 #
 
+# Every setting in types.xml is a variable, so that each test can set one of
+# them to TRIM. xmltype only expands variables when given -E, hence the
+# defaults. Appendable unions need XCDR2.
+set(defaults -E DISC_TC=discard)
+
 # A discriminator can be DISCARD or USE_DEFAULT, but it has no length that
-# TRIM could cut. Appendable unions need XCDR2.
+# TRIM could cut.
 foreach(tc discard use_default)
   xmltype_case(try_construct_discriminator_${tc} XCDR 2
     -E DISC_TC=${tc} -e choice.xml types.xml TryConstruct::Holder choice.xml)
@@ -18,3 +23,24 @@ endforeach()
 xmltype_expect_failure(try_construct_discriminator_trim
   "failed to set try_construct attribute for union discriminator: Bad Parameter"
   -E DISC_TC=trim -e choice.xml types.xml TryConstruct::Holder choice.xml)
+
+# Nor do integers, enums and bitmasks, as members, union cases or sequence
+# elements. A reader keeps the known bits of a bitmask anyway.
+foreach(var INT_TC ENUM_TC BITMASK_TC CASE_TC)
+  string(TOLOWER "${var}" name)
+  xmltype_expect_failure(try_construct_${name}_trim
+    "set_try_construct failed: Bad Parameter"
+    ${defaults} -E ${var}=trim -e choice.xml types.xml TryConstruct::Holder choice.xml)
+endforeach()
+xmltype_expect_failure(try_construct_element_tc_trim
+  "set_try_construct failed for sequence element: Bad Parameter"
+  ${defaults} -E ELEMENT_TC=trim -e choice.xml types.xml TryConstruct::Holder choice.xml)
+
+# TRIM on an array of bounded strings trims each element.
+xmltype_case(try_construct_string_array_trim
+  ${defaults} -e trimmed.xml types.xml TryConstruct::Wide/TryConstruct::Narrow long.xml)
+
+# An unknown setting fails to load as well.
+xmltype_expect_failure(try_construct_element_tc_unknown
+  "unknown try_construct bogus"
+  unknown.xml TryConstruct::Unknown)

@@ -1377,3 +1377,56 @@ CU_Test (ddsc_typewrap, validate_disc_trim, .init = typewrap_init, .fini = typew
   }
   gv->config.allow_invalid_try_construct = false;
 }
+
+/* TRIM on a member that cannot be trimmed is refused by the local APIs, but a
+   received type with it stays valid, so that deployed peers keep matching.
+   The type builder reads it as DISCARD. */
+CU_Test (ddsc_typewrap, validate_member_trim_lenient, .init = typewrap_init, .fini = typewrap_fini)
+{
+  struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+  struct ddsi_type int32_type = { .refc = 1, .xt = { ._d = DDS_XTypes_TK_INT32 } };
+  struct xt_enum_literal literal = { .value = 0, .detail.name = "A" };
+  struct ddsi_type enum_type = {
+    .refc = 1,
+    .xt = { .kind = DDSI_TYPEID_KIND_COMPLETE, ._d = DDS_XTypes_TK_ENUM, ._u.enum_type = {
+      .flags = DDS_XTypes_IS_APPENDABLE, .bit_bound = 32, .literals = { .length = 1, .seq = &literal }
+    } }
+  };
+  init_test_hash_id (&enum_type.xt.id, 1);
+  struct xt_bitflag bitflag = { .position = 0, .detail.name = "F" };
+  struct ddsi_type bitmask_type = {
+    .refc = 1,
+    .xt = { .kind = DDSI_TYPEID_KIND_COMPLETE, ._d = DDS_XTypes_TK_BITMASK, ._u.bitmask = {
+      .flags = DDS_XTypes_IS_FINAL, .bit_bound = 8, .bitflags = { .length = 1, .seq = &bitflag }
+    } }
+  };
+  init_test_hash_id (&bitmask_type.xt.id, 2);
+  struct ddsi_type *member_types[] = { &int32_type, &enum_type, &bitmask_type };
+  for (size_t i = 0; i < sizeof (member_types) / sizeof (member_types[0]); i++)
+  {
+    struct ddsi_type s;
+    struct xt_struct_member member = { .id = 1, .flags = DDS_XTypes_TRY_CONSTRUCT_TRIM, .type = member_types[i] };
+    init_assignability_struct (&s, 3, DDS_XTypes_IS_FINAL, 1, &member);
+    CU_ASSERT_EQ (ddsi_xt_validate (gv, &s), DDS_RETCODE_OK);
+
+    int32_t label = 1;
+    struct xt_union_member umember = {
+      .id = 1, .flags = DDS_XTypes_TRY_CONSTRUCT_TRIM, .type = member_types[i],
+      .label_seq = { ._maximum = 1, ._length = 1, ._buffer = &label }
+    };
+    struct ddsi_type u = {
+      .refc = 1,
+      .xt = { .kind = DDSI_TYPEID_KIND_COMPLETE, ._d = DDS_XTypes_TK_UNION, ._u.union_type = {
+        .flags = DDS_XTypes_IS_FINAL, .disc_type = &int32_type, .disc_flags = DDS_XTypes_TRY_CONSTRUCT_DISCARD,
+        .members = { .length = 1, .seq = &umember }
+      } }
+    };
+    init_test_hash_id (&u.xt.id, 4);
+    CU_ASSERT_EQ (ddsi_xt_validate (gv, &u), DDS_RETCODE_OK);
+
+    struct ddsi_type seq;
+    init_assignability_sequence (&seq, member_types[i], 0, false);
+    seq.xt._u.seq.c.element_flags = DDS_XTypes_TRY_CONSTRUCT_TRIM;
+    CU_ASSERT_EQ (ddsi_xt_validate (gv, &seq), DDS_RETCODE_OK);
+  }
+}

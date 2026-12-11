@@ -7617,6 +7617,7 @@ static dds_return_t tc_validate_patched_ops (const dds_topic_descriptor_t *topic
 CU_Test (ddsc_cdrstream, tryconstruct_ops_validation)
 {
   const uint32_t subtype_tc = DDS_OP_FLAG_SUBTYPE_TC_DEF | DDS_OP_FLAG_SUBTYPE_TC_TRIM;
+  const uint32_t type_tc = DDS_OP_FLAG_TYPE_TC_DEF | DDS_OP_FLAG_TYPE_TC_TRIM;
   const struct {
     const char *what;
     const dds_topic_descriptor_t *desc;
@@ -7633,7 +7634,25 @@ CU_Test (ddsc_cdrstream, tryconstruct_ops_validation)
     { "long discriminator, trim", &CdrStreamTryconstructOps_t_desc, DDS_OP_ADR, DDS_OP_VAL_UNI, DDS_OP_VAL_4BY, subtype_tc, DDS_OP_FLAG_SUBTYPE_TC_TRIM, DDS_RETCODE_BAD_PARAMETER },
     { "mutable union discriminator, trim", &CdrStreamTryconstructOps_um_desc, DDS_OP_ADR, DDS_OP_VAL_UNI, DDS_OP_VAL_ENU, subtype_tc, DDS_OP_FLAG_SUBTYPE_TC_TRIM, DDS_RETCODE_BAD_PARAMETER },
     { "bitmask discriminator, discard", &CdrStreamTryconstructBmMask_td_desc, DDS_OP_ADR, DDS_OP_VAL_UNI, DDS_OP_VAL_BMK, subtype_tc, 0, DDS_RETCODE_OK },
-    { "bitmask discriminator, trim", &CdrStreamTryconstructBmMask_td_desc, DDS_OP_ADR, DDS_OP_VAL_UNI, DDS_OP_VAL_BMK, subtype_tc, DDS_OP_FLAG_SUBTYPE_TC_TRIM, DDS_RETCODE_BAD_PARAMETER }
+    { "bitmask discriminator, trim", &CdrStreamTryconstructBmMask_td_desc, DDS_OP_ADR, DDS_OP_VAL_UNI, DDS_OP_VAL_BMK, subtype_tc, DDS_OP_FLAG_SUBTYPE_TC_TRIM, DDS_RETCODE_BAD_PARAMETER },
+    /* An enum value has no length either. DEF|TRIM (reject) is what idlc
+       emits for final enums. */
+    { "enum, use_default", &CdrStreamTryconstructOps_t2_desc, DDS_OP_ADR, DDS_OP_VAL_ENU, 0, type_tc, DDS_OP_FLAG_TYPE_TC_DEF, DDS_RETCODE_OK },
+    { "enum, reject", &CdrStreamTryconstructOps_t2_desc, DDS_OP_ADR, DDS_OP_VAL_ENU, 0, type_tc, type_tc, DDS_RETCODE_OK },
+    { "enum, trim", &CdrStreamTryconstructOps_t2_desc, DDS_OP_ADR, DDS_OP_VAL_ENU, 0, type_tc, DDS_OP_FLAG_TYPE_TC_TRIM, DDS_RETCODE_BAD_PARAMETER },
+    { "enum sequence element, reject", &CdrStreamTryconstructOps_t2_desc, DDS_OP_ADR, DDS_OP_VAL_SEQ, DDS_OP_VAL_ENU, subtype_tc, subtype_tc, DDS_RETCODE_OK },
+    { "enum sequence element, trim", &CdrStreamTryconstructOps_t2_desc, DDS_OP_ADR, DDS_OP_VAL_SEQ, DDS_OP_VAL_ENU, subtype_tc, DDS_OP_FLAG_SUBTYPE_TC_TRIM, DDS_RETCODE_BAD_PARAMETER },
+    { "enum array element, use_default", &CdrStreamTryconstructOps_t2_desc, DDS_OP_ADR, DDS_OP_VAL_ARR, DDS_OP_VAL_ENU, subtype_tc, DDS_OP_FLAG_SUBTYPE_TC_DEF, DDS_RETCODE_OK },
+    { "enum array element, trim", &CdrStreamTryconstructOps_t2_desc, DDS_OP_ADR, DDS_OP_VAL_ARR, DDS_OP_VAL_ENU, subtype_tc, DDS_OP_FLAG_SUBTYPE_TC_TRIM, DDS_RETCODE_BAD_PARAMETER },
+    { "enum union case, use_default", &CdrStreamTryconstructOps_t2_desc, DDS_OP_JEQ4, DDS_OP_VAL_ENU, 0, type_tc, DDS_OP_FLAG_TYPE_TC_DEF, DDS_RETCODE_OK },
+    { "enum union case, trim", &CdrStreamTryconstructOps_t2_desc, DDS_OP_JEQ4, DDS_OP_VAL_ENU, 0, type_tc, DDS_OP_FLAG_TYPE_TC_TRIM, DDS_RETCODE_BAD_PARAMETER },
+    /* An unbounded sequence is never too long, so TRIM has no effect on it */
+    { "unbounded sequence, trim", &CdrStreamTryconstructOps_t2_desc, DDS_OP_ADR, DDS_OP_VAL_SEQ, DDS_OP_VAL_4BY, type_tc, DDS_OP_FLAG_TYPE_TC_TRIM, DDS_RETCODE_BAD_PARAMETER },
+    { "unbounded sequence, reject", &CdrStreamTryconstructOps_t2_desc, DDS_OP_ADR, DDS_OP_VAL_SEQ, DDS_OP_VAL_4BY, type_tc, type_tc, DDS_RETCODE_BAD_PARAMETER },
+    /* What older descriptors and the bitmask rules use stays valid */
+    { "bounded sequence, trim", &CdrStreamTryconstructOps_t2_desc, DDS_OP_ADR, DDS_OP_VAL_BSQ, DDS_OP_VAL_4BY, type_tc, DDS_OP_FLAG_TYPE_TC_TRIM, DDS_RETCODE_OK },
+    { "bounded string array element, trim", &CdrStreamTryconstructOps_t2_desc, DDS_OP_ADR, DDS_OP_VAL_ARR, DDS_OP_VAL_BST, subtype_tc, DDS_OP_FLAG_SUBTYPE_TC_TRIM, DDS_RETCODE_OK },
+    { "bitmask, trim", &CdrStreamTryconstructOps_t2_desc, DDS_OP_ADR, DDS_OP_VAL_BMK, 0, type_tc, DDS_OP_FLAG_TYPE_TC_TRIM, DDS_RETCODE_OK }
   };
   for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
   {
