@@ -1191,7 +1191,10 @@ static struct cfgelem compatibility_cfgelems[] = {
     FUNCTIONS(0, uf_boolean, 0, pf_boolean),
     DESCRIPTION(
       "<p>Setting option makes the type library accept a type id -> type objects "
-      "entry even when the id doesn't match the object.</p>"
+      "entry even when the id doesn't match the object. This applies to the hash "
+      "of a single type object and to the hash of a strongly connected component "
+      "(a set of recursive types). All other checks still apply: the type objects "
+      "must be valid and those of a component must be strongly connected.</p>"
     )),
   BOOL("AllowRecursiveTypes", NULL, 1, "true",
     MEMBER(allow_recursive_types),

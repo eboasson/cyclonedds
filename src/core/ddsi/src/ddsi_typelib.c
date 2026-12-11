@@ -704,10 +704,15 @@ static dds_return_t type_scc_collect_component_pairs (
   return DDS_RETCODE_OK;
 }
 
+/* A hash that doesn't match is reported via hash_matches rather than as an
+   error: whether that is acceptable is up to the caller, unlike a failure to
+   compute it. */
 static dds_return_t type_scc_verify_component_hash (
     const struct DDS_XTypes_StronglyConnectedComponentId *scc_id,
-    const struct DDS_XTypes_TypeIdentifierTypeObjectPair * const *slots)
+    const struct DDS_XTypes_TypeIdentifierTypeObjectPair * const *slots,
+    bool *hash_matches)
 {
+  *hash_matches = false;
   const uint32_t nslots = (uint32_t) scc_id->scc_length;
   struct DDS_XTypes_TypeObject *type_objects = ddsrt_calloc_s (nslots, sizeof (*type_objects));
   if (type_objects == NULL)
@@ -727,8 +732,7 @@ static dds_return_t type_scc_verify_component_hash (
     {
       struct DDS_XTypes_TypeObjectHashId hash_id = { ._d = scc_id->sc_component_id._d };
       memcpy (hash_id._u.hash, hash, sizeof (hash_id._u.hash));
-      if (!ddsi_typeobject_hashid_equal_impl (&hash_id, &scc_id->sc_component_id))
-        ret = DDS_RETCODE_BAD_PARAMETER;
+      *hash_matches = ddsi_typeobject_hashid_equal_impl (&hash_id, &scc_id->sc_component_id);
     }
   }
 
@@ -739,6 +743,7 @@ static dds_return_t type_scc_verify_component_hash (
 }
 
 static dds_return_t type_scc_verify_component_pairs (
+    struct ddsi_domaingv *gv,
     const dds_sequence_DDS_XTypes_TypeIdentifierTypeObjectPair *pairs,
     const struct DDS_XTypes_StronglyConnectedComponentId *scc_id,
     const struct DDS_XTypes_TypeIdentifierTypeObjectPair ***slots,
@@ -747,8 +752,22 @@ static dds_return_t type_scc_verify_component_pairs (
   dds_return_t ret = type_scc_collect_component_pairs (pairs, scc_id, slots, complete);
   if (ret != DDS_RETCODE_OK || !*complete)
     return ret;
-  if ((ret = type_scc_verify_component_hash (scc_id, *slots)) == DDS_RETCODE_OK)
-    ret = ddsi_typeobj_scc_verify_strongly_connected (scc_id, *slots);
+  bool hash_matches;
+  if ((ret = type_scc_verify_component_hash (scc_id, *slots, &hash_matches)) == DDS_RETCODE_OK)
+  {
+    if (!hash_matches && !gv->config.allow_mismatching_typeid)
+      ret = DDS_RETCODE_BAD_PARAMETER;
+    else
+      ret = ddsi_typeobj_scc_verify_strongly_connected (scc_id, *slots);
+  }
+  if (ret == DDS_RETCODE_OK && !hash_matches)
+  {
+    /* The component is stored under the hash it was received with, which is
+       also the one its members use to refer to each other. */
+    struct typelib_trace_typeid_str tistr;
+    GVWARNING ("TypeObjects of SCC %s do not reproduce its hash, ignoring this because of AllowMismatchingTypeId\n",
+               typelib_trace_make_typeid_str (&tistr, &(*slots)[0]->type_identifier));
+  }
   if (ret != DDS_RETCODE_OK)
   {
     ddsrt_free ((void *) *slots);
@@ -1536,6 +1555,14 @@ static bool type_id_matches_type_obj_id (const struct DDS_XTypes_TypeIdentifier 
   return false;
 }
 
+static bool type_id_acceptable_for_type_obj_id (const struct ddsi_domaingv *gv, const struct DDS_XTypes_TypeIdentifier *type_id, const ddsi_typeid_t *type_obj_id)
+{
+  if (type_id_matches_type_obj_id (type_id, type_obj_id))
+    return true;
+  /* The hash may be ignored, but not the kind of the identifier */
+  return gv->config.allow_mismatching_typeid && type_id->_d == type_obj_id->x._d;
+}
+
 static dds_return_t ddsi_type_new_impl (struct ddsi_domaingv *gv, struct ddsi_type **type, const struct DDS_XTypes_TypeIdentifier *type_id, const struct DDS_XTypes_TypeObject *type_obj, bool scc_component_verified)
 {
   dds_return_t ret;
@@ -1560,7 +1587,7 @@ static dds_return_t ddsi_type_new_impl (struct ddsi_domaingv *gv, struct ddsi_ty
   ddsi_typeid_t type_obj_id;
   memset (&type_obj_id, 0, sizeof (type_obj_id));
   if (type_obj && ((ret = ddsi_typeobj_get_hash_id (type_obj, &type_obj_id))
-      || (ret = (type_id_matches_type_obj_id (type_id, &type_obj_id) ? DDS_RETCODE_OK : DDS_RETCODE_BAD_PARAMETER))))
+      || (ret = (type_id_acceptable_for_type_obj_id (gv, type_id, &type_obj_id) ? DDS_RETCODE_OK : DDS_RETCODE_BAD_PARAMETER))))
   {
     struct typelib_trace_typeid_str type_id_str, type_obj_id_str;
     GVWARNING ("non-matching type identifier (%s) and type object (%s)\n",
@@ -1667,7 +1694,7 @@ static dds_return_t ddsi_type_add_typeobj_impl_common (
     return ret;
   }
 
-  if (!type_id_matches_type_obj_id (&type->xt.id.x, &type_id) && !gv->config.allow_mismatching_typeid)
+  if (!type_id_acceptable_for_type_obj_id (gv, &type->xt.id.x, &type_id))
   {
     /* In case the object does not match the type id, reset the type's state to
        unresolved so that it can de resolved in case the correct type object
@@ -1885,7 +1912,7 @@ dds_return_t ddsi_type_add_scc_typeobjs_locked (
   const struct DDS_XTypes_TypeIdentifierTypeObjectPair **slots = NULL;
   *complete = false;
   dds_return_t ret = nslots == 0 ? DDS_RETCODE_BAD_PARAMETER :
-    type_scc_verify_component_pairs (pairs, &type_id->_u.sc_component_id, &slots, complete);
+    type_scc_verify_component_pairs (gv, pairs, &type_id->_u.sc_component_id, &slots, complete);
   TYPELIB_IMPORT_TRACE ("SCC import verify %s pairs=%"PRIu32" require-complete=%d ret=%d complete=%d\n",
                         typelib_trace_make_typeid_str (&tistr, type_id), pairs->_length,
                         require_complete, ret, *complete);

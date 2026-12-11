@@ -264,6 +264,38 @@ CU_Theory ((const char *test_descr, const dds_topic_descriptor_t *topic_desc, ty
   ddsrt_free ((void *) desc.type_mapping.data);
 }
 
+static void mod_member_name_hash (dds_sequence_DDS_XTypes_TypeIdentifierTypeObjectPair *type_id_obj_seq, uint32_t kind)
+{
+  assert (kind == DDS_XTypes_EK_MINIMAL);
+  (void) kind;
+  assert (type_id_obj_seq->_buffer[0].type_object._u.minimal._d == DDS_XTypes_TK_STRUCTURE);
+  type_id_obj_seq->_buffer[0].type_object._u.minimal._u.struct_type.member_seq._buffer[0].detail.name_hash[0] ^= 1;
+}
+
+/* A valid type object that doesn't hash to its type id is accepted for a local type only if so configured */
+CU_Test (ddsc_xtypes_typeinfo, mismatching_typeid_local, .init = xtypes_typeinfo_init, .fini = xtypes_typeinfo_fini)
+{
+  struct ddsi_domaingv *gv = get_domaingv (g_participant1);
+  const int saved = gv->config.allow_mismatching_typeid;
+  dds_topic_descriptor_t desc = {0};
+  xtypes_util_modify_type_meta (&desc, &XSpace_to_toplevel_desc, mod_member_name_hash, false, DDS_XTypes_EK_MINIMAL);
+
+  for (int allow = 0; allow <= 1; allow++)
+  {
+    char topic_name[100];
+    gv->config.allow_mismatching_typeid = allow;
+    create_unique_topic_name ("ddsc_xtypes_typeinfo", topic_name, sizeof (topic_name));
+    dds_entity_t topic = dds_create_topic (g_participant1, &desc, topic_name, NULL, NULL);
+    if (allow)
+      CU_ASSERT_GT (topic, 0);
+    else
+      CU_ASSERT_EQ (topic, DDS_RETCODE_BAD_PARAMETER);
+  }
+
+  gv->config.allow_mismatching_typeid = saved;
+  ddsrt_free ((void *) desc.type_mapping.data);
+}
+
 /* Invalid hashed type (with valid hash type id) as top-level type for proxy endpoint */
 CU_Test (ddsc_xtypes_typeinfo, invalid_top_level_remote_hash, .init = xtypes_typeinfo_init, .fini = xtypes_typeinfo_fini)
 {

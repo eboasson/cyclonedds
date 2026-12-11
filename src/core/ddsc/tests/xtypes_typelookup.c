@@ -1774,6 +1774,53 @@ CU_Test(ddsc_typelookup, scc_rejects_not_strongly_connected, .init = typelookup_
   unref_scc_reply_types (gv, types, 2);
 }
 
+static void count_scc_hash_mismatch_accepted (void *arg, const dds_log_data_t *data)
+{
+  if (strstr (data->message, "do not reproduce its hash") != NULL)
+    ddsrt_atomic_inc32 ((ddsrt_atomic_uint32_t *) arg);
+}
+
+static void check_scc_hash_mismatch_allowed (const uint32_t *edges, bool corrupt, bool exp_resolved)
+{
+  DDS_XTypes_TypeIdentifierTypeObjectPair pairs[2] = { 0 };
+  struct DDS_XTypes_TypeObject typeobjs[2];
+  struct DDS_XTypes_CompleteStructMember members[2];
+  struct DDS_XTypes_TypeIdentifier element_typeids[2];
+  struct ddsi_type *types[2] = { NULL };
+  init_scc_reply_pairs (pairs, typeobjs, members, element_typeids, 2, edges);
+  if (corrupt)
+    corrupt_scc_reply_hash (pairs, 2);
+
+  struct ddsi_domaingv *gv = get_domaingv (g_participant1);
+  const int allow_mismatching_typeid = gv->config.allow_mismatching_typeid;
+  gv->config.allow_mismatching_typeid = true;
+  ddsrt_atomic_uint32_t nwarnings = DDSRT_ATOMIC_UINT32_INIT (0);
+  dds_set_log_sink (count_scc_hash_mismatch_accepted, &nwarnings);
+  ref_scc_reply_types (gv, types, pairs, 2);
+  add_type_lookup_reply (gv, pairs, 2);
+  dds_set_log_sink (NULL, NULL);
+  CU_ASSERT_EQ (ddsrt_atomic_ld32 (&nwarnings), (corrupt && exp_resolved) ? 1 : 0);
+  // If accepted, the component goes by the hash it was received with
+  assert_scc_reply_types_resolved (gv, types, 2, exp_resolved);
+  assert_scc_reply_type_deps_resolved (gv, types[0], exp_resolved);
+  unref_scc_reply_types (gv, types, 2);
+  gv->config.allow_mismatching_typeid = allow_mismatching_typeid;
+}
+
+CU_Test(ddsc_typelookup, scc_hash_mismatch_allowed, .init = typelookup_init, .fini = typelookup_fini)
+{
+  const uint32_t edges[] = { 2, 1 };
+  check_scc_hash_mismatch_allowed (edges, true, true);
+  check_scc_hash_mismatch_allowed (edges, false, true);
+}
+
+CU_Test(ddsc_typelookup, scc_not_strongly_connected_rejected_even_if_mismatch_allowed, .init = typelookup_init, .fini = typelookup_fini)
+{
+  const uint32_t edges[] = { 2, 0 };
+  check_scc_hash_mismatch_allowed (edges, true, false);
+  check_scc_hash_mismatch_allowed (edges, false, false);
+}
+
 static uint32_t add_proxy_type_lookup_reply (struct ddsi_domaingv *gv, DDS_XTypes_TypeIdentifierTypeObjectPair *pairs, uint32_t npairs)
 {
   DDS_Builtin_TypeLookup_Reply reply = {
