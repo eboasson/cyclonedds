@@ -184,3 +184,45 @@ module CdrStreamTryconstructOps {
     e f1; sequence<e> f2; e f3[2]; sequence<long> f4; sequence<long, 2> f5; string<3> f6[2]; bm f7; uc f8;
   };
 };
+
+// Values that a reader constructs with TRIM, USE_DEFAULT and by dropping
+// unknown bits. The writer type (suffix w) allows longer strings and
+// sequences, and has more enumerators and more bits.
+module CdrStreamTryconstructIdem {
+  @appendable enum e { EA, EB };
+  @appendable enum ew { EWA, EWB, EWC };
+  @bit_bound(8) bitmask bm { B0, B1 };
+  @bit_bound(8) bitmask bmw { W0, W1, W2 };
+  union u switch (short) { case 1: @try_construct(USE_DEFAULT) e c; };
+  union uw switch (short) { case 1: ew c; };
+  @final struct t {
+    @try_construct(TRIM) string<3> s1;
+    @try_construct(USE_DEFAULT) string<3> s2;
+    @try_construct(TRIM) wstring<3> w1;
+    @try_construct(USE_DEFAULT) wstring<3> w2;
+    @try_construct(USE_DEFAULT) e e1;
+    sequence<@try_construct(USE_DEFAULT) e> e2;
+    @try_construct(USE_DEFAULT) e e3[2];
+    bm b1;
+    sequence<bm> b2;
+    @try_construct(TRIM) sequence<@try_construct(TRIM) string<3>, 2> q1;
+    @try_construct(USE_DEFAULT) sequence<long, 2> q2;
+    sequence<@try_construct(TRIM) wstring<3> > q3;
+    u v;
+  };
+  @final struct tw {
+    string<8> s1;
+    string<8> s2;
+    wstring<8> w1;
+    wstring<8> w2;
+    ew e1;
+    sequence<ew> e2;
+    ew e3[2];
+    bmw b1;
+    sequence<bmw> b2;
+    sequence<string<8>, 4> q1;
+    sequence<long, 4> q2;
+    sequence<wstring<8> > q3;
+    uw v;
+  };
+};

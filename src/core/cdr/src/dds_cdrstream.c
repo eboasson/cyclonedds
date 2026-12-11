@@ -241,13 +241,16 @@ struct normalize_state {
   bool bswap;                     // whether byteswap is needed
   bool dheader;                   // whether size is constrained because of a dheader
   bool outside_key;               // a containing field or union arm is excluded from the topic key
+  bool in_key;                    // a containing field is part of the topic key, unless outside_key
   bool uni_case_may_be_absent;    // appendable union body: its bound may end after the discriminator
+  bool check_only;                // validate only, leaving data untouched (requires !bswap)
   uint32_t max_align_lg2;         // lg2 of max align in stream (3 for XCDR1, 2 for XCDR2)
   enum dds_cdr_enc_version xcdr_version; // CDR version (XCDR1 or XCDR2)
   enum cdr_data_kind cdr_kind;    // key or data
   uint32_t normalize_flags;
   uint32_t *empty_sequence_budget; // shared by nested scopes during direct KeyHash recovery
   uint32_t *sequence_element_size; // native bytes including any external aggregate members
+  bool *tc_failed;                // non-null: record construction failures of leaves here and continue
   const struct dds_cdrstream_desc_mid_table *mid_table;
 #ifndef NDEBUG
   const void *stack_witness;
@@ -4542,6 +4545,139 @@ static inline enum dds_stream_normalize_result normalize_from_tryconstruct (enum
   return DDS_STREAM_NORMALIZE_ERROR;
 }
 
+/* Where a value is with respect to the topic key, as far as constructing it
+   is concerned. A member with an ADR instruction of its own is part of the
+   topic key if that instruction has the key flag and no containing member is
+   excluded from the key. idlc and the type builder set the key flag on the
+   members of a nested type in the key that act as a key, and only on those:
+   in "@key S s" with "S { @key long a; E e; }", e is not part of the topic
+   key. A union discriminator and a case value that is in its JEQ4
+   instruction have no such flag, and for those in_key tells whether the
+   containing member is part of the topic key.
+
+   Normalize keeps the context in its state and updates it with the
+   functions below, which do not depend on that state. */
+struct construct_ctx {
+  bool in_key;      // a containing member is part of the topic key, unless outside_key
+  bool outside_key; // a containing member or union case is excluded from the topic key
+};
+
+/* The key flag of INSN, if it is an ADR instruction. (JEQ4 instructions
+   have no flags in that position.) */
+static inline bool construct_ctx_key_flag (const uint32_t insn)
+{
+  return DDS_OP (insn) == DDS_OP_ADR && (insn & DDS_OP_FLAG_KEY);
+}
+
+/* The context for the value of a member with ADR instruction INSN in data of
+   kind KIND. Inside a key member everything stays in the topic key until a
+   member that is not a key excludes it. A struct, sequence or array member
+   that is not a key excludes everything inside it, also if its type is
+   shared with key members. Only full data needs a context: a serialized key
+   contains nothing but the key. */
+static inline struct construct_ctx construct_ctx_enter_adr (struct construct_ctx c, const enum cdr_data_kind kind, const uint32_t insn)
+{
+  if (kind != CDR_KIND_DATA || c.outside_key)
+    return c;
+  if (construct_ctx_key_flag (insn))
+    c.in_key = true;
+  else
+  {
+    switch (DDS_OP_TYPE (insn))
+    {
+      case DDS_SOP_VAL_EXT: case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: case DDS_SOP_VAL_ARR:
+        c.outside_key = true;
+        c.in_key = false;
+        break;
+      default:
+        break;
+    }
+  }
+  return c;
+}
+
+/* The context for the case of the union with UNI instruction UNI_INSN, in
+   data of kind KIND. A key discriminator makes the discriminator the topic
+   key of the union, and so excludes the case. */
+static inline struct construct_ctx construct_ctx_enter_arm (struct construct_ctx c, const enum cdr_data_kind kind, const uint32_t uni_insn)
+{
+  if (kind == CDR_KIND_DATA && !c.outside_key && construct_ctx_key_flag (uni_insn))
+  {
+    c.outside_key = true;
+    c.in_key = false;
+  }
+  return c;
+}
+
+static inline struct construct_ctx normalize_construct_ctx (const struct normalize_state *st)
+{
+  return (struct construct_ctx) { .in_key = st->in_key, .outside_key = st->outside_key };
+}
+
+/* Returns ST if its context is C, else X, initialized as a copy of ST with
+   context C */
+static inline const struct normalize_state *normalize_state_with_ctx (const struct normalize_state *st, struct normalize_state *x, const struct construct_ctx c)
+{
+  if (st->in_key == c.in_key && st->outside_key == c.outside_key)
+    return st;
+  *x = *st;
+  x->in_key = c.in_key;
+  x->outside_key = c.outside_key;
+  return x;
+}
+
+/* What a leaf value is in the data, as far as constructing it from a value
+   the reader's type does not know is concerned: ordinary data, part of the
+   topic key, or a union discriminator that is not part of the topic key. */
+enum normalize_leaf_role {
+  LEAF_DATA,
+  LEAF_TOPIC_KEY,
+  LEAF_DISCRIMINATOR
+};
+
+/* The role of the value addressed by ADR instruction INSN, which is not a
+   discriminator. In key-only data everything is part of the topic key. In
+   full data, idlc and the type builder set the key flag on key members, also
+   on the members of a nested struct and the cases of a union that are part
+   of the key, and outside_key covers types that are shared between key and
+   non-key members. */
+static inline enum normalize_leaf_role normalize_leaf_role (const struct normalize_state *st, const uint32_t insn)
+{
+  if (st->cdr_kind != CDR_KIND_DATA || (!st->outside_key && construct_ctx_key_flag (insn)))
+    return LEAF_TOPIC_KEY;
+  return LEAF_DATA;
+}
+
+/* The role of the discriminator of the union with UNI instruction UNI_INSN,
+   from the state on entry to the union: the state of its case excludes a key
+   discriminator. The discriminator is part of the topic key if it is a key
+   and the union is not excluded from the topic key, and also if the union
+   itself is part of the topic key, key discriminator or not. */
+static inline enum normalize_leaf_role normalize_discriminator_role (const struct normalize_state *st, const uint32_t uni_insn)
+{
+  if (st->cdr_kind != CDR_KIND_DATA || (!st->outside_key && (construct_ctx_key_flag (uni_insn) || st->in_key)))
+    return LEAF_TOPIC_KEY;
+  return LEAF_DISCRIMINATOR;
+}
+
+/* A leaf value that cannot be constructed and has try-construct DISCARD.
+   While a containing value collects construction failures in tc_failed, a
+   resumable leaf records its failure there and returns success, with the
+   value validated and byte-swapped completely, but otherwise as received.
+   The containing value then decides what to construct. A discriminator is
+   not resumable, because it selects what follows. Otherwise, the sample is
+   discarded. */
+ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
+static enum dds_stream_normalize_result normalize_leaf_discard (struct normalize_state const * const st, const bool resumable)
+{
+  if (resumable && st->tc_failed != NULL)
+  {
+    *st->tc_failed = true;
+    return normalize_success ();
+  }
+  return normalize_discard ();
+}
+
 /* Limit the size of the input buffer so we don't need to worry about adding
    padding and a primitive type overflowing our offset */
 #define CDR_SIZE_MAX ((uint32_t) 0xfffffff0)
@@ -4650,7 +4786,10 @@ static bool normalize_bool (struct normalize_state const * const st, uint32_t * 
     return normalize_error_bool ();
   uint8_t b = *((uint8_t *) (st->data + *off));
   if (b > 1) // correct the representation of true
+  {
+    assert (!st->check_only);
     *((uint8_t *) (st->data + *off)) = 1;
+  }
   (*off)++;
   return true;
 }
@@ -4662,7 +4801,10 @@ static bool read_and_normalize_bool (struct normalize_state const * const st, ui
     return normalize_error_bool ();
   uint8_t b = *((uint8_t *) (st->data + *off));
   if (b > 1) // correct the representation of true
+  {
+    assert (!st->check_only);
     *((uint8_t *) (st->data + *off)) = 1;
+  }
   *val = b;
   (*off)++;
   return true;
@@ -4868,7 +5010,7 @@ static void normalize_store_uint_value (unsigned char * restrict const data, con
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
-static enum dds_stream_normalize_result read_normalize_enum_tryconstruct (struct normalize_state const * const st, const uint32_t *op, const uint32_t insn, const uint32_t max, unsigned char * restrict const post_data, const bool for_subtype, uint32_t * const val)
+static enum dds_stream_normalize_result read_normalize_enum_tryconstruct (struct normalize_state const * const st, const uint32_t *op, const uint32_t insn, const uint32_t max, unsigned char * restrict const post_data, const bool for_subtype, const bool resumable, uint32_t * const val)
 {
   const struct dds_cdrstream_desc_enum_value_set *set;
   enum dds_stream_normalize_result res;
@@ -4882,11 +5024,12 @@ static enum dds_stream_normalize_result read_normalize_enum_tryconstruct (struct
     case TC_REJECT:
       break;
     case TC_DISCARD:
-      return normalize_discard ();
+      return normalize_leaf_discard (st, resumable);
     case TC_TRIM: case TC_USE_DEFAULT: {
       const uint32_t sz = DDS_OP_TYPE_SZ (insn);
       const uint32_t default_value = set ? set->default_value : 0;
-      normalize_store_uint_value (post_data - sz, sz, default_value);
+      if (!st->check_only)
+        normalize_store_uint_value (post_data - sz, sz, default_value);
       *val = dds_stream_enum_value_image (op, default_value);
       return normalize_success ();
     }
@@ -4895,7 +5038,7 @@ static enum dds_stream_normalize_result read_normalize_enum_tryconstruct (struct
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
-static enum dds_stream_normalize_result read_normalize_enum (struct normalize_state const * const st, uint32_t * restrict const off, const uint32_t *op, const uint32_t max, const bool for_subtype, uint32_t * restrict const val)
+static enum dds_stream_normalize_result read_normalize_enum (struct normalize_state const * const st, uint32_t * restrict const off, const uint32_t *op, const uint32_t max, const bool for_subtype, const bool resumable, uint32_t * restrict const val)
 {
   const uint32_t insn = *op;
   switch (DDS_OP_TYPE_SZ (insn))
@@ -4925,36 +5068,14 @@ static enum dds_stream_normalize_result read_normalize_enum (struct normalize_st
       assert (0);
       return normalize_error ();
   }
-  return read_normalize_enum_tryconstruct (st, op, insn, max, st->data + *off, for_subtype, val);
+  return read_normalize_enum_tryconstruct (st, op, insn, max, st->data + *off, for_subtype, resumable, val);
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
 static enum dds_stream_normalize_result normalize_enum (struct normalize_state const * const st, uint32_t * restrict const off, const uint32_t *op, const uint32_t max, const bool for_subtype)
 {
   uint32_t val;
-  return read_normalize_enum (st, off, op, max, for_subtype, &val);
-}
-
-/* What a leaf value is in the data, as far as constructing it from a value
-   the reader's type does not know is concerned: ordinary data, part of the
-   topic key, or a union discriminator. */
-enum normalize_leaf_role {
-  LEAF_DATA,
-  LEAF_TOPIC_KEY,
-  LEAF_DISCRIMINATOR
-};
-
-/* The role of the value addressed by ADR instruction INSN, which is not a
-   discriminator. In key-only data everything is part of the topic key. In
-   full data, idlc and the type builder set the key flag on key members, also
-   on the members of a nested struct and the cases of a union that are part
-   of the key, and outside_key covers types that are shared between key and
-   non-key members. */
-static inline enum normalize_leaf_role normalize_leaf_role (const struct normalize_state *st, const uint32_t insn)
-{
-  if (st->cdr_kind != CDR_KIND_DATA || (!st->outside_key && (insn & DDS_OP_FLAG_KEY)))
-    return LEAF_TOPIC_KEY;
-  return LEAF_DATA;
+  return read_normalize_enum (st, off, op, max, for_subtype, true, &val);
 }
 
 /* XTypes 1.3 Table 18 keeps the bits of a bitmask that both types name and
@@ -4975,7 +5096,7 @@ static inline enum tryconstruct bitmask_strict_tryconstruct (const enum normaliz
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
-static enum dds_stream_normalize_result read_normalize_bitmask_tryconstruct (const uint32_t insn, const uint64_t bits, unsigned char * restrict const post_data, const bool for_subtype, const enum normalize_leaf_role role, uint64_t * const val)
+static enum dds_stream_normalize_result read_normalize_bitmask_tryconstruct (struct normalize_state const * const st, const uint32_t insn, const uint64_t bits, unsigned char * restrict const post_data, const bool for_subtype, const enum normalize_leaf_role role, uint64_t * const val)
 {
   if (bitmask_value_valid (*val, bits))
     return normalize_success ();
@@ -4984,7 +5105,8 @@ static enum dds_stream_normalize_result read_normalize_bitmask_tryconstruct (con
   {
     const uint32_t sz = DDS_OP_TYPE_SZ (insn);
     *val &= bits;
-    normalize_store_uint_value (post_data - sz, sz, *val);
+    if (!st->check_only)
+      normalize_store_uint_value (post_data - sz, sz, *val);
     return normalize_success ();
   }
   // note: can't use normalize_from_tryconstruct becasue we're also reading the value
@@ -4996,7 +5118,8 @@ static enum dds_stream_normalize_result read_normalize_bitmask_tryconstruct (con
       return normalize_discard ();
     case TC_TRIM: case TC_USE_DEFAULT: {
       const uint32_t sz = DDS_OP_TYPE_SZ (insn);
-      normalize_store_uint_value (post_data - sz, sz, 0);
+      if (!st->check_only)
+        normalize_store_uint_value (post_data - sz, sz, 0);
       *val = 0;
       return normalize_success ();
     }
@@ -5042,7 +5165,7 @@ static enum dds_stream_normalize_result read_normalize_bitmask (struct normalize
       assert (0);
       return normalize_error ();
   }
-  return read_normalize_bitmask_tryconstruct (insn, bits, st->data + *off, for_subtype, role, val);
+  return read_normalize_bitmask_tryconstruct (st, insn, bits, st->data + *off, for_subtype, role, val);
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
@@ -5063,6 +5186,8 @@ static enum dds_stream_normalize_result normalize_string (struct normalize_state
     return normalize_error ();
   if (st->data[*off + sz - 1] != 0)
     return normalize_error ();
+  const uint32_t start = *off;
+  *off += sz;
   if (sz > maxsz)
   {
     switch (tc)
@@ -5070,20 +5195,21 @@ static enum dds_stream_normalize_result normalize_string (struct normalize_state
       case TC_REJECT:
         return normalize_error ();
       case TC_DISCARD:
-        return normalize_discard ();
+        return normalize_leaf_discard (st, true);
       case TC_TRIM:
         // Patch contents, but leave length untouched: else we need to move
         // the remainder of the CDR forward
-        st->data[*off + maxsz - 1] = 0;
+        if (!st->check_only)
+          st->data[start + maxsz - 1] = 0;
         break;
       case TC_USE_DEFAULT:
         // Patch contents, but leave length untouched: else we need to move
         // the remainder of the CDR forward
-        st->data[*off] = 0;
+        if (!st->check_only)
+          st->data[start] = 0;
         break;
     }
   }
-  *off += sz;
   return normalize_success ();
 }
 
@@ -5138,6 +5264,8 @@ static enum dds_stream_normalize_result normalize_wstring (struct normalize_stat
       }
     }
   }
+  const uint32_t start = *off;
+  *off += sz;
   if (sz / 2 > maxsz - 1)
   {
     switch (tc)
@@ -5145,14 +5273,14 @@ static enum dds_stream_normalize_result normalize_wstring (struct normalize_stat
       case TC_REJECT:
         return normalize_error ();
       case TC_DISCARD:
-        return normalize_discard ();
+        return normalize_leaf_discard (st, true);
       case TC_TRIM: {
         // Patch contents, but leave length untouched: else we need to move
         // the remainder of the CDR forward. Remove a surrogate pair at the
         // cut as a whole, so that no half of it remains, neither in the
         // string nor beyond the terminator: the data then stays valid UTF-16
         // and normalizing it again leaves it as it is.
-        const uint16_t *str = (const uint16_t *) (st->data + *off);
+        const uint16_t *str = (const uint16_t *) (st->data + start);
         uint32_t cut = (uint32_t) maxsz - 1, n = 1;
         if (cut > 0 && str[cut - 1] >= 0xd800 && str[cut - 1] < 0xdc00)
         {
@@ -5161,21 +5289,22 @@ static enum dds_stream_normalize_result normalize_wstring (struct normalize_stat
         }
         else if (str[cut] >= 0xd800 && str[cut] < 0xdc00)
           n = 2;
-        memset (st->data + *off + 2 * cut, 0, 2 * n);
+        if (!st->check_only)
+          memset (st->data + start + 2 * cut, 0, 2 * n);
         break;
       }
       case TC_USE_DEFAULT: {
         // Patch contents, but leave length untouched: else we need to move
         // the remainder of the CDR forward. As for TRIM, a surrogate pair at
         // the start goes as a whole.
-        const uint16_t *str = (const uint16_t *) (st->data + *off);
+        const uint16_t *str = (const uint16_t *) (st->data + start);
         const uint32_t n = (str[0] >= 0xd800 && str[0] < 0xdc00) ? 2 : 1;
-        memset (st->data + *off, 0, 2 * n);
+        if (!st->check_only)
+          memset (st->data + start, 0, 2 * n);
         break;
       }
     }
   }
-  *off += sz;
   return normalize_success ();
 }
 
@@ -5186,8 +5315,13 @@ static enum dds_stream_normalize_result normalize_boolarray (struct normalize_st
     return normalize_error ();
   uint8_t * const xs = (uint8_t *) (st->data + *off);
   for (uint32_t i = 0; i < num; i++)
+  {
     if (xs[i] > 1)
+    {
+      assert (!st->check_only);
       xs[i] = 1;
+    }
+  }
   *off += num;
   return normalize_success ();
 }
@@ -5249,9 +5383,12 @@ static enum dds_stream_normalize_result normalize_enumarray (struct normalize_st
       uint8_t * const xs = (uint8_t *) (st->data + *off);
       for (uint32_t i = 0; i < num; i++) {
         if (!dds_stream_enum_value_valid (set, max, xs[i])) {
-          if (tc == TC_REJECT || tc == TC_DISCARD)
-            return normalize_from_tryconstruct (tc);
-          else
+          if (tc == TC_REJECT)
+            return normalize_error ();
+          else if (tc == TC_DISCARD) {
+            if ((res = normalize_leaf_discard (st, true)) != DDS_STREAM_NORMALIZE_SUCCESS)
+              return res;
+          } else if (!st->check_only)
             xs[i] = (uint8_t) default_value;
         }
       }
@@ -5265,9 +5402,12 @@ static enum dds_stream_normalize_result normalize_enumarray (struct normalize_st
       uint16_t * const xs = (uint16_t *) (st->data + *off);
       for (uint32_t i = 0; i < num; i++) {
         if (!dds_stream_enum_value_valid (set, max, xs[i])) {
-          if (tc == TC_REJECT || tc == TC_DISCARD)
-            return normalize_from_tryconstruct (tc);
-          else
+          if (tc == TC_REJECT)
+            return normalize_error ();
+          else if (tc == TC_DISCARD) {
+            if ((res = normalize_leaf_discard (st, true)) != DDS_STREAM_NORMALIZE_SUCCESS)
+              return res;
+          } else if (!st->check_only)
             xs[i] = (uint16_t) default_value;
         }
       }
@@ -5281,9 +5421,12 @@ static enum dds_stream_normalize_result normalize_enumarray (struct normalize_st
       uint32_t * const xs = (uint32_t *) (st->data + *off);
       for (uint32_t i = 0; i < num; i++) {
         if (!dds_stream_enum_value_valid (set, max, xs[i])) {
-          if (tc == TC_REJECT || tc == TC_DISCARD)
-            return normalize_from_tryconstruct (tc);
-          else
+          if (tc == TC_REJECT)
+            return normalize_error ();
+          else if (tc == TC_DISCARD) {
+            if ((res = normalize_leaf_discard (st, true)) != DDS_STREAM_NORMALIZE_SUCCESS)
+              return res;
+          } else if (!st->check_only)
             xs[i] = default_value;
         }
       }
@@ -5311,11 +5454,12 @@ static enum dds_stream_normalize_result normalize_bitmaskarray (struct normalize
       uint8_t * const xs = (uint8_t *) (st->data + *off);
       for (uint32_t i = 0; i < num; i++) {
         if (!bitmask_value_valid (xs[i], bits)) {
-          if (mask)
-            xs[i] &= (uint8_t) bits;
-          else if (tc == TC_REJECT || tc == TC_DISCARD)
+          if (mask) {
+            if (!st->check_only)
+              xs[i] &= (uint8_t) bits;
+          } else if (tc == TC_REJECT || tc == TC_DISCARD)
             return normalize_from_tryconstruct (tc);
-          else
+          else if (!st->check_only)
             xs[i] = 0;
         }
       }
@@ -5329,11 +5473,12 @@ static enum dds_stream_normalize_result normalize_bitmaskarray (struct normalize
       uint16_t * const xs = (uint16_t *) (st->data + *off);
       for (uint32_t i = 0; i < num; i++) {
         if (!bitmask_value_valid (xs[i], bits)) {
-          if (mask)
-            xs[i] &= (uint16_t) bits;
-          else if (tc == TC_REJECT || tc == TC_DISCARD)
+          if (mask) {
+            if (!st->check_only)
+              xs[i] &= (uint16_t) bits;
+          } else if (tc == TC_REJECT || tc == TC_DISCARD)
             return normalize_from_tryconstruct (tc);
-          else
+          else if (!st->check_only)
             xs[i] = 0;
         }
       }
@@ -5347,11 +5492,12 @@ static enum dds_stream_normalize_result normalize_bitmaskarray (struct normalize
       uint32_t * const xs = (uint32_t *) (st->data + *off);
       for (uint32_t i = 0; i < num; i++) {
         if (!bitmask_value_valid (xs[i], bits)) {
-          if (mask)
-            xs[i] &= (uint32_t) bits;
-          else if (tc == TC_REJECT || tc == TC_DISCARD)
+          if (mask) {
+            if (!st->check_only)
+              xs[i] &= (uint32_t) bits;
+          } else if (tc == TC_REJECT || tc == TC_DISCARD)
             return normalize_from_tryconstruct (tc);
-          else
+          else if (!st->check_only)
             xs[i] = 0;
         }
       }
@@ -5374,17 +5520,20 @@ static enum dds_stream_normalize_result normalize_bitmaskarray (struct normalize
         {
           if (mask)
           {
+            if (!st->check_only)
+            {
 #if DDSRT_ENDIAN == DDSRT_LITTLE_ENDIAN
-            xs[2*i] &= (uint32_t) bits;
-            xs[2*i+1] &= (uint32_t) (bits >> 32);
+              xs[2*i] &= (uint32_t) bits;
+              xs[2*i+1] &= (uint32_t) (bits >> 32);
 #else
-            xs[2*i] &= (uint32_t) (bits >> 32);
-            xs[2*i+1] &= (uint32_t) bits;
+              xs[2*i] &= (uint32_t) (bits >> 32);
+              xs[2*i+1] &= (uint32_t) bits;
 #endif
+            }
           }
           else if (tc == TC_REJECT || tc == TC_DISCARD)
             return normalize_from_tryconstruct (tc);
-          else
+          else if (!st->check_only)
             xs[2*i] = xs[2*i+1] = 0;
         }
       }
@@ -5621,8 +5770,13 @@ static enum dds_stream_normalize_result normalize_seq (struct normalize_state co
       {
         case TC_REJECT:
           return normalize_error ();
-        case TC_DISCARD:
-          return normalize_discard ();
+        case TC_DISCARD: {
+          /* When recording, all elements are still normalized below */
+          enum dds_stream_normalize_result res;
+          if ((res = normalize_leaf_discard (st, true)) != DDS_STREAM_NORMALIZE_SUCCESS)
+            return res;
+          break;
+        }
         case TC_USE_DEFAULT:
         case TC_TRIM:
           break;
@@ -5645,8 +5799,9 @@ static enum dds_stream_normalize_result normalize_arr (struct normalize_state co
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
-static enum dds_stream_normalize_result read_normalize_uni_disc (struct normalize_state const * const st, uint32_t * restrict const off, uint32_t const * const ops, uint64_t * restrict val)
+static enum dds_stream_normalize_result read_normalize_uni_disc (struct normalize_state const * const st, uint32_t * restrict const off, uint32_t const * const ops, const enum normalize_leaf_role role, uint64_t * restrict val)
 {
+  assert (role == LEAF_TOPIC_KEY || role == LEAF_DISCRIMINATOR);
   switch (DDS_OP_SUBTYPE (*ops))
   {
     case DDS_SOP_VAL_BLN: {
@@ -5686,7 +5841,10 @@ static enum dds_stream_normalize_result read_normalize_uni_disc (struct normaliz
     }
     case DDS_SOP_VAL_ENU: {
       uint32_t val32;
-      switch (read_normalize_enum (st, off, ops, ops[4], true, &val32))
+      /* Never resumable, whatever its role: the discriminator selects the
+         case that follows, so the rest of the union cannot be normalized
+         without it */
+      switch (read_normalize_enum (st, off, ops, ops[4], true, false, &val32))
       {
         case DDS_STREAM_NORMALIZE_SUCCESS:
           *val = val32;
@@ -5702,7 +5860,7 @@ static enum dds_stream_normalize_result read_normalize_uni_disc (struct normaliz
       uint64_t val64;
       const uint64_t bits = bitmask_bits_hl (ops[4], ops[5]);
       /* Dropping bits of a discriminator could select another case */
-      switch (read_normalize_bitmask (st, off, ops, bits, true, LEAF_DISCRIMINATOR, &val64))
+      switch (read_normalize_bitmask (st, off, ops, bits, true, role, &val64))
       {
         case DDS_STREAM_NORMALIZE_SUCCESS:
           *val = val64;
@@ -5721,7 +5879,7 @@ static enum dds_stream_normalize_result read_normalize_uni_disc (struct normaliz
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
-static enum dds_stream_normalize_result normalize_mutable_uni (struct normalize_state const * const st, uint32_t * restrict const off, uint32_t const * * const ops);
+static enum dds_stream_normalize_result normalize_mutable_uni (struct normalize_state const * const st, uint32_t * restrict const off, uint32_t const * * const ops, const enum normalize_leaf_role disc_role);
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull ((1, 2))
 static enum dds_stream_normalize_result normalize_union_case_value (struct normalize_state const * const st, uint32_t * restrict const off, uint32_t const * const jeq_op)
@@ -5803,17 +5961,20 @@ static enum dds_stream_normalize_result normalize_uni (struct normalize_state co
   /* The permission to omit the case applies to this union only, not to any
      union nested in its case value. */
   const bool case_may_be_absent = st->uni_case_may_be_absent;
+  /* The discriminator is read with the state of the arm, so decide whether it
+     is part of the topic key first */
+  const enum normalize_leaf_role disc_role = normalize_discriminator_role (st, **ops);
   struct normalize_state arm = *st;
   arm.uni_case_may_be_absent = false;
-  /* A keyed discriminator excludes the arm from the topic key. */
-  if (st->cdr_kind == CDR_KIND_DATA && !st->outside_key && (**ops & DDS_OP_FLAG_KEY))
-    arm.outside_key = true;
+  const struct construct_ctx arm_ctx = construct_ctx_enter_arm (normalize_construct_ctx (st), st->cdr_kind, **ops);
+  arm.in_key = arm_ctx.in_key;
+  arm.outside_key = arm_ctx.outside_key;
   st = &arm;
   if (mutable_union)
-    return normalize_mutable_uni (st, off, ops);
+    return normalize_mutable_uni (st, off, ops, disc_role);
 
   uint64_t disc = 0;
-  const enum dds_stream_normalize_result discres = read_normalize_uni_disc (st, off, *ops, &disc);
+  const enum dds_stream_normalize_result discres = read_normalize_uni_disc (st, off, *ops, disc_role, &disc);
   if (discres != DDS_STREAM_NORMALIZE_SUCCESS)
     return discres;
   uint32_t const * const jeq_op = find_union_case (*ops, disc);
@@ -6005,7 +6166,7 @@ static bool stream_read_normalize_xcdr2_mmember_header (struct normalize_state c
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
-static enum dds_stream_normalize_result normalize_mutable_uni_xcdr2 (struct normalize_state const * const st, uint32_t * restrict const off, uint32_t const * const union_ops, uint32_t const * const jeq_next_ops, uint32_t const * * const ops)
+static enum dds_stream_normalize_result normalize_mutable_uni_xcdr2 (struct normalize_state const * const st, uint32_t * restrict const off, uint32_t const * const union_ops, const enum normalize_leaf_role disc_role, uint32_t const * const jeq_next_ops, uint32_t const * * const ops)
 {
   uint32_t pl_sz;
   if (!read_and_normalize_uint32 (st, off, &pl_sz))
@@ -6021,7 +6182,7 @@ static enum dds_stream_normalize_result normalize_mutable_uni_xcdr2 (struct norm
 
   uint64_t disc = 0;
   const struct normalize_state disc_st = shorten_normalize_state (&st1, next_off);
-  enum dds_stream_normalize_result res = read_normalize_uni_disc (&disc_st, off, union_ops, &disc);
+  enum dds_stream_normalize_result res = read_normalize_uni_disc (&disc_st, off, union_ops, disc_role, &disc);
   if (res != DDS_STREAM_NORMALIZE_SUCCESS)
     return res;
   if (*off != disc_st.size)
@@ -6069,7 +6230,7 @@ static enum dds_stream_normalize_result normalize_mutable_uni_xcdr2 (struct norm
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
-static enum dds_stream_normalize_result normalize_mutable_uni_xcdr1 (struct normalize_state const * const st, uint32_t * restrict const off, uint32_t const * const union_ops, uint32_t const * const jeq_next_ops, uint32_t const * * const ops)
+static enum dds_stream_normalize_result normalize_mutable_uni_xcdr1 (struct normalize_state const * const st, uint32_t * restrict const off, uint32_t const * const union_ops, const enum normalize_leaf_role disc_role, uint32_t const * const jeq_next_ops, uint32_t const * * const ops)
 {
   uint32_t param_length = 0, phdr_mid = 0;
   bool must_understand = false;
@@ -6090,7 +6251,7 @@ static enum dds_stream_normalize_result normalize_mutable_uni_xcdr1 (struct norm
   uint32_t input_offset = *off;
   uint32_t off1 = 0;
   const struct normalize_state disc_st = offset_and_shorten_normalize_state (st, input_offset, param_length);
-  enum dds_stream_normalize_result res = read_normalize_uni_disc (&disc_st, &off1, union_ops, &disc);
+  enum dds_stream_normalize_result res = read_normalize_uni_disc (&disc_st, &off1, union_ops, disc_role, &disc);
   if (res != DDS_STREAM_NORMALIZE_SUCCESS)
     return res;
   if (off1 > param_length)
@@ -6145,14 +6306,14 @@ static enum dds_stream_normalize_result normalize_mutable_uni_xcdr1 (struct norm
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
-static enum dds_stream_normalize_result normalize_mutable_uni (struct normalize_state const * const st, uint32_t * restrict const off, uint32_t const * * const ops)
+static enum dds_stream_normalize_result normalize_mutable_uni (struct normalize_state const * const st, uint32_t * restrict const off, uint32_t const * * const ops, const enum normalize_leaf_role disc_role)
 {
   uint32_t const * const union_ops = *ops;
   uint32_t const * const jeq_next_ops = union_ops + DDS_OP_ADR_JMP (union_ops[3]);
   if (st->xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_2)
-    return normalize_mutable_uni_xcdr2 (st, off, union_ops, jeq_next_ops, ops);
+    return normalize_mutable_uni_xcdr2 (st, off, union_ops, disc_role, jeq_next_ops, ops);
   else
-    return normalize_mutable_uni_xcdr1 (st, off, union_ops, jeq_next_ops, ops);
+    return normalize_mutable_uni_xcdr1 (st, off, union_ops, disc_role, jeq_next_ops, ops);
 }
 
 static enum dds_stream_normalize_result stream_normalize_delimited_members (const struct normalize_state *st, uint32_t *off, const uint32_t **ops, enum cdr_member_scope scope)
@@ -6279,17 +6440,11 @@ static enum dds_stream_normalize_result stream_normalize_adr_impl (struct normal
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
 static enum dds_stream_normalize_result stream_normalize_adr (struct normalize_state const *st, uint32_t * restrict const off, uint32_t const * * const ops, const enum cdr_member_scope scope)
 {
-  const enum dds_stream_typecode type = DDS_OP_TYPE (**ops);
-  struct normalize_state ordinary;
-  if (st->cdr_kind == CDR_KIND_DATA && !st->outside_key && !(**ops & DDS_OP_FLAG_KEY) &&
-      (type == DDS_SOP_VAL_EXT || type == DDS_SOP_VAL_SEQ || type == DDS_SOP_VAL_BSQ || type == DDS_SOP_VAL_ARR))
-  {
-    /* A shared aggregate can also occur in a key. Its key fields impose no key-based
-       presence requirement along this ordinary member path. */
-    ordinary = *st;
-    ordinary.outside_key = true;
-    st = &ordinary;
-  }
+  /* A shared aggregate can also occur in a key. Along an ordinary member path
+     its key fields impose no key-based presence requirement and do not act as
+     a key. */
+  struct normalize_state entered;
+  st = normalize_state_with_ctx (st, &entered, construct_ctx_enter_adr (normalize_construct_ctx (st), st->cdr_kind, **ops));
   if (st->cdr_kind != CDR_KIND_DATA && !member_is_selected_key (**ops, scope))
   {
     *ops = dds_stream_skip_adr_insns (**ops, *ops);

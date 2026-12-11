@@ -6383,6 +6383,9 @@ CU_Test (ddsc_cdrstream, tryconstruct)
     { D(t5), X_DISCARD, // f3 w oversize str beyond bound
       CDR(DHDR(32,0), DHDR(32,0), DHDR(32,4, STR('a'),PAD2,STR('b'),PAD2,STR('c'),PAD2,STR('a','b','c','d')),
           PAD3, DHDR(32,0), DHDR(32,0), STR('5','f')) },
+    { D(t5), X_DISCARD, // 5f rotated: where the oversize str is must not matter
+      CDR(DHDR(32,0), DHDR(32,0), DHDR(32,4, STR('a','b','c','d'),PAD3,STR('a'),PAD2,STR('b'),PAD2,STR('c')),
+          PAD2, DHDR(32,0), DHDR(32,0), STR('5','k')) },
     { D(t5), X(t5, CSEQ0, CSEQ0, CSEQ0, CSEQ(str3, "abc"), CSEQ0, "5g"), // f4 w oversize str (use default)
       CDR(DHDR(32,0), DHDR(32,0), DHDR(32,0), DHDR(32,1, STR('a','b','c','d')), PAD3, DHDR(32,0), STR('5','g')) },
     { D(t5), X(t5, CSEQ0, CSEQ0, CSEQ0, CSEQ(str3, "a","b","c"), CSEQ0, "5h"), // f4 w oversize str beyond bound
@@ -6869,6 +6872,104 @@ CU_Test (ddsc_cdrstream, tryconstruct_mutable_discard)
   }
   dds_cdrstream_desc_fini (&reader, &dds_cdrstream_default_allocator);
   dds_cdrstream_desc_fini (&writer, &dds_cdrstream_default_allocator);
+}
+
+CU_Test (ddsc_cdrstream, tryconstruct_normalize_idempotent)
+{
+  /* Normalizing data that normalize produced must succeed and leave every
+     byte as it is, also where it constructed values with TRIM, USE_DEFAULT
+     or by dropping unknown bits. Data from either byte order and in either
+     encoding version, normalized once more in native byte order. The wide
+     strings are cut in the middle of a surrogate pair, once with the high
+     and once with the low half at the cut, and the one that gets its default
+     starts with a surrogate pair. */
+  static char q1[][9] = { "a", "abcdefgh", "c" };
+  static wchar_t q3[][9] = { L"abc\U0001F600", L"x" };
+  static CdrStreamTryconstructIdem_ew e2[] = { CdrStreamTryconstructIdem_EWB, CdrStreamTryconstructIdem_EWC };
+  static CdrStreamTryconstructIdem_bmw b2[] = { CdrStreamTryconstructIdem_W0 | CdrStreamTryconstructIdem_W2 };
+  static int32_t q2[] = { 1, 2, 3 };
+  const CdrStreamTryconstructIdem_tw w = {
+    .s1 = "abcdef", .s2 = "abcdef", .w1 = L"ab\U0001F600", .w2 = L"\U0001F600abc",
+    .e1 = CdrStreamTryconstructIdem_EWC,
+    .e2 = { ._length = 2, ._maximum = 2, ._buffer = e2 },
+    .e3 = { CdrStreamTryconstructIdem_EWC, CdrStreamTryconstructIdem_EWB },
+    .b1 = CdrStreamTryconstructIdem_W1 | CdrStreamTryconstructIdem_W2,
+    .b2 = { ._length = 1, ._maximum = 1, ._buffer = b2 },
+    .q1 = { ._length = 3, ._maximum = 3, ._buffer = q1 },
+    .q2 = { ._length = 3, ._maximum = 3, ._buffer = q2 },
+    .q3 = { ._length = 2, ._maximum = 2, ._buffer = q3 },
+    .v = { ._d = 1, ._u.c = CdrStreamTryconstructIdem_EWC }
+  };
+  struct dds_cdrstream_desc wdesc, rdesc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&wdesc, &CdrStreamTryconstructIdem_tw_desc), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&rdesc, &CdrStreamTryconstructIdem_t_desc), DDS_RETCODE_OK);
+  static const enum dds_cdr_enc_version versions[] = { XCDR1, XCDR2 };
+  for (size_t v = 0; v < sizeof (versions) / sizeof (versions[0]); v++)
+  {
+    for (int big_endian = 0; big_endian <= 1; big_endian++)
+    {
+      tprintf ("xcdr%d big_endian %d\n", versions[v] == XCDR1 ? 1 : 2, big_endian);
+      dds_ostream_t os;
+      if (big_endian)
+      {
+        dds_ostreamBE_t osbe;
+        dds_ostreamBE_init (&osbe, &dds_cdrstream_default_allocator, 0, versions[v]);
+        CU_ASSERT_FATAL (dds_stream_write_sampleBE (&osbe, &dds_cdrstream_default_allocator, &w, &wdesc));
+        os = osbe.x;
+      }
+      else
+      {
+        dds_ostreamLE_t osle;
+        dds_ostreamLE_init (&osle, &dds_cdrstream_default_allocator, 0, versions[v]);
+        CU_ASSERT_FATAL (dds_stream_write_sampleLE (&osle, &dds_cdrstream_default_allocator, &w, &wdesc));
+        os = osle.x;
+      }
+      const bool bswap = big_endian == (DDSRT_ENDIAN == DDSRT_LITTLE_ENDIAN);
+      uint32_t size1, size2;
+      CU_ASSERT_EQ_FATAL (dds_stream_normalize (os.m_buffer, os.m_index, bswap, versions[v], &rdesc, false, &size1), DDS_STREAM_NORMALIZE_SUCCESS);
+      CU_ASSERT_EQ_FATAL (size1, os.m_index);
+      unsigned char * const once = ddsrt_memdup (os.m_buffer, size1);
+      CU_ASSERT_EQ_FATAL (dds_stream_normalize (os.m_buffer, size1, false, versions[v], &rdesc, false, &size2), DDS_STREAM_NORMALIZE_SUCCESS);
+      CU_ASSERT_EQ_FATAL (size2, size1);
+      CU_ASSERT_EQ (memcmp (os.m_buffer, once, size1), 0);
+
+      /* Check that the values were indeed constructed */
+      dds_istream_t is;
+      dds_istream_init_well_formed (&is, size2, os.m_buffer, versions[v]);
+      CdrStreamTryconstructIdem_t r;
+      memset (&r, 0, sizeof (r));
+      dds_stream_read_sample (&is, &r, &dds_cdrstream_default_allocator, &rdesc);
+      CU_ASSERT_EQ (is.m_index, size2);
+      CU_ASSERT_STREQ (r.s1, "abc");
+      CU_ASSERT_STREQ (r.s2, "");
+      CU_ASSERT_EQ (wcscmp (r.w1, L"ab"), 0);
+      CU_ASSERT_EQ (wcscmp (r.w2, L""), 0);
+      CU_ASSERT_EQ (r.e1, CdrStreamTryconstructIdem_EA);
+      CU_ASSERT_EQ_FATAL (r.e2._length, 2);
+      CU_ASSERT_EQ (r.e2._buffer[0], CdrStreamTryconstructIdem_EB);
+      CU_ASSERT_EQ (r.e2._buffer[1], CdrStreamTryconstructIdem_EA);
+      CU_ASSERT_EQ (r.e3[0], CdrStreamTryconstructIdem_EA);
+      CU_ASSERT_EQ (r.e3[1], CdrStreamTryconstructIdem_EB);
+      CU_ASSERT_EQ (r.b1, CdrStreamTryconstructIdem_B1);
+      CU_ASSERT_EQ_FATAL (r.b2._length, 1);
+      CU_ASSERT_EQ (r.b2._buffer[0], CdrStreamTryconstructIdem_B0);
+      CU_ASSERT_EQ_FATAL (r.q1._length, 2);
+      CU_ASSERT_STREQ (r.q1._buffer[0], "a");
+      CU_ASSERT_STREQ (r.q1._buffer[1], "abc");
+      CU_ASSERT_EQ (r.q2._length, 0);
+      CU_ASSERT_EQ_FATAL (r.q3._length, 2);
+      CU_ASSERT_EQ (wcscmp (r.q3._buffer[0], L"abc"), 0);
+      CU_ASSERT_EQ (wcscmp (r.q3._buffer[1], L"x"), 0);
+      CU_ASSERT_EQ (r.v._d, 1);
+      CU_ASSERT_EQ (r.v._u.c, CdrStreamTryconstructIdem_EA);
+      dds_stream_free_sample (&r, &dds_cdrstream_default_allocator, rdesc.ops.ops);
+
+      ddsrt_free (once);
+      dds_ostream_fini (&os, &dds_cdrstream_default_allocator);
+    }
+  }
+  dds_cdrstream_desc_fini (&rdesc, &dds_cdrstream_default_allocator);
+  dds_cdrstream_desc_fini (&wdesc, &dds_cdrstream_default_allocator);
 }
 
 CU_Test (ddsc_cdrstream, normalize_to_istream)
