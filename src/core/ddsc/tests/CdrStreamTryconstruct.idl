@@ -169,3 +169,13 @@ module CdrStreamTryconstructBmKeyArr {
   @final struct t { @key bm ka[2]; uint32 g; };
   @final struct tw { @key bmw ka[2]; uint32 g; };
 };
+
+// Try-construct settings that the ops validation refuses, patched into the
+// ops of these types by the test
+module CdrStreamTryconstructOps {
+  @appendable enum e { EA, EB };
+  union ue switch (e) { case EA: long a; };
+  union ul switch (long) { case 1: long a; };
+  @mutable union um switch (e) { case EA: long a; };
+  @final struct t { ue f1; ul f2; };
+};

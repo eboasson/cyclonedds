@@ -1649,6 +1649,13 @@ static dds_return_t xt_valid_member_flags (struct ddsi_domaingv *gv, uint16_t fl
         ret = DDS_RETCODE_BAD_PARAMETER;
       if ((flags & (T1|T2)) == 0 && !gv->config.allow_invalid_try_construct)
         ret = DDS_RETCODE_BAD_PARAMETER;
+      /* TRIM only applies to values that have a length (strings, sequences and
+         maps, XTypes 1.3 Table 11), and a discriminator is never such a value.
+         Cyclone used to accept it and then misread data, so a TRIM
+         discriminator invalidates the type, whatever AllowInvalidTryConstruct
+         says: that option is only about the 00 encoding. */
+      if ((flags & (T1|T2)) == (T1|T2))
+        ret = DDS_RETCODE_BAD_PARAMETER;
       if (in_key && (flags & O))
         ret = DDS_RETCODE_BAD_PARAMETER;
       break;

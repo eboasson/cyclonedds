@@ -122,6 +122,15 @@ Limitations on backwards compatibility:
   the value to 0. ``DISALLOW_TYPE_COERCION`` prevents matching writers whose
   bitmask has other flags; unnamed bits in data of the reader's own type are
   masked as well.
+* A union discriminator with ``@try_construct`` ``TRIM`` is now refused: a
+  discriminator has no length to trim (XTypes 1.3 Table 11). A received type
+  with such a discriminator is invalid, so endpoints of that type no longer
+  match, also with ``Compatibility/AllowInvalidTryConstruct``. The Dynamic
+  Type API returns ``DDS_RETCODE_BAD_PARAMETER`` for it, so an XML type
+  library with ``tryConstruct="trim"`` on a discriminator fails to load, and
+  topic descriptors with ``TRIM`` on a discriminator are rejected. ``idlc``
+  never accepted it. Such a discriminator used to act as ``USE_DEFAULT`` in
+  some cases and as ``DISCARD`` in others.
 
 Noteworthy bug fixes:
 

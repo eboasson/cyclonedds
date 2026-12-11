@@ -1112,7 +1112,13 @@ static dds_return_t typebuilder_add_union (struct typebuilder_data *tbd, struct 
     return DDS_RETCODE_OUT_OF_RESOURCES;
   tb_aggrtype->extensibility = get_extensibility (tbd->gv, type->xt._u.union_type.flags);
 
+  /* Type validation refuses a TRIM discriminator, but the descriptor must
+     not depend on that: a discriminator cannot be trimmed, so treat it as
+     DISCARD rather than emit ops that read it as USE_DEFAULT in some paths
+     and reject it in others. */
   enum typebuilder_try_construct tc = get_tc (type->xt._u.union_type.disc_flags);
+  if (tc == TYPEBUILDER_TC_TRIM)
+    tc = TYPEBUILDER_TC_DISCARD;
   if ((ret = typebuilder_add_type (tbd, &tb_aggrtype->detail._union.disc_type, type->xt._u.union_type.disc_type, false, false, tc)) != DDS_RETCODE_OK)
     goto err;
   tb_aggrtype->detail._union.disc_size = tb_aggrtype->detail._union.disc_type.size;

@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Where TRIM is allowed. It only applies to values that have a length:
+  strings and sequences, also as the elements of an array (XTypes 1.3
+  Table 11). A discriminator has no length, so TRIM on it fails to load.
+-->
+<dds>
+  <types>
+    <module name="TryConstruct">
+      <enum name="Kind" extensibility="appendable">
+        <enumerator name="A" value="0" defaultLiteral="true"/>
+        <enumerator name="B" value="1"/>
+      </enum>
+      <union name="Choice" extensibility="appendable">
+        <discriminator type="nonBasic" nonBasicTypeName="Kind" tryConstruct="${DISC_TC:-discard}"/>
+        <case>
+          <caseDiscriminator value="A"/>
+          <member name="a" type="int32"/>
+        </case>
+      </union>
+      <struct name="Holder" extensibility="appendable">
+        <member name="u" type="nonBasic" nonBasicTypeName="Choice"/>
+      </struct>
+    </module>
+  </types>
+</dds>

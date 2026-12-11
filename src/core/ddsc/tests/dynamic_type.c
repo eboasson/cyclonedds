@@ -914,6 +914,35 @@ CU_Test (ddsc_dynamic_type, union_discriminator_member_id, .init = dynamic_type_
   dds_dynamic_type_unref (&dunion);
 }
 
+/* A discriminator cannot be trimmed (XTypes 1.3 Table 11), and a TRIM
+   discriminator makes a type invalid. The error is kept in the type, so the
+   type can no longer be used, whatever is done to it next. */
+CU_Test (ddsc_dynamic_type, union_discriminator_trim, .init = dynamic_type_init, .fini = dynamic_type_fini)
+{
+  const dds_dynamic_type_descriptor_t descs[] = {
+    { .kind = DDS_DYNAMIC_UNION, .name = "u_int", .discriminator_type = DDS_DYNAMIC_TYPE_SPEC_PRIM (DDS_DYNAMIC_INT32) },
+    { .kind = DDS_DYNAMIC_UNION, .name = "u_octet", .discriminator_type = DDS_DYNAMIC_TYPE_SPEC_PRIM (DDS_DYNAMIC_UINT8) }
+  };
+  for (size_t i = 0; i < sizeof (descs) / sizeof (descs[0]); i++)
+  {
+    dds_dynamic_type_t dunion = dds_dynamic_type_create (participant, descs[i]);
+    dds_return_t ret = dds_dynamic_type_add_member (&dunion,
+        DDS_DYNAMIC_UNION_MEMBER_PRIM (DDS_DYNAMIC_INT32, "m1", 1, ((int32_t[]) { 1 })));
+    CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+    ret = dds_dynamic_member_set_try_construct (&dunion, DDS_DYNAMIC_MEMBER_ID_DISCRIMINATOR, DDS_DYNAMIC_MEMBER_TRY_CONSTRUCT_USE_DEFAULT);
+    CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+    ret = dds_dynamic_member_set_try_construct (&dunion, DDS_DYNAMIC_MEMBER_ID_DISCRIMINATOR, DDS_DYNAMIC_MEMBER_TRY_CONSTRUCT_TRIM);
+    CU_ASSERT_EQ (ret, DDS_RETCODE_BAD_PARAMETER);
+    CU_ASSERT_EQ (dunion.ret, DDS_RETCODE_BAD_PARAMETER);
+    ret = dds_dynamic_member_set_try_construct (&dunion, DDS_DYNAMIC_MEMBER_ID_DISCRIMINATOR, DDS_DYNAMIC_MEMBER_TRY_CONSTRUCT_DISCARD);
+    CU_ASSERT_EQ (ret, DDS_RETCODE_BAD_PARAMETER);
+    dds_typeinfo_t *type_info;
+    ret = dds_dynamic_type_register (&dunion, &type_info);
+    CU_ASSERT_EQ (ret, DDS_RETCODE_BAD_PARAMETER);
+    dds_dynamic_type_unref (&dunion);
+  }
+}
+
 CU_Test (ddsc_dynamic_type, union_member_id_zero, .init = dynamic_type_init, .fini = dynamic_type_fini)
 {
   dds_dynamic_type_descriptor_t desc = {

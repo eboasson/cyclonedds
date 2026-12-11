@@ -1333,13 +1333,16 @@ dds_return_t ddsi_dynamic_type_member_set_try_construct (struct ddsi_type *type,
   else
   {
     enum dynamic_union_member_selection selection;
-    if ((ret = find_union_member (type, member_id, &selection, &member_index)) == DDS_RETCODE_OK)
-    {
-      uint16_t * const flags = (selection == DYNAMIC_UNION_MEMBER_DISCRIMINATOR)
-        ? &type->xt._u.union_type.disc_flags
-        : &type->xt._u.union_type.members.seq[member_index].flags;
-      set_try_construct (flags, try_construct);
-    }
+    if ((ret = find_union_member (type, member_id, &selection, &member_index)) != DDS_RETCODE_OK)
+      return ret;
+    /* A discriminator has no length that could be trimmed (XTypes 1.3
+       Table 11), and type validation rejects a TRIM discriminator. */
+    if (selection == DYNAMIC_UNION_MEMBER_DISCRIMINATOR && try_construct == DDS_DYNAMIC_MEMBER_TRY_CONSTRUCT_TRIM)
+      return DDS_RETCODE_BAD_PARAMETER;
+    uint16_t * const flags = (selection == DYNAMIC_UNION_MEMBER_DISCRIMINATOR)
+      ? &type->xt._u.union_type.disc_flags
+      : &type->xt._u.union_type.members.seq[member_index].flags;
+    set_try_construct (flags, try_construct);
   }
   return ret;
 }

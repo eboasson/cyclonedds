@@ -6652,26 +6652,20 @@ static enum dds_stream_normalize_result bm_normalize_patched (const dds_topic_de
 CU_Test (ddsc_cdrstream, bitmask_discriminator_strict)
 {
   /* Dropping an unknown bit of a discriminator could select another case,
-     so the discriminator keeps its try-construct setting, and TRIM is read
-     as DISCARD there, as in type matching. */
+     so the discriminator keeps its try-construct setting. A discriminator
+     cannot have TRIM: the ops validation refuses it (see
+     tryconstruct_ops_validation). */
   const dds_topic_descriptor_t *td = &CdrStreamTryconstructBmMask_td_desc;
-  const uint32_t uni_insn = DDS_OP_ADR | DDS_OP_FLAG_MU | DDS_OP_TYPE_UNI | DDS_OP_SUBTYPE_BMK;
-  uint32_t *trim_ops = bm_patch_ops (td, uni_insn, DDS_OP_FLAG_SUBTYPE_TC_TRIM);
-  const uint32_t *ops[] = { td->m_ops, trim_ops };
-  for (size_t i = 0; i < sizeof (ops) / sizeof (ops[0]); i++)
+  union { uint32_t u[3]; unsigned char b[12]; } valid = { .u = { CdrStreamTryconstructBmMask_B0, 7, 9 } };
+  union { uint32_t u[3]; unsigned char b[12]; } invalid = { .u = { CdrStreamTryconstructBmMask_B0 | 4, 7, 9 } };
+  // the discriminator is 8 bits wide, followed by 3 bytes of padding
+  if (DDSRT_ENDIAN == DDSRT_BIG_ENDIAN)
   {
-    union { uint32_t u[3]; unsigned char b[12]; } valid = { .u = { CdrStreamTryconstructBmMask_B0, 7, 9 } };
-    union { uint32_t u[3]; unsigned char b[12]; } invalid = { .u = { CdrStreamTryconstructBmMask_B0 | 4, 7, 9 } };
-    // the discriminator is 8 bits wide, followed by 3 bytes of padding
-    if (DDSRT_ENDIAN == DDSRT_BIG_ENDIAN)
-    {
-      valid.b[0] = (unsigned char) CdrStreamTryconstructBmMask_B0; valid.b[3] = 0;
-      invalid.b[0] = (unsigned char) (CdrStreamTryconstructBmMask_B0 | 4); invalid.b[3] = 0;
-    }
-    CU_ASSERT_EQ (bm_normalize_patched (td, ops[i], valid.b, sizeof (valid.b), false), DDS_STREAM_NORMALIZE_SUCCESS);
-    CU_ASSERT_EQ (bm_normalize_patched (td, ops[i], invalid.b, sizeof (invalid.b), false), DDS_STREAM_NORMALIZE_DISCARD);
+    valid.b[0] = (unsigned char) CdrStreamTryconstructBmMask_B0; valid.b[3] = 0;
+    invalid.b[0] = (unsigned char) (CdrStreamTryconstructBmMask_B0 | 4); invalid.b[3] = 0;
   }
-  ddsrt_free (trim_ops);
+  CU_ASSERT_EQ (bm_normalize_patched (td, td->m_ops, valid.b, sizeof (valid.b), false), DDS_STREAM_NORMALIZE_SUCCESS);
+  CU_ASSERT_EQ (bm_normalize_patched (td, td->m_ops, invalid.b, sizeof (invalid.b), false), DDS_STREAM_NORMALIZE_DISCARD);
 }
 
 CU_Test (ddsc_cdrstream, bitmask_key_only_strict)
@@ -7591,4 +7585,59 @@ CU_Test (ddsc_cdrstream, key_union_member_appendable_arms_stay_in_key)
   CU_ASSERT_EQ (mt._d, 1);
   CU_ASSERT_EQ (mt._u.e.a, 13);
   CU_ASSERT_EQ (mt._u.e.b, 0);
+}
+
+/* Returns whether the descriptor validation accepts the ops of TOPIC_DESC
+   after setting the try-construct bits selected by TC_MASK to TC in the one
+   instruction with opcode OP, type TYPE and, unless it is 0, subtype
+   SUBTYPE */
+static dds_return_t tc_validate_patched_ops (const dds_topic_descriptor_t *topic_desc, uint32_t op, uint32_t type, uint32_t subtype, uint32_t tc_mask, uint32_t tc)
+{
+  uint32_t *ops = ddsrt_memdup (topic_desc->m_ops, topic_desc->m_nops * sizeof (*ops));
+  uint32_t n = 0;
+  for (uint32_t i = 0; i < topic_desc->m_nops; i++)
+  {
+    if (DDS_OP (ops[i]) == op && DDS_OP_TYPE (ops[i]) == type && (subtype == 0 || DDS_OP_SUBTYPE (ops[i]) == subtype))
+    {
+      ops[i] = (ops[i] & ~tc_mask) | tc;
+      n++;
+    }
+  }
+  CU_ASSERT_EQ_FATAL (n, 1);
+  dds_topic_descriptor_t patched = *topic_desc;
+  patched.m_ops = ops;
+  struct dds_cdrstream_desc desc;
+  const dds_return_t ret = dds_cdrstream_desc_from_topic_desc (&desc, &patched);
+  if (ret == DDS_RETCODE_OK)
+    dds_cdrstream_desc_fini (&desc, &dds_cdrstream_default_allocator);
+  ddsrt_free (ops);
+  return ret;
+}
+
+CU_Test (ddsc_cdrstream, tryconstruct_ops_validation)
+{
+  const uint32_t subtype_tc = DDS_OP_FLAG_SUBTYPE_TC_DEF | DDS_OP_FLAG_SUBTYPE_TC_TRIM;
+  const struct {
+    const char *what;
+    const dds_topic_descriptor_t *desc;
+    uint32_t op, type, subtype, tc_mask, tc;
+    dds_return_t ret;
+  } tests[] = {
+    /* A discriminator cannot be trimmed (XTypes 1.3 Table 11). Neither idlc
+       nor the type builder emits TRIM for it. DEF|TRIM (reject) is what idlc
+       emits for a final enum. */
+    { "enum discriminator, discard", &CdrStreamTryconstructOps_t_desc, DDS_OP_ADR, DDS_OP_VAL_UNI, DDS_OP_VAL_ENU, subtype_tc, 0, DDS_RETCODE_OK },
+    { "enum discriminator, use_default", &CdrStreamTryconstructOps_t_desc, DDS_OP_ADR, DDS_OP_VAL_UNI, DDS_OP_VAL_ENU, subtype_tc, DDS_OP_FLAG_SUBTYPE_TC_DEF, DDS_RETCODE_OK },
+    { "enum discriminator, reject", &CdrStreamTryconstructOps_t_desc, DDS_OP_ADR, DDS_OP_VAL_UNI, DDS_OP_VAL_ENU, subtype_tc, subtype_tc, DDS_RETCODE_OK },
+    { "enum discriminator, trim", &CdrStreamTryconstructOps_t_desc, DDS_OP_ADR, DDS_OP_VAL_UNI, DDS_OP_VAL_ENU, subtype_tc, DDS_OP_FLAG_SUBTYPE_TC_TRIM, DDS_RETCODE_BAD_PARAMETER },
+    { "long discriminator, trim", &CdrStreamTryconstructOps_t_desc, DDS_OP_ADR, DDS_OP_VAL_UNI, DDS_OP_VAL_4BY, subtype_tc, DDS_OP_FLAG_SUBTYPE_TC_TRIM, DDS_RETCODE_BAD_PARAMETER },
+    { "mutable union discriminator, trim", &CdrStreamTryconstructOps_um_desc, DDS_OP_ADR, DDS_OP_VAL_UNI, DDS_OP_VAL_ENU, subtype_tc, DDS_OP_FLAG_SUBTYPE_TC_TRIM, DDS_RETCODE_BAD_PARAMETER },
+    { "bitmask discriminator, discard", &CdrStreamTryconstructBmMask_td_desc, DDS_OP_ADR, DDS_OP_VAL_UNI, DDS_OP_VAL_BMK, subtype_tc, 0, DDS_RETCODE_OK },
+    { "bitmask discriminator, trim", &CdrStreamTryconstructBmMask_td_desc, DDS_OP_ADR, DDS_OP_VAL_UNI, DDS_OP_VAL_BMK, subtype_tc, DDS_OP_FLAG_SUBTYPE_TC_TRIM, DDS_RETCODE_BAD_PARAMETER }
+  };
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    tprintf ("%s\n", tests[i].what);
+    CU_ASSERT_EQ (tc_validate_patched_ops (tests[i].desc, tests[i].op, tests[i].type, tests[i].subtype, tests[i].tc_mask, tests[i].tc), tests[i].ret);
+  }
 }

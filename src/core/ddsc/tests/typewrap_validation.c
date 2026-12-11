@@ -1338,3 +1338,42 @@ CU_Theory ((bool base_first, bool equal), ddsc_typewrap, deferred_derived_extens
   for (uint32_t n = 0; n < NTYPES; n++)
     ddsi_type_unref (gv, types[n]);
 }
+
+/* A discriminator has no length, so TRIM has no meaning for it (XTypes 1.3
+   Table 11). AllowInvalidTryConstruct only concerns the 00 encoding and does
+   not make it acceptable. */
+CU_Test (ddsc_typewrap, validate_disc_trim, .init = typewrap_init, .fini = typewrap_fini)
+{
+  struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+  struct ddsi_type int32_type = { .refc = 1, .xt = { ._d = DDS_XTypes_TK_INT32 } };
+  int32_t label = 1;
+  struct xt_union_member member = {
+    .id = 1, .flags = DDS_XTypes_TRY_CONSTRUCT_DISCARD, .type = &int32_type,
+    .label_seq = { ._maximum = 1, ._length = 1, ._buffer = &label }
+  };
+  struct ddsi_type u = {
+    .refc = 1,
+    .xt = { .kind = DDSI_TYPEID_KIND_COMPLETE, ._d = DDS_XTypes_TK_UNION, ._u.union_type = {
+      .flags = DDS_XTypes_IS_FINAL, .disc_type = &int32_type,
+      .members = { .length = 1, .seq = &member }
+    } }
+  };
+  init_test_hash_id (&u.xt.id, 1);
+  static const struct { uint16_t flags; bool ok; } tests[] = {
+    { DDS_XTypes_TRY_CONSTRUCT_DISCARD, true },
+    { DDS_XTypes_TRY_CONSTRUCT_USE_DEFAULT, true },
+    { DDS_XTypes_TRY_CONSTRUCT_TRIM, false },
+    { DDS_XTypes_TRY_CONSTRUCT_TRIM | DDS_XTypes_IS_KEY, false }
+  };
+  for (int allow = 0; allow <= 1; allow++)
+  {
+    gv->config.allow_invalid_try_construct = allow;
+    for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+    {
+      tprintf ("allow_invalid_try_construct %d disc flags 0x%"PRIx16"\n", allow, tests[i].flags);
+      u.xt._u.union_type.disc_flags = tests[i].flags;
+      CU_ASSERT_EQ (ddsi_xt_validate (gv, &u), tests[i].ok ? DDS_RETCODE_OK : DDS_RETCODE_BAD_PARAMETER);
+    }
+  }
+  gv->config.allow_invalid_try_construct = false;
+}
