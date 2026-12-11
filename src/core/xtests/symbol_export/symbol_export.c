@@ -96,6 +96,7 @@
 #include "dds__writer.h"
 #include "dds__entity.h"
 #include "dds__sysdef_parser.h"
+#include "dds__cdrstream.h"
 
 DDSRT_WARNING_DEPRECATED_OFF
 DDSRT_WARNING_GNUC_OFF (unused-result)
@@ -517,6 +518,9 @@ int main (int argc, char **argv)
   (void) dds_stream_normalize (ptr, 0, 0, 0, ptr2, 0, ptr3);
   (void) dds_stream_normalize_with_flags (ptr, 0, 0, 0, ptr2, 0, 0, ptr3);
   (void) dds_stream_normalize_xcdr2_data (ptr, ptr2, 0, 0, ptr3);
+#ifndef NDEBUG
+  dds_stream_take_containment_counts (ptr, ptr2);
+#endif
   (void) dds_stream_normalize_to_istream (ptr, ptr2, 0, 0, 0, ptr3, 0, ptr4);
   (void) dds_stream_normalize_to_istream_with_flags (ptr, ptr2, 0, 0, 0, ptr3, 0, 0, ptr4);
   (void) dds_stream_normalize_xcdr2_data_to_istream (ptr, ptr2, ptr3, 0, 0, ptr4);

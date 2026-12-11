@@ -30,7 +30,8 @@ extern "C" {
    presence flag (XCDR2) or an empty member header (XCDR1). A missing tail
    therefore shows that the type differs, as can happen with a writer matched
    by type name alone, and it is an error even if the tail consists of
-   optional members only. */
+   optional members only. Like any normalization flag, it only adds reasons
+   for an error (see enum dds_stream_normalize_flags). */
 #define DDS_STREAM_NORMALIZE_PRIVATE_FLAG_EXACT_TYPE (1u << 31)
 
 /* A private flag must not coincide with a public one. List every public
@@ -38,6 +39,19 @@ extern "C" {
 DDSRT_STATIC_ASSERT ((DDS_STREAM_NORMALIZE_PRIVATE_FLAG_EXACT_TYPE &
                       (DDS_STREAM_NORMALIZE_FLAG_PREVENT_TYPE_WIDENING |
                        DDS_STREAM_NORMALIZE_FLAG_REQUIRE_FULL_CONSUMPTION)) == 0);
+
+#ifndef NDEBUG
+/* Debug builds only. Returns the number of values with try-construct
+   USE_DEFAULT that normalization on the calling thread found something in
+   that cannot be constructed, and the number that reading gave their default
+   value because of that, since the previous call, and resets both. Values
+   inside a value that gets its default value, and elements of a bounded
+   sequence beyond its bound, do not count. Reading repeats the decisions of
+   normalization, so for a sample that is normalized and then read, the two
+   are equal. */
+DDS_EXPORT void dds_stream_take_containment_counts (uint32_t *normalized, uint32_t *read)
+  ddsrt_nonnull_all;
+#endif
 
 #if defined (__cplusplus)
 }

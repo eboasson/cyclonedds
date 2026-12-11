@@ -6399,15 +6399,15 @@ CU_Test (ddsc_cdrstream, tryconstruct)
     // t6 (sequence try-construct = use_default)
     { D(t6), X(t6, CSEQ0, CSEQ0, CSEQ0, CSEQ0, CSEQ0, "6a"), // oversize seq f1
       CDR(DHDR(32,4, 32,1,32,0,32,1,32,0), DHDR(32,0), DHDR(32,0), DHDR(32,0), DHDR(32,0), STR('6','a')) },
-    { D(t6), X_DISCARD, // out-of-range enum f1 beyond bound
+    { D(t6), X(t6, CSEQ0, CSEQ0, CSEQ0, CSEQ0, CSEQ0, "6b"), // out-of-range enum f1 beyond bound: the sequence contains it
       CDR(DHDR(32,4, 32,1,32,0,32,1,32,4), DHDR(32,0), DHDR(32,0), DHDR(32,0), DHDR(32,0), STR('6','b')) },
     { D(t6), X(t6, CSEQ0, CSEQ0, CSEQ0, CSEQ0, CSEQ0, "6c"), // like 5b but f2 (use-default)
       CDR(DHDR(32,0), DHDR(32,4, 32,1,32,0,32,1,32,4), DHDR(32,0), DHDR(32,0), DHDR(32,0), STR('6','c')) },
     { D(t6), X(t6, CSEQ0, CSEQ0, CSEQ0, CSEQ0, CSEQ0, "6d"), // oversize seq f3
       CDR(DHDR(32,0), DHDR(32,0), DHDR(32,4, STR('a'),PAD2,STR('b'),PAD2,STR('c'),PAD2,STR('d')), PAD2, DHDR(32,0), DHDR(32,0), STR('6','d')) },
-    { D(t6), X_DISCARD, // f3 w oversize str
+    { D(t6), X(t6, CSEQ0, CSEQ0, CSEQ0, CSEQ0, CSEQ0, "6e"), // f3 w oversize str: the sequence contains it
       CDR(DHDR(32,0), DHDR(32,0), DHDR(32,1, STR('a','b','c','d')), PAD3, DHDR(32,0), DHDR(32,0), STR('6','e')) },
-    { D(t6), X_DISCARD, // f3 w oversize str beyond bound
+    { D(t6), X(t6, CSEQ0, CSEQ0, CSEQ0, CSEQ0, CSEQ0, "6f"), // f3 w oversize str beyond bound
       CDR(DHDR(32,0), DHDR(32,0), DHDR(32,4, STR('a'),PAD2,STR('b'),PAD2,STR('c'),PAD2,STR('a','b','c','d')),
           PAD3, DHDR(32,0), DHDR(32,0), STR('6','f')) },
     { D(t6), X(t6, CSEQ0, CSEQ0, CSEQ0, CSEQ(str3, "abc"), CSEQ0, "6g"), // f4 w oversize str (use default)
@@ -7247,6 +7247,478 @@ CU_Test (ddsc_cdrstream, tryconstruct_read_key_context)
 }
 
 #undef RC
+#define CT(n) CdrStreamTryconstructContain_##n
+
+/* Sets FLAG in every instruction with opcode OP, type TYPE, subtype SUBTYPE
+   (unless 0) and member offset OFF (for a JEQ4: the offset of the case) */
+struct contain_patch { uint32_t op, type, subtype, off, flag; };
+
+static uint32_t *contain_patched_ops (const dds_topic_descriptor_t *td, const struct contain_patch *patches)
+{
+  uint32_t *ops = ddsrt_memdup (td->m_ops, td->m_nops * sizeof (*ops));
+  for (const struct contain_patch *p = patches; p->op != 0; p++)
+  {
+    uint32_t n = 0;
+    for (uint32_t i = 0; i + 2 < td->m_nops; i++)
+    {
+      if (DDS_OP (ops[i]) == p->op && DDS_OP_TYPE (ops[i]) == p->type && (p->subtype == 0 || DDS_OP_SUBTYPE (ops[i]) == p->subtype) &&
+          ops[i + (p->op == DDS_OP_JEQ4 ? 2 : 1)] == p->off)
+      {
+        ops[i] |= p->flag;
+        n++;
+      }
+    }
+    CU_ASSERT_FATAL (n > 0);
+  }
+  return ops;
+}
+
+/* Debug builds count the values that normalization stopped a failure to
+   construct something at and that reading gave their default value. Reading
+   repeats the decisions of normalization, so for one sample they are equal.
+   The counts are those since the previous call; the first call resets
+   them. */
+static void contain_check_counts (bool reset)
+{
+#ifndef NDEBUG
+  uint32_t normalized, read;
+  dds_stream_take_containment_counts (&normalized, &read);
+  if (!reset)
+  {
+    tprintf ("contained: normalize %"PRIu32" read %"PRIu32"\n", normalized, read);
+    CU_ASSERT_EQ (normalized, read);
+  }
+#else
+  (void) reset;
+#endif
+}
+
+/* Writes W of writer type WTD in native or big-endian byte order, normalizes
+   it in place for the reader type with descriptor RDESC and, if that
+   succeeds, reads the normalized buffer into R, checks that reading gave the
+   same values their defaults as normalization decided, prints it into PRINT
+   (if not null) and extracts its key */
+static enum dds_stream_normalize_result contain_normalize (const dds_topic_descriptor_t *wtd, const struct dds_cdrstream_desc *rdesc, const void *w, enum dds_cdr_enc_version xcdr_version, bool big_endian, void *r, char *print, size_t print_size)
+{
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  struct dds_cdrstream_desc wdesc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&wdesc, wtd), DDS_RETCODE_OK);
+  dds_ostream_t os;
+  if (big_endian)
+  {
+    dds_ostreamBE_t osbe;
+    dds_ostreamBE_init (&osbe, a, 0, xcdr_version);
+    CU_ASSERT_FATAL (dds_stream_write_sampleBE (&osbe, a, w, &wdesc));
+    os = osbe.x;
+  }
+  else
+  {
+    dds_ostream_init (&os, a, 0, xcdr_version);
+    CU_ASSERT_FATAL (dds_stream_write_sample (&os, a, w, &wdesc));
+  }
+  const bool bswap = big_endian && DDSRT_ENDIAN == DDSRT_LITTLE_ENDIAN;
+  uint32_t size;
+  contain_check_counts (true);
+  const enum dds_stream_normalize_result res = dds_stream_normalize (os.m_buffer, os.m_index, bswap, xcdr_version, rdesc, false, &size);
+  if (res == DDS_STREAM_NORMALIZE_SUCCESS)
+  {
+    dds_istream_t is;
+    dds_istream_init_well_formed (&is, size, os.m_buffer, xcdr_version);
+    dds_stream_read_sample (&is, r, a, rdesc);
+    CU_ASSERT_EQ (is.m_index, size);
+    contain_check_counts (false);
+
+    /* Printing and key extraction walk the values that reading replaced by
+       their defaults as they are */
+    char buf[1024];
+    dds_istream_init_well_formed (&is, size, os.m_buffer, xcdr_version);
+    (void) dds_stream_print_sample (&is, rdesc, buf, sizeof (buf));
+    tprintf ("print: %s\n", buf);
+    if (print)
+      (void) ddsrt_strlcpy (print, buf, print_size);
+    dds_ostream_t keyos;
+    dds_ostream_init (&keyos, a, 0, xcdr_version);
+    dds_istream_init_well_formed (&is, size, os.m_buffer, xcdr_version);
+    CU_ASSERT (dds_stream_extract_key_from_data (&is, &keyos, a, rdesc));
+    dds_ostream_fini (&keyos, a);
+  }
+  dds_ostream_fini (&os, a);
+  dds_cdrstream_desc_fini (&wdesc, a);
+  return res;
+}
+
+#define CT_SEQ(arr) { ._maximum = sizeof (arr) / sizeof ((arr)[0]), ._length = sizeof (arr) / sizeof ((arr)[0]), ._buffer = (arr), ._release = false }
+#define CT_IN_BAD { "abcdefg", 5 } // string too long for the reader
+
+static void contain_check_in (const CT(InR) *in, const char *s, uint32_t x)
+{
+  CU_ASSERT_STREQ (in->s, s);
+  CU_ASSERT_EQ (in->x, x);
+}
+
+static CT(OutW) contain_out_bad = { .k = 1, .in = CT_IN_BAD, .g = 7 };
+static void contain_check_out_default (const void *vr)
+{
+  const CT(OutR) *r = vr;
+  CU_ASSERT_EQ (r->k, 1);
+  contain_check_in (&r->in, "", 0);
+  CU_ASSERT_EQ (r->g, 7);
+}
+
+static CT(OutW) contain_out_ok = { .k = 1, .in = { "abc", 5 }, .g = 7 };
+static void contain_check_out_ok (const void *vr)
+{
+  const CT(OutR) *r = vr;
+  CU_ASSERT_EQ (r->k, 1);
+  contain_check_in (&r->in, "abc", 5);
+  CU_ASSERT_EQ (r->g, 7);
+}
+
+static CT(OutKW) contain_outk_bad = { .k = 1, .in = CT_IN_BAD };
+
+static CT(UW) contain_u_bad = { ._d = 1, ._u.a = CT_IN_BAD };
+static void contain_check_u_default (const void *vr)
+{
+  const CT(UR) *r = vr;
+  CU_ASSERT_EQ_FATAL (r->_d, 1);
+  contain_check_in (&r->_u.a, "", 0);
+}
+
+static CT(UTW) contain_ut_bad = { .u = { ._d = 1, ._u.a = CT_IN_BAD }, .g = 7 };
+static void contain_check_ut_default (const void *vr)
+{
+  const CT(UTR) *r = vr;
+  contain_check_u_default (&r->u);
+  CU_ASSERT_EQ (r->g, 7);
+}
+
+static CT(UKW) contain_uk_bad = { .u = { ._d = 1, ._u.a = CT_IN_BAD }, .g = 7 };
+
+static char contain_sq_v[][9] = { "ab", "abcdef" };
+static CT(SqW) contain_sq_v_bad = { .v = CT_SEQ (contain_sq_v), .g = 7 };
+static void contain_check_sq_v (const void *vr)
+{
+  const CT(SqR) *r = vr;
+  CU_ASSERT_EQ (r->v._length, 0);
+  CU_ASSERT_EQ (r->w._length, 0);
+  CU_ASSERT_EQ (r->z._length, 0);
+  CU_ASSERT_EQ (r->g, 7);
+}
+
+static CT(InW) contain_sq_w[] = { { "a", 1 }, CT_IN_BAD, { "c", 3 } };
+static CT(SqW) contain_sq_w_bad = { .w = CT_SEQ (contain_sq_w), .g = 7 };
+static void contain_check_sq_w (const void *vr)
+{
+  const CT(SqR) *r = vr;
+  CU_ASSERT_EQ (r->v._length, 0);
+  CU_ASSERT_EQ_FATAL (r->w._length, 3);
+  contain_check_in (&r->w._buffer[0], "a", 1);
+  contain_check_in (&r->w._buffer[1], "", 0);
+  contain_check_in (&r->w._buffer[2], "c", 3);
+  CU_ASSERT_EQ (r->z._length, 0);
+  CU_ASSERT_EQ (r->g, 7);
+}
+
+static CT(InW) contain_sq_z[] = { { "a", 1 }, CT_IN_BAD };
+static CT(SqW) contain_sq_z_bad = { .z = CT_SEQ (contain_sq_z), .g = 7 };
+
+static char contain_tr_trim[][9] = { "a", "b", "c", "d" };
+static CT(TrW) contain_tr_t_trim = { .t = CT_SEQ (contain_tr_trim) };
+static void contain_check_tr_t_trim (const void *vr)
+{
+  const CT(TrR) *r = vr;
+  CU_ASSERT_EQ_FATAL (r->t._length, 3);
+  CU_ASSERT_STREQ (r->t._buffer[0], "a");
+  CU_ASSERT_STREQ (r->t._buffer[2], "c");
+  CU_ASSERT_EQ (r->u._length, 0);
+}
+static char contain_tr_u5[][9] = { "a", "b", "c", "d", "e" };
+static CT(TrW) contain_tr_u_long = { .u = CT_SEQ (contain_tr_u5) };
+static void contain_check_tr_u_long (const void *vr)
+{
+  const CT(TrR) *r = vr;
+  CU_ASSERT_EQ (r->t._length, 0);
+  CU_ASSERT_EQ_FATAL (r->u._length, 5);
+  for (uint32_t i = 0; i < 5; i++)
+    CU_ASSERT_STREQ (r->u._buffer[i], contain_tr_u5[i]);
+}
+static char contain_tr_bad[][9] = { "a", "toolong" };
+static char contain_tr_bad_beyond[][9] = { "a", "b", "c", "toolong" };
+static CT(TrW) contain_tr_t_bad = { .t = CT_SEQ (contain_tr_bad) };
+static CT(TrW) contain_tr_u_bad = { .u = CT_SEQ (contain_tr_bad) };
+static CT(TrOW) contain_tro_bad = { .in = { .t = CT_SEQ (contain_tr_bad) }, .g = 7 };
+static CT(TrOW) contain_tro_bad_beyond = { .in = { .t = CT_SEQ (contain_tr_bad_beyond) }, .g = 7 };
+static void contain_check_tro_default (const void *vr)
+{
+  const CT(TrOR) *r = vr;
+  CU_ASSERT_EQ (r->in.t._length, 0);
+  CU_ASSERT_EQ (r->in.u._length, 0);
+  CU_ASSERT_EQ (r->g, 7);
+}
+
+static CT(ArW) contain_ar_b_bad = { .b = { CT_IN_BAD, { "b", 2 } }, .e = { { "c", 3 }, { "d", 4 } }, .g = 7 };
+static void contain_check_ar_b (const void *vr)
+{
+  const CT(ArR) *r = vr;
+  contain_check_in (&r->b[0], "", 0);
+  contain_check_in (&r->b[1], "", 0);
+  contain_check_in (&r->e[0], "c", 3);
+  contain_check_in (&r->e[1], "d", 4);
+  CU_ASSERT_EQ (r->g, 7);
+}
+static CT(ArW) contain_ar_e_bad = { .b = { { "a", 1 }, { "b", 2 } }, .e = { { "c", 3 }, CT_IN_BAD }, .g = 7 };
+static void contain_check_ar_e (const void *vr)
+{
+  const CT(ArR) *r = vr;
+  contain_check_in (&r->b[0], "a", 1);
+  contain_check_in (&r->b[1], "b", 2);
+  contain_check_in (&r->e[0], "c", 3);
+  contain_check_in (&r->e[1], "", 0);
+  CU_ASSERT_EQ (r->g, 7);
+}
+
+static CT(InW) contain_opt_in = CT_IN_BAD;
+static CT(OptW) contain_opt_bad = { .in = &contain_opt_in, .g = 7 };
+static void contain_check_opt_default (const void *vr)
+{
+  const CT(OptR) *r = vr;
+  CU_ASSERT_FATAL (r->in != NULL);
+  contain_check_in (r->in, "", 0);
+  CU_ASSERT_EQ (r->g, 7);
+}
+static CT(OptW) contain_opt_absent = { .in = NULL, .g = 7 };
+static void contain_check_opt_absent (const void *vr)
+{
+  const CT(OptR) *r = vr;
+  CU_ASSERT (r->in == NULL);
+  CU_ASSERT_EQ (r->g, 7);
+}
+
+static CT(MutW) contain_mut_bad = { .k = 1, .in = CT_IN_BAD, .g = 7 };
+static void contain_check_mut_default (const void *vr)
+{
+  const CT(MutR) *r = vr;
+  CU_ASSERT_EQ (r->k, 1);
+  contain_check_in (&r->in, "", 0);
+  CU_ASSERT_EQ (r->g, 7);
+}
+
+static CT(NW) contain_n_bad = { .o = { .k = 1, .in = CT_IN_BAD, .g = 7 }, .g = 8 };
+static void contain_check_n (const void *vr)
+{
+  const CT(NR) *r = vr;
+  contain_check_out_default (&r->o);
+  CU_ASSERT_EQ (r->g, 8);
+}
+
+static CT(BW) contain_b_bad = { .u = { ._d = CT(E3C), ._u.c = 5 }, .g = 7 };
+static CT(BW) contain_b_ok = { .u = { ._d = CT(E3A), ._u.a = 5 }, .g = 7 };
+static void contain_check_b_ok (const void *vr)
+{
+  const CT(BR) *r = vr;
+  CU_ASSERT_EQ_FATAL (r->u._d, CT(E2A));
+  CU_ASSERT_EQ (r->u._u.a, 5);
+  CU_ASSERT_EQ (r->g, 7);
+}
+
+static CT(MuW) contain_mu = { .in = { .extra = 1, .x = 2 }, .g = 7 };
+
+static CT(DeepW) contain_deep_both = { .o = { .in = CT_IN_BAD, .s = "abcdefg" }, .g = 7 };
+static void contain_check_deep_both (const void *vr)
+{
+  const CT(DeepR) *r = vr;
+  contain_check_in (&r->o.in, "", 0);
+  CU_ASSERT_STREQ (r->o.s, "");
+  CU_ASSERT_EQ (r->q._length, 0);
+  CU_ASSERT_EQ (r->g, 7);
+}
+static CT(InW) contain_deep_q_beyond[] = { { "a", 1 }, { "b", 2 }, CT_IN_BAD };
+static CT(DeepW) contain_deep_beyond = { .q = CT_SEQ (contain_deep_q_beyond), .g = 7 };
+static void contain_check_deep_beyond (const void *vr)
+{
+  const CT(DeepR) *r = vr;
+  CU_ASSERT_EQ_FATAL (r->q._length, 2);
+  contain_check_in (&r->q._buffer[0], "a", 1);
+  contain_check_in (&r->q._buffer[1], "b", 2);
+  CU_ASSERT_EQ (r->g, 7);
+}
+static CT(InW) contain_deep_q_within[] = { CT_IN_BAD, { "b", 2 }, { "c", 3 } };
+static CT(DeepW) contain_deep_within = { .q = CT_SEQ (contain_deep_q_within), .g = 7 };
+static void contain_check_deep_within (const void *vr)
+{
+  const CT(DeepR) *r = vr;
+  CU_ASSERT_EQ_FATAL (r->q._length, 2);
+  contain_check_in (&r->q._buffer[0], "", 0);
+  contain_check_in (&r->q._buffer[1], "b", 2);
+  CU_ASSERT_EQ (r->g, 7);
+}
+
+#define CT_DEF DDS_OP_FLAG_TYPE_TC_DEF
+#define CT_SUBDEF DDS_OP_FLAG_SUBTYPE_TC_DEF
+#define CT_EXT(t, m) { DDS_OP_ADR, DDS_OP_VAL_EXT, 0, offsetof (CT(t), m), CT_DEF }
+#define CT_CASE(t, m) { DDS_OP_JEQ4, DDS_OP_VAL_STU, 0, offsetof (CT(t), m), CT_DEF }
+#define CT_END { 0, 0, 0, 0, 0 }
+
+/* The try-construct settings in the reader types that idlc does not emit in
+   the ops */
+static const struct contain_patch contain_patch_out[] = { CT_EXT (OutR, in), CT_END };
+static const struct contain_patch contain_patch_outk[] = { CT_EXT (OutKR, in), CT_END };
+static const struct contain_patch contain_patch_u[] = { CT_CASE (UR, _u.a), CT_END };
+static const struct contain_patch contain_patch_sq[] = {
+  { DDS_OP_ADR, DDS_OP_VAL_SEQ, DDS_OP_VAL_STU, offsetof (CT(SqR), w), CT_SUBDEF },
+  { DDS_OP_ADR, DDS_OP_VAL_SEQ, DDS_OP_VAL_STU, offsetof (CT(SqR), z), CT_DEF },
+  CT_END
+};
+static const struct contain_patch contain_patch_none[] = { CT_END };
+static const struct contain_patch contain_patch_tro[] = { CT_EXT (TrOR, in), CT_END };
+static const struct contain_patch contain_patch_ar[] = {
+  { DDS_OP_ADR, DDS_OP_VAL_ARR, DDS_OP_VAL_STU, offsetof (CT(ArR), b), CT_DEF },
+  { DDS_OP_ADR, DDS_OP_VAL_ARR, DDS_OP_VAL_STU, offsetof (CT(ArR), e), CT_SUBDEF },
+  CT_END
+};
+static const struct contain_patch contain_patch_opt[] = { CT_EXT (OptR, in), CT_END };
+static const struct contain_patch contain_patch_mut[] = { CT_EXT (MutR, in), CT_END };
+static const struct contain_patch contain_patch_n[] = { CT_EXT (NR, o), CT_EXT (OutR, in), CT_END };
+static const struct contain_patch contain_patch_b[] = { CT_EXT (BR, u), CT_END };
+static const struct contain_patch contain_patch_mu[] = { CT_EXT (MuR, in), CT_END };
+static const struct contain_patch contain_patch_deep[] = {
+  CT_EXT (DeepR, o), CT_EXT (DeepInR, in),
+  { DDS_OP_ADR, DDS_OP_VAL_BSQ, DDS_OP_VAL_STU, offsetof (CT(DeepR), q), CT_SUBDEF },
+  CT_END
+};
+
+CU_Test (ddsc_cdrstream, tryconstruct_containment)
+{
+  static const struct {
+    const char *what;
+    const dds_topic_descriptor_t *wtd, *rtd;
+    const struct contain_patch *patches;
+    const void *w;
+    size_t rsize;
+    enum dds_stream_normalize_result res;
+    void (*check) (const void *r);
+    const char *print; // if not null, the print of the sample contains it
+  } tests[] = {
+#define OK DDS_STREAM_NORMALIZE_SUCCESS
+#define DROP DDS_STREAM_NORMALIZE_DISCARD
+#define ERR DDS_STREAM_NORMALIZE_ERROR
+#define T(w, r) &CT(w##_desc), &CT(r##_desc)
+    // printing shows the value as received
+    { "member", T(OutW, OutR), contain_patch_out, &contain_out_bad, sizeof (CT(OutR)), OK, contain_check_out_default, "\"abcdefg\"" },
+    { "member, valid", T(OutW, OutR), contain_patch_out, &contain_out_ok, sizeof (CT(OutR)), OK, contain_check_out_ok },
+    // nothing in the topic key may get a default value
+    { "key member", T(OutKW, OutKR), contain_patch_outk, &contain_outk_bad, sizeof (CT(OutKR)), DROP, 0 },
+    { "union topic case", T(UW, UR), contain_patch_u, &contain_u_bad, sizeof (CT(UR)), OK, contain_check_u_default, "\"abcdefg\"" },
+    { "union member case", T(UTW, UTR), contain_patch_u, &contain_ut_bad, sizeof (CT(UTR)), OK, contain_check_ut_default },
+    { "case of a key union", T(UKW, UKR), contain_patch_u, &contain_uk_bad, sizeof (CT(UKR)), DROP, 0 },
+    // a bounded sequence of bounded strings with USE_DEFAULT
+    { "sequence, element", T(SqW, SqR), contain_patch_sq, &contain_sq_v_bad, sizeof (CT(SqR)), OK, contain_check_sq_v },
+    { "sequence element", T(SqW, SqR), contain_patch_sq, &contain_sq_w_bad, sizeof (CT(SqR)), OK, contain_check_sq_w },
+    { "unbounded sequence", T(SqW, SqR), contain_patch_sq, &contain_sq_z_bad, sizeof (CT(SqR)), OK, contain_check_sq_v },
+    // TRIM only applies to the length of the sequence, and has no effect on
+    // an unbounded one; a member with USE_DEFAULT contains any other failure
+    { "trimmed sequence", T(TrW, TrR), contain_patch_none, &contain_tr_t_trim, sizeof (CT(TrR)), OK, contain_check_tr_t_trim },
+    { "trimmed sequence, element", T(TrW, TrR), contain_patch_none, &contain_tr_t_bad, sizeof (CT(TrR)), DROP, 0 },
+    { "unbounded sequence, long", T(TrW, TrR), contain_patch_none, &contain_tr_u_long, sizeof (CT(TrR)), OK, contain_check_tr_u_long },
+    { "unbounded sequence, discard", T(TrW, TrR), contain_patch_none, &contain_tr_u_bad, sizeof (CT(TrR)), DROP, 0 },
+    { "member, trimmed sequence", T(TrOW, TrOR), contain_patch_tro, &contain_tro_bad, sizeof (CT(TrOR)), OK, contain_check_tro_default },
+    { "member, trimmed sequence beyond bound", T(TrOW, TrOR), contain_patch_tro, &contain_tro_bad_beyond, sizeof (CT(TrOR)), OK, contain_check_tro_default },
+    // b: the whole array, e: an element
+    { "array", T(ArW, ArR), contain_patch_ar, &contain_ar_b_bad, sizeof (CT(ArR)), OK, contain_check_ar_b },
+    { "array element", T(ArW, ArR), contain_patch_ar, &contain_ar_e_bad, sizeof (CT(ArR)), OK, contain_check_ar_e },
+    // a sent optional member is present, with its default value
+    { "optional member", T(OptW, OptR), contain_patch_opt, &contain_opt_bad, sizeof (CT(OptR)), OK, contain_check_opt_default },
+    { "optional member, absent", T(OptW, OptR), contain_patch_opt, &contain_opt_absent, sizeof (CT(OptR)), OK, contain_check_opt_absent },
+    { "mutable member", T(MutW, MutR), contain_patch_mut, &contain_mut_bad, sizeof (CT(MutR)), OK, contain_check_mut_default },
+    // the innermost member with USE_DEFAULT contains the failure
+    { "nested members", T(NW, NR), contain_patch_n, &contain_n_bad, sizeof (CT(NR)), OK, contain_check_n },
+    // nothing after an invalid discriminator can be validated
+    { "discriminator", T(BW, BR), contain_patch_b, &contain_b_bad, sizeof (CT(BR)), DROP, 0 },
+    { "discriminator, valid", T(BW, BR), contain_patch_b, &contain_b_ok, sizeof (CT(BR)), OK, contain_check_b_ok },
+    // must-understand is not subject to try-construct
+    { "must understand", T(MuW, MuR), contain_patch_mu, &contain_mu, sizeof (CT(MuR)), ERR, 0 },
+    // the outer member contains also the failure of the inner one
+    { "inner and outer member", T(DeepW, DeepR), contain_patch_deep, &contain_deep_both, sizeof (CT(DeepR)), OK, contain_check_deep_both },
+    // trimming drops an element that would get its default
+    { "trimmed sequence, element beyond bound", T(DeepW, DeepR), contain_patch_deep, &contain_deep_beyond, sizeof (CT(DeepR)), OK, contain_check_deep_beyond },
+    { "trimmed sequence, element within bound", T(DeepW, DeepR), contain_patch_deep, &contain_deep_within, sizeof (CT(DeepR)), OK, contain_check_deep_within }
+#undef T
+#undef ERR
+#undef DROP
+#undef OK
+  };
+  static const enum dds_cdr_enc_version versions[] = { XCDR1, XCDR2 };
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    uint32_t *ops = contain_patched_ops (tests[i].rtd, tests[i].patches);
+    dds_topic_descriptor_t rtd = *tests[i].rtd;
+    rtd.m_ops = ops;
+    struct dds_cdrstream_desc rdesc;
+    CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&rdesc, &rtd), DDS_RETCODE_OK);
+    const uint32_t reprs = dds_stream_supported_data_representations (rdesc.ops.ops);
+    for (size_t v = 0; v < sizeof (versions) / sizeof (versions[0]); v++)
+    {
+      // a nested appendable type has no XCDR1 representation
+      if (!(reprs & (versions[v] == XCDR1 ? DDS_DATA_REPRESENTATION_FLAG_XCDR1 : DDS_DATA_REPRESENTATION_FLAG_XCDR2)))
+        continue;
+      for (int big_endian = 0; big_endian <= 1; big_endian++)
+      {
+        tprintf ("%s xcdr%d big_endian %d\n", tests[i].what, versions[v] == XCDR1 ? 1 : 2, big_endian);
+        void *r = ddsrt_calloc (1, tests[i].rsize);
+        char print[1024] = "";
+        const enum dds_stream_normalize_result res = contain_normalize (tests[i].wtd, &rdesc, tests[i].w, versions[v], big_endian, r, print, sizeof (print));
+        CU_ASSERT_EQ (res, tests[i].res);
+        if (res == DDS_STREAM_NORMALIZE_SUCCESS)
+        {
+          if (tests[i].check)
+            tests[i].check (r);
+          if (tests[i].print)
+            CU_ASSERT (strstr (print, tests[i].print) != NULL);
+          dds_stream_free_sample (r, &dds_cdrstream_default_allocator, rdesc.ops.ops);
+        }
+        ddsrt_free (r);
+      }
+    }
+    dds_cdrstream_desc_fini (&rdesc, &dds_cdrstream_default_allocator);
+    ddsrt_free (ops);
+  }
+}
+
+CU_Test (ddsc_cdrstream, tryconstruct_containment_truncated)
+{
+  /* Malformed data inside a member with USE_DEFAULT remains an error */
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  uint32_t *ops = contain_patched_ops (&CT(OutR_desc), contain_patch_out);
+  dds_topic_descriptor_t rtd = CT(OutR_desc);
+  rtd.m_ops = ops;
+  struct dds_cdrstream_desc rdesc, wdesc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&rdesc, &rtd), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&wdesc, &CT(OutW_desc)), DDS_RETCODE_OK);
+  static const enum dds_cdr_enc_version versions[] = { XCDR1, XCDR2 };
+  for (size_t v = 0; v < sizeof (versions) / sizeof (versions[0]); v++)
+  {
+    dds_ostream_t os;
+    dds_ostream_init (&os, a, 0, versions[v]);
+    CU_ASSERT_FATAL (dds_stream_write_sample (&os, a, &contain_out_bad, &wdesc));
+    // k, the length of in.s, and part of in.s
+    uint32_t size;
+    CU_ASSERT_EQ (dds_stream_normalize (os.m_buffer, 10, false, versions[v], &rdesc, false, &size), DDS_STREAM_NORMALIZE_ERROR);
+    dds_ostream_fini (&os, a);
+  }
+  dds_cdrstream_desc_fini (&wdesc, a);
+  dds_cdrstream_desc_fini (&rdesc, a);
+  ddsrt_free (ops);
+}
+
+#undef CT_END
+#undef CT_CASE
+#undef CT_EXT
+#undef CT_SUBDEF
+#undef CT_DEF
+#undef CT_IN_BAD
+#undef CT_SEQ
+#undef CT
+
 #undef KEY_USE_REGULAR
 #undef KL
 
@@ -7580,9 +8052,13 @@ CU_Test (ddsc_cdrstream, tryconstruct_nested_seq)
       const enum { DISCARD, TRIM, DEF } tc0 = fidx / 3, tc1 = fidx % 3;
       for (uint32_t n0 = 1; n0 <= 4; n0++)
       {
-        const uint32_t n0cmp = (n0 <= 3) ? n0 : (tc0 == TRIM) ? 3 : 0;
         for (uint32_t n1 = 0; n1 <= 4; n1++)
         {
+          /* An inner sequence that is too long with DISCARD cannot be
+             constructed. An outer sequence with USE_DEFAULT contains that, an
+             outer sequence with TRIM does not, because it only trims. */
+          const bool inner_fails = (tc1 == DISCARD && n1 > 3);
+          const uint32_t n0cmp = (n0 <= 3 && !inner_fails) ? n0 : (tc0 == TRIM) ? 3 : 0;
           const uint32_t n1cmp = (n1 <= 3) ? n1 : (tc1 == TRIM) ? 3 : 0;
           struct CdrStreamTryconstruct_t7 a;
           unsigned char *cdr;
@@ -7602,7 +8078,7 @@ CU_Test (ddsc_cdrstream, tryconstruct_nested_seq)
           const enum dds_stream_normalize_result norm_res =
             dds_stream_normalize (cdr, cdrsize, false, xcdrv, &desc, false, &act_size);
 
-          if ((tc0 == DISCARD && n0 > 3) || (tc1 == DISCARD && n1 > 3))
+          if ((tc0 == DISCARD && n0 > 3) || (inner_fails && tc0 != DEF))
           {
             CU_ASSERT_EQ_FATAL (norm_res, DDS_STREAM_NORMALIZE_DISCARD);
           }
@@ -8361,7 +8837,25 @@ CU_Test (ddsc_cdrstream, tryconstruct_ops_validation)
     /* What older descriptors and the bitmask rules use stays valid */
     { "bounded sequence, trim", &CdrStreamTryconstructOps_t2_desc, DDS_OP_ADR, DDS_OP_VAL_BSQ, DDS_OP_VAL_4BY, type_tc, DDS_OP_FLAG_TYPE_TC_TRIM, DDS_RETCODE_OK },
     { "bounded string array element, trim", &CdrStreamTryconstructOps_t2_desc, DDS_OP_ADR, DDS_OP_VAL_ARR, DDS_OP_VAL_BST, subtype_tc, DDS_OP_FLAG_SUBTYPE_TC_TRIM, DDS_RETCODE_OK },
-    { "bitmask, trim", &CdrStreamTryconstructOps_t2_desc, DDS_OP_ADR, DDS_OP_VAL_BMK, 0, type_tc, DDS_OP_FLAG_TYPE_TC_TRIM, DDS_RETCODE_OK }
+    { "bitmask, trim", &CdrStreamTryconstructOps_t2_desc, DDS_OP_ADR, DDS_OP_VAL_BMK, 0, type_tc, DDS_OP_FLAG_TYPE_TC_TRIM, DDS_RETCODE_OK },
+    /* A struct member, union case, array, unbounded sequence or struct
+       element has no length either, and REJECT only exists for enums. Only
+       USE_DEFAULT is added to DISCARD. */
+    { "struct member, use_default", &CdrStreamTryconstructContain_OutR_desc, DDS_OP_ADR, DDS_OP_VAL_EXT, 0, type_tc, DDS_OP_FLAG_TYPE_TC_DEF, DDS_RETCODE_OK },
+    { "struct member, trim", &CdrStreamTryconstructContain_OutR_desc, DDS_OP_ADR, DDS_OP_VAL_EXT, 0, type_tc, DDS_OP_FLAG_TYPE_TC_TRIM, DDS_RETCODE_BAD_PARAMETER },
+    { "struct member, reject", &CdrStreamTryconstructContain_OutR_desc, DDS_OP_ADR, DDS_OP_VAL_EXT, 0, type_tc, type_tc, DDS_RETCODE_BAD_PARAMETER },
+    { "struct union case, use_default", &CdrStreamTryconstructContain_UR_desc, DDS_OP_JEQ4, DDS_OP_VAL_STU, 0, type_tc, DDS_OP_FLAG_TYPE_TC_DEF, DDS_RETCODE_OK },
+    { "struct union case, trim", &CdrStreamTryconstructContain_UR_desc, DDS_OP_JEQ4, DDS_OP_VAL_STU, 0, type_tc, DDS_OP_FLAG_TYPE_TC_TRIM, DDS_RETCODE_BAD_PARAMETER },
+    { "struct union case, reject", &CdrStreamTryconstructContain_UR_desc, DDS_OP_JEQ4, DDS_OP_VAL_STU, 0, type_tc, type_tc, DDS_RETCODE_BAD_PARAMETER },
+    { "array, use_default", &CdrStreamTryconstructContain_VR_desc, DDS_OP_ADR, DDS_OP_VAL_ARR, DDS_OP_VAL_STU, type_tc, DDS_OP_FLAG_TYPE_TC_DEF, DDS_RETCODE_OK },
+    { "array, trim", &CdrStreamTryconstructContain_VR_desc, DDS_OP_ADR, DDS_OP_VAL_ARR, DDS_OP_VAL_STU, type_tc, DDS_OP_FLAG_TYPE_TC_TRIM, DDS_RETCODE_BAD_PARAMETER },
+    { "leaf array, trim", &CdrStreamTryconstructOps_t2_desc, DDS_OP_ADR, DDS_OP_VAL_ARR, DDS_OP_VAL_BST, type_tc, DDS_OP_FLAG_TYPE_TC_TRIM, DDS_RETCODE_BAD_PARAMETER },
+    { "unbounded sequence, use_default", &CdrStreamTryconstructOps_t2_desc, DDS_OP_ADR, DDS_OP_VAL_SEQ, DDS_OP_VAL_4BY, type_tc, DDS_OP_FLAG_TYPE_TC_DEF, DDS_RETCODE_OK },
+    { "struct sequence element, use_default", &CdrStreamTryconstructContain_VR_desc, DDS_OP_ADR, DDS_OP_VAL_SEQ, DDS_OP_VAL_STU, subtype_tc, DDS_OP_FLAG_SUBTYPE_TC_DEF, DDS_RETCODE_OK },
+    { "struct sequence element, trim", &CdrStreamTryconstructContain_VR_desc, DDS_OP_ADR, DDS_OP_VAL_SEQ, DDS_OP_VAL_STU, subtype_tc, DDS_OP_FLAG_SUBTYPE_TC_TRIM, DDS_RETCODE_BAD_PARAMETER },
+    { "struct sequence element, reject", &CdrStreamTryconstructContain_VR_desc, DDS_OP_ADR, DDS_OP_VAL_SEQ, DDS_OP_VAL_STU, subtype_tc, subtype_tc, DDS_RETCODE_BAD_PARAMETER },
+    { "struct array element, use_default", &CdrStreamTryconstructContain_VR_desc, DDS_OP_ADR, DDS_OP_VAL_ARR, DDS_OP_VAL_STU, subtype_tc, DDS_OP_FLAG_SUBTYPE_TC_DEF, DDS_RETCODE_OK },
+    { "struct array element, trim", &CdrStreamTryconstructContain_VR_desc, DDS_OP_ADR, DDS_OP_VAL_ARR, DDS_OP_VAL_STU, subtype_tc, DDS_OP_FLAG_SUBTYPE_TC_TRIM, DDS_RETCODE_BAD_PARAMETER }
   };
   for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
   {

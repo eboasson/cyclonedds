@@ -41,6 +41,17 @@ TypeIdentifiers in IDL and XML with the default settings.
   XTypes also permits an expression or an omitted value. XSD type import is
   unsupported. [DDS-XTypes 1.3, §7.3.2.7.1](https://www.omg.org/spec/DDS-XTypes/1.3/PDF#page=118)
 
+## Try-construct of sequence elements
+
+`TRIM` on a bounded sequence only applies to its length: a reader drops the
+elements beyond its bound. If an element cannot be constructed, the sequence
+still discards the sample, or gives the enclosing value with `USE_DEFAULT` its
+default value, wherever that element is, also beyond the bound. Giving the
+elements their own `@try_construct` contains such failures, as in
+`@try_construct(TRIM) sequence<@try_construct(USE_DEFAULT) string<4>, 3>`,
+where a string that is too long becomes empty and the sequence is still
+trimmed.
+
 ## Type discovery
 
 TypeLookup neither requests nor answers `getTypeDependencies`. With an

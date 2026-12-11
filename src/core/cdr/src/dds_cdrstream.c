@@ -20,6 +20,9 @@
 #include "dds/ddsrt/heap.h"
 #include "dds/ddsrt/string.h"
 #include "dds/ddsrt/static_assert.h"
+#ifndef NDEBUG
+#include "dds/ddsrt/threads.h"
+#endif
 #include "dds/cdr/dds_cdrstream.h"
 #include "dds__cdrstream.h"
 #include "dds/ddsc/dds_data_type_properties.h"
@@ -300,6 +303,16 @@ static const uint32_t *dds_stream_read_impl (dds_istream_t *is, char * restrict 
 
 static const uint32_t *dds_stream_read_delimited_members (dds_istream_t *is, char * restrict data, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state, enum cdr_member_scope scope, struct construct_ctx ctx)
   ddsrt_nonnull_all;
+
+/* The kinds of value at which a failure to construct something in it stops */
+enum construct_value {
+  CONSTRUCT_MEMBER,  // the value of a member, ops at its ADR instruction
+  CONSTRUCT_CASE,    // a union case value, ops at its JEQ4 instruction
+  CONSTRUCT_ELEMENT  // an element of a collection, ops at its subroutine
+};
+
+static bool dds_stream_value_construct_fails (const dds_istream_t *is, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, enum construct_value what, enum cdr_member_scope scope, struct construct_ctx ctx, uint32_t *end)
+  ddsrt_attribute_warn_unused_result ddsrt_nonnull_all;
 
 static uint32_t dds_stream_enum_default_value (const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *op, uint32_t max)
   ddsrt_attribute_warn_unused_result ddsrt_nonnull_all;
@@ -1155,6 +1168,73 @@ static inline enum normalize_leaf_role construct_ctx_discriminator_role (const s
   return LEAF_DISCRIMINATOR;
 }
 
+/* Whether a value with instruction INSN (its ADR, or the JEQ4 of a union
+   case) in context C, in data of kind KIND, may construct its default value
+   when something inside it cannot be constructed. Nothing in the topic key
+   may: a default there could merge instances, and so such a failure discards
+   the sample. For a member with an ADR instruction of its own, C is the
+   context of its value, so that a member without the key flag in a keyed
+   struct in the topic key may contain failures. */
+static inline bool construct_ctx_may_contain (const struct construct_ctx c, const enum cdr_data_kind kind, const uint32_t insn)
+{
+  if (kind != CDR_KIND_DATA)
+    return false;
+  if (construct_ctx_key_flag (insn) && !c.outside_key)
+    return false;
+  return !(c.in_key && !c.outside_key);
+}
+
+/* Normalizing and reading stop a failure to construct a value at the
+   innermost enclosing value that has try-construct USE_DEFAULT and may
+   contain it, which then gets its default value (the TryConstruct annotation
+   of XTypes 1.3). These are struct members, sequences and arrays (the ADR of
+   the member, which also holds the element of a nested collection), the
+   elements of a collection of structs or unions (the subtype of the
+   collection), and union cases of struct or union type (the JEQ4).
+   Normalization validates and byte-swaps such a value completely and leaves
+   it as it is. Reading then normalizes the value once more to find out
+   whether to construct it or to use its default. A trimmed bounded sequence
+   is not one of these: TRIM only applies to its length, and any other failure
+   in it goes to the enclosing value. An inherited base is part of the derived
+   value. */
+static inline bool member_contains_failures (const struct construct_ctx c, const enum cdr_data_kind kind, const uint32_t insn)
+{
+  switch (DDS_OP_TYPE (insn))
+  {
+    case DDS_SOP_VAL_EXT:
+      if (op_type_base (insn))
+        return false;
+      break;
+    case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: case DDS_SOP_VAL_ARR:
+      break;
+    default:
+      return false;
+  }
+  return tryconstruct_mode (insn, false) == TC_USE_DEFAULT && construct_ctx_may_contain (c, kind, insn);
+}
+
+/* See member_contains_failures; INSN is the ADR of a sequence or array, and
+   C the context of its value */
+static inline bool elements_contain_failures (const struct construct_ctx c, const enum cdr_data_kind kind, const uint32_t insn)
+{
+  const enum dds_stream_typecode subtype = DDS_OP_SUBTYPE (insn);
+  if (subtype != DDS_SOP_VAL_STU && subtype != DDS_SOP_VAL_UNI)
+    return false;
+  return tryconstruct_mode (insn, true) == TC_USE_DEFAULT && construct_ctx_may_contain (c, kind, insn);
+}
+
+/* See member_contains_failures; JEQ_INSN is the instruction of a union case,
+   and C the context of the case */
+static inline bool case_contains_failures (const struct construct_ctx c, const enum cdr_data_kind kind, const uint32_t jeq_insn)
+{
+  if (DDS_OP (jeq_insn) != DDS_OP_JEQ4)
+    return false;
+  const enum dds_stream_typecode valtype = DDS_JEQ_TYPE (jeq_insn);
+  if (valtype != DDS_SOP_VAL_STU && valtype != DDS_SOP_VAL_UNI)
+    return false;
+  return tryconstruct_mode (jeq_insn, false) == TC_USE_DEFAULT && construct_ctx_may_contain (c, kind, jeq_insn);
+}
+
 /* The context at the start of data of kind KIND with instructions OPS. The
    ops of a union topic start with its UNI instruction: idlc and the type
    builder only ever reference a union from a struct member through EXT. Its
@@ -1362,6 +1442,25 @@ static bool enum_tryconstruct_valid (uint32_t insn, bool for_subtype)
   return tryconstruct_mode (insn, for_subtype) != TC_TRIM;
 }
 
+/* A struct member, an array, an unbounded sequence, a union case of struct
+   or union type and a struct or union element have no length of their own,
+   so TRIM has no meaning for them either, and nor has REJECT (DEF|TRIM), which
+   only exists for final enums. Only DISCARD and USE_DEFAULT are valid. */
+static bool aggregate_tryconstruct_valid (uint32_t insn, bool for_subtype)
+{
+  const enum tryconstruct tc = tryconstruct_mode (insn, for_subtype);
+  return tc == TC_DISCARD || tc == TC_USE_DEFAULT;
+}
+
+/* See aggregate_tryconstruct_valid; INSN is the ADR of a sequence or array */
+static bool aggregate_elements_tryconstruct_valid (uint32_t insn)
+{
+  const enum dds_stream_typecode subtype = DDS_OP_SUBTYPE (insn);
+  if (subtype != DDS_SOP_VAL_STU && subtype != DDS_SOP_VAL_UNI)
+    return true;
+  return aggregate_tryconstruct_valid (insn, true);
+}
+
 ddsrt_nonnull_all
 static const uint32_t *dds_stream_get_ops_info_seq (const uint32_t *ops, uint32_t insn, bool top_level_key_scope, struct dds_cdrstream_ops_info *info, bool in_recursive)
 {
@@ -1396,6 +1495,11 @@ static const uint32_t *dds_stream_get_ops_info_seq (const uint32_t *ops, uint32_
       info->data_types &= ~DDS_DATA_TYPE_IS_MEMCPY_SAFE;
       /* fall through */
     case DDS_SOP_VAL_ARR: case DDS_SOP_VAL_UNI: case DDS_SOP_VAL_STU: {
+      if (!aggregate_elements_tryconstruct_valid (insn))
+      {
+        info->ops_valid = false;
+        break;
+      }
       const uint32_t jmp = DDS_OP_ADR_JMP (ops[3 + bound_op]);
       uint32_t const * const jsr_ops = ops + DDS_OP_ADR_JSR (ops[3 + bound_op]);
       if (ops + 4 + bound_op > info->ops_end)
@@ -1446,6 +1550,11 @@ static const uint32_t *dds_stream_get_ops_info_arr (const uint32_t *ops, uint32_
       info->data_types &= ~DDS_DATA_TYPE_IS_MEMCPY_SAFE;
       /* fall through */
     case DDS_SOP_VAL_ARR: case DDS_SOP_VAL_UNI: case DDS_SOP_VAL_STU: {
+      if (!aggregate_elements_tryconstruct_valid (insn))
+      {
+        info->ops_valid = false;
+        break;
+      }
       const uint32_t jmp = DDS_OP_ADR_JMP (ops[3]);
       const uint32_t *jsr_ops = ops + DDS_OP_ADR_JSR (ops[3]);
       if (ops + 5 > info->ops_end)
@@ -1518,6 +1627,11 @@ static const uint32_t *dds_stream_get_ops_info_uni (const uint32_t *ops, bool to
         /* fall through */
       case DDS_SOP_VAL_STU: case DDS_SOP_VAL_BST: case DDS_SOP_VAL_BWSTR:
       case DDS_SOP_VAL_ARR: case DDS_SOP_VAL_UNI: case DDS_SOP_VAL_BMK: {
+        if ((valtype == DDS_SOP_VAL_STU || valtype == DDS_SOP_VAL_UNI) && DDS_OP (jeq_op[0]) == DDS_OP_JEQ4 && !aggregate_tryconstruct_valid (jeq_op[0], false))
+        {
+          info->ops_valid = false;
+          break;
+        }
         if (!in_recursive)
         {
           const uint32_t *target = jeq_op + DDS_OP_ADR_JSR (jeq_op[0]);
@@ -1659,7 +1773,7 @@ static void dds_stream_get_ops_info1 (const uint32_t *ops, bool top_level_key_sc
           case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ:
             /* An unbounded sequence is never too long, so TRIM has no effect
                on it, and idlc and the type builder never emit it */
-            if (DDS_OP_TYPE (insn) == DDS_OP_VAL_SEQ && (insn & DDS_OP_FLAG_TYPE_TC_TRIM))
+            if (DDS_OP_TYPE (insn) == DDS_OP_VAL_SEQ && !aggregate_tryconstruct_valid (insn, false))
             {
               info->ops_valid = false;
               break;
@@ -1669,6 +1783,11 @@ static void dds_stream_get_ops_info1 (const uint32_t *ops, bool top_level_key_sc
             ops = dds_stream_get_ops_info_seq (ops, insn, top_level_key_scope, info, in_recursive);
             break;
           case DDS_SOP_VAL_ARR:
+            if (!aggregate_tryconstruct_valid (insn, false))
+            {
+              info->ops_valid = false;
+              break;
+            }
             ops = dds_stream_get_ops_info_arr (ops, insn, top_level_key_scope, info, in_recursive);
             break;
           case DDS_SOP_VAL_UNI: {
@@ -1678,6 +1797,11 @@ static void dds_stream_get_ops_info1 (const uint32_t *ops, bool top_level_key_sc
             break;
           }
           case DDS_SOP_VAL_EXT: {
+            if (!aggregate_tryconstruct_valid (insn, false))
+            {
+              info->ops_valid = false;
+              break;
+            }
             /* An appendable base shares its enclosing DHEADER or XCDR1 bound.
                Other nested values need a bound of their own in XCDR1. */
             const bool xcdr1_delimited = (adr_value_bound_xcdrv & XCDR1_REP) || (op_type_base (insn) && in_xcdr1_delimited_scope);
@@ -3830,6 +3954,23 @@ static void dds_stream_read_assert_key_case_value (const dds_istream_t *is0, con
   ((void) (is), (void) (mid_table), (void) (jeq_op), (void) (role), (void) (cdr_kind))
 #endif
 
+/* Reads an element of a collection of structs or unions, or, if CONTAIN and
+   something in it cannot be constructed, gives it its default value */
+ddsrt_nonnull_all
+static void dds_stream_read_element (dds_istream_t *is, char * restrict addr, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *jsr_ops, enum dds_stream_typecode subtype, bool contain, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state, struct construct_ctx ctx)
+{
+  uint32_t end;
+  if (contain && dds_stream_value_construct_fails (is, mid_table, jsr_ops, CONSTRUCT_ELEMENT, key_scope_for_type (subtype), ctx, &end))
+  {
+    (void) dds_stream_skip_insns_default (addr, allocator, mid_table, jsr_ops, sample_state);
+    is->m_index = end;
+  }
+  else
+  {
+    (void) dds_stream_read_impl (is, addr, allocator, mid_table, jsr_ops, key_scope_for_type (subtype), cdr_kind, sample_state, ctx);
+  }
+}
+
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
 static const uint32_t *dds_stream_read_seq (dds_istream_t *is, char * restrict addr, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, uint32_t insn, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state, struct construct_ctx ctx)
 {
@@ -3974,8 +4115,9 @@ static const uint32_t *dds_stream_read_seq (dds_istream_t *is, char * restrict a
       if (*jsr_ops == DDS_OP_RTS)
         return ops;
       char *ptr = (char *) seq->_buffer;
+      const bool contain = elements_contain_failures (ctx, cdr_kind, insn);
       for (uint32_t i = 0; i < seq->_length; i++)
-        (void) dds_stream_read_impl (is, ptr + i * elem_size, allocator, mid_table, jsr_ops, key_scope_for_type (subtype), cdr_kind, sample_state, ctx);
+        dds_stream_read_element (is, ptr + i * elem_size, allocator, mid_table, jsr_ops, subtype, contain, cdr_kind, sample_state, ctx);
       if (seq->_length < num_cdr)
       {
         // XCDR2 delimits the entire collection. XCDR1 requires walking each remaining element.
@@ -4071,8 +4213,9 @@ static const uint32_t *dds_stream_read_arr (dds_istream_t *is, char * restrict a
       const uint32_t *jsr_ops = ops + DDS_OP_ADR_JSR (ops[3]);
       const uint32_t jmp = DDS_OP_ADR_JMP (ops[3]);
       const uint32_t elem_size = ops[4];
+      const bool contain = elements_contain_failures (ctx, cdr_kind, insn);
       for (uint32_t i = 0; i < num; i++)
-        (void) dds_stream_read_impl (is, addr + i * elem_size, allocator, mid_table, jsr_ops, key_scope_for_type (subtype), cdr_kind, sample_state, ctx);
+        dds_stream_read_element (is, addr + i * elem_size, allocator, mid_table, jsr_ops, subtype, contain, cdr_kind, sample_state, ctx);
       return ops + (jmp ? jmp : 5);
     }
     case DDS_SOP_VAL_EXT: {
@@ -4088,6 +4231,16 @@ static void dds_stream_read_union_case_value (dds_istream_t *is, char * restrict
 {
   const enum dds_stream_typecode valtype = DDS_JEQ_TYPE (jeq_op[0]);
   void *valaddr = baseaddr + jeq_op[2];
+
+  uint32_t end;
+  if (case_contains_failures (ctx, cdr_kind, jeq_op[0]) && dds_stream_value_construct_fails (is, mid_table, jeq_op, CONSTRUCT_CASE, CDR_FIELDS, ctx, &end))
+  {
+    /* Something in the case cannot be constructed: the union keeps its
+       discriminator and gets the default value of the case */
+    dds_stream_default_union_case (baseaddr, allocator, mid_table, jeq_op, sample_state);
+    is->m_index = end;
+    return;
+  }
 
   if (op_type_external (jeq_op[0]))
     dds_stream_union_member_alloc_external (jeq_op, valtype, &valaddr, allocator, &sample_state);
@@ -4298,6 +4451,49 @@ static inline const uint32_t *stream_skip_member_insns (uint32_t insn, char * re
   return dds_stream_skip_adr_insns (insn, ops);
 }
 
+static const uint32_t *dds_stream_read_adr_value (uint32_t insn, dds_istream_t *is, void *addr, char * restrict data, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state, struct construct_ctx ctx)
+  ddsrt_attribute_warn_unused_result ddsrt_nonnull_all;
+
+/* Gives the value at ADDR of the member with ADR instruction INSN = OPS[0],
+   a struct, sequence or array, its default value */
+ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
+static const uint32_t *dds_stream_default_member_value (uint32_t insn, void *addr, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, enum sample_data_state sample_state)
+{
+  switch (DDS_OP_TYPE (insn))
+  {
+    case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ:
+      return initialize_and_skip_sequence_insns ((dds_sequence_t *) addr, ops, sample_state);
+    case DDS_SOP_VAL_ARR:
+      return skip_array_insns_default (insn, addr, allocator, mid_table, ops, sample_state);
+    case DDS_SOP_VAL_EXT: {
+      const uint32_t jmp = DDS_OP_ADR_JMP (ops[2]);
+      (void) dds_stream_skip_insns_default (addr, allocator, mid_table, ops + DDS_OP_ADR_JSR (ops[2]), sample_state);
+      return ops + (jmp ? jmp : 3);
+    }
+    default:
+      abort (); /* only these contain failures */
+  }
+  return NULL;
+}
+
+/* Constructs the member with ADR instruction INSN = OPS[0], a struct,
+   sequence or array, at ADDR, when the writer sent it but something in its
+   value cannot be constructed, and returns the ops after it. For an external
+   member, ADDR is the location of the pointer.
+
+   This is the one place that decides what such a member becomes if it is
+   optional: it is present, with the default value of its type, as any other
+   member. Making it absent instead takes, for an optional member, returning
+   stream_skip_member_insns (insn, data, addr, allocator, ops, sample_state)
+   here, with DATA the address of the struct, rather than allocating it. */
+ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
+static const uint32_t *dds_stream_read_contained_member (uint32_t insn, void *addr, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, enum sample_data_state sample_state)
+{
+  if (op_type_external (insn))
+    dds_stream_alloc_external (ops, insn, &addr, allocator, CDR_KIND_DATA, &sample_state);
+  return dds_stream_default_member_value (insn, addr, allocator, mid_table, ops, sample_state);
+}
+
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
 static inline const uint32_t *dds_stream_read_adr (uint32_t insn, dds_istream_t *is, char * restrict data, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, enum cdr_member_scope scope, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state, struct construct_ctx ctx)
 {
@@ -4333,9 +4529,34 @@ static inline const uint32_t *dds_stream_read_adr (uint32_t insn, dds_istream_t 
     }
   }
 
-  if (op_type_external (insn))
-    dds_stream_alloc_external (ops, insn, &addr, allocator, cdr_kind, &sample_state);
+  uint32_t end;
+  if (member_contains_failures (ctx, cdr_kind, insn) && dds_stream_value_construct_fails (&is1, mid_table, ops, CONSTRUCT_MEMBER, scope, ctx, &end))
+  {
+    /* Something in the value cannot be constructed: the member gets the
+       default value of its type */
+    is1.m_index = end;
+    ops = dds_stream_read_contained_member (insn, addr, allocator, mid_table, ops, sample_state);
+  }
+  else
+  {
+    if (op_type_external (insn))
+      dds_stream_alloc_external (ops, insn, &addr, allocator, cdr_kind, &sample_state);
+    ops = dds_stream_read_adr_value (insn, &is1, addr, data, allocator, mid_table, ops, cdr_kind, sample_state, ctx);
+  }
 
+  if (is->m_xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_1 && op_type_optional (insn) && scope != CDR_PL_MEMBER)
+    is->m_index += param_len;
+  else
+    is->m_index = is1.m_index;
+
+  return ops;
+}
+
+/* Reads the value of the member with ADR instruction INSN = OPS[0], after any
+   optional flag or parameter header, into ADDR, in the struct at DATA */
+static const uint32_t *dds_stream_read_adr_value (uint32_t insn, dds_istream_t *is, void *addr, char * restrict data, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, enum cdr_data_kind cdr_kind, enum sample_data_state sample_state, struct construct_ctx ctx)
+{
+  dds_istream_t is1 = *is;
   dds_stream_read_assert_key_value (&is1, mid_table, ops, construct_ctx_leaf_role (ctx, cdr_kind, insn), cdr_kind);
   switch (DDS_OP_TYPE (insn))
   {
@@ -4395,12 +4616,7 @@ static inline const uint32_t *dds_stream_read_adr (uint32_t insn, dds_istream_t 
     }
     case DDS_SOP_VAL_STU: abort(); break; /* op type STU only supported as subtype */
   }
-
-  if (is->m_xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_1 && op_type_optional (insn) && scope != CDR_PL_MEMBER)
-    is->m_index += param_len;
-  else
-    is->m_index = is1.m_index;
-
+  is->m_index = is1.m_index;
   return ops;
 }
 
@@ -4833,6 +5049,53 @@ static inline enum dds_stream_normalize_result normalize_from_tryconstruct (enum
   }
   assert (0);
   return DDS_STREAM_NORMALIZE_ERROR;
+}
+
+#ifndef NDEBUG
+/* Debug builds count, per thread, the values at which normalization stopped
+   a failure to construct something in them, and the values that reading gave
+   their default value because of such a failure. Reading decides that by
+   normalizing the value once more, and the counts show whether it repeats
+   the decisions of normalization (see dds_stream_take_containment_counts).
+   Normalization only counts what reading looks at: a value inside one that
+   gets its default value counts only through that one, and the elements of
+   a bounded sequence beyond its bound not at all. */
+static ddsrt_thread_local uint32_t containment_count_normalize, containment_count_read;
+#endif
+
+/* The number of values at which normalization stopped failures so far, to
+   pass to normalize_containment_end or normalize_containment_forget */
+static inline uint32_t normalize_containment_begin (void)
+{
+#ifndef NDEBUG
+  return containment_count_normalize;
+#else
+  return 0;
+#endif
+}
+
+/* Counts a value at which normalization stops failures, with result RES and
+   failure flag FAILED, if there was a failure in it. It then replaces the
+   values inside it that were counted since COUNT0. */
+static inline void normalize_containment_end (struct normalize_state const * const st, const uint32_t count0, const enum dds_stream_normalize_result res, const bool failed)
+{
+#ifndef NDEBUG
+  if (!st->check_only && res == DDS_STREAM_NORMALIZE_SUCCESS && failed)
+    containment_count_normalize = count0 + 1;
+#else
+  (void) st; (void) count0; (void) res; (void) failed;
+#endif
+}
+
+/* Forgets the values counted since COUNT0, because reading skips them */
+static inline void normalize_containment_forget (struct normalize_state const * const st, const uint32_t count0)
+{
+#ifndef NDEBUG
+  if (!st->check_only)
+    containment_count_normalize = count0;
+#else
+  (void) st; (void) count0;
+#endif
 }
 
 /* A leaf value that cannot be constructed and has try-construct DISCARD.
@@ -5882,6 +6145,7 @@ static enum dds_stream_normalize_result normalize_seq_arr_body (struct normalize
     }
     case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: case DDS_SOP_VAL_ARR:
     case DDS_SOP_VAL_UNI: case DDS_SOP_VAL_STU: {
+      const bool contain = elements_contain_failures (normalize_construct_ctx (st1), st1->cdr_kind, **ops);
       const uint32_t elem_size = native_size ? (*ops)[2 + x0] : 0;
       if (elem_size != 0 && num > UINT32_MAX / elem_size)
         return normalize_error ();
@@ -5895,6 +6159,8 @@ static enum dds_stream_normalize_result normalize_seq_arr_body (struct normalize
       }
       if (DDS_OP_ADR_JSR ((*ops)[3 + x0 - x1]) <= 0 && st1->depth++ >= NORMALIZE_MAX_DEPTH)
         return normalize_recursion_error (st1);
+      /* Reading skips the elements of a bounded sequence beyond its bound */
+      const uint32_t num_read = ((flags & NORMALIZE_SEQ_ARR_BODY_X0) && !(flags & NORMALIZE_SEQ_ARR_BODY_X1) && num > (*ops)[2]) ? (*ops)[2] : num;
       uint32_t const * const jsr_ops = *ops + DDS_OP_ADR_JSR ((*ops)[3 + x0 - x1]);
       const uint32_t jmp = DDS_OP_ADR_JMP ((*ops)[3 + x0 - x1]);
       *ops += jmp ? jmp : 4 + x0;
@@ -5904,8 +6170,24 @@ static enum dds_stream_normalize_result normalize_seq_arr_body (struct normalize
           *native_size = elem_size;
         const uint32_t start = *off;
         uint32_t const * jsr_ops1 = jsr_ops;
-        if ((res = stream_normalize_data_impl (st1, off, &jsr_ops1, key_scope_for_type (subtype))) != DDS_STREAM_NORMALIZE_SUCCESS)
+        const uint32_t count0 = normalize_containment_begin ();
+        if (contain)
+        {
+          /* Reading constructs the default for an element with a failure */
+          bool failed = false;
+          struct normalize_state elem_st = *st1;
+          elem_st.tc_failed = &failed;
+          res = stream_normalize_data_impl (&elem_st, off, &jsr_ops1, key_scope_for_type (subtype));
+          normalize_containment_end (st1, count0, res, failed);
+        }
+        else
+        {
+          res = stream_normalize_data_impl (st1, off, &jsr_ops1, key_scope_for_type (subtype));
+        }
+        if (res != DDS_STREAM_NORMALIZE_SUCCESS)
           return res;
+        if (i >= num_read)
+          normalize_containment_forget (st1, count0);
         if (*off == start)
         {
           /* Identical elements at an unchanged offset have no more bytes to
@@ -5971,6 +6253,11 @@ static enum dds_stream_normalize_result normalize_seq (struct normalize_state co
           break;
         }
         case TC_USE_DEFAULT:
+          /* Outside the topic key, the sequence itself is where the failure
+             is recorded, and its elements are still normalized below */
+          if (st->tc_failed)
+            *st->tc_failed = true;
+          break;
         case TC_TRIM:
           break;
       }
@@ -6074,14 +6361,11 @@ static enum dds_stream_normalize_result read_normalize_uni_disc (struct normaliz
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
 static enum dds_stream_normalize_result normalize_mutable_uni (struct normalize_state const * const st, uint32_t * restrict const off, uint32_t const * * const ops, const enum normalize_leaf_role disc_role);
 
-ddsrt_attribute_warn_unused_result ddsrt_nonnull ((1, 2))
-static enum dds_stream_normalize_result normalize_union_case_value (struct normalize_state const * const st, uint32_t * restrict const off, uint32_t const * const jeq_op)
+/* Normalizes the value of the union case with instruction JEQ_OP[0], with
+   any failure to construct it going to the enclosing value */
+ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
+static enum dds_stream_normalize_result normalize_union_case_value_impl (struct normalize_state const * const st, uint32_t * restrict const off, uint32_t const * const jeq_op)
 {
-  if (!jeq_op) {
-    // not matching a case label, no body
-    return normalize_success ();
-  }
-
   const enum dds_stream_typecode valtype = DDS_JEQ_TYPE (jeq_op[0]);
   DDSRT_STATIC_ASSERT (DDS_JEQ_TYPE_MASK == DDS_OP_TYPE_MASK);
   assert (valtype == DDS_OP_TYPE (jeq_op[0]));
@@ -6146,6 +6430,25 @@ static enum dds_stream_normalize_result normalize_union_case_value (struct norma
       break;
   }
   return normalize_error ();
+}
+
+ddsrt_attribute_warn_unused_result ddsrt_nonnull ((1, 2))
+static enum dds_stream_normalize_result normalize_union_case_value (struct normalize_state const * const st, uint32_t * restrict const off, uint32_t const * const jeq_op)
+{
+  if (!jeq_op) {
+    // not matching a case label, no body
+    return normalize_success ();
+  }
+  if (!case_contains_failures (normalize_construct_ctx (st), st->cdr_kind, jeq_op[0]))
+    return normalize_union_case_value_impl (st, off, jeq_op);
+  /* Reading constructs the default for a case with a failure */
+  bool failed = false;
+  struct normalize_state case_st = *st;
+  case_st.tc_failed = &failed;
+  const uint32_t count0 = normalize_containment_begin ();
+  const enum dds_stream_normalize_result res = normalize_union_case_value_impl (&case_st, off, jeq_op);
+  normalize_containment_end (st, count0, res, failed);
+  return res;
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
@@ -6512,7 +6815,11 @@ static enum dds_stream_normalize_result normalize_mutable_uni (struct normalize_
 static enum dds_stream_normalize_result stream_normalize_delimited_members (const struct normalize_state *st, uint32_t *off, const uint32_t **ops, enum cdr_member_scope scope)
   ddsrt_attribute_warn_unused_result ddsrt_nonnull_all;
 
-static enum dds_stream_normalize_result stream_normalize_adr_impl (struct normalize_state const * const st, uint32_t * restrict const off, uint32_t const * * const ops)
+/* Normalizes the value of the member with ADR instruction **OPS, after any
+   optional flag or parameter header, with any failure to construct it going
+   to the enclosing value */
+ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
+static enum dds_stream_normalize_result normalize_member_value (struct normalize_state const * const st, uint32_t * restrict const off, uint32_t const * * const ops)
 {
   switch (DDS_OP_TYPE (**ops))
   {
@@ -6628,6 +6935,21 @@ static enum dds_stream_normalize_result stream_normalize_adr_impl (struct normal
     }
   }
   return normalize_error ();
+}
+
+ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
+static enum dds_stream_normalize_result stream_normalize_adr_impl (struct normalize_state const * const st, uint32_t * restrict const off, uint32_t const * * const ops)
+{
+  if (!member_contains_failures (normalize_construct_ctx (st), st->cdr_kind, **ops))
+    return normalize_member_value (st, off, ops);
+  /* Reading constructs the default for a member with a failure */
+  bool failed = false;
+  struct normalize_state member_st = *st;
+  member_st.tc_failed = &failed;
+  const uint32_t count0 = normalize_containment_begin ();
+  const enum dds_stream_normalize_result res = normalize_member_value (&member_st, off, ops);
+  normalize_containment_end (st, count0, res, failed);
+  return res;
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
@@ -7209,6 +7531,73 @@ static enum dds_stream_normalize_result stream_normalize_data_impl (struct norma
   }
   return normalize_success ();
 }
+
+/* Whether something in the value at the position of IS cannot be constructed,
+   for a value at which normalization stopped such failures. Normalization
+   validated and byte-swapped the value completely, and patched only leaves
+   that it constructed itself (by trimming or using a default), so a second
+   normalization of the same value in place, without changing anything,
+   records exactly the failures of the first. The kind of value WHAT and
+   context CTX are as in that first normalization, and so is the outcome of
+   every check: the bound of IS is the bound of the value in XCDR1, and in
+   XCDR2 every value that a check of the bound applies to has a DHEADER of
+   its own. The normalization flags only ever turn success into an error
+   (see dds_stream_normalize_flags), and so are not needed. SCOPE is the
+   member scope of an element. Sets END to the position after the value. */
+static bool dds_stream_value_construct_fails (const dds_istream_t *is, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, enum construct_value what, enum cdr_member_scope scope, struct construct_ctx ctx, uint32_t *end)
+{
+  bool failed = false;
+  const struct normalize_state st = {
+    .data = (unsigned char *) is->m_buffer, // check_only: never written
+    .size = is->m_size,
+    .bswap = false,
+    .dheader = false,
+    .outside_key = ctx.outside_key,
+    .in_key = ctx.in_key,
+    .check_only = true,
+    .max_align_lg2 = (is->m_xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_1) ? 3 : 2,
+    .xcdr_version = is->m_xcdr_version,
+    .cdr_kind = CDR_KIND_DATA,
+    .normalize_flags = DDS_STREAM_NORMALIZE_FLAG_NONE,
+    .tc_failed = &failed,
+    .mid_table = mid_table
+#ifndef NDEBUG
+    , .stack_witness = &st
+#endif
+  };
+  uint32_t off = is->m_index;
+  const uint32_t *ops1 = ops;
+  enum dds_stream_normalize_result res = DDS_STREAM_NORMALIZE_ERROR;
+  switch (what)
+  {
+    case CONSTRUCT_MEMBER:
+      res = normalize_member_value (&st, &off, &ops1);
+      break;
+    case CONSTRUCT_CASE:
+      res = normalize_union_case_value_impl (&st, &off, ops);
+      break;
+    case CONSTRUCT_ELEMENT:
+      res = stream_normalize_data_impl (&st, &off, &ops1, scope);
+      break;
+  }
+  assert (res == DDS_STREAM_NORMALIZE_SUCCESS);
+  (void) res;
+  *end = off;
+#ifndef NDEBUG
+  if (failed)
+    containment_count_read++;
+#endif
+  return failed;
+}
+
+#ifndef NDEBUG
+void dds_stream_take_containment_counts (uint32_t *normalized, uint32_t *read)
+{
+  *normalized = containment_count_normalize;
+  *read = containment_count_read;
+  containment_count_normalize = containment_count_read = 0;
+}
+#endif
 
 enum dds_stream_normalize_result dds_stream_normalize_xcdr2_data (char * restrict data, uint32_t * restrict off, uint32_t size, bool bswap, const uint32_t *ops)
 {

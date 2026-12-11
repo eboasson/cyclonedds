@@ -112,6 +112,15 @@ enum dds_stream_normalize_result {
 /**
  * @brief Options controlling serialized CDR normalization.
  * @component cdr_serializer
+ *
+ * A flag only adds reasons to reject the data with
+ * DDS_STREAM_NORMALIZE_ERROR. It never leads to DDS_STREAM_NORMALIZE_DISCARD,
+ * and it does not change the outcome for data that it does not reject. This
+ * also holds for the bits reserved for internal use. Reading normalized data
+ * depends on it: whether a value with try-construct USE_DEFAULT can be
+ * constructed, or gets its default value instead, it decides by normalizing
+ * that value once more, without the flags. A flag that does more than this
+ * must also be passed to reading.
  */
 enum dds_stream_normalize_flags {
   DDS_STREAM_NORMALIZE_FLAG_NONE = 0u,
@@ -380,6 +389,15 @@ dds_ostream_t dds_ostream_from_buffer (void *buffer, size_t size, enum dds_cdr_e
 /**
  * @brief Normalize and validate CDR data.
  * @component cdr_serializer
+ *
+ * On success, every byte that the reader's type covers has been validated and
+ * converted to native byte order. That includes the bytes of a value that
+ * reading replaces by its default because something inside it cannot be
+ * constructed (try-construct USE_DEFAULT on a member, union case, sequence,
+ * array or element), so that printing, skipping and key extraction need not
+ * know about such values. A failure after which the rest of a value cannot be
+ * validated, which is an invalid discriminator with try-construct DISCARD,
+ * therefore discards the sample, also inside such a value.
  *
  * @param data          serialized sample or key CDR buffer, normalized in place
  * @param size          size of @p data in bytes

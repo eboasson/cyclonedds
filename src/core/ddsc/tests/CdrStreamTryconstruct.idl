@@ -345,3 +345,69 @@ module CdrStreamTryconstructReadCtx {
   @final struct t { @key long id; s m; sequence<s> q; u v; };
   @final struct tw { @key long id; sw m; sequence<sw> q; uw v; };
 };
+
+// Members, union cases, sequences, arrays and elements with try-construct
+// USE_DEFAULT that get their default value if something inside them cannot
+// be constructed. The writer types (suffix W) have longer strings and more
+// enumerators. Where idlc does not yet emit the try-construct setting of an
+// aggregate in the ops, the test sets it.
+module CdrStreamTryconstructContain {
+  @final struct InR { string<4> s; unsigned long x; };
+  @final struct InW { string<8> s; unsigned long x; };
+  @final struct OutR { @key unsigned long k; @try_construct(USE_DEFAULT) InR in; unsigned long g; };
+  @final struct OutW { @key unsigned long k; InW in; unsigned long g; };
+  @final struct OutKR { @key unsigned long k; @key @try_construct(USE_DEFAULT) InR in; };
+  @final struct OutKW { @key unsigned long k; @key InW in; };
+  @final union UR switch (long) { case 1: @try_construct(USE_DEFAULT) InR a; case 2: unsigned long b; };
+  @final union UW switch (long) { case 1: InW a; case 2: unsigned long b; };
+  @final struct UTR { UR u; unsigned long g; };
+  @final struct UTW { UW u; unsigned long g; };
+  @final struct UKR { @key UR u; unsigned long g; };
+  @final struct UKW { @key UW u; unsigned long g; };
+  @final struct SqR {
+    @try_construct(USE_DEFAULT) sequence<string<3>, 4> v;
+    sequence<@try_construct(USE_DEFAULT) InR> w;
+    @try_construct(USE_DEFAULT) sequence<InR> z;
+    unsigned long g;
+  };
+  @final struct SqW { sequence<string<8> > v; sequence<InW> w; sequence<InW> z; unsigned long g; };
+  @final struct TrR { @try_construct(TRIM) sequence<string<3>, 3> t; sequence<string<3> > u; };
+  @final struct TrW { sequence<string<8> > t; sequence<string<8> > u; };
+  @final struct TrOR { @try_construct(USE_DEFAULT) TrR in; unsigned long g; };
+  @final struct TrOW { TrW in; unsigned long g; };
+  // b with USE_DEFAULT for the array, e with USE_DEFAULT for its elements
+  @final struct ArR { @try_construct(USE_DEFAULT) InR b[2]; InR e[2]; unsigned long g; };
+  @final struct ArW { InW b[2]; InW e[2]; unsigned long g; };
+  @final struct OptR { @optional @try_construct(USE_DEFAULT) InR in; unsigned long g; };
+  @final struct OptW { @optional InW in; unsigned long g; };
+  @mutable struct MutR { @key unsigned long k; @try_construct(USE_DEFAULT) InR in; unsigned long g; };
+  @mutable struct MutW { @key unsigned long k; InW in; unsigned long g; };
+  @final struct NR { @try_construct(USE_DEFAULT) OutR o; unsigned long g; };
+  @final struct NW { OutW o; unsigned long g; };
+  // A discriminator that cannot be constructed inside a member with
+  // USE_DEFAULT: nothing after it can be validated
+  @appendable enum E2 { E2A, E2B };
+  @appendable enum E3 { E3A, E3B, E3C };
+  @appendable union DUR switch (E2) { case E2A: long a; };
+  @appendable union DUW switch (E3) { case E3A: long a; case E3C: long c; };
+  @appendable struct BR { @try_construct(USE_DEFAULT) DUR u; unsigned long g; };
+  @appendable struct BW { DUW u; unsigned long g; };
+  // A member that the reader must understand inside a member with
+  // USE_DEFAULT
+  @mutable struct MInR { @id(1) unsigned long x; };
+  @mutable struct MInW { @id(0) @must_understand unsigned long extra; @id(1) unsigned long x; };
+  @final struct MuR { @try_construct(USE_DEFAULT) MInR in; unsigned long g; };
+  @final struct MuW { MInW in; unsigned long g; };
+  // For ops validation: one sequence and one array of structs
+  @final struct VR { sequence<InR> q; InR a[2]; };
+  // A member with USE_DEFAULT inside another, both with a failure, and
+  // elements with USE_DEFAULT of a trimmed sequence, also beyond its bound
+  @final struct DeepInR { @try_construct(USE_DEFAULT) InR in; string<4> s; };
+  @final struct DeepInW { InW in; string<8> s; };
+  @final struct DeepR {
+    @try_construct(USE_DEFAULT) DeepInR o;
+    @try_construct(TRIM) sequence<@try_construct(USE_DEFAULT) InR, 2> q;
+    unsigned long g;
+  };
+  @final struct DeepW { DeepInW o; sequence<InW> q; unsigned long g; };
+};

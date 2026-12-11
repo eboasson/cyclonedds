@@ -151,6 +151,22 @@ Limitations on backwards compatibility:
   received key used to be trimmed with ``TRIM``. Values outside the key,
   including a key discriminator of a union that is not itself part of the
   key, keep their ``@try_construct`` setting.
+* A bounded sequence with ``@try_construct`` ``USE_DEFAULT`` now becomes empty
+  if one of its elements cannot be constructed, where the sample used to be
+  discarded. This is the first effect of the new handling of ``USE_DEFAULT``
+  on values that contain others: a struct member, a union case, a sequence,
+  an array, or the elements of a sequence or array of structs or unions with
+  ``USE_DEFAULT`` in the topic descriptor get their default value if
+  something inside them cannot be constructed, and an optional member is
+  then present with that value. Nothing in the key gets a default value.
+  Malformed data, a member that must be understood and a union discriminator
+  with ``DISCARD`` that cannot be constructed still reject or discard the
+  sample. Topic descriptors with ``TRIM``, or ``USE_DEFAULT`` together with
+  ``TRIM``, in these places are rejected. A sequence with ``TRIM`` still
+  discards the sample, or gives the enclosing value with ``USE_DEFAULT`` its
+  default value, if an element cannot be constructed, wherever that element
+  is, also beyond the bound. Giving the elements their own
+  ``@try_construct`` contains such failures.
 
 Noteworthy bug fixes:
 
