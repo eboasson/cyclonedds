@@ -188,6 +188,49 @@ CU_Test (ddsi_plist_leasedur, ser_spdp, .init = setup, .fini = teardown)
   ddsi_xmsg_free (m);
 }
 
+CU_Test (ddsi_plist, type_consistency_ser, .init = setup, .fini = teardown)
+{
+  ddsi_guid_t guid;
+  memset (&guid, 0, sizeof (guid));
+  // Messages are recycled without clearing the payload: fill one to make sure
+  // that a byte the serializer skips doesn't happen to be 0
+  struct ddsi_xmsg *m = ddsi_xmsg_new (gv.xmsgpool, &guid, NULL, 64, DDSI_XMSG_KIND_DATA);
+  CU_ASSERT_NEQ_FATAL (m, NULL);
+  memset (ddsi_xmsg_append (m, NULL, 64), 0xff, 64);
+  ddsi_xmsg_free (m);
+
+  m = ddsi_xmsg_new (gv.xmsgpool, &guid, NULL, 64, DDSI_XMSG_KIND_DATA);
+  CU_ASSERT_NEQ_FATAL (m, NULL);
+  struct ddsi_xmsg_marker marker;
+  (void) ddsi_xmsg_append (m, &marker, 0);
+
+  ddsi_plist_t plist;
+  ddsi_plist_init_empty (&plist);
+  plist.qos.present |= DDSI_QP_TYPE_CONSISTENCY_ENFORCEMENT;
+  plist.qos.type_consistency = (dds_type_consistency_enforcement_qospolicy_t) {
+    .kind = DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION,
+    .ignore_sequence_bounds = true,
+    .ignore_string_bounds = false,
+    .ignore_member_names = true,
+    .prevent_type_widening = false,
+    .force_type_validation = true
+  };
+  ddsi_plist_addtomsg_bo (m, &plist, 0, DDSI_QP_TYPE_CONSISTENCY_ENFORCEMENT, DDSRT_BOSEL_BE, DDSI_PLIST_CONTEXT_ENDPOINT);
+  ddsi_xmsg_addpar_sentinel_bo (m, DDSRT_BOSEL_BE);
+
+  const uint8_t expected[] = {
+    HDR (DDSI_PID_TYPE_CONSISTENCY_ENFORCEMENT, 8),
+    SER16BE (DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION),
+    1, 0, 1, 0, 1, 0,
+    SENTINEL
+  };
+  const unsigned char *cdr = ddsi_xmsg_submsg_from_marker (m, marker);
+  CU_ASSERT_MEMEQ (expected, sizeof (expected), cdr, sizeof (expected));
+
+  ddsi_plist_fini (&plist);
+  ddsi_xmsg_free (m);
+}
+
 CU_Test (ddsi_plist_leasedur, ser_others, .init = setup, .fini = teardown)
 {
   for (size_t j = 0; j < sizeof (contexts) / sizeof (contexts[0]); j++)

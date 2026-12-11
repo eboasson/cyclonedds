@@ -575,6 +575,7 @@ static dds_return_t ser_type_consistency (struct ddsi_xmsg *xmsg, ddsi_parameter
   p[offs + 2] = x->ignore_member_names;
   p[offs + 3] = x->prevent_type_widening;
   p[offs + 4] = x->force_type_validation;
+  p[offs + 5] = 0; /* padding: the buffer is not cleared */
   return 0;
 }
 
