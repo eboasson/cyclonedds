@@ -281,7 +281,7 @@ EB: Oops. Good catch.
 | WP-U | Union assignability and labels, with the 1.4 Beta 1 union rules | UNION-1, UNION-2, UNION-3, UNION-5, UNION-6, UNION-8, VAL-2 |
 | WP-K | Key rules outside the topic key | KEY-5, KEY-7, KEY-11, KEY-12, KEY-13, and the new runtime bug R-1 |
 | WP-E | Enums and bitmasks | ENUM-1, ENUM-2, VAL-11, VAL-17, CON-1 |
-| WP-C | try_construct and object construction | CON-2, CON-3, CON-4, UNION-4, UNION-11, and O1 (defaults stored in a topic key) |
+| WP-C | try_construct and object construction | CON-2, CON-3, CON-4, UNION-4, UNION-11, and O1 (defaulted or trimmed values stored in a topic key) |
 | WP-P | prevent_type_widening | PTW-2(a), PTW-3, PTW-4 (REQUIRE_FULL_CONSUMPTION in outline only) |
 | WP-EQ | Strong assignability, its strict option and SPDP flag, and minimal identifiers | REP-8, REP-10, TCE-8 |
 | WP-R | Recursive types, SCC identifiers, TypeLookup | RES-1, RES-3, RES-5, RES-6, TCE-5 (RES-9 and TCE-2 outlined) |
@@ -457,7 +457,7 @@ This part covers the interactions between WP-U, WP-K, WP-E, WP-C, WP-P, WP-EQ, W
      - Bitmask leaves never record a failure, so their functions need no `resumable`, and their signatures change only once, in WP-E 8.
   4. The read-side `construct_ctx` set up at the top of `dds_stream_read_impl` must reproduce R-1: `outside_key` true for a union topic whose discriminator is not a key, for data. Otherwise WP-C's check-only re-walk would disagree with normalize for union topics.
   5. WP-C's `check_only` guards also cover WP-E's masking store (`normalize_store_uint_value`, made alignment-safe by WP-E 6).
-- One gap that nobody owns, resolved here: WP-E's O1 (USE_DEFAULT on a key enum or bitmask zeroes a key). WP-E had assigned it to WP-K; this moves it to WP-C, as its own commit **WP-C 4a** right after WP-C 4 (which changes no behaviour and so cannot carry it): for LEAF_TOPIC_KEY, any construction failure is DISCARD, whatever the TryConstruct, for enums and bitmasks alike, and for a discriminator in the topic key. A `@key` discriminator of a union outside the topic key keeps its TryConstruct. Its tests: a key enum and a key bitmask with USE_DEFAULT and an out-of-range value are dropped (XCDR1 and XCDR2), and outside the key the enum still defaults and the bitmask is masked. WP-C and WP-E record the ownership change. Confirm in §5 (X4).
+- One gap that nobody owns, resolved here: WP-E's O1 (USE_DEFAULT on a key enum or bitmask zeroes a key). WP-E had assigned it to WP-K; this moves it to WP-C, as its own commit **WP-C 4a** right after WP-C 4 (which changes no behaviour and so cannot carry it): in the topic key, any construction failure is DISCARD, whatever the TryConstruct: for enums, bitmasks, bounded strings and sequences alike, and for a discriminator in the topic key. A `@key` discriminator of a union outside the topic key keeps its TryConstruct. Its tests: a key enum and a key bitmask with USE_DEFAULT and an out-of-range value are dropped (XCDR1 and XCDR2), and outside the key the enum still defaults and the bitmask is masked. The same for a key string and a key sequence beyond the bound. WP-C and WP-E record the ownership change. Decided in §5 (X4).
 
 **C8. `stream_normalize_delimited_members` / `appendable_required_tail` (`dds_cdrstream.c:6183-6266`): WP-C UNION-11, WP-P PTW-2(a), WP-K R-1**
 - The conflict is textual only.
@@ -794,7 +794,7 @@ TypeLookup invariants that every package must keep:
 
 **5.2 Recommendations accepted on 2026-12-11**
 
-You accepted all recommendations in this section, so they are decisions now. One question inside X4 never had a recommendation and stays open: whether bounded key strings with TRIM or USE_DEFAULT get the same treatment as key enums and bitmasks.
+You accepted all recommendations in this section, so they are decisions now. One question inside X4 had no recommendation: whether bounded key strings with TRIM or USE_DEFAULT are treated like key enums and bitmasks. You decided later that day that they are: TRIM and USE_DEFAULT do not work for keys, without exceptions.
 
 Latest additions:
 
@@ -808,7 +808,7 @@ Latest additions:
 
 Cross-cutting:
 
-- **X4. O1: key enum or bitmask with USE_DEFAULT zeroes the key** (WP-C D7). Recommend that a dedicated commit WP-C 4a (after WP-C 4, with its own tests; C7) makes any construction failure in a topic-key enum or bitmask leaf, and in a discriminator in the topic key, a DISCARD (instance identity first). Extending this to bounded key strings with TRIM or USE_DEFAULT is an open choice (WP-C §8). This changes semantics only for invalid values from foreign or raw sources, because the matcher already prevents the other cases. WP-E had assigned O1 to WP-K.
+- **X4. O1: TRIM and USE_DEFAULT do not apply to the topic key** (WP-C D7). Today they change the key: USE_DEFAULT zeroes a key enum or bitmask, and both shorten a bounded key string. A dedicated commit WP-C 4a (after WP-C 4, with its own tests; C7) makes any construction failure in the topic key a DISCARD (instance identity first). This covers enums, bitmasks, bounded strings and wide strings, bounded sequences, and a discriminator in the topic key. This changes semantics only for invalid values from foreign or raw sources, because the matcher already prevents the other cases. WP-E had assigned O1 to WP-K.
 - **X6. Sanitizer setting.** `UBSAN_OPTIONS=halt_on_error=1` goes into the AGENTS.md test command. (The alternative was `-fno-sanitize-recover=undefined` in the SANITIZER CMake setup.) WP-P found an overflow that a non-fatal UBSan report had hidden. Every test run of this series uses it.
 - **X7. Test-file layout.** Every package plans its new typewrap tests in `src/core/ddsc/tests/typewrap.c` (C20).
   - (a) Keep the package plans: everything goes into `typewrap.c`, and each package that lands second resolves textual conflicts.
@@ -844,7 +844,6 @@ Per item:
 - cdds-py: `md5(str)` TypeError (`_main.py:107`), no range check on sequential IDs, TK_STRING8 accepted, the A/B minimal hash mismatch.
 - C++ readers do not normalize (C22). Their completeness check does have an owner: it goes with WP-K 2 and 4.
 - O7: the writer's enum check is bypassed for memcpy-optimised types, so out-of-range enum values are written without a check (`dds_stream_write_sampleLE`, `dds_cdrstream.c:2363-2379`). WP-E fixes the bitmask analogue (WP-E 7) and assigned the enum case to WP-C, which did not take it. WP-E suggests a value-check pre-pass before the memcpy, because excluding enums from the fast path is costly.
-- O1 for bounded key strings with TRIM or USE_DEFAULT (X4).
 
 ### 6. Test strategy
 
@@ -2853,7 +2852,7 @@ Not in this plan:
 - **O1 (now WP-C, own commit 4a):** USE_DEFAULT on a key bitmask or key enum still stores a default (0) in the key, which can merge instances.
   - TRIM on key bitmasks is now DISCARD (CON-1 step 3).
   - The matcher prevents the USE_DEFAULT case except for same-type values from foreign or raw sources.
-  - Instance identity argues for DISCARD on any key construction failure, whatever the TryConstruct. That changes existing semantics for enums too. This package had assigned it to WP-K; the integration (X4) moved it to WP-C as its own commit, which you still have to confirm.
+  - Instance identity argues for DISCARD on any key construction failure, whatever the TryConstruct. That changes existing semantics for enums too. This package had assigned it to WP-K; the integration (X4) moved it to WP-C as its own commit (decided).
 - **O2:** ENUM-1's fallback lookup is O(unmatched × n). A hostile TypeObject with very many literals could make it quadratic, as the struct-member and union-name loops already are. A general complexity bound belongs to validation (WP-V).
 - **O3:** ENUM-2b refuses peers Cyclone matched before: 11.0.0+ dynamic types, 11.1.0+ XML types and possibly foreign vendors that emit declaration order for out-of-order `@value`/`@position`. Their silence after the upgrade is visible only in logs, hence D2 and the interop test in section 4.
 - **O4:** OMG issues to raise:
@@ -2893,7 +2892,7 @@ WP-C changes how the reader builds a sample when part of the writer's data can't
 | CON-3/CON-4 | Sequences are right at edc118d97; nothing changes there (§2.2). Array element modes are taken from the member in the ops and the typebuilder, not from the TypeObject's element flags, and typedef'd arrays disagree between TypeObject and ops. idlc also publishes TRIM on an array member, where 1.3 gives it no meaning. | Array ops and typebuilder follow the TypeObject: the member's TC goes on the ARR op, `element_flags` go on the elements. New element syntax `T a @try_construct(X) [N]`. A member TRIM on an anonymous array is published on the elements only, which changes the TypeIds of such types (D3, decided). Other existing IDL keeps its TypeObjects. |
 | UNION-4 | TRIM is accepted on discriminators and on member types where 1.3 leaves it unspecified, and the runtime then misreads data. | Reject TRIM discriminators everywhere. Reject other invalid TRIM, bitmasks included, in the local construction APIs (idlc, dynamic API, XML). Received types stay lenient for members, and the typebuilder maps invalid TRIM to DISCARD (D2, recommended (0); departs from the checked result's preferred 2(b)). |
 | UNION-11 | An appendable union case that the writer omitted is accepted only under XCDR2. | Accept it under XCDR1 too. Every XCDR1 delimited scope is exactly bounded (top level, optional parameter, PL member, appendable base). |
-| O1 (from WP-E, assigned here by integration X4) | USE_DEFAULT (or TRIM) on a topic-key enum or bitmask stores a default in the key, which can merge instances. | Any construction failure in a topic-key enum or bitmask leaf is DISCARD, whatever the TryConstruct (D7). Own commit 4a. |
+| O1 (from WP-E, assigned here by integration X4) | USE_DEFAULT (or TRIM) on an enum, bitmask, bounded string or bounded sequence in the topic key stores a changed value in the key, which can merge instances. | Any construction failure in the topic key is DISCARD, whatever the TryConstruct (D7). Own commit 4a. |
 
 Decisions already made, taken as given:
 - Fix CON-2, UNION-11 and UNION-4.
@@ -2978,14 +2977,18 @@ static inline bool construct_ctx_may_contain (struct construct_ctx c, enum cdr_d
 - For a top-level union topic type, `in_key` is false and cases may contain.
 - A struct with `@key` members outside the topic key needs no exception: `outside_key` is already set there, so its members may contain, `@key` or not.
 
-**Topic-key leaves (O1, D7, commit 4a).** `may_contain` covers aggregates only. A topic-key enum or bitmask leaf with USE_DEFAULT (or TRIM, which acts like it for enums today) still patches a default into the key at edc118d97, so two instances can merge.
+**Topic-key leaves (O1, D7, commit 4a).** `may_contain` covers aggregates only. A topic-key enum or bitmask leaf with USE_DEFAULT (or TRIM, which acts like it for enums today) still patches a default into the key at edc118d97, so two instances can merge. A bounded key string is cut to its bound (TRIM) or emptied (USE_DEFAULT), with the same result: "abcdeX" and "abcdeY" become one instance in a reader with `@key @try_construct(TRIM) string<5>`.
 - Change: in `read_normalize_enum_tryconstruct` (:4788), `read_normalize_bitmask_tryconstruct` (:4856), `normalize_enumarray` (:5092) and `normalize_bitmaskarray` (:5155), a failing value whose leaf is in the topic key returns DISCARD without consulting `tryconstruct_mode`.
+- Strings and sequences follow the same rule, with the same predicate:
+  - `normalize_string` and `normalize_wstring` beyond the bound: for a member (`:6034`, `:6040`), for an element of an array or sequence (`:5306-5362`, with the element's TryConstruct), and in the optimized key path (`:6728-6729`);
+  - `normalize_seq` beyond the bound (`:5452-5464`), which today accepts the sequence and leaves it to read to cut or empty it.
+  - Key extraction (`:7245`, `:7254`, `:7388`, `:7398`) shortens such strings once more, because their length in the CDR is left as it was. It only sees normalized keys, so these branches become dead. The commit replaces them by an assert that the length is within the bound.
 - The bitmask half builds on WP-E's reader rule (CON-1, Table 18): a non-key bitmask is masked to the named bits and never fails, whatever its TryConstruct. Keys and discriminators stay strict, and only those can fail.
 - "In the topic key" is WP-E's leaf predicate (`normalize_in_topic_key`, the LEAF_TOPIC_KEY role of integration C7), plus `in_key && !outside_key` from `construct_ctx` only where there is no ADR flag to look at: the discriminator and JEQ4 cases without an ADR. For other leaves that term would be wrong: a member without `@key` in a keyed struct on the topic key does not act as a key. Under `CDR_KIND_KEY`, including the optimized key path `stream_normalize_key_impl` (:6711), every leaf is a key leaf.
 - Discriminators: a discriminator in the topic key gets the same rule in `read_normalize_uni_disc` (:5482). That is the `@key` discriminator of a union topic, and the discriminator, marked or not, of any union that is itself on the topic key (K.1). All others keep their TryConstruct, also a `@key` discriminator of a union outside the topic key, whose op carries FLAG_KEY as well. Take the role from the state on entry to the union, before `enter_arm` (C7).
 - Read needs no change: a DISCARD never reaches read, non-key enum leaves keep today's patching, and non-key bitmask leaves are masked in place (WP-E).
 - This is a behaviour change, but only for invalid key values from foreign or raw sources (`dds_writecdr`, PSMX), because the matcher already refuses writer types that could send them.
-- Bounded key strings with TRIM or USE_DEFAULT have the same merging problem. O1 as assigned covers enums and bitmasks only; strings are an open point (§8).
+- The annotations stay legal on key members, and idlc keeps accepting them: outside the topic key the same struct uses them as usual. They only have no effect inside the topic key.
 
 **Normalize: record and continue (resumable leaves only)**
 
@@ -3384,12 +3387,12 @@ Two points hold under every option:
 | **Propagate** (recommended) | Keeps "SUCCESS means fully normalized", so print, skip and key extraction are untouched. XCDR1 and XCDR2 behave the same. Such a sample is dropped even under USE_DEFAULT. |
 | Resume at the nearest DHEADER or parameter bound | Contains it under XCDR2 and PL. Leaves unswapped and unvalidated bytes behind SUCCESS. `prtf_str` (:8015-8021) and `prtf_delimited` (:8572) then walk them unchecked, so every structural walker would need the containment decision and key context. |
 
-**D7. Construction failure in a topic-key enum or bitmask leaf (O1, assigned by integration X4)**
+**D7. Construction failure in the topic key (O1, assigned by integration X4). Decided: DISCARD always, also for bounded strings and sequences**
 
 | Option | Consequences |
 |---|---|
-| **DISCARD always** (recommended, integration X4) | Instance identity first: a key value is never replaced by a default. Changes semantics only for invalid key values from foreign or raw sources, since the matcher refuses the other cases. A USE_DEFAULT annotation on a key enum or bitmask then has no effect at run time. |
-| Keep today's behaviour | USE_DEFAULT (and enum TRIM) patch a default into the key, so distinct instances can merge into one. |
+| **DISCARD always** (recommended, integration X4) | Instance identity first: a key value is never replaced by a default. Changes semantics only for invalid key values from foreign or raw sources, since the matcher refuses the other cases. TRIM and USE_DEFAULT then have no effect at run time on anything in the topic key. |
+| Keep today's behaviour | USE_DEFAULT and TRIM put a changed value in the key, so distinct instances can merge into one. |
 
 **D8. TRIM on a typedef'd array (decided: (a))**
 
@@ -3479,6 +3482,8 @@ module TC2 {
 - **New `CU_Test(ddsc_cdrstream, tryconstruct_key_leaf_discard)`** (O1, commit 4a). Reader types with `@key @try_construct(USE_DEFAULT)` on an appendable enum and on a bitmask, plus an enum array key, an enum in a keyless struct used as a key, and a whole-union key whose case holds such an enum; hand-written buffers with an out-of-range enum value and an unknown bit.
   - Data path (`CDR_KIND_DATA`), key path (`CDR_KIND_KEY`) and the optimized key path: DISCARD (was: default patched into the key).
   - The same values in non-key members: the enum is defaulted, as before; the bitmask is masked to its named bits (WP-E CON-1).
+  - Bounded strings and wide strings beyond the bound, with TRIM and with USE_DEFAULT: as a key member, as the element of a key array and of a key sequence, and in a keyless struct used as a key. DISCARD in all three paths; "abcdeX" and "abcdeY" must not end up as one instance. As non-key members, and as `@key` members outside the topic key, they are trimmed or emptied, as before.
+  - A bounded key sequence with one element too many: the same.
   - An enum discriminator with USE_DEFAULT: DISCARD if it is the `@key` discriminator of a union topic, or the discriminator of a union that is on the topic key. Defaulted, as before, otherwise, also if it is marked `@key` (union in an ordinary member, sequence element or case).
   - A `@key` member of type `S {@key long a; E e; BM b;}`, with invalid values in e and b, which do not act as a key: the enum is defaulted, the bitmask masked.
 - **New `CU_Test(ddsc_cdrstream, tryconstruct_ops_validation)`.**
@@ -3551,7 +3556,7 @@ All commits are part of the update. Numbers are kept stable because other packag
 3. **Accept omitted appendable union cases in XCDR1.** `union_case_may_be_omitted` and its comment; invariant in `dds_opcodes.h`; tests. Reader construction only. Independent; coordinate the :6240 hunk with WP-P.
 4. **Let normalize record leaf TryConstruct failures and continue.** `normalize_state` fields (`in_key`, `tc_failed`, `check_only`), `construct_ctx` helpers replacing :5642/:6116, the `resumable` parameter for discriminators, check-only guards. No behaviour change yet; idempotence test; the rotated-sequence regression row for CON-3. Depends on WP-E 8 (bitmask masking and its signatures).
 
-   4a. **Discard samples with invalid topic-key enum or bitmask values.** O1 (D7): topic-key enum and bitmask leaves, and discriminators in the topic key, return DISCARD whatever their TryConstruct; `tryconstruct_key_leaf_discard` test; release note. A behaviour change, so kept out of commit 4. Depends on 4 (`construct_ctx`) and WP-E 8 (leaf predicate). Ownership moved from WP-E (which had it at WP-K) to WP-C by integration X4.
+   4a. **Discard samples whose key cannot be represented.** O1 (D7): enums, bitmasks, bounded strings, bounded sequences and discriminators in the topic key return DISCARD whatever their TryConstruct; `tryconstruct_key_leaf_discard` test; release note. A behaviour change, so kept out of commit 4. Depends on 4 (`construct_ctx`) and WP-E 8 (leaf predicate). Ownership moved from WP-E (which had it at WP-K) to WP-C by integration X4.
 5. (Dropped: "ignore failures beyond a sequence cut". CON-3 is decided for the behaviour the code already has; the regression row is in commit 4.)
 6. **Track the topic-key path while reading.** Thread `construct_ctx` through the read functions, with a debug assert against normalize. No behaviour change. Depends on 4 (`construct_ctx`).
 7. **Contain nested failures at a member's TryConstruct.** Containment points; `dds_stream_value_construct_fails`; read-side defaulting; ops validation for the new placements; cdrstream tests with hand-patched ops; `normalize_flags` invariant docs. Changes which samples a reader gets, for BSQ USE_DEFAULT already with existing descriptors; no match decision or id. Depends on 4 and 6; settle the `normalize_flags` invariant (§8 R2) with WP-P first.
@@ -3578,7 +3583,7 @@ All commits are part of the update. Numbers are kept stable because other packag
 - **R11. Local behaviour change for discovered types** with enum TRIM (USE_DEFAULT-like → DISCARD), for dynamic and XML types with TRIM on a bitmask (accepted → refused), and for XML array-member USE_DEFAULT (per element → whole array). Release notes.
 - **R12. A TRIM sequence looks stricter than its name.** A user may expect TRIM to keep the good elements. It doesn't: a bad element with DISCARD still fails the sequence. Say so in the docs, with the remedy: give the elements their own `@try_construct`.
 - **Open: C++.** Coordinate the syntax, the array flags in `descriptor_type_meta.c` (commit 11) and the D8 warning with idlcxx.
-- **Open: key strings.** O1 (commit 4a) covers enums and bitmasks. A bounded key string with TRIM or USE_DEFAULT can merge instances the same way (`normalize_string` patches it, also in `stream_normalize_key_impl`). Whether D7 extends to strings is for you to decide; it is not in commit 4a.
+- **Key strings: decided.** TRIM and USE_DEFAULT do not work for keys, and bounded strings are no exception (your decision of 2026-12-11). Commit 4a covers strings and sequences too.
 - **Not owned: O7, enum memcpy write bypass (from WP-E).** `dds_stream_check_optimize1` accepts contiguous 4-byte enums (:1059-1063, :1125), so `dds_stream_write_sampleLE` (:2363-2379) memcpys out-of-range values past `dds_stream_write_enum_valueBO`, and local same-sertype readers see them. WP-E proposes a value-check pre-pass before the memcpy. WP-C doesn't take it: it is a writer-side change that shares none of WP-C's normalize or read machinery, and its cost on the fast path needs measuring together with WP-E's O8. It needs an owner in integration §5.3.
 
 #### Review notes
