@@ -48,3 +48,32 @@ module CdrStreamUnionCase {
   @appendable struct FinalFirst { FinalU u; };
   @final struct FinalTop { FinalU u; };
 };
+
+// A union that is a key member of a struct has all of its case in the key,
+// a union topic with a discriminator that is not a key has no key at all.
+// In each pair, the case struct of the second type lacks key member b.
+module CdrStreamUnionKeyArm {
+  @nested @mutable struct E { @key long a; @key long b; };
+  @nested @mutable struct EShort { @key long a; };
+  @nested @final union U switch (long) { case 1: E e; };
+  @nested @final union UShort switch (long) { case 1: EShort e; };
+  @final struct S { @key U u; uint32 guard; };
+  @final struct SShort { @key UShort u; uint32 guard; };
+  @final union Topic switch (long) { case 1: E e; };
+  @final union TopicShort switch (long) { case 1: EShort e; };
+};
+
+// The same with an appendable case struct, in which the writer's case ends
+// before b. Such a case struct requires XCDR2 here.
+module CdrStreamUnionKeyArmAppendable {
+  @nested @appendable struct EA { @key long a; @key long b; };
+  @nested @appendable struct EAShort { @key long a; };
+  @nested @final union U switch (long) { case 1: EA e; };
+  @nested @final union UShort switch (long) { case 1: EAShort e; };
+  @final struct S { @key U u; uint32 guard; };
+  @final struct SShort { @key UShort u; uint32 guard; };
+  @final union FinalTopic switch (long) { case 1: EA e; };
+  @final union FinalTopicShort switch (long) { case 1: EAShort e; };
+  @mutable union MutableTopic switch (long) { case 1: EA e; };
+  @mutable union MutableTopicShort switch (long) { case 1: EAShort e; };
+};

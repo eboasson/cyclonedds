@@ -34,3 +34,20 @@ module AppendableInner {
   @mutable struct ShortX { @key WithoutKey x; WithKey y; uint32 guard; };
   @mutable struct MustUnderstandY { @key WithKey x; WithMU y; uint32 guard; };
 };
+
+// The topic key of a union is at most its discriminator, so the key members
+// of a case struct are ordinary data. The reader's b is a key there, the
+// writer's b is optional and omitted, and the reader gets the default.
+module MutableUnionTopic {
+  @nested @mutable struct E { @key long a; @key long b; long c; };
+  @nested @mutable struct EOptB { @key long a; @optional long b; @key long c; };
+  @mutable union Full switch (long) { case 1: E e; };
+  @mutable union OptB switch (long) { case 1: EOptB e; };
+};
+
+module AppendableUnionTopic {
+  @nested @mutable struct E { @key long a; @key long b; long c; };
+  @nested @mutable struct EOptB { @key long a; @optional long b; @key long c; };
+  @appendable union Full switch (long) { case 1: E e; };
+  @appendable union OptB switch (long) { case 1: EOptB e; };
+};

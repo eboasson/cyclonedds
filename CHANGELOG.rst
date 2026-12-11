@@ -116,6 +116,12 @@ Noteworthy bug fixes:
 * ``Compatibility/IgnoreTypeInformation`` is a string (a list of vendor
   ids) in the XSD and RNC schemas and in the documentation, rather than a
   boolean.
+* A reader of a union topic whose discriminator is not a key no longer drops
+  samples because a case struct lacks one of the reader's ``@key`` members.
+  Such a topic has no key, so these members are ordinary data and get their
+  default value. Previously the reader dropped the samples of a matched writer
+  that left such a member out, for example because it is ``@optional`` in the
+  writer's type.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

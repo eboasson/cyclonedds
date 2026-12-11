@@ -7109,3 +7109,80 @@ CU_Test (ddsc_cdrstream, appendable_union_omitted_nested_case)
   }
   dds_cdrstream_desc_fini (&desc, a);
 }
+
+/* Write a sample in which the case struct lacks key member b, and normalize
+   it with the type that has b. */
+static enum dds_stream_normalize_result normalize_union_key_arm (const dds_topic_descriptor_t *wr_tdesc, const void *wr_sample, const dds_topic_descriptor_t *rd_tdesc, enum dds_cdr_enc_version version, void *rd_sample)
+{
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  struct dds_cdrstream_desc wr_desc, rd_desc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&wr_desc, wr_tdesc), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&rd_desc, rd_tdesc), DDS_RETCODE_OK);
+  dds_ostream_t os;
+  dds_ostream_init (&os, a, 0, version);
+  CU_ASSERT_FATAL (dds_stream_write_sample (&os, a, wr_sample, &wr_desc));
+  uint32_t size;
+  const enum dds_stream_normalize_result res = dds_stream_normalize (os.m_buffer, os.m_index, false, version, &rd_desc, false, &size);
+  if (res == DDS_STREAM_NORMALIZE_SUCCESS)
+  {
+    CU_ASSERT_EQ (size, os.m_index);
+    dds_istream_t is;
+    dds_istream_init_well_formed (&is, size, os.m_buffer, version);
+    dds_stream_read_sample (&is, rd_sample, a, &rd_desc);
+    CU_ASSERT_EQ (is.m_index, size);
+  }
+  dds_ostream_fini (&os, a);
+  dds_cdrstream_desc_fini (&rd_desc, a);
+  dds_cdrstream_desc_fini (&wr_desc, a);
+  return res;
+}
+
+CU_Test (ddsc_cdrstream, key_union_member_arms_stay_in_key)
+{
+  static const enum dds_cdr_enc_version versions[] = { XCDR1, XCDR2 };
+  for (size_t i = 0; i < sizeof (versions) / sizeof (versions[0]); i++)
+  {
+    tprintf ("XCDR%d\n", versions[i] == XCDR1 ? 1 : 2);
+
+    /* The non-key discriminator of a union that is a key member does not
+       exclude its case from the key, and the topic key of the struct then
+       requires b. */
+    const CdrStreamUnionKeyArm_SShort s_short = { .u = { ._d = 1, ._u.e = { .a = 13 } }, .guard = 0x11223344 };
+    CdrStreamUnionKeyArm_S s;
+    memset (&s, 0, sizeof (s));
+    CU_ASSERT_NEQ (normalize_union_key_arm (&CdrStreamUnionKeyArm_SShort_desc, &s_short, &CdrStreamUnionKeyArm_S_desc, versions[i], &s), DDS_STREAM_NORMALIZE_SUCCESS);
+
+    /* A union topic whose discriminator is not a key has no key: b is
+       ordinary data there, and a reader gets its default value. */
+    const CdrStreamUnionKeyArm_TopicShort t_short = { ._d = 1, ._u.e = { .a = 13 } };
+    CdrStreamUnionKeyArm_Topic t = { ._d = 1, ._u.e = { .a = 0, .b = 0x55667788 } };
+    CU_ASSERT_EQ_FATAL (normalize_union_key_arm (&CdrStreamUnionKeyArm_TopicShort_desc, &t_short, &CdrStreamUnionKeyArm_Topic_desc, versions[i], &t), DDS_STREAM_NORMALIZE_SUCCESS);
+    CU_ASSERT_EQ (t._d, 1);
+    CU_ASSERT_EQ (t._u.e.a, 13);
+    CU_ASSERT_EQ (t._u.e.b, 0);
+  }
+}
+
+CU_Test (ddsc_cdrstream, key_union_member_appendable_arms_stay_in_key)
+{
+  /* The appendable case struct of the writer ends before b. In a key member
+     of a struct the key then lacks b, in a union topic b gets its default. */
+  const CdrStreamUnionKeyArmAppendable_SShort s_short = { .u = { ._d = 1, ._u.e = { .a = 13 } }, .guard = 0x11223344 };
+  CdrStreamUnionKeyArmAppendable_S s;
+  memset (&s, 0, sizeof (s));
+  CU_ASSERT_NEQ (normalize_union_key_arm (&CdrStreamUnionKeyArmAppendable_SShort_desc, &s_short, &CdrStreamUnionKeyArmAppendable_S_desc, XCDR2, &s), DDS_STREAM_NORMALIZE_SUCCESS);
+
+  const CdrStreamUnionKeyArmAppendable_FinalTopicShort ft_short = { ._d = 1, ._u.e = { .a = 13 } };
+  CdrStreamUnionKeyArmAppendable_FinalTopic ft = { ._d = 1, ._u.e = { .a = 0, .b = 0x55667788 } };
+  CU_ASSERT_EQ_FATAL (normalize_union_key_arm (&CdrStreamUnionKeyArmAppendable_FinalTopicShort_desc, &ft_short, &CdrStreamUnionKeyArmAppendable_FinalTopic_desc, XCDR2, &ft), DDS_STREAM_NORMALIZE_SUCCESS);
+  CU_ASSERT_EQ (ft._d, 1);
+  CU_ASSERT_EQ (ft._u.e.a, 13);
+  CU_ASSERT_EQ (ft._u.e.b, 0);
+
+  const CdrStreamUnionKeyArmAppendable_MutableTopicShort mt_short = { ._d = 1, ._u.e = { .a = 13 } };
+  CdrStreamUnionKeyArmAppendable_MutableTopic mt = { ._d = 1, ._u.e = { .a = 0, .b = 0x55667788 } };
+  CU_ASSERT_EQ_FATAL (normalize_union_key_arm (&CdrStreamUnionKeyArmAppendable_MutableTopicShort_desc, &mt_short, &CdrStreamUnionKeyArmAppendable_MutableTopic_desc, XCDR2, &mt), DDS_STREAM_NORMALIZE_SUCCESS);
+  CU_ASSERT_EQ (mt._d, 1);
+  CU_ASSERT_EQ (mt._u.e.a, 13);
+  CU_ASSERT_EQ (mt._u.e.b, 0);
+}

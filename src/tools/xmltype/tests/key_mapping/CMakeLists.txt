@@ -80,6 +80,14 @@ xmltype_case(key_mapping_outside_key_sequence ${vars}
   -e items.xml types.xml KeyMapping::ItemsWide/KeyMapping::ItemsNarrow items.xml)
 xmltype_case(key_mapping_outside_key_union_topic ${vars}
   -e item-choice.xml types.xml KeyMapping::ItemChoiceWide/KeyMapping::ItemChoiceNarrow item-choice.xml)
+# A union topic whose discriminator is not a key has no key, so the key
+# members of its case structs are ordinary data. A writer that leaves its
+# optional b out reaches a reader for which b is a key, and the reader gets
+# the default.
+xmltype_case(key_mapping_outside_key_union_topic_optional
+  -e key-b-zero.xml outside-key.xml OutsideKey::OptionalBChoice/OutsideKey::KeyBChoice optional-b-absent.xml)
+xmltype_case(key_mapping_outside_key_union_topic_optional_reverse
+  -e key-b.xml outside-key.xml OutsideKey::KeyBChoice/OutsideKey::OptionalBChoice key-b.xml)
 # An enum key member outside the topic key is ordinary data: the reader's
 # @try_construct handles a writer literal it lacks.
 xmltype_case(key_mapping_outside_key_enum ${vars}

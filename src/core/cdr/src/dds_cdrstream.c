@@ -6804,11 +6804,20 @@ enum dds_stream_normalize_result dds_stream_normalize_with_flags (void *data, ui
   if (size > CDR_SIZE_MAX)
     return normalize_error ();
 
+  /* The ops of a union topic start with its UNI instruction: idlc and the
+     type builder only ever reference a union from a struct member through
+     EXT. Its cases are reached through JEQ4 instead of a member ADR, and so
+     nothing below marks them as outside the topic key. */
+  const uint32_t *topic_uni = union_value_adr (desc->ops.ops);
   const struct normalize_state st = {
     .data = (unsigned char * restrict) data,
     .size = size,
     .bswap = bswap,
     .dheader = false,
+    /* If the discriminator of a union topic is not a key, the topic has no
+       key and nothing in it is part of one. If it is, normalize_uni excludes
+       the cases, and the discriminator itself is the topic key. */
+    .outside_key = !just_key && topic_uni != NULL && !(*topic_uni & DDS_OP_FLAG_KEY),
     .max_align_lg2 = (xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_1) ? 3 : 2,
     .xcdr_version = xcdr_version,
     .cdr_kind = just_key ? CDR_KIND_KEY : CDR_KIND_DATA,

@@ -712,6 +712,64 @@ CU_Test (ddsc_xtypes_assignability, declared_key_matching_controls, .init = xtyp
   dds_delete_qos (qos);
 }
 
+/* Union topics with a case struct that has key members. The writer's
+   OptB leaves its optional b unset, the reader's Full has b as a key. */
+#define UNION_TOPIC_SAMPLES(mod) \
+  static void init_##mod##_optb (void *ptr) \
+  { \
+    *(mod##_OptB *) ptr = (mod##_OptB) { ._d = 1, ._u.e = { .a = 13, .b = NULL, .c = 0x73519bdf } }; \
+  } \
+  static void init_##mod##_full (void *ptr) \
+  { \
+    *(mod##_Full *) ptr = (mod##_Full) { ._d = 1, ._u.e = { .a = 13, .b = 23, .c = 0x73519bdf } }; \
+  } \
+  static void check_##mod##_full (void *writer, void *reader) \
+  { \
+    const mod##_OptB *wr = writer; \
+    const mod##_Full *rd = reader; \
+    CU_ASSERT_EQ (rd->_d, wr->_d); \
+    CU_ASSERT_EQ (rd->_u.e.a, wr->_u.e.a); \
+    CU_ASSERT_EQ (rd->_u.e.b, 0); \
+    CU_ASSERT_EQ (rd->_u.e.c, wr->_u.e.c); \
+  } \
+  static void check_##mod##_optb (void *writer, void *reader) \
+  { \
+    const mod##_Full *wr = writer; \
+    const mod##_OptB *rd = reader; \
+    CU_ASSERT_EQ (rd->_d, wr->_d); \
+    CU_ASSERT_EQ (rd->_u.e.a, wr->_u.e.a); \
+    CU_ASSERT_FATAL (rd->_u.e.b != NULL); \
+    CU_ASSERT_EQ (*rd->_u.e.b, wr->_u.e.b); \
+    CU_ASSERT_EQ (rd->_u.e.c, wr->_u.e.c); \
+  }
+UNION_TOPIC_SAMPLES (MutableUnionTopic)
+UNION_TOPIC_SAMPLES (AppendableUnionTopic)
+#undef UNION_TOPIC_SAMPLES
+
+static void check_key_in_union_topic_case (bool rebuild)
+{
+  /* An appendable union needs XCDR2 */
+  static const dds_data_representation_id_t repr[] = { DDS_DATA_REPRESENTATION_XCDR1, DDS_DATA_REPRESENTATION_XCDR2 };
+  for (size_t i = 0; i < sizeof (repr) / sizeof (repr[0]); i++)
+  {
+    nested_key_delivery (&MutableUnionTopic_OptB_desc, &MutableUnionTopic_Full_desc, init_MutableUnionTopic_optb, init_MutableUnionTopic_full,
+      check_MutableUnionTopic_full, check_MutableUnionTopic_optb, rebuild, repr[i]);
+    if (repr[i] == DDS_DATA_REPRESENTATION_XCDR2)
+      nested_key_delivery (&AppendableUnionTopic_OptB_desc, &AppendableUnionTopic_Full_desc, init_AppendableUnionTopic_optb, init_AppendableUnionTopic_full,
+        check_AppendableUnionTopic_full, check_AppendableUnionTopic_optb, rebuild, repr[i]);
+  }
+}
+
+CU_Test (ddsc_xtypes_assignability, key_in_union_topic_case, .init = xtypes_assignability_init, .fini = xtypes_assignability_fini)
+{
+  check_key_in_union_topic_case (false);
+}
+
+CU_Test (ddsc_xtypes_assignability, key_in_union_topic_case_from_typeobject, .init = xtypes_assignability_init, .fini = xtypes_assignability_fini)
+{
+  check_key_in_union_topic_case (true);
+}
+
 static void init_shared_appendable_plain (void *ptr)
 {
   TypeBuilderTypes_t85_plain_writer *wr = ptr;

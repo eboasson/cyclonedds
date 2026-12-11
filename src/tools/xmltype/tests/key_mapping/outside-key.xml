@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Structs with key members in positions outside the topic key. There they
+  are ordinary data: only the topic key identifies instances.
+-->
+<dds>
+  <types>
+    <module name="OutsideKey">
+      <!-- The writer's b is optional, the reader's b is a key. Both sides
+           have two key members, and each appears in both. -->
+      <struct name="KeyB" extensibility="mutable">
+        <member name="a" id="1" type="int32" key="true"/>
+        <member name="b" id="2" type="int32" key="true"/>
+        <member name="c" id="3" type="int32"/>
+      </struct>
+      <struct name="OptionalB" extensibility="mutable">
+        <member name="a" id="1" type="int32" key="true"/>
+        <member name="b" id="2" type="int32" optional="true"/>
+        <member name="c" id="3" type="int32" key="true"/>
+      </struct>
+      <!-- As topic types, these unions have no key at all. -->
+      <union name="KeyBChoice" extensibility="mutable">
+        <discriminator type="int32"/>
+        <case>
+          <caseDiscriminator value="1"/>
+          <member name="e" id="1" type="nonBasic" nonBasicTypeName="KeyB"/>
+        </case>
+      </union>
+      <union name="OptionalBChoice" extensibility="mutable">
+        <discriminator type="int32"/>
+        <case>
+          <caseDiscriminator value="1"/>
+          <member name="e" id="1" type="nonBasic" nonBasicTypeName="OptionalB"/>
+        </case>
+      </union>
+    </module>
+  </types>
+</dds>
