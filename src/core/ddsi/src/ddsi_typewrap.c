@@ -3517,6 +3517,13 @@ static struct xt_type *xt_expand_basetype (struct ddsi_domaingv *gv, struct xt_a
       xt_non_assignable (context, DDSI_NONASSIGN_INCOMPATIBLE_TYPE, t, b, 0);
       return NULL;
     }
+    /* The result has the flags of the root type. If the extensibility is not
+       the same in the whole chain, there is no telling which rules to use. */
+    if ((t->_u.structure.flags ^ b->_u.structure.flags) & XT_FLAG_EXTENSIBILITY_MASK)
+    {
+      xt_non_assignable (context, DDSI_NONASSIGN_DIFFERENT_EXTENSIBILITY, t, b, 0);
+      return NULL;
+    }
     struct xt_type * const te = xt_expand_basetype (gv, context, b);
     if (!te)
       return NULL;

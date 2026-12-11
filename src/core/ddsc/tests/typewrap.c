@@ -895,6 +895,46 @@ CU_Test (ddsc_typewrap, alias_base_validation, .init = typewrap_init, .fini = ty
   CU_ASSERT_EQ (ddsi_xt_validate (gv, &derived), DDS_RETCODE_BAD_PARAMETER);
 }
 
+/* A derived type is compared as if it declared the members of its base itself,
+   which makes sense only if both have the same extensibility. Validation sees
+   to that, but not before it has both definitions. */
+CU_Test (ddsc_typewrap, expand_base_extensibility_mismatch, .init = typewrap_init, .fini = typewrap_fini)
+{
+  struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+  const dds_type_consistency_enforcement_qospolicy_t tce = { .kind = DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION };
+  struct ddsi_type int32_type = { .refc = 1, .xt = { ._d = DDS_XTypes_TK_INT32 } };
+
+  /* Two structs derived from the same base, "plain" without members of its own */
+  struct xt_struct_member base_member = { .id = 1, .flags = DDS_XTypes_TRY_CONSTRUCT1 | DDS_XTypes_IS_KEY, .type = &int32_type };
+  struct xt_struct_member derived_member = { .id = 2, .flags = DDS_XTypes_TRY_CONSTRUCT1, .type = &int32_type, .detail.name_hash = { 1 } };
+  struct ddsi_type base, plain, derived;
+  init_assignability_struct (&base, 1, DDS_XTypes_IS_MUTABLE, 1, &base_member);
+  init_assignability_struct (&plain, 2, DDS_XTypes_IS_MUTABLE, 0, NULL);
+  init_assignability_struct (&derived, 3, DDS_XTypes_IS_MUTABLE, 1, &derived_member);
+  plain.xt._u.structure.base_type = derived.xt._u.structure.base_type = &base;
+
+  /* These use them as a key member */
+  struct xt_struct_member plain_owner_member = { .id = 1, .flags = DDS_XTypes_TRY_CONSTRUCT1 | DDS_XTypes_IS_KEY, .type = &plain };
+  struct xt_struct_member derived_owner_member = { .id = 1, .flags = DDS_XTypes_TRY_CONSTRUCT1 | DDS_XTypes_IS_KEY, .type = &derived };
+  struct ddsi_type plain_owner, derived_owner;
+  init_assignability_struct (&plain_owner, 4, DDS_XTypes_IS_FINAL, 1, &plain_owner_member);
+  init_assignability_struct (&derived_owner, 5, DDS_XTypes_IS_FINAL, 1, &derived_owner_member);
+
+  const struct { const struct ddsi_type *rd, *wr; } tests[] = {
+    { &plain, &derived }, { &derived, &plain }, { &plain_owner, &derived_owner }, { &derived_owner, &plain_owner }
+  };
+  struct ddsi_non_assignability_reason reason;
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    tprintf ("test %zu\n", i);
+    derived.xt._u.structure.flags = plain.xt._u.structure.flags = DDS_XTypes_IS_MUTABLE;
+    CU_ASSERT (ddsi_xt_is_assignable_from (gv, &tests[i].rd->xt, &tests[i].wr->xt, &tce, &reason, 0));
+    derived.xt._u.structure.flags = plain.xt._u.structure.flags = DDS_XTypes_IS_APPENDABLE;
+    CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &tests[i].rd->xt, &tests[i].wr->xt, &tce, &reason, 0));
+    CU_ASSERT_EQ (reason.code, DDSI_NONASSIGN_DIFFERENT_EXTENSIBILITY);
+  }
+}
+
 CU_Test (ddsc_typewrap, deferred_discriminator_alias, .init = typewrap_init, .fini = typewrap_fini)
 {
   struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
