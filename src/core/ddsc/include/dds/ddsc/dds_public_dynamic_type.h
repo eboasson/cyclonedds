@@ -361,6 +361,9 @@ DDS_EXPORT dds_dynamic_type_t dds_dynamic_type_create (dds_entity_t entity, dds_
  * @ingroup dynamic_type
  * @component dynamic_type_api
  *
+ * The default is final, except for a structure with a base type: that has the extensibility of its
+ * base type when the type is registered, unless it is set with this function.
+ *
  * @param[in,out] type Dynamic Type to set the extensibility for. This can be a structure, union, bitmask or enum type. This type must be in the CONSTRUCTING state and have no members added.
  * @param[in] extensibility The extensibility to set (@ref dds_dynamic_type_extensibility). Enums and bitmasks cannot be mutable.
  *

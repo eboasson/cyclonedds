@@ -86,6 +86,11 @@ Limitations on backwards compatibility:
 * ``idlc`` and the Dynamic Type API now report an error if a sequential member
   id would exceed ``0x0fffffff``. The id used to wrap around to 0. Give the
   member an explicit id instead.
+* In the Dynamic Type API, a struct with a base type now has the extensibility
+  of its base unless the application sets another one. It used to be final.
+  This changes the type identifier of structs derived from an appendable or
+  mutable one without an explicit extensibility: they now match the equivalent
+  IDL type, and no longer match the same type in older versions.
 
 Noteworthy bug fixes:
 

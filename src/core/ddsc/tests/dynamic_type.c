@@ -371,6 +371,74 @@ CU_Test (ddsc_dynamic_type, extensibility_valid, .init = dynamic_type_init, .fin
   }
 }
 
+static dds_dynamic_type_t create_derived_struct (const char *name, dds_dynamic_type_t base)
+{
+  dds_dynamic_type_t dstruct = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) {
+    .kind = DDS_DYNAMIC_STRUCTURE, .name = name, .base_type = DDS_DYNAMIC_TYPE_SPEC (base) });
+  CU_ASSERT_EQ_FATAL (dstruct.ret, DDS_RETCODE_OK);
+  return dstruct;
+}
+
+/* A derived struct has the extensibility of its base, unless the application
+   sets it. It must not matter in which order the types are constructed. */
+CU_TheoryDataPoints (ddsc_dynamic_type, derived_inherits_extensibility) = {
+  CU_DataPoints (int, DDS_DYNAMIC_TYPE_EXT_FINAL, DDS_DYNAMIC_TYPE_EXT_APPENDABLE, DDS_DYNAMIC_TYPE_EXT_MUTABLE,
+    DDS_DYNAMIC_TYPE_EXT_FINAL, DDS_DYNAMIC_TYPE_EXT_APPENDABLE, DDS_DYNAMIC_TYPE_EXT_MUTABLE),
+  CU_DataPoints (bool, false, false, false, true, true, true)
+};
+CU_Theory ((int extensibility, bool base_first), ddsc_dynamic_type, derived_inherits_extensibility, .init = dynamic_type_init, .fini = dynamic_type_fini)
+{
+  static const uint16_t xt_ext[] = {
+    [DDS_DYNAMIC_TYPE_EXT_FINAL] = DDS_XTypes_IS_FINAL,
+    [DDS_DYNAMIC_TYPE_EXT_APPENDABLE] = DDS_XTypes_IS_APPENDABLE,
+    [DDS_DYNAMIC_TYPE_EXT_MUTABLE] = DDS_XTypes_IS_MUTABLE
+  };
+  dds_dynamic_type_t base = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "Base" });
+  if (base_first)
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&base, (enum dds_dynamic_type_extensibility) extensibility), DDS_RETCODE_OK);
+  dds_dynamic_type_t middle = create_derived_struct ("Middle", dds_dynamic_type_ref (&base));
+  dds_dynamic_type_t alias = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) {
+    .kind = DDS_DYNAMIC_ALIAS, .name = "Alias", .base_type = DDS_DYNAMIC_TYPE_SPEC (middle) });
+  CU_ASSERT_EQ_FATAL (alias.ret, DDS_RETCODE_OK);
+  dds_dynamic_type_t derived = create_derived_struct ("Derived", alias);
+  if (!base_first)
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&base, (enum dds_dynamic_type_extensibility) extensibility), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_nested (&derived, true), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&base, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_UINT32, "a")), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&derived, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_UINT32, "b")), DDS_RETCODE_OK);
+
+  const struct ddsi_type *type = get_ddsi_type (&derived);
+  CU_ASSERT_EQ (type->xt._u.structure.flags, xt_ext[extensibility] | DDS_XTypes_IS_NESTED);
+  const struct xt_type *middle_xt = &type->xt._u.structure.base_type->xt._u.alias.related_type->xt;
+  CU_ASSERT_EQ (middle_xt->_u.structure.flags, xt_ext[extensibility]);
+  CU_ASSERT_EQ (middle_xt->_u.structure.base_type->xt._u.structure.flags, xt_ext[extensibility]);
+  dds_dynamic_type_unref (&derived);
+  dds_dynamic_type_unref (&base);
+}
+
+/* Here a type is derived from one that contains it. When registration starts at
+   the base, it reaches the derived type before it is done with the base. */
+CU_Test (ddsc_dynamic_type, recursive_derived_inherits_extensibility, .init = dynamic_type_init, .fini = dynamic_type_fini)
+{
+  dds_dynamic_type_t root = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "Root" });
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&root, DDS_DYNAMIC_TYPE_EXT_MUTABLE), DDS_RETCODE_OK);
+  dds_dynamic_type_t middle = create_derived_struct ("Middle", dds_dynamic_type_ref (&root));
+  dds_dynamic_type_t leaf = create_derived_struct ("Leaf", dds_dynamic_type_ref (&middle));
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&leaf, DDS_DYNAMIC_MEMBER_ID_PRIM (DDS_DYNAMIC_UINT32, "b", 2)), DDS_RETCODE_OK);
+  dds_dynamic_type_t seq = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) {
+    .kind = DDS_DYNAMIC_SEQUENCE, .name = "LeafSeq", .element_type = DDS_DYNAMIC_TYPE_SPEC (leaf) });
+  CU_ASSERT_EQ_FATAL (seq.ret, DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&root, DDS_DYNAMIC_MEMBER_ID (seq, "a", 1)), DDS_RETCODE_OK);
+
+  const struct ddsi_type *type = get_ddsi_type (&middle);
+  CU_ASSERT_EQ (type->xt._u.structure.flags, DDS_XTypes_IS_MUTABLE);
+  const struct xt_type *root_xt = &type->xt._u.structure.base_type->xt;
+  const struct xt_type *leaf_xt = &root_xt->_u.structure.members.seq[0].type->xt._u.seq.c.element_type->xt;
+  CU_ASSERT_EQ (leaf_xt->_u.structure.flags, DDS_XTypes_IS_MUTABLE);
+  dds_dynamic_type_unref (&middle);
+  dds_dynamic_type_unref (&root);
+}
+
 CU_Test (ddsc_dynamic_type, bit_bound, .init = dynamic_type_init, .fini = dynamic_type_fini)
 {
   dds_return_t ret;

@@ -43,10 +43,33 @@ struct dynamic_type_finalize_state {
 
 static dds_return_t dynamic_type_finalize_locked (struct ddsi_type **type, struct dynamic_type_finalize_state *state);
 
+static void dynamic_type_inherit_extensibility_locked (struct ddsi_type *type)
+{
+  /* A derived struct has the extensibility of its base if it is not specified
+     (XTypes 1.3 7.2.2.4.5). If the base contains the derived type, the base may
+     still be waiting for its own, so look for the nearest one specified. */
+  const uint16_t mask = DDS_XTypes_IS_FINAL | DDS_XTypes_IS_APPENDABLE | DDS_XTypes_IS_MUTABLE;
+  uint16_t *flags = &type->xt._u.structure.flags;
+  for (const struct ddsi_type *base = type->xt._u.structure.base_type; (*flags & mask) == 0 && base != NULL; )
+  {
+    if (base->state == DDSI_TYPE_REPLACED)
+      base = base->replacement;
+    else if (base->xt._d == DDS_XTypes_TK_ALIAS)
+      base = base->xt._u.alias.related_type;
+    else if (base->xt._d == DDS_XTypes_TK_STRUCTURE)
+    {
+      *flags |= base->xt._u.structure.flags & mask;
+      base = base->xt._u.structure.base_type;
+    }
+    else
+      break; /* not a struct: validation rejects it */
+  }
+}
+
 /* Completion is split in two walks.  The mark pass performs local finalization
-   such as enum defaults before any TypeIdentifier is hashed.  The finalize pass
-   can then assign IDs and register dependencies while safely cutting recursion
-   with the COMPLETING state. */
+   such as enum defaults and inherited extensibility before any TypeIdentifier is
+   hashed.  The finalize pass can then assign IDs and register dependencies while
+   safely cutting recursion with the COMPLETING state. */
 static dds_return_t dynamic_type_mark_deps_completing_locked (struct ddsi_type *type)
 {
   dds_return_t ret = DDS_RETCODE_OK;
@@ -68,6 +91,7 @@ static dds_return_t dynamic_type_mark_deps_completing_locked (struct ddsi_type *
     case DDS_XTypes_TK_STRUCTURE:
       if (type->xt._u.structure.base_type && (ret = dynamic_type_mark_completing_locked (&type->xt._u.structure.base_type)) != DDS_RETCODE_OK)
         break;
+      dynamic_type_inherit_extensibility_locked (type);
       for (uint32_t m = 0; m < type->xt._u.structure.members.length && ret == DDS_RETCODE_OK; m++)
         ret = dynamic_type_mark_completing_locked (&type->xt._u.structure.members.seq[m].type);
       break;
@@ -524,8 +548,14 @@ dds_return_t ddsi_dynamic_type_create_struct (struct ddsi_domaingv *gv, struct d
   }
   dynamic_type_init (gv, *type, DDS_XTypes_TK_STRUCTURE, DDSI_TYPEID_KIND_COMPLETE);
   if (*base_type)
+  {
+    /* No extensibility yet: completion takes that of the base, unless the
+       application sets it. That of the base can still change until then. */
     (*type)->xt._u.structure.base_type = *base_type;
-  (*type)->xt._u.structure.flags = DDS_XTypes_IS_FINAL;
+    (*type)->xt._u.structure.flags = 0;
+  }
+  else
+    (*type)->xt._u.structure.flags = DDS_XTypes_IS_FINAL;
   (void) ddsrt_strlcpy ((*type)->xt._u.structure.detail.type_name, type_name, sizeof ((*type)->xt._u.structure.detail.type_name));
 err:
   return ret;
