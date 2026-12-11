@@ -4777,9 +4777,14 @@ static void normalize_store_uint_value (unsigned char * restrict const data, con
     case 4:
       *((uint32_t *) data) = (uint32_t) val;
       break;
-    case 8:
-      *((uint64_t *) data) = val;
+    case 8: {
+      /* XCDR2 aligns 8-byte values to 4 only, so store two 4-byte words, as
+         read_and_normalize_uint64 does */
+      union { uint32_t u32[2]; uint64_t u64; } u = { .u64 = val };
+      *((uint32_t *) data) = u.u32[0];
+      *((uint32_t *) data + 1) = u.u32[1];
       break;
+    }
     default:
       abort ();
   }

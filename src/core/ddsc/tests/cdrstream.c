@@ -6366,6 +6366,68 @@ CU_Test (ddsc_cdrstream, tryconstruct)
   }
 }
 
+static void put_cdr_uint32 (unsigned char *dst, uint32_t v, bool bswap)
+{
+  if (bswap)
+    v = ddsrt_bswap4u (v);
+  memcpy (dst, &v, sizeof (v));
+}
+
+static void put_cdr_uint64 (unsigned char *dst, uint64_t v, bool bswap)
+{
+  if (bswap)
+    v = ddsrt_bswap8u (v);
+  memcpy (dst, &v, sizeof (v));
+}
+
+CU_Test (ddsc_cdrstream, bitmask_use_default_64bit_unaligned)
+{
+  /* XCDR2 aligns 8-byte values to 4, so f (offset 4) and k (offset 12) are
+     not 8-aligned in memory. Constructing a USE_DEFAULT value must not
+     assume they are: a misaligned 8-byte store is undefined behaviour,
+     which UBSan reports. */
+  const uint64_t valid = CdrStreamTryconstructBm64_L0 | CdrStreamTryconstructBm64_H40;
+  const uint64_t invalid = valid | (UINT64_C (1) << 41) | (UINT64_C (1) << 1);
+  const struct {
+    uint64_t f, k;
+    CdrStreamTryconstructBm64_t expected;
+  } tests[] = {
+    { invalid, valid, { .a = 0x11223344, .f = 0, .k = valid } },
+    { valid, invalid, { .a = 0x11223344, .f = valid, .k = 0 } }
+  };
+  struct dds_cdrstream_desc desc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, &CdrStreamTryconstructBm64_t_desc), DDS_RETCODE_OK);
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    for (int bswap = 0; bswap <= 1; bswap++)
+    {
+      tprintf ("running test %zu bswap %d\n", i, bswap);
+      union { uint64_t align; unsigned char b[28]; } cdr;
+      put_cdr_uint32 (cdr.b + 0, tests[i].expected.a, bswap);
+      put_cdr_uint64 (cdr.b + 4, tests[i].f, bswap);
+      put_cdr_uint64 (cdr.b + 12, tests[i].k, bswap);
+      put_cdr_uint32 (cdr.b + 20, 4, bswap);
+      memcpy (cdr.b + 24, "ok!", 4);
+      uint32_t size;
+      CU_ASSERT_EQ_FATAL (dds_stream_normalize (cdr.b, sizeof (cdr.b), bswap, XCDR2, &desc, false, &size), DDS_STREAM_NORMALIZE_SUCCESS);
+      CU_ASSERT_EQ_FATAL (size, sizeof (cdr.b));
+
+      dds_istream_t is;
+      dds_istream_init_well_formed (&is, size, cdr.b, XCDR2);
+      CdrStreamTryconstructBm64_t s;
+      memset (&s, 0, sizeof (s));
+      dds_stream_read_sample (&is, &s, &dds_cdrstream_default_allocator, &desc);
+      CU_ASSERT_EQ (is.m_index, size);
+      CU_ASSERT_EQ (s.a, tests[i].expected.a);
+      CU_ASSERT_EQ (s.f, tests[i].expected.f);
+      CU_ASSERT_EQ (s.k, tests[i].expected.k);
+      CU_ASSERT_STREQ (s.s, "ok!");
+      dds_stream_free_sample (&s, &dds_cdrstream_default_allocator, desc.ops.ops);
+    }
+  }
+  dds_cdrstream_desc_fini (&desc, &dds_cdrstream_default_allocator);
+}
+
 CU_Test (ddsc_cdrstream, tryconstruct_mutable_discard)
 {
   char fitting[9] = "Ab!?", oversized[9] = "Ab!?xyz";

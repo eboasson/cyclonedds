@@ -122,6 +122,10 @@ Noteworthy bug fixes:
   default value. Previously the reader dropped the samples of a matched writer
   that left such a member out, for example because it is ``@optional`` in the
   writer's type.
+* Replacing an invalid value of a 64-bit bitmask with ``@try_construct``
+  ``USE_DEFAULT`` or ``TRIM`` in a received XCDR2 sample no longer writes
+  an 8-byte value at an address that may be only 4-byte aligned. On platforms
+  that do not allow such accesses this could crash the reader.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

@@ -103,3 +103,19 @@ module CdrStreamTryconstruct {
     @must_understand uint32 guard;
   };
 };
+
+// In XCDR2 an 8-byte value is only 4-aligned, so both bitmasks are at
+// offsets that are not a multiple of 8.
+module CdrStreamTryconstructBm64 {
+  @final @bit_bound(64) bitmask bm64 {
+    @position(0) L0,
+    @position(40) H40
+  };
+
+  @final struct t {
+    uint32 a;
+    @try_construct(USE_DEFAULT) bm64 f;
+    @key @try_construct(USE_DEFAULT) bm64 k;
+    string s;
+  };
+};
