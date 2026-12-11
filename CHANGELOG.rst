@@ -80,6 +80,8 @@ Limitations on backwards compatibility:
   extensibility is set to mutable first and to something else later. They used
   to have both extensibilities. Setting an enum or bitmask to mutable now fails
   immediately.
+* Types from discovery are now invalid, and so do not match, if they have more
+  than one extensibility.
 
 Noteworthy bug fixes:
 

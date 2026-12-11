@@ -1522,13 +1522,16 @@ failed:
 static dds_return_t xt_valid_type_flags (struct ddsi_domaingv *gv, uint16_t flags, uint8_t type_kind)
 {
   dds_return_t ret = DDS_RETCODE_OK;
+  /* Final, appendable and mutable exclude each other: XTypes 1.3 Annex B
+     requires exactly one of them */
+  const uint16_t ext = flags & (F|A|M);
   switch (type_kind)
   {
     case DDS_XTypes_TK_STRUCTURE:
     case DDS_XTypes_TK_UNION:
       if (flags & ~(F|A|M|N|H))
         ret = DDS_RETCODE_BAD_PARAMETER;
-      if (!(flags & (F|A|M)))
+      if (ext != F && ext != A && ext != M)
         ret = DDS_RETCODE_BAD_PARAMETER;
       break;
     case DDS_XTypes_TK_ALIAS:
@@ -1544,7 +1547,7 @@ static dds_return_t xt_valid_type_flags (struct ddsi_domaingv *gv, uint16_t flag
       // spec says unused, but this flag is actually used for extensibility
       if (flags & ~(F|A))
         ret = DDS_RETCODE_BAD_PARAMETER;
-      if (!(flags & (F|A)) && !gv->config.allow_invalid_extensibility)
+      if (ext != F && ext != A && !(ext == 0 && gv->config.allow_invalid_extensibility))
         ret = DDS_RETCODE_BAD_PARAMETER;
       break;
     case DDS_XTypes_TK_ANNOTATION:

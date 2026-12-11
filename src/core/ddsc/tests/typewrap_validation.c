@@ -934,3 +934,92 @@ CU_Test (ddsc_typewrap, invalid_union_typeobject, .init = typewrap_init, .fini =
   check_union_typeobject ("MutableUnionMemberIdZero", DDS_XTypes_TK_INT32, legacy_zero_member_id,
       sizeof (legacy_zero_member_id) / sizeof (legacy_zero_member_id[0]), DDS_XTypes_IS_MUTABLE, DDS_RETCODE_BAD_PARAMETER);
 }
+
+/* A type object of the given kind that is valid apart from its type flags */
+static void check_type_flags (uint8_t kind, uint16_t flags, dds_return_t expected_ret)
+{
+  struct DDS_XTypes_CompleteStructMember struct_member = {
+    .common = { .member_id = 1, .member_flags = DDS_XTypes_TRY_CONSTRUCT1, .member_type_id = { ._d = DDS_XTypes_TK_INT32 } },
+    .detail = { .name = "m" }
+  };
+  struct DDS_XTypes_CompleteEnumeratedLiteral literal = { .common = { .value = 0 }, .detail = { .name = "l" } };
+  struct DDS_XTypes_CompleteBitflag bitflag = { .common = { .position = 0 }, .detail = { .name = "f" } };
+  struct DDS_XTypes_TypeObject typeobj = { ._d = DDS_XTypes_EK_COMPLETE, ._u.complete = { ._d = kind } };
+  tprintf ("type kind 0x%"PRIx8" flags 0x%"PRIx16"\n", kind, flags);
+  switch (kind)
+  {
+    case DDS_XTypes_TK_STRUCTURE:
+      typeobj._u.complete._u.struct_type = (struct DDS_XTypes_CompleteStructType) {
+        .struct_flags = flags,
+        .header = { .detail = { .type_name = "TypeFlagsStruct" } },
+        .member_seq = { ._maximum = 1, ._length = 1, ._buffer = &struct_member }
+      };
+      break;
+    case DDS_XTypes_TK_UNION: {
+      const struct union_member member = { "m", 1, 1 };
+      check_union_typeobject ("TypeFlagsUnion", DDS_XTypes_TK_INT32, &member, 1, flags, expected_ret);
+      return;
+    }
+    case DDS_XTypes_TK_ENUM:
+      typeobj._u.complete._u.enumerated_type = (struct DDS_XTypes_CompleteEnumeratedType) {
+        .enum_flags = flags,
+        .header = { .common = { .bit_bound = 32 }, .detail = { .type_name = "TypeFlagsEnum" } },
+        .literal_seq = { ._maximum = 1, ._length = 1, ._buffer = &literal }
+      };
+      break;
+    case DDS_XTypes_TK_BITMASK:
+      typeobj._u.complete._u.bitmask_type = (struct DDS_XTypes_CompleteBitmaskType) {
+        .bitmask_flags = flags,
+        .header = { .common = { .bit_bound = 32 }, .detail = { .type_name = "TypeFlagsBitmask" } },
+        .flag_seq = { ._maximum = 1, ._length = 1, ._buffer = &bitflag }
+      };
+      break;
+    default:
+      CU_FAIL_FATAL ("unexpected type kind");
+  }
+  check_typeobject (&typeobj, expected_ret);
+}
+
+/* The assignability check and the typebuilder rely on a type having exactly
+   one extensibility */
+CU_Test (ddsc_typewrap, extensibility_flags, .init = typewrap_init, .fini = typewrap_fini)
+{
+#define F DDS_XTypes_IS_FINAL
+#define A DDS_XTypes_IS_APPENDABLE
+#define M DDS_XTypes_IS_MUTABLE
+#define N DDS_XTypes_IS_NESTED
+#define H DDS_XTypes_IS_AUTOID_HASH
+  static const struct { uint16_t flags; bool ok; } aggregate_tests[] = {
+    { F, true }, { A, true }, { M, true }, { F|N, true }, { M|H, true },
+    { 0, false }, { N, false }, { F|A, false }, { F|M, false }, { A|M, false }, { F|A|M, false }, { F|A|N, false }
+  };
+  for (size_t i = 0; i < sizeof (aggregate_tests) / sizeof (aggregate_tests[0]); i++)
+  {
+    const dds_return_t ret = aggregate_tests[i].ok ? DDS_RETCODE_OK : DDS_RETCODE_BAD_PARAMETER;
+    check_type_flags (DDS_XTypes_TK_STRUCTURE, aggregate_tests[i].flags, ret);
+    check_type_flags (DDS_XTypes_TK_UNION, aggregate_tests[i].flags, ret);
+  }
+
+  struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+  static const struct { uint16_t flags; bool ok; bool ok_if_allowed; } enumerated_tests[] = {
+    { F, true, true }, { A, true, true },
+    { 0, false, true },
+    { F|A, false, false }, { M, false, false }, { F|M, false, false }
+  };
+  for (int allow = 0; allow <= 1; allow++)
+  {
+    gv->config.allow_invalid_extensibility = allow;
+    for (size_t i = 0; i < sizeof (enumerated_tests) / sizeof (enumerated_tests[0]); i++)
+    {
+      const bool ok = allow ? enumerated_tests[i].ok_if_allowed : enumerated_tests[i].ok;
+      const dds_return_t ret = ok ? DDS_RETCODE_OK : DDS_RETCODE_BAD_PARAMETER;
+      check_type_flags (DDS_XTypes_TK_ENUM, enumerated_tests[i].flags, ret);
+      check_type_flags (DDS_XTypes_TK_BITMASK, enumerated_tests[i].flags, ret);
+    }
+  }
+#undef F
+#undef A
+#undef M
+#undef N
+#undef H
+}
