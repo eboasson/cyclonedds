@@ -5444,6 +5444,68 @@ CU_Test (ddsc_cdrstream, check_mutable_member_limit_descriptor_init)
 }
 
 
+CU_Test (ddsc_cdrstream, mutable_empty_base_last)
+{
+  // The list of an empty mutable base consists of just an RTS. When it comes
+  // last, that RTS is also the last instruction of the type.
+  static const uint32_t one_level_ops[] = {
+    DDS_OP_PLC,
+    DDS_OP_PLM | (DDS_OP_FLAG_BASE << 16) | 8, 0u,
+    DDS_OP_PLM | 3, 0u,
+    DDS_OP_RTS,
+    DDS_OP_ADR | DDS_OP_TYPE_4BY | DDS_OP_FLAG_SGN, 0u,
+    DDS_OP_RTS,
+    DDS_OP_PLC,
+    DDS_OP_RTS
+  };
+  static const uint32_t two_level_ops[] = {
+    DDS_OP_PLC,
+    DDS_OP_PLM | (DDS_OP_FLAG_BASE << 16) | 8, 0u,
+    DDS_OP_PLM | 3, 0u,
+    DDS_OP_RTS,
+    DDS_OP_ADR | DDS_OP_TYPE_4BY | DDS_OP_FLAG_SGN, 0u,
+    DDS_OP_RTS,
+    DDS_OP_PLC,
+    DDS_OP_PLM | (DDS_OP_FLAG_BASE << 16) | 3, 0u,
+    DDS_OP_RTS,
+    DDS_OP_PLC,
+    DDS_OP_RTS
+  };
+  const struct {
+    const uint32_t *ops;
+    uint32_t nops;
+  } tests[] = {
+    { one_level_ops, sizeof (one_level_ops) / sizeof (one_level_ops[0]) },
+    { two_level_ops, sizeof (two_level_ops) / sizeof (two_level_ops[0]) }
+  };
+  const enum dds_cdr_enc_version versions[] = { XCDR1, XCDR2 };
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  for (uint32_t t = 0; t < sizeof (tests) / sizeof (tests[0]); t++)
+  {
+    tprintf ("running test %"PRIu32"\n", t);
+    CU_ASSERT_EQ (dds_stream_countops (tests[t].ops, 0, NULL), tests[t].nops);
+    struct dds_cdrstream_desc desc;
+    CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_init_with_nops (&desc, a, sizeof (int32_t), dds_alignof (int32_t), 0, tests[t].ops, tests[t].nops, NULL, 0), DDS_RETCODE_OK);
+    for (uint32_t v = 0; v < sizeof (versions) / sizeof (versions[0]); v++)
+    {
+      const int32_t in = 42;
+      int32_t out = 0;
+      dds_ostream_t os;
+      dds_ostream_init (&os, a, 0, versions[v]);
+      CU_ASSERT_FATAL (dds_stream_write_sample (&os, a, &in, &desc));
+      uint32_t size;
+      CU_ASSERT_EQ_FATAL (dds_stream_normalize (os.m_buffer, os.m_index, false, versions[v], &desc, false, &size), DDS_STREAM_NORMALIZE_SUCCESS);
+      CU_ASSERT_EQ (size, os.m_index);
+      dds_istream_t is;
+      dds_istream_init_well_formed (&is, size, os.m_buffer, versions[v]);
+      dds_stream_read_sample (&is, &out, a, &desc);
+      CU_ASSERT_EQ (out, in);
+      dds_ostream_fini (&os, a);
+    }
+    dds_cdrstream_desc_fini (&desc, a);
+  }
+}
+
 CU_Test (ddsc_cdrstream, check_wstring_normalize)
 {
   // all illegal inputs, no need to worry much about unbounded/bounded, arrays or sequences:

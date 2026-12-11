@@ -1362,8 +1362,9 @@ static const uint32_t *dds_stream_get_ops_info_plc_members (const uint32_t *ops,
         return ops;
     }
   }
-  if (ops > info->ops_end)
-    info->ops_end = ops;
+  /* The RTS ending the member list belongs to the ops, also for an empty base */
+  if (info->ops_valid && ops + 1 > info->ops_end)
+    info->ops_end = ops + 1;
   return ops;
 }
 

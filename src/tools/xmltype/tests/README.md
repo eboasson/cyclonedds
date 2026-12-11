@@ -266,6 +266,9 @@ derived struct. Both XCDR1 and XCDR2 gave the following results.
 | Base writer, derived reader | All inherited values arrived and the three derived fields defaulted to zero. |
 | Derived writer, base reader | The three inherited values arrived and the reader skipped the derived fields. |
 
+A separate case, `OnEmpty`, derives from a mutable struct without members. Its
+only member arrived in both representations.
+
 The renumbering cases ignore member names to isolate the effect of the
 ID change. The stable-ID cases check names. The writer CDR dumps show
 the data member order changing from `19,32,5,41,21,47` to

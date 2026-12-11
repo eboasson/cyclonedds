@@ -21,6 +21,10 @@
         <member name="flags" id="41" type="uint16"/>
         <member name="guard" id="47" type="uint32"/>
       </struct>
+      <struct name="EmptyBase" extensibility="mutable"/>
+      <struct name="OnEmpty" baseType="EmptyBase" extensibility="mutable">
+        <member name="x" type="int32"/>
+      </struct>
     </module>
   </types>
 </dds>

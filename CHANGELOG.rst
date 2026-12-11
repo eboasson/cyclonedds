@@ -77,6 +77,12 @@ Limitations on backwards compatibility:
   descriptors place all inherited key members first in the RTPS key
   hash.
 
+Noteworthy bug fixes:
+
+* Creating a topic for a type in which a mutable struct derives from an empty
+  one no longer aborts. Such types could come from discovery, an XML type
+  library or the Dynamic Type API.
+
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------
 

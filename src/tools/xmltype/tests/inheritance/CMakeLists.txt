@@ -33,3 +33,7 @@ xmltype_case(inheritance_base_to_derived ${stable_ids}
   -e default-derived.xml types.xml Inheritance::Base/Inheritance::Reordered base.xml)
 xmltype_case(inheritance_derived_to_base ${stable_ids}
   -e base.xml types.xml Inheritance::Reordered/Inheritance::Base sample.xml)
+
+# An empty mutable base contributes nothing but the end of its member list.
+xmltype_case(inheritance_empty_mutable_base ${stable_ids}
+  -e onempty.xml types.xml Inheritance::OnEmpty/Inheritance::OnEmpty onempty.xml)
