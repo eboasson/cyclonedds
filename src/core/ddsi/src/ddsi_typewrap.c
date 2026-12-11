@@ -76,7 +76,7 @@ struct xt_validate_node {
 
 struct xt_validate_path_entry {
   uint32_t aggregate;
-  uint32_t sequence;
+  uint32_t collection; /* sequences and maps, the collections that can be empty */
   uint32_t indirection;
 };
 
@@ -1750,8 +1750,8 @@ static void xt_validate_path_enter (struct xt_validate_context *context, const s
   context->path[depth + 1] = context->path[depth];
   if (xt_validate_is_aggregate (t))
     context->path[depth + 1].aggregate++;
-  else if (t->_d == DDS_XTypes_TK_SEQUENCE)
-    context->path[depth + 1].sequence++;
+  else if (t->_d == DDS_XTypes_TK_SEQUENCE || t->_d == DDS_XTypes_TK_MAP)
+    context->path[depth + 1].collection++;
   if (indirect_edge)
     context->path[depth + 1].indirection++;
 }
@@ -1762,12 +1762,12 @@ static bool xt_validate_cycle_is_valid (const struct xt_validate_context *contex
   assert (node->state == XT_VALIDATE_STARTED);
   assert (node->path_index < depth);
   /* Recursive IDL types must be aggregates, with indirection provided by a
-     sequence or an @external/@optional edge. Aliases are transparent here
+     sequence or map, or an @external/@optional edge. Aliases are transparent here
      because they count as neither. */
   const struct xt_validate_path_entry *from = &context->path[node->path_index];
   const struct xt_validate_path_entry *to = &context->path[depth];
   const bool has_aggregate = to->aggregate != from->aggregate;
-  const bool has_indirection = to->sequence != from->sequence || to->indirection != from->indirection
+  const bool has_indirection = to->collection != from->collection || to->indirection != from->indirection
       || indirect_edge;
   return has_aggregate && has_indirection;
 }

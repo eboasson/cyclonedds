@@ -1090,3 +1090,94 @@ CU_Test (ddsc_typewrap, member_id_range, .init = typewrap_init, .fini = typewrap
     CU_ASSERT_EQ (ddsi_xt_validate (gv, &derived), tests[i].ret);
   }
 }
+
+static void init_map (struct ddsi_type *map, uint8_t id, struct ddsi_type *key, struct ddsi_type *element)
+{
+  *map = (struct ddsi_type) {
+    .refc = 1,
+    .xt = { .kind = DDSI_TYPEID_KIND_COMPLETE, ._d = DDS_XTypes_TK_MAP, ._u.map = {
+      .key_flags = DDS_XTypes_TRY_CONSTRUCT1, .key_type = key,
+      .c = { .element_flags = DDS_XTypes_TRY_CONSTRUCT1, .element_type = element }
+    } }
+  };
+  init_test_hash_id (&map->xt.id, id);
+}
+
+/* A map can be empty, so like a sequence it ends a recursive type. Nesting by
+   value does not. */
+CU_TheoryDataPoints (ddsc_typewrap, recursive_map_validation) = {
+  CU_DataPoints (bool, false, true)
+};
+CU_Theory ((bool allow_recursive_types), ddsc_typewrap, recursive_map_validation, .init = typewrap_init, .fini = typewrap_fini)
+{
+  struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+  gv->config.allow_recursive_types = allow_recursive_types;
+  struct ddsi_type int32_type = { .refc = 1, .xt = { ._d = DDS_XTypes_TK_INT32 } };
+
+  /* struct Node { long v; map<long, Node> kids; } */
+  struct ddsi_type node, kids;
+  struct xt_struct_member node_members[] = {
+    { .id = 1, .flags = DDS_XTypes_TRY_CONSTRUCT1, .type = &int32_type },
+    { .id = 2, .flags = DDS_XTypes_TRY_CONSTRUCT1, .type = &kids }
+  };
+  init_assignability_struct (&node, 1, DDS_XTypes_IS_FINAL, 2, node_members);
+  init_map (&kids, 2, &int32_type, &node);
+  CU_ASSERT_EQ (ddsi_xt_validate (gv, &node), allow_recursive_types ? DDS_RETCODE_OK : DDS_RETCODE_BAD_PARAMETER);
+  CU_ASSERT_EQ (ddsi_xt_validate (gv, &kids), allow_recursive_types ? DDS_RETCODE_OK : DDS_RETCODE_BAD_PARAMETER);
+
+  /* struct S { U u; }; union U switch (long) { case 1: long l; case 2: S s; } */
+  struct ddsi_type s, u;
+  struct xt_struct_member s_member = { .id = 1, .flags = DDS_XTypes_TRY_CONSTRUCT1, .type = &u };
+  int32_t labels[] = { 1, 2 };
+  struct xt_union_member u_members[] = {
+    { .id = 1, .flags = DDS_XTypes_TRY_CONSTRUCT1, .type = &int32_type, .label_seq = { ._maximum = 1, ._length = 1, ._buffer = &labels[0] } },
+    { .id = 2, .flags = DDS_XTypes_TRY_CONSTRUCT1, .type = &s, .label_seq = { ._maximum = 1, ._length = 1, ._buffer = &labels[1] } }
+  };
+  init_assignability_struct (&s, 3, DDS_XTypes_IS_FINAL, 1, &s_member);
+  u = (struct ddsi_type) {
+    .refc = 1,
+    .xt = { .kind = DDSI_TYPEID_KIND_COMPLETE, ._d = DDS_XTypes_TK_UNION, ._u.union_type = {
+      .flags = DDS_XTypes_IS_FINAL, .disc_type = &int32_type, .disc_flags = DDS_XTypes_TRY_CONSTRUCT1,
+      .members = { .length = 2, .seq = u_members }
+    } }
+  };
+  init_test_hash_id (&u.xt.id, 4);
+  CU_ASSERT_EQ (ddsi_xt_validate (gv, &s), DDS_RETCODE_BAD_PARAMETER);
+
+  /* A map elsewhere in the type does not make a cycle by value valid */
+  struct ddsi_type by_value, plain_map;
+  struct xt_struct_member by_value_members[] = {
+    { .id = 1, .flags = DDS_XTypes_TRY_CONSTRUCT1, .type = &plain_map },
+    { .id = 2, .flags = DDS_XTypes_TRY_CONSTRUCT1, .type = &by_value }
+  };
+  init_assignability_struct (&by_value, 5, DDS_XTypes_IS_FINAL, 2, by_value_members);
+  init_map (&plain_map, 6, &int32_type, &int32_type);
+  CU_ASSERT_EQ (ddsi_xt_validate (gv, &by_value), DDS_RETCODE_BAD_PARAMETER);
+}
+
+/* Comparing recursive types must end also if the recursion is through a map */
+CU_Test (ddsc_typewrap, recursive_map_assignability, .init = typewrap_init, .fini = typewrap_fini)
+{
+  struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+  struct ddsi_type int32_type = { .refc = 1, .xt = { ._d = DDS_XTypes_TK_INT32 } };
+  struct ddsi_type bool_type = { .refc = 1, .xt = { ._d = DDS_XTypes_TK_BOOLEAN } };
+  struct ddsi_type node[2], kids[2];
+  struct xt_struct_member members[2][2];
+  for (uint8_t i = 0; i < 2; i++)
+  {
+    members[i][0] = (struct xt_struct_member) { .id = 1, .flags = DDS_XTypes_TRY_CONSTRUCT1, .type = &kids[i] };
+    members[i][1] = (struct xt_struct_member) { .id = 2, .flags = DDS_XTypes_TRY_CONSTRUCT1, .type = &int32_type };
+    members[i][1].detail.name_hash[0] = 1;
+    init_assignability_struct (&node[i], (uint8_t) (1 + 2 * i), DDS_XTypes_IS_MUTABLE, 2, members[i]);
+    init_map (&kids[i], (uint8_t) (2 + 2 * i), &int32_type, &node[i]);
+  }
+  /* A different bound makes the types different, so the members are compared */
+  kids[1].xt._u.map.bound = 1;
+  CU_ASSERT_EQ_FATAL (ddsi_xt_validate (gv, &node[0]), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (ddsi_xt_validate (gv, &node[1]), DDS_RETCODE_OK);
+  const dds_type_consistency_enforcement_qospolicy_t tce = { .kind = DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION };
+  struct ddsi_non_assignability_reason reason;
+  CU_ASSERT (ddsi_xt_is_assignable_from (gv, &node[0].xt, &node[1].xt, &tce, &reason, 0));
+  members[1][1].type = &bool_type;
+  CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &node[0].xt, &node[1].xt, &tce, &reason, 0));
+}
