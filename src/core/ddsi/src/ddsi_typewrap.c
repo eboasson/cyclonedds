@@ -2397,6 +2397,14 @@ dds_return_t ddsi_xt_type_add_typeobj (struct ddsi_domaingv *gv, struct ddsi_typ
   return ret;
 }
 
+/* Primitive types are identified by their type kind alone (XTypes 1.3 Table
+   29). The string kinds are not: strings need one of the TI_STRING* forms,
+   which include the bound. */
+static bool xt_typeid_disc_is_primitive (uint8_t d)
+{
+  return (d >= DDS_XTypes_TK_BOOLEAN && d <= DDS_XTypes_TK_UINT8) || d == DDS_XTypes_TK_CHAR8 || d == DDS_XTypes_TK_CHAR16;
+}
+
 ddsrt_nonnull ((1, 2, 3))
 dds_return_t ddsi_xt_type_init_impl (struct ddsi_domaingv *gv, struct ddsi_type *type, const struct DDS_XTypes_TypeIdentifier *ti, const struct DDS_XTypes_TypeObject *to)
 {
@@ -2404,11 +2412,16 @@ dds_return_t ddsi_xt_type_init_impl (struct ddsi_domaingv *gv, struct ddsi_type 
   dds_return_t ret = DDS_RETCODE_OK;
 
   ddsi_typeid_copy_impl (&xt->id.x, ti);
-  if (ti->_d <= DDS_XTypes_TK_STRING16)
+  if (xt_typeid_disc_is_primitive (ti->_d))
   {
     if (to != NULL)
       return DDS_RETCODE_BAD_PARAMETER;
     xt->_d = ti->_d;
+  }
+  else if (ti->_d <= DDS_XTypes_TK_STRING16)
+  {
+    GVTRACE ("type identifier discriminator 0x%"PRIx8" is not a primitive type kind\n", ti->_d);
+    ret = DDS_RETCODE_BAD_PARAMETER;
   }
   else
   {

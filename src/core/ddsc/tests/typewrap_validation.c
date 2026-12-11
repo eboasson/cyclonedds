@@ -1023,3 +1023,40 @@ CU_Test (ddsc_typewrap, extensibility_flags, .init = typewrap_init, .fini = type
 #undef N
 #undef H
 }
+
+static void check_member_type_identifier (const struct DDS_XTypes_TypeIdentifier *member_type_id, dds_return_t expected_ret)
+{
+  struct DDS_XTypes_CompleteStructMember member = {
+    .common = { .member_id = 1, .member_flags = DDS_XTypes_TRY_CONSTRUCT1, .member_type_id = *member_type_id },
+    .detail = { .name = "m" }
+  };
+  struct DDS_XTypes_TypeObject typeobj = {
+    ._d = DDS_XTypes_EK_COMPLETE,
+    ._u.complete = {
+      ._d = DDS_XTypes_TK_STRUCTURE,
+      ._u.struct_type = {
+        .struct_flags = DDS_XTypes_IS_FINAL,
+        .header = { .detail = { .type_name = "MemberTypeIdentifier" } },
+        .member_seq = { ._maximum = 1, ._length = 1, ._buffer = &member }
+      }
+    }
+  };
+  tprintf ("member type identifier discriminator 0x%"PRIx8"\n", member_type_id->_d);
+  check_typeobject (&typeobj, expected_ret);
+}
+
+/* Only primitive types are identified by their type kind. Strings have their
+   own type identifiers, and the remaining low values are unassigned. */
+CU_Test (ddsc_typewrap, non_primitive_typekind_identifier, .init = typewrap_init, .fini = typewrap_fini)
+{
+  for (uint8_t d = DDS_XTypes_TK_NONE; d <= DDS_XTypes_TK_STRING16; d++)
+  {
+    const bool primitive = (d >= DDS_XTypes_TK_BOOLEAN && d <= DDS_XTypes_TK_UINT8) || d == DDS_XTypes_TK_CHAR8 || d == DDS_XTypes_TK_CHAR16;
+    check_member_type_identifier (&(struct DDS_XTypes_TypeIdentifier) { ._d = d },
+        primitive ? DDS_RETCODE_OK : DDS_RETCODE_BAD_PARAMETER);
+  }
+  check_member_type_identifier (&(struct DDS_XTypes_TypeIdentifier) {
+      ._d = DDS_XTypes_TI_STRING8_SMALL, ._u.string_sdefn = { .bound = 0 } }, DDS_RETCODE_OK);
+  check_member_type_identifier (&(struct DDS_XTypes_TypeIdentifier) {
+      ._d = DDS_XTypes_TI_STRING16_LARGE, ._u.string_ldefn = { .bound = 300 } }, DDS_RETCODE_OK);
+}

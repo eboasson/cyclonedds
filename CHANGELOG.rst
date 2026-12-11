@@ -81,7 +81,7 @@ Limitations on backwards compatibility:
   to have both extensibilities. Setting an enum or bitmask to mutable now fails
   immediately.
 * Types from discovery are now invalid, and so do not match, if they have more
-  than one extensibility.
+  than one extensibility or use a bare string type kind as type identifier.
 
 Noteworthy bug fixes:
 
