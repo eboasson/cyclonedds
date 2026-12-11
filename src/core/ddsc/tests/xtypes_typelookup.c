@@ -12,6 +12,7 @@
 #include <limits.h>
 #include <stdlib.h>
 
+#include "dds/ddsrt/bswap.h"
 #include "dds/ddsrt/cdtors.h"
 #include "dds/ddsrt/misc.h"
 #include "dds/ddsrt/process.h"
@@ -30,6 +31,9 @@
 #include "ddsi__typewrap.h"
 #include "ddsi__typelookup.h"
 #include "ddsi__endpoint_match.h"
+#include "ddsi__plist.h"
+#include "ddsi__protocol.h"
+#include "ddsi__vendor.h"
 #include "ddsi__xt_impl.h"
 #include "dds/dds.h"
 #include "dds/version.h"
@@ -1921,4 +1925,168 @@ CU_Test (ddsc_typelookup, resolve_dep_type_static_complete, .init = typelookup_i
 CU_Test (ddsc_typelookup, resolve_dep_type_descriptor_minimal, .init = typelookup_init, .fini = typelookup_fini)
 {
   resolve_dep_type (RESOLVE_DEP_DESCRIPTOR, false);
+}
+
+/* Deserialize type information the way discovery does it, so that it is
+   validated like that of a remote endpoint. */
+static dds_return_t discover_typeinfo (struct ddsi_domaingv *gv, DDS_XTypes_TypeInformation *ti, ddsi_plist_t *plist)
+{
+  struct dds_type_meta_ser ser;
+  typeinfo_ser (&ser, ti);
+  const uint32_t parlen = (ser.sz + 3) & ~3u;
+  CU_ASSERT_LT_FATAL (parlen, UINT16_MAX);
+  const ddsi_parameter_t header = { .parameterid = ddsrt_toLE2u (DDSI_PID_TYPE_INFORMATION), .length = ddsrt_toLE2u ((uint16_t) parlen) };
+  const ddsi_parameter_t sentinel = { .parameterid = ddsrt_toLE2u (DDSI_PID_SENTINEL), .length = 0 };
+  const size_t bufsz = sizeof (header) + parlen + sizeof (sentinel);
+  unsigned char *buf = ddsrt_calloc (1, bufsz);
+  memcpy (buf, &header, sizeof (header));
+  memcpy (buf + sizeof (header), ser.data, ser.sz);
+  memcpy (buf + sizeof (header) + parlen, &sentinel, sizeof (sentinel));
+  ddsrt_free ((void *) ser.data);
+
+  const ddsi_plist_src_t src = {
+    .protocol_version = { 2, 5 },
+    .vendorid = DDSI_VENDORID (EPROSIMA),
+    .encoding = DDSI_RTPS_PL_CDR_LE,
+    .buf = buf,
+    .bufsz = bufsz,
+    .strict = false
+  };
+  const dds_return_t ret = ddsi_plist_init_frommsg (plist, NULL, ~(uint64_t)0, ~(uint64_t)0, &src, gv, DDSI_PLIST_CONTEXT_ENDPOINT);
+  ddsrt_free (buf);
+  return ret;
+}
+
+enum typeinfo_deps_change {
+  TYPEINFO_DEPS_UNKNOWN_COUNT,
+  TYPEINFO_DEPS_UNKNOWN_COUNT_NO_LIST,
+  TYPEINFO_DEPS_UNKNOWN_COUNT_WRONG_KIND,
+  TYPEINFO_DEPS_UNKNOWN_COUNT_ZERO_SIZE,
+  TYPEINFO_DEPS_PARTIAL_LIST,
+  TYPEINFO_DEPS_COUNT_TOO_SMALL,
+  TYPEINFO_DEPS_COUNT_MINUS_TWO,
+  TYPEINFO_DEPS_COUNT_MINUS_TWO_NO_LIST
+};
+
+static void change_typeinfo_deps (struct DDS_XTypes_TypeIdentifierWithDependencies *t, const struct DDS_XTypes_TypeIdentifierWithDependencies *other_kind, enum typeinfo_deps_change change)
+{
+  CU_ASSERT_EQ_FATAL (t->dependent_typeids._length, 1);
+  switch (change)
+  {
+    case TYPEINFO_DEPS_UNKNOWN_COUNT:
+      t->dependent_typeid_count = -1;
+      break;
+    case TYPEINFO_DEPS_UNKNOWN_COUNT_NO_LIST:
+      t->dependent_typeid_count = -1;
+      t->dependent_typeids._length = 0;
+      break;
+    case TYPEINFO_DEPS_UNKNOWN_COUNT_WRONG_KIND:
+      t->dependent_typeid_count = -1;
+      t->dependent_typeids._buffer[0] = other_kind->typeid_with_size;
+      break;
+    case TYPEINFO_DEPS_UNKNOWN_COUNT_ZERO_SIZE:
+      t->dependent_typeid_count = -1;
+      t->dependent_typeids._buffer[0].typeobject_serialized_size = 0;
+      break;
+    case TYPEINFO_DEPS_PARTIAL_LIST:
+      t->dependent_typeid_count = 5;
+      break;
+    case TYPEINFO_DEPS_COUNT_TOO_SMALL:
+      t->dependent_typeid_count = 0;
+      break;
+    case TYPEINFO_DEPS_COUNT_MINUS_TWO:
+      t->dependent_typeid_count = -2;
+      break;
+    case TYPEINFO_DEPS_COUNT_MINUS_TWO_NO_LIST:
+      t->dependent_typeid_count = -2;
+      t->dependent_typeids._length = 0;
+      break;
+  }
+}
+
+static void check_typeinfo_deps (enum typeinfo_deps_change change, dds_return_t expected)
+{
+  struct ddsi_domaingv *gv = get_domaingv (g_participant1);
+  for (int half = 0; half < 2; half++)
+  {
+    DDS_XTypes_TypeInformation *ti;
+    typeinfo_deser (&ti, &XSpace_dep_test_peer_desc.type_information);
+    if (half == 0)
+      change_typeinfo_deps (&ti->minimal, &ti->complete, change);
+    else
+      change_typeinfo_deps (&ti->complete, &ti->minimal, change);
+    ddsi_plist_t plist;
+    const dds_return_t ret = discover_typeinfo (gv, ti, &plist);
+    CU_ASSERT_EQ (ret, expected);
+    if (ret == DDS_RETCODE_OK)
+      ddsi_plist_fini (&plist);
+    ddsi_typeinfo_fini ((ddsi_typeinfo_t *) ti);
+    ddsrt_free (ti);
+  }
+}
+
+CU_Test (ddsc_typelookup, typeinfo_unknown_count_with_list, .init = typelookup_init, .fini = typelookup_fini)
+{
+  check_typeinfo_deps (TYPEINFO_DEPS_UNKNOWN_COUNT, DDS_RETCODE_OK);
+
+  struct ddsi_domaingv *gv = get_domaingv (g_participant1);
+  char topic_name[100];
+  create_unique_topic_name ("ddsc_typelookup", topic_name, sizeof (topic_name));
+  dds_entity_t topic = dds_create_topic (g_participant1, &XSpace_dep_test_desc, topic_name, NULL, NULL);
+  CU_ASSERT_GT_FATAL (topic, 0);
+  dds_entity_t wr = dds_create_writer (g_participant1, topic, NULL, NULL);
+  CU_ASSERT_GT_FATAL (wr, 0);
+
+  DDS_XTypes_TypeInformation *ti;
+  typeinfo_deser (&ti, &XSpace_dep_test_peer_desc.type_information);
+  change_typeinfo_deps (&ti->minimal, &ti->complete, TYPEINFO_DEPS_UNKNOWN_COUNT);
+  change_typeinfo_deps (&ti->complete, &ti->minimal, TYPEINFO_DEPS_UNKNOWN_COUNT);
+  ddsi_plist_t plist;
+  CU_ASSERT_EQ_FATAL (discover_typeinfo (gv, ti, &plist), DDS_RETCODE_OK);
+  CU_ASSERT_FATAL ((plist.qos.present & DDSI_QP_TYPE_INFORMATION) != 0);
+
+  // The listed dependencies are used to look up the types
+  struct ddsi_guid pp_guid, rd_guid;
+  gen_test_guid (gv, &pp_guid, DDSI_ENTITYID_PARTICIPANT);
+  gen_test_guid (gv, &rd_guid, DDSI_ENTITYID_KIND_READER_NO_KEY);
+  test_proxy_rd_create (gv, topic_name, (DDS_XTypes_TypeInformation *) plist.qos.type_information, DDS_RETCODE_OK, &pp_guid, &rd_guid);
+  ddsi_plist_fini (&plist);
+  CU_ASSERT_EQ (dds_get_matched_subscriptions (wr, NULL, 0), 0);
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  CU_ASSERT_NEQ (ddsi_type_lookup_locked_impl (gv, &ti->minimal.dependent_typeids._buffer[0].type_id), NULL);
+  ddsrt_mutex_unlock (&gv->typelib_lock);
+
+  DDS_XTypes_TypeMapping *tmap;
+  typemap_deser (&tmap, &XSpace_dep_test_peer_desc.type_mapping);
+  CU_ASSERT_GT (add_proxy_type_lookup_reply (gv, tmap->identifier_object_pair_minimal._buffer, tmap->identifier_object_pair_minimal._length), 0);
+  CU_ASSERT_EQ (dds_get_matched_subscriptions (wr, NULL, 0), 1);
+
+  test_proxy_rd_fini (gv, &pp_guid, &rd_guid);
+  ddsi_typeinfo_fini ((ddsi_typeinfo_t *) ti);
+  ddsrt_free (ti);
+  ddsi_typemap_fini ((ddsi_typemap_t *) tmap);
+  ddsrt_free (tmap);
+}
+
+CU_Test (ddsc_typelookup, typeinfo_unknown_count_wrong_kind_rejected, .init = typelookup_init, .fini = typelookup_fini)
+{
+  check_typeinfo_deps (TYPEINFO_DEPS_UNKNOWN_COUNT_WRONG_KIND, DDS_RETCODE_BAD_PARAMETER);
+}
+
+CU_Test (ddsc_typelookup, typeinfo_unknown_count_zero_size_rejected, .init = typelookup_init, .fini = typelookup_fini)
+{
+  check_typeinfo_deps (TYPEINFO_DEPS_UNKNOWN_COUNT_ZERO_SIZE, DDS_RETCODE_BAD_PARAMETER);
+}
+
+CU_Test (ddsc_typelookup, typeinfo_count_minus_two_rejected, .init = typelookup_init, .fini = typelookup_fini)
+{
+  check_typeinfo_deps (TYPEINFO_DEPS_COUNT_MINUS_TWO, DDS_RETCODE_BAD_PARAMETER);
+  check_typeinfo_deps (TYPEINFO_DEPS_COUNT_MINUS_TWO_NO_LIST, DDS_RETCODE_BAD_PARAMETER);
+}
+
+CU_Test (ddsc_typelookup, typeinfo_count_and_list_length, .init = typelookup_init, .fini = typelookup_fini)
+{
+  check_typeinfo_deps (TYPEINFO_DEPS_UNKNOWN_COUNT_NO_LIST, DDS_RETCODE_OK);
+  check_typeinfo_deps (TYPEINFO_DEPS_PARTIAL_LIST, DDS_RETCODE_OK);
+  check_typeinfo_deps (TYPEINFO_DEPS_COUNT_TOO_SMALL, DDS_RETCODE_BAD_PARAMETER);
 }

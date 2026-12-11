@@ -100,6 +100,8 @@ Noteworthy bug fixes:
   library or the Dynamic Type API.
 * Bitmasks without flags are accepted in XML type libraries, in the Dynamic Type
   API and from discovery.
+* Remote endpoints are no longer ignored if their type information lists
+  dependencies without giving their number (a count of -1).
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

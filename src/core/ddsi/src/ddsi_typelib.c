@@ -287,23 +287,21 @@ const ddsi_typeid_t *ddsi_typeinfo_complete_typeid (const ddsi_typeinfo_t *typei
 
 static bool typeinfo_dependent_typeids_valid (const struct DDS_XTypes_TypeIdentifierWithDependencies *t, ddsi_typeid_kind_t kind)
 {
-  if (t->dependent_typeid_count == -1)
+  // A count of -1 means the number of dependencies is not provided.  The list may
+  // still contain some of them, its length is limited by the count only if there is
+  // one (DDS XTypes 1.3 7.6.3.2.1).  The entries themselves are never exempt from
+  // the checks.
+  if (t->dependent_typeid_count < -1 ||
+      t->dependent_typeids._length > INT32_MAX ||
+      (t->dependent_typeids._length > 0 && t->dependent_typeids._buffer == NULL))
+    return false;
+  if (t->dependent_typeid_count >= 0 && t->dependent_typeid_count < (int32_t) t->dependent_typeids._length)
+    return false;
+  for (uint32_t n = 0; n < t->dependent_typeids._length; n++)
   {
-    if (t->dependent_typeids._length > 0)
+    if (ddsi_typeid_kind ((const ddsi_typeid_t *) &t->dependent_typeids._buffer[n].type_id) != kind
+        || t->dependent_typeids._buffer[n].typeobject_serialized_size == 0)
       return false;
-  }
-  else
-  {
-    if (t->dependent_typeids._length > INT32_MAX ||
-        t->dependent_typeid_count < (int32_t) t->dependent_typeids._length ||
-        (t->dependent_typeids._length > 0 && t->dependent_typeids._buffer == NULL))
-      return false;
-    for (uint32_t n = 0; n < t->dependent_typeids._length; n++)
-    {
-      if (ddsi_typeid_kind ((const ddsi_typeid_t *) &t->dependent_typeids._buffer[n].type_id) != kind
-          || t->dependent_typeids._buffer[n].typeobject_serialized_size == 0)
-        return false;
-    }
   }
   return true;
 }
