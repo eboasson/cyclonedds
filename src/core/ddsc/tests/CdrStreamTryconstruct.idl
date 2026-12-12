@@ -475,3 +475,190 @@ module CdrStreamTryconstructArray {
   @final struct DiR { string<4> d[2]; unsigned long g; };
   @final struct DiW { SW d; unsigned long g; };
 };
+
+// Optional members with try-construct USE_DEFAULT whose value cannot be
+// constructed are absent. The writer types (suffix W) have longer strings and
+// sequences, more enumerators and more bits. t is trimmed instead, and an
+// unknown bit in b is dropped.
+module CdrStreamTryconstructOptional {
+  bitmask BmR { RA, RB };
+  bitmask BmW { WA, WB, WC };
+  @final union UR switch (long) { case 1: CdrStreamTryconstructContain::InR a; case 2: unsigned long b; };
+  @final union UW switch (long) { case 1: CdrStreamTryconstructContain::InW a; case 2: unsigned long b; };
+  typedef CdrStreamTryconstructContain::InR InRA[2];
+  typedef CdrStreamTryconstructContain::InW InWA[2];
+  @final struct FR {
+    @optional @try_construct(USE_DEFAULT) string<4> s;
+    @optional @try_construct(USE_DEFAULT) wstring<4> w;
+    @optional @try_construct(USE_DEFAULT) CdrStreamTryconstructContain::E2 e;
+    @optional @try_construct(USE_DEFAULT) sequence<unsigned short, 2> q;
+    @optional @try_construct(USE_DEFAULT) sequence<CdrStreamTryconstructContain::E2> qe;
+    @optional @try_construct(TRIM) string<4> t;
+    @optional @try_construct(USE_DEFAULT) BmR b;
+    @optional @try_construct(USE_DEFAULT) UR u;
+    @optional @try_construct(USE_DEFAULT) InRA a;
+    unsigned long g;
+  };
+  @final struct FW {
+    @optional string<8> s;
+    @optional wstring<8> w;
+    @optional CdrStreamTryconstructContain::E3 e;
+    @optional sequence<unsigned short> q;
+    @optional sequence<CdrStreamTryconstructContain::E3> qe;
+    @optional string<8> t;
+    @optional BmW b;
+    @optional UW u;
+    @optional InWA a;
+    unsigned long g;
+  };
+  @appendable struct AR {
+    @optional @try_construct(USE_DEFAULT) string<4> s;
+    @optional @try_construct(USE_DEFAULT) wstring<4> w;
+    @optional @try_construct(USE_DEFAULT) CdrStreamTryconstructContain::E2 e;
+    @optional @try_construct(USE_DEFAULT) sequence<unsigned short, 2> q;
+    @optional @try_construct(USE_DEFAULT) sequence<CdrStreamTryconstructContain::E2> qe;
+    @optional @try_construct(TRIM) string<4> t;
+    @optional @try_construct(USE_DEFAULT) BmR b;
+    @optional @try_construct(USE_DEFAULT) UR u;
+    @optional @try_construct(USE_DEFAULT) InRA a;
+    unsigned long g;
+  };
+  @appendable struct AW {
+    @optional string<8> s;
+    @optional wstring<8> w;
+    @optional CdrStreamTryconstructContain::E3 e;
+    @optional sequence<unsigned short> q;
+    @optional sequence<CdrStreamTryconstructContain::E3> qe;
+    @optional string<8> t;
+    @optional BmW b;
+    @optional UW u;
+    @optional InWA a;
+    unsigned long g;
+  };
+  @mutable struct MR {
+    @optional @try_construct(USE_DEFAULT) string<4> s;
+    @optional @try_construct(USE_DEFAULT) wstring<4> w;
+    @optional @try_construct(USE_DEFAULT) CdrStreamTryconstructContain::E2 e;
+    @optional @try_construct(USE_DEFAULT) sequence<unsigned short, 2> q;
+    @optional @try_construct(USE_DEFAULT) sequence<CdrStreamTryconstructContain::E2> qe;
+    @optional @try_construct(TRIM) string<4> t;
+    @optional @try_construct(USE_DEFAULT) BmR b;
+    @optional @try_construct(USE_DEFAULT) UR u;
+    @optional @try_construct(USE_DEFAULT) InRA a;
+    unsigned long g;
+  };
+  @mutable struct MW {
+    @optional string<8> s;
+    @optional wstring<8> w;
+    @optional CdrStreamTryconstructContain::E3 e;
+    @optional sequence<unsigned short> q;
+    @optional sequence<CdrStreamTryconstructContain::E3> qe;
+    @optional string<8> t;
+    @optional BmW b;
+    @optional UW u;
+    @optional InWA a;
+    unsigned long g;
+  };
+  // Optional members inside a member and inside sequence elements with
+  // USE_DEFAULT: only the optional member is absent. NR is final, MNR mutable.
+  @final struct NInR {
+    @optional @try_construct(USE_DEFAULT) string<4> s;
+    @optional @try_construct(USE_DEFAULT) CdrStreamTryconstructContain::E2 e;
+    unsigned long x;
+  };
+  @final struct NInW { @optional string<8> s; @optional CdrStreamTryconstructContain::E3 e; unsigned long x; };
+  @final struct NR {
+    @try_construct(USE_DEFAULT) NInR in;
+    sequence<@try_construct(USE_DEFAULT) NInR> q;
+    unsigned long g;
+  };
+  @final struct NW { NInW in; sequence<NInW> q; unsigned long g; };
+  @mutable struct MNInR {
+    @optional @try_construct(USE_DEFAULT) string<4> s;
+    @optional @try_construct(USE_DEFAULT) CdrStreamTryconstructContain::E2 e;
+    unsigned long x;
+  };
+  @mutable struct MNInW { @optional string<8> s; @optional CdrStreamTryconstructContain::E3 e; unsigned long x; };
+  @mutable struct MNR {
+    @try_construct(USE_DEFAULT) MNInR in;
+    sequence<@try_construct(USE_DEFAULT) MNInR> q;
+    unsigned long g;
+  };
+  @mutable struct MNW { MNInW in; sequence<MNInW> q; unsigned long g; };
+  // Optional members that are not keys in a keyed struct in the topic key:
+  // KInR is final, MKInR mutable and AKInR appendable
+  @final struct KInR {
+    @key long id;
+    @optional @try_construct(USE_DEFAULT) string<4> s;
+    @optional @try_construct(USE_DEFAULT) wstring<4> w;
+    @optional @try_construct(USE_DEFAULT) CdrStreamTryconstructContain::E2 e;
+    @optional @try_construct(USE_DEFAULT) sequence<unsigned short, 2> q;
+    @optional @try_construct(USE_DEFAULT) CdrStreamTryconstructContain::InR i;
+    @optional @try_construct(USE_DEFAULT) BmR b;
+    @optional @try_construct(USE_DEFAULT) UR u;
+    @optional @try_construct(USE_DEFAULT) InRA a;
+  };
+  @final struct KInW {
+    @key long id;
+    @optional string<8> s;
+    @optional wstring<8> w;
+    @optional CdrStreamTryconstructContain::E3 e;
+    @optional sequence<unsigned short> q;
+    @optional CdrStreamTryconstructContain::InW i;
+    @optional BmW b;
+    @optional UW u;
+    @optional InWA a;
+  };
+  @mutable struct MKInR {
+    @key long id;
+    @optional @try_construct(USE_DEFAULT) string<4> s;
+    @optional @try_construct(USE_DEFAULT) wstring<4> w;
+    @optional @try_construct(USE_DEFAULT) CdrStreamTryconstructContain::E2 e;
+    @optional @try_construct(USE_DEFAULT) sequence<unsigned short, 2> q;
+    @optional @try_construct(USE_DEFAULT) CdrStreamTryconstructContain::InR i;
+    @optional @try_construct(USE_DEFAULT) BmR b;
+    @optional @try_construct(USE_DEFAULT) UR u;
+    @optional @try_construct(USE_DEFAULT) InRA a;
+  };
+  @mutable struct MKInW {
+    @key long id;
+    @optional string<8> s;
+    @optional wstring<8> w;
+    @optional CdrStreamTryconstructContain::E3 e;
+    @optional sequence<unsigned short> q;
+    @optional CdrStreamTryconstructContain::InW i;
+    @optional BmW b;
+    @optional UW u;
+    @optional InWA a;
+  };
+  @appendable struct AKInR {
+    @key long id;
+    @optional @try_construct(USE_DEFAULT) string<4> s;
+    @optional @try_construct(USE_DEFAULT) wstring<4> w;
+    @optional @try_construct(USE_DEFAULT) CdrStreamTryconstructContain::E2 e;
+    @optional @try_construct(USE_DEFAULT) sequence<unsigned short, 2> q;
+    @optional @try_construct(USE_DEFAULT) CdrStreamTryconstructContain::InR i;
+    @optional @try_construct(USE_DEFAULT) BmR b;
+    @optional @try_construct(USE_DEFAULT) UR u;
+    @optional @try_construct(USE_DEFAULT) InRA a;
+  };
+  @appendable struct AKInW {
+    @key long id;
+    @optional string<8> s;
+    @optional wstring<8> w;
+    @optional CdrStreamTryconstructContain::E3 e;
+    @optional sequence<unsigned short> q;
+    @optional CdrStreamTryconstructContain::InW i;
+    @optional BmW b;
+    @optional UW u;
+    @optional InWA a;
+  };
+  @final struct KR { @key KInR k; unsigned long g; };
+  @final struct KW { @key KInW k; unsigned long g; };
+  @final struct MKR { @key MKInR k; unsigned long g; };
+  @final struct MKW { @key MKInW k; unsigned long g; };
+  @mutable struct MKR2 { @key MKInR k; unsigned long g; };
+  @mutable struct MKW2 { @key MKInW k; unsigned long g; };
+  @appendable struct AKR { @key AKInR k; unsigned long g; };
+  @appendable struct AKW { @key AKInW k; unsigned long g; };
+};

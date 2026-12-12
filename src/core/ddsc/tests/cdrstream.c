@@ -7492,13 +7492,6 @@ static void contain_check_aw (const void *vr)
 
 static CT(InW) contain_opt_in = CT_IN_BAD;
 static CT(OptW) contain_opt_bad = { .in = &contain_opt_in, .g = 7 };
-static void contain_check_opt_default (const void *vr)
-{
-  const CT(OptR) *r = vr;
-  CU_ASSERT_FATAL (r->in != NULL);
-  contain_check_in (r->in, "", 0);
-  CU_ASSERT_EQ (r->g, 7);
-}
 static CT(OptW) contain_opt_absent = { .in = NULL, .g = 7 };
 static void contain_check_opt_absent (const void *vr)
 {
@@ -7644,8 +7637,8 @@ CU_Test (ddsc_cdrstream, tryconstruct_containment)
     { "array", T(ArW, ArR), contain_patch_ar, &contain_ar_b_bad, sizeof (CT(ArR)), OK, contain_check_ar_b },
     { "array element", T(ArW, ArR), contain_patch_ar, &contain_ar_e_bad, sizeof (CT(ArR)), OK, contain_check_ar_e },
     { "whole array", &CdrStreamTryconstructContainArray_AwW_desc, &CdrStreamTryconstructContainArray_AwR_desc, contain_patch_aw, &contain_aw_bad, sizeof (CdrStreamTryconstructContainArray_AwR), OK, contain_check_aw },
-    // a sent optional member is present, with its default value
-    { "optional member", T(OptW, OptR), contain_patch_opt, &contain_opt_bad, sizeof (CT(OptR)), OK, contain_check_opt_default },
+    // a sent optional member is absent, see also tryconstruct_optional_absent
+    { "optional member", T(OptW, OptR), contain_patch_opt, &contain_opt_bad, sizeof (CT(OptR)), OK, contain_check_opt_absent },
     { "optional member, absent", T(OptW, OptR), contain_patch_opt, &contain_opt_absent, sizeof (CT(OptR)), OK, contain_check_opt_absent },
     { "mutable member", T(MutW, MutR), contain_patch_mut, &contain_mut_bad, sizeof (CT(MutR)), OK, contain_check_mut_default },
     // the innermost member with USE_DEFAULT contains the failure
@@ -7701,6 +7694,339 @@ CU_Test (ddsc_cdrstream, tryconstruct_containment)
     ddsrt_free (ops);
   }
 }
+
+#define CO(n) CdrStreamTryconstructOptional_##n
+
+/* The writer values of tryconstruct_optional_absent: valid ones, and ones the
+   reader cannot construct */
+static char co_s_ok[9] = "ab", co_s_long[9] = "abcdefg";
+static wchar_t co_w_ok[9] = L"ab", co_w_long[9] = L"abcdefg";
+static CT(E3) co_e_ok = CT(E3B), co_e_bad = CT(E3C);
+static uint16_t co_q_ok_buf[] = { 1, 2 }, co_q_long_buf[] = { 1, 2, 3 };
+static dds_sequence_unsigned_short co_q_ok = CT_SEQ (co_q_ok_buf), co_q_long = CT_SEQ (co_q_long_buf);
+static CT(E3) co_qe_ok_buf[] = { CT(E3A), CT(E3B) }, co_qe_bad_buf[] = { CT(E3A), CT(E3C) };
+static dds_sequence_CdrStreamTryconstructContain_E3 co_qe_ok = CT_SEQ (co_qe_ok_buf), co_qe_bad = CT_SEQ (co_qe_bad_buf);
+static CO(BmW) co_b_ok = CO(WA) | CO(WB), co_b_unknown = CO(WA) | CO(WC);
+static CO(UW) co_u_ok = { ._d = 1, ._u.a = { "ab", 1 } }, co_u_bad = { ._d = 1, ._u.a = CT_IN_BAD };
+static CO(InWA) co_a_ok = { { "ab", 1 }, { "cd", 2 } }, co_a_bad = { { "ab", 1 }, CT_IN_BAD };
+
+/* The members of CO(FW); for b, failing means an unknown bit */
+enum co_member { CO_S = 1, CO_W = 2, CO_E = 4, CO_Q = 8, CO_QE = 16, CO_T = 32, CO_B = 64, CO_U = 128, CO_A = 256 };
+
+/* The writer sample with the members in FAIL out of the reader's range */
+static void co_writer_sample (CO(FW) *w, unsigned fail)
+{
+  w->s = (fail & CO_S) ? &co_s_long : &co_s_ok;
+  w->w = (fail & CO_W) ? &co_w_long : &co_w_ok;
+  w->e = (fail & CO_E) ? &co_e_bad : &co_e_ok;
+  w->q = (fail & CO_Q) ? &co_q_long : &co_q_ok;
+  w->qe = (fail & CO_QE) ? &co_qe_bad : &co_qe_ok;
+  w->t = (fail & CO_T) ? &co_s_long : &co_s_ok;
+  w->b = (fail & CO_B) ? &co_b_unknown : &co_b_ok;
+  w->u = (fail & CO_U) ? &co_u_bad : &co_u_ok;
+  w->a = (fail & CO_A) ? &co_a_bad : &co_a_ok;
+  w->g = 7;
+}
+
+/* Checks a reader sample read from co_writer_sample (FAIL): the members with
+   USE_DEFAULT in FAIL are absent, except b, which loses its unknown bit; t is
+   trimmed; and the others have the values that were sent */
+static void co_check (const CO(FR) *r, unsigned fail)
+{
+  if (fail & CO_S)
+    CU_ASSERT (r->s == NULL);
+  else if (r->s == NULL)
+    CU_FAIL ("s absent");
+  else
+    CU_ASSERT_STREQ (*r->s, "ab");
+  if (fail & CO_W)
+    CU_ASSERT (r->w == NULL);
+  else if (r->w == NULL)
+    CU_FAIL ("w absent");
+  else
+    CU_ASSERT (wcscmp (*r->w, L"ab") == 0);
+  if (fail & CO_E)
+    CU_ASSERT (r->e == NULL);
+  else if (r->e == NULL)
+    CU_FAIL ("e absent");
+  else
+    CU_ASSERT_EQ (*r->e, CT(E2B));
+  if (fail & CO_Q)
+    CU_ASSERT (r->q == NULL);
+  else if (r->q == NULL)
+    CU_FAIL ("q absent");
+  else
+  {
+    CU_ASSERT_EQ_FATAL (r->q->_length, 2);
+    CU_ASSERT_EQ (r->q->_buffer[0], 1);
+    CU_ASSERT_EQ (r->q->_buffer[1], 2);
+  }
+  if (fail & CO_QE)
+    CU_ASSERT (r->qe == NULL);
+  else if (r->qe == NULL)
+    CU_FAIL ("qe absent");
+  else
+  {
+    CU_ASSERT_EQ_FATAL (r->qe->_length, 2);
+    CU_ASSERT_EQ (r->qe->_buffer[0], CT(E2A));
+    CU_ASSERT_EQ (r->qe->_buffer[1], CT(E2B));
+  }
+  if (r->t == NULL)
+    CU_FAIL ("t absent");
+  else
+    CU_ASSERT_STREQ (*r->t, (fail & CO_T) ? "abcd" : "ab");
+  if (r->b == NULL)
+    CU_FAIL ("b absent");
+  else
+    CU_ASSERT_EQ (*r->b, (fail & CO_B) ? CO(RA) : (CO(RA) | CO(RB)));
+  if (fail & CO_U)
+    CU_ASSERT (r->u == NULL);
+  else if (r->u == NULL)
+    CU_FAIL ("u absent");
+  else
+  {
+    CU_ASSERT_EQ_FATAL (r->u->_d, 1);
+    contain_check_in (&r->u->_u.a, "ab", 1);
+  }
+  if (fail & CO_A)
+    CU_ASSERT (r->a == NULL);
+  else if (r->a == NULL)
+    CU_FAIL ("a absent");
+  else
+  {
+    contain_check_in (&(*r->a)[0], "ab", 1);
+    contain_check_in (&(*r->a)[1], "cd", 2);
+  }
+  CU_ASSERT_EQ (r->g, 7);
+}
+
+CU_Test (ddsc_cdrstream, tryconstruct_optional_absent)
+{
+  /* An optional member with USE_DEFAULT whose value cannot be constructed is
+     absent, whatever its type, rather than present with the default value of
+     its type. TRIM still trims, and a bitmask drops the bits that the reader
+     does not know, which is not a failure. The three pairs of types differ only in their
+     extensibility and so share their C layout, that of CO(FR) and CO(FW). */
+  static const struct { const dds_topic_descriptor_t *wtd, *rtd; } types[] = {
+    { &CO(FW_desc), &CO(FR_desc) },
+    { &CO(AW_desc), &CO(AR_desc) },
+    { &CO(MW_desc), &CO(MR_desc) }
+  };
+  static const unsigned fails[] = {
+    0, CO_S, CO_W, CO_E, CO_Q, CO_QE, CO_T, CO_B, CO_U, CO_A,
+    CO_S | CO_W | CO_E | CO_Q | CO_QE | CO_T | CO_B | CO_U | CO_A
+  };
+  static const enum dds_cdr_enc_version versions[] = { XCDR1, XCDR2 };
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  for (size_t t = 0; t < sizeof (types) / sizeof (types[0]); t++)
+  {
+    struct dds_cdrstream_desc rdesc;
+    CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&rdesc, types[t].rtd), DDS_RETCODE_OK);
+    const uint32_t reprs = dds_stream_supported_data_representations (rdesc.ops.ops);
+    for (size_t v = 0; v < sizeof (versions) / sizeof (versions[0]); v++)
+    {
+      if (!(reprs & (versions[v] == XCDR1 ? DDS_DATA_REPRESENTATION_FLAG_XCDR1 : DDS_DATA_REPRESENTATION_FLAG_XCDR2)))
+        continue;
+      for (int big_endian = 0; big_endian <= 1; big_endian++)
+      {
+        for (size_t f = 0; f < sizeof (fails) / sizeof (fails[0]); f++)
+        {
+          tprintf ("%s xcdr%d big_endian %d fail %x\n", types[t].rtd->m_typename, versions[v] == XCDR1 ? 1 : 2, big_endian, fails[f]);
+          /* Read a valid sample first, so that reading the next one into the
+             same sample also has to free the members that become absent */
+          CO(FR) r;
+          memset (&r, 0, sizeof (r));
+          CO(FW) w;
+          co_writer_sample (&w, 0);
+          CU_ASSERT_EQ_FATAL (contain_normalize (types[t].wtd, &rdesc, &w, versions[v], big_endian, &r, NULL, 0), DDS_STREAM_NORMALIZE_SUCCESS);
+          co_check (&r, 0);
+          co_writer_sample (&w, fails[f]);
+          CU_ASSERT_EQ_FATAL (contain_normalize (types[t].wtd, &rdesc, &w, versions[v], big_endian, &r, NULL, 0), DDS_STREAM_NORMALIZE_SUCCESS);
+          co_check (&r, fails[f]);
+          dds_stream_free_sample (&r, a, rdesc.ops.ops);
+        }
+      }
+    }
+    dds_cdrstream_desc_fini (&rdesc, a);
+  }
+}
+
+/* Runs both versions and endiannesses (as far as the reader type supports
+   them) of writer type WTD and reader type RTD, reading sample W into a new
+   sample and checking it with CHECK. With W0, it also reads W0 first and
+   checks it with CHECK0, so that reading W into the same sample also frees the
+   members that become absent. */
+static void co_run (const dds_topic_descriptor_t *wtd, const dds_topic_descriptor_t *rtd, const void *w0, void (*check0) (const void *r), const void *w, size_t rsize, void (*check) (const void *r))
+{
+  static const enum dds_cdr_enc_version versions[] = { XCDR1, XCDR2 };
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  struct dds_cdrstream_desc rdesc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&rdesc, rtd), DDS_RETCODE_OK);
+  const uint32_t reprs = dds_stream_supported_data_representations (rdesc.ops.ops);
+  for (size_t v = 0; v < sizeof (versions) / sizeof (versions[0]); v++)
+  {
+    if (!(reprs & (versions[v] == XCDR1 ? DDS_DATA_REPRESENTATION_FLAG_XCDR1 : DDS_DATA_REPRESENTATION_FLAG_XCDR2)))
+      continue;
+    for (int big_endian = 0; big_endian <= 1; big_endian++)
+    {
+      tprintf ("%s xcdr%d big_endian %d reuse %d\n", rtd->m_typename, versions[v] == XCDR1 ? 1 : 2, big_endian, w0 != NULL);
+      void *r = ddsrt_calloc (1, rsize);
+      if (w0)
+      {
+        CU_ASSERT_EQ_FATAL (contain_normalize (wtd, &rdesc, w0, versions[v], big_endian, r, NULL, 0), DDS_STREAM_NORMALIZE_SUCCESS);
+        check0 (r);
+      }
+      CU_ASSERT_EQ_FATAL (contain_normalize (wtd, &rdesc, w, versions[v], big_endian, r, NULL, 0), DDS_STREAM_NORMALIZE_SUCCESS);
+      check (r);
+      dds_stream_free_sample (r, a, rdesc.ops.ops);
+      ddsrt_free (r);
+    }
+  }
+  dds_cdrstream_desc_fini (&rdesc, a);
+}
+
+/* The writer and reader types of tryconstruct_optional_absent_nested and
+   tryconstruct_optional_absent_in_key differ only in their extensibility and
+   so share their C layout, that of CO(NW) and CO(NR), and of CO(KW) and
+   CO(KR) */
+static CO(NInW) co_n_q[] = {
+  { .s = &co_s_long, .e = &co_e_ok, .x = 4 },
+  { .s = &co_s_ok, .e = &co_e_bad, .x = 5 },
+  { .s = &co_s_ok, .e = &co_e_ok, .x = 6 }
+};
+static CO(NW) co_n = { .in = { .s = &co_s_long, .e = &co_e_bad, .x = 3 }, .q = CT_SEQ (co_n_q), .g = 7 };
+static CO(NInW) co_n_q_ok[] = {
+  { .s = &co_s_ok, .e = &co_e_ok, .x = 4 },
+  { .s = &co_s_ok, .e = &co_e_ok, .x = 5 },
+  { .s = &co_s_ok, .e = &co_e_ok, .x = 6 }
+};
+static CO(NW) co_n_ok = { .in = { .s = &co_s_ok, .e = &co_e_ok, .x = 3 }, .q = CT_SEQ (co_n_q_ok), .g = 7 };
+
+/* Checks optional member S and E of NIN for presence and value, and X */
+static void co_check_nin (const CO(NInR) *nin, bool s, bool e, uint32_t x)
+{
+  if (!s)
+    CU_ASSERT (nin->s == NULL);
+  else if (nin->s == NULL)
+    CU_FAIL ("s absent");
+  else
+    CU_ASSERT_STREQ (*nin->s, "ab");
+  if (!e)
+    CU_ASSERT (nin->e == NULL);
+  else if (nin->e == NULL)
+    CU_FAIL ("e absent");
+  else
+    CU_ASSERT_EQ (*nin->e, CT(E2B));
+  CU_ASSERT_EQ (nin->x, x);
+}
+
+static void co_check_n (const void *vr)
+{
+  const CO(NR) *r = vr;
+  co_check_nin (&r->in, false, false, 3);
+  CU_ASSERT_EQ_FATAL (r->q._length, 3);
+  co_check_nin (&r->q._buffer[0], false, true, 4);
+  co_check_nin (&r->q._buffer[1], true, false, 5);
+  co_check_nin (&r->q._buffer[2], true, true, 6);
+  CU_ASSERT_EQ (r->g, 7);
+}
+
+static void co_check_n_ok (const void *vr)
+{
+  const CO(NR) *r = vr;
+  co_check_nin (&r->in, true, true, 3);
+  CU_ASSERT_EQ_FATAL (r->q._length, 3);
+  for (uint32_t i = 0; i < 3; i++)
+    co_check_nin (&r->q._buffer[i], true, true, 4 + i);
+  CU_ASSERT_EQ (r->g, 7);
+}
+
+static CT(InW) co_k_in_ok = { "ab", 1 };
+static CO(KW) co_k_bad = {
+  .k = { .id = 1, .s = &co_s_long, .w = &co_w_long, .e = &co_e_bad, .q = &co_q_long, .i = &contain_opt_in, .b = &co_b_unknown, .u = &co_u_bad, .a = &co_a_bad },
+  .g = 7
+};
+static CO(KW) co_k_ok = {
+  .k = { .id = 1, .s = &co_s_ok, .w = &co_w_ok, .e = &co_e_ok, .q = &co_q_ok, .i = &co_k_in_ok, .b = &co_b_ok, .u = &co_u_ok, .a = &co_a_ok },
+  .g = 7
+};
+
+static void co_check_k_absent (const void *vr)
+{
+  const CO(KR) *r = vr;
+  CU_ASSERT_EQ (r->k.id, 1);
+  CU_ASSERT (r->k.s == NULL);
+  CU_ASSERT (r->k.w == NULL);
+  CU_ASSERT (r->k.e == NULL);
+  CU_ASSERT (r->k.q == NULL);
+  CU_ASSERT (r->k.i == NULL);
+  CU_ASSERT (r->k.u == NULL);
+  CU_ASSERT (r->k.a == NULL);
+  if (r->k.b == NULL)
+    CU_FAIL ("b absent");
+  else
+    CU_ASSERT_EQ (*r->k.b, CO(RA));
+  CU_ASSERT_EQ (r->g, 7);
+}
+
+static void co_check_k_present (const void *vr)
+{
+  const CO(KR) *r = vr;
+  CU_ASSERT_EQ (r->k.id, 1);
+  if (!(r->k.s && r->k.w && r->k.e && r->k.q && r->k.i && r->k.b && r->k.u && r->k.a))
+    CU_FAIL ("member absent");
+  else
+  {
+    CU_ASSERT_STREQ (*r->k.s, "ab");
+    CU_ASSERT (wcscmp (*r->k.w, L"ab") == 0);
+    CU_ASSERT_EQ (*r->k.e, CT(E2B));
+    CU_ASSERT_EQ (r->k.q->_length, 2);
+    contain_check_in (r->k.i, "ab", 1);
+    CU_ASSERT_EQ (*r->k.b, CO(RA) | CO(RB));
+    CU_ASSERT_EQ_FATAL (r->k.u->_d, 1);
+    contain_check_in (&r->k.u->_u.a, "ab", 1);
+    contain_check_in (&(*r->k.a)[0], "ab", 1);
+    contain_check_in (&(*r->k.a)[1], "cd", 2);
+  }
+  CU_ASSERT_EQ (r->g, 7);
+}
+
+CU_Test (ddsc_cdrstream, tryconstruct_optional_absent_nested)
+{
+  /* An optional member contains its own failure also inside a member or a
+     sequence element with USE_DEFAULT, which then keep their other values */
+  static const struct { const dds_topic_descriptor_t *wtd, *rtd; } types[] = {
+    { &CO(NW_desc), &CO(NR_desc) },
+    { &CO(MNW_desc), &CO(MNR_desc) }
+  };
+  for (size_t t = 0; t < sizeof (types) / sizeof (types[0]); t++)
+  {
+    co_run (types[t].wtd, types[t].rtd, NULL, NULL, &co_n_ok, sizeof (CO(NR)), co_check_n_ok);
+    co_run (types[t].wtd, types[t].rtd, NULL, NULL, &co_n, sizeof (CO(NR)), co_check_n);
+    co_run (types[t].wtd, types[t].rtd, &co_n_ok, co_check_n_ok, &co_n, sizeof (CO(NR)), co_check_n);
+  }
+}
+
+CU_Test (ddsc_cdrstream, tryconstruct_optional_absent_in_key)
+{
+  /* The optional members of a keyed struct in the topic key are not part of
+     the key, so they are absent if they cannot be constructed, whatever their
+     type, and a bitmask drops its unknown bits */
+  static const struct { const dds_topic_descriptor_t *wtd, *rtd; } types[] = {
+    { &CO(KW_desc), &CO(KR_desc) },
+    { &CO(MKW_desc), &CO(MKR_desc) },
+    { &CO(MKW2_desc), &CO(MKR2_desc) },
+    { &CO(AKW_desc), &CO(AKR_desc) }
+  };
+  for (size_t t = 0; t < sizeof (types) / sizeof (types[0]); t++)
+  {
+    co_run (types[t].wtd, types[t].rtd, NULL, NULL, &co_k_ok, sizeof (CO(KR)), co_check_k_present);
+    co_run (types[t].wtd, types[t].rtd, NULL, NULL, &co_k_bad, sizeof (CO(KR)), co_check_k_absent);
+    co_run (types[t].wtd, types[t].rtd, &co_k_ok, co_check_k_present, &co_k_bad, sizeof (CO(KR)), co_check_k_absent);
+  }
+}
+
+#undef CO
 
 CU_Test (ddsc_cdrstream, tryconstruct_containment_flat)
 {

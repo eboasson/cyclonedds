@@ -1126,11 +1126,14 @@ static inline struct construct_ctx construct_ctx_enter_arm (struct construct_ctx
 
 /* What a leaf value is in the data, as far as constructing it from a value
    the reader's type does not know is concerned: ordinary data, part of the
-   topic key, or a union discriminator that is not part of the topic key. */
+   topic key, a union discriminator that is not part of the topic key, or the
+   whole value of an optional member with try-construct USE_DEFAULT, which
+   becomes absent rather than taking the default value of its type. */
 enum normalize_leaf_role {
   LEAF_DATA,
   LEAF_TOPIC_KEY,
-  LEAF_DISCRIMINATOR
+  LEAF_DISCRIMINATOR,
+  LEAF_OPTIONAL_MEMBER
 };
 
 /* The role of the value addressed by ADR instruction INSN in context C, in
@@ -1190,9 +1193,10 @@ static inline bool construct_ctx_may_contain (const struct construct_ctx c, cons
    of XTypes 1.3). These are struct members, sequences and arrays (the ADR of
    the member, which also holds the element of a nested collection), the
    elements of a collection of structs or unions (the subtype of the
-   collection), and union cases of struct or union type (the JEQ4).
-   Normalization validates and byte-swaps such a value completely and leaves
-   it as it is. Reading then normalizes the value once more to find out
+   collection), and union cases of struct or union type (the JEQ4), and also
+   optional members of any type, which become absent instead (see
+   dds_stream_read_contained_member). Normalization validates and byte-swaps
+   such a value completely and leaves it as it is. Reading then normalizes the value once more to find out
    whether to construct it or to use its default. A trimmed bounded sequence
    is not one of these: TRIM only applies to its length, and any other failure
    in it goes to the enclosing value. An inherited base is part of the derived
@@ -1208,7 +1212,13 @@ static inline bool member_contains_failures (const struct construct_ctx c, const
     case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: case DDS_SOP_VAL_ARR:
       break;
     default:
-      return false;
+      /* A leaf member does not enter a context of its own (see
+         construct_ctx_enter_adr), so in a keyed struct in the topic key the
+         context is still that of the key. The value of an optional leaf
+         member is only part of the topic key if the member is a key, which
+         an optional member never is. */
+      return (op_type_optional (insn) && tryconstruct_mode (insn, false) == TC_USE_DEFAULT &&
+              construct_ctx_leaf_role (c, kind, insn) == LEAF_DATA);
   }
   return tryconstruct_mode (insn, false) == TC_USE_DEFAULT && construct_ctx_may_contain (c, kind, insn);
 }
@@ -1273,6 +1283,16 @@ static inline const struct normalize_state *normalize_state_with_ctx (const stru
 static inline enum normalize_leaf_role normalize_leaf_role (const struct normalize_state *st, const uint32_t insn)
 {
   return construct_ctx_leaf_role (normalize_construct_ctx (st), st->cdr_kind, insn);
+}
+
+/* The role of the value of the member with ADR instruction INSN, if that is a
+   leaf value. If the member is optional and contains its own failures (see
+   member_contains_failures), a failure of that value makes it absent. */
+static inline enum normalize_leaf_role normalize_member_value_role (const struct normalize_state *st, const uint32_t insn)
+{
+  if (op_type_optional (insn) && member_contains_failures (normalize_construct_ctx (st), st->cdr_kind, insn))
+    return LEAF_OPTIONAL_MEMBER;
+  return normalize_leaf_role (st, insn);
 }
 
 static inline enum normalize_leaf_role normalize_case_value_role (const struct normalize_state *st)
@@ -4493,19 +4513,21 @@ static const uint32_t *dds_stream_default_member_value (uint32_t insn, void *add
   return NULL;
 }
 
-/* Constructs the member with ADR instruction INSN = OPS[0], a struct,
-   sequence or array, at ADDR, when the writer sent it but something in its
-   value cannot be constructed, and returns the ops after it. For an external
-   member, ADDR is the location of the pointer.
+/* Constructs the member with ADR instruction INSN = OPS[0] of the struct at
+   DATA, at ADDR, when the writer sent it but something in its value cannot be
+   constructed, and returns the ops after it. For an external member, ADDR is
+   the location of the pointer.
 
-   This is the one place that decides what such a member becomes if it is
-   optional: it is present, with the default value of its type, as any other
-   member. Making it absent instead takes, for an optional member, returning
-   stream_skip_member_insns (insn, data, addr, allocator, ops, sample_state)
-   here, with DATA the address of the struct, rather than allocating it. */
+   This is the one place that decides what such a member becomes. An optional
+   member, of any type, is absent: XTypes 1.3 initializes an optional member
+   whose value is not provided as not present (7.2.2.4.4.4.9). Any other
+   member is a struct, union, sequence or array, and gets the default value
+   of its type. */
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
-static const uint32_t *dds_stream_read_contained_member (uint32_t insn, void *addr, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, enum sample_data_state sample_state)
+static const uint32_t *dds_stream_read_contained_member (uint32_t insn, char *data, void *addr, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const uint32_t *ops, enum sample_data_state sample_state)
 {
+  if (op_type_optional (insn))
+    return stream_skip_member_insns (insn, data, addr, allocator, ops, sample_state);
   if (op_type_external (insn))
     dds_stream_alloc_external (ops, insn, &addr, allocator, CDR_KIND_DATA, &sample_state);
   return dds_stream_default_member_value (insn, addr, allocator, mid_table, ops, sample_state);
@@ -4550,9 +4572,9 @@ static inline const uint32_t *dds_stream_read_adr (uint32_t insn, dds_istream_t 
   if (member_contains_failures (ctx, cdr_kind, insn) && dds_stream_value_construct_fails (&is1, mid_table, ops, CONSTRUCT_MEMBER, scope, ctx, &end))
   {
     /* Something in the value cannot be constructed: the member gets the
-       default value of its type */
+       default value of its type, or is absent if it is optional */
     is1.m_index = end;
-    ops = dds_stream_read_contained_member (insn, addr, allocator, mid_table, ops, sample_state);
+    ops = dds_stream_read_contained_member (insn, data, addr, allocator, mid_table, ops, sample_state);
   }
   else
   {
@@ -5138,9 +5160,16 @@ static enum dds_stream_normalize_result normalize_leaf_discard (struct normalize
    the sample whatever its setting, because a default or trimmed value could
    merge instances. A malformed setting (TC_REJECT) remains an error. No
    enclosing member can contain a failure in the topic key, so it is never
-   recorded for later. */
+   recorded for later. The value of an optional member with USE_DEFAULT
+   records its failure like DISCARD, in the member, which contains it and then
+   becomes absent. */
 static inline enum tryconstruct normalize_leaf_tryconstruct (struct normalize_state const * const st, const enum normalize_leaf_role role, const enum tryconstruct tc)
 {
+  if (role == LEAF_OPTIONAL_MEMBER && tc == TC_USE_DEFAULT)
+  {
+    assert (st->tc_failed != NULL);
+    return TC_DISCARD;
+  }
   if (role != LEAF_TOPIC_KEY || tc == TC_REJECT)
     return tc;
   assert (st->tc_failed == NULL);
@@ -6877,13 +6906,13 @@ static enum dds_stream_normalize_result normalize_member_value (struct normalize
       *ops += 2;
       return normalize_wstring (st, off, SIZE_MAX, TC_REJECT);
     case DDS_SOP_VAL_BST: {
-      const enum tryconstruct tc = normalize_leaf_tryconstruct (st, normalize_leaf_role (st, **ops), tryconstruct_mode (**ops, false));
+      const enum tryconstruct tc = normalize_leaf_tryconstruct (st, normalize_member_value_role (st, **ops), tryconstruct_mode (**ops, false));
       const uint32_t maxsz = (*ops)[2];
       *ops += 3;
       return normalize_string (st, off, maxsz, tc);
     }
     case DDS_SOP_VAL_BWSTR: {
-      const enum tryconstruct tc = normalize_leaf_tryconstruct (st, normalize_leaf_role (st, **ops), tryconstruct_mode (**ops, false));
+      const enum tryconstruct tc = normalize_leaf_tryconstruct (st, normalize_member_value_role (st, **ops), tryconstruct_mode (**ops, false));
       const uint32_t maxsz = (*ops)[2];
       *ops += 3;
       return normalize_wstring (st, off, maxsz, tc);
@@ -6907,7 +6936,7 @@ static enum dds_stream_normalize_result normalize_member_value (struct normalize
       const uint32_t *op = *ops;
       const uint32_t max = (*ops)[2];
       *ops += 3;
-      return normalize_enum (st, off, op, max, false, normalize_leaf_role (st, *op));
+      return normalize_enum (st, off, op, max, false, normalize_member_value_role (st, *op));
     }
     case DDS_SOP_VAL_BMK: {
       const uint32_t *op = *ops;

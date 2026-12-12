@@ -112,16 +112,19 @@ the other member in bounds. Both encodings produce the following results.
 | Reader policy | Seven-character string `Ab!?xyz` | Five-element sequence `[17, 258, 4660, 57005, 48879]` |
 |---|---|---|
 | `TRIM` | `Ab!?` | `[17, 258, 4660]` |
-| `USE_DEFAULT` | Present empty string | Present empty sequence |
+| `USE_DEFAULT` | Absent | Absent |
 | `DISCARD` | Only the following control arrives | Only the following control arrives |
 
 These are the construction rules in [XTypes 1.3, §7.2.2.7, Table 11](https://www.omg.org/spec/DDS-XTypes/1.3/PDF#page=72).
+`USE_DEFAULT` gives a member the default value of its type, but an optional
+member whose value is not provided is not present (§7.2.2.4.4.4.9), so
+here the member is absent.
 The member-presence rules are in [§7.2.4.4.8, Table 19](https://www.omg.org/spec/DDS-XTypes/1.3/PDF#page=83).
 The reader checks two `uint32` guards on every delivery, one after the
-optional members and one after the payload. On a trimmed or defaulted
-sample they must be `0x73519bdf` and `0xc0dec0de`. The fitting control
-uses `0x1234fedc` and `0x13579bdf`. A discarded sample has no observable
-reader-side guard.
+optional members and one after the payload. On a trimmed sample, or one
+with an absent member, they must be `0x73519bdf` and `0xc0dec0de`. The
+fitting control uses `0x1234fedc` and `0x13579bdf`. A discarded sample has
+no observable reader-side guard.
 
 For both oversized inputs, the CDR normalizer returns `DISCARD` in XCDR1
 and XCDR2. The reader drops the sample without a deserialization warning.

@@ -25,10 +25,11 @@ xmltype_case(omissions_reader_lacks_members ${discard} -e absent.xml types.xml O
 
 foreach(member string sequence)
   # XTypes 1.3 Table 11 gives a transmitted, unconstructible member the
-  # default of its type. Here that is a present empty value. TRIM instead
-  # keeps the prefix, with the other member unaffected in either case.
+  # default of its type, but an optional member whose value is not provided
+  # is not present (7.2.2.4.4.4.9), so it is absent. TRIM instead keeps the
+  # prefix, with the other member unaffected in either case.
   xmltype_case(omissions_${member}_use_default -E POLICY=use_default
-    -e empty_${member}.xml types.xml ${pair} long_${member}.xml)
+    -e absent_${member}.xml types.xml ${pair} long_${member}.xml)
   xmltype_case(omissions_${member}_trim -E POLICY=trim
     -e exact.xml types.xml ${pair} long_${member}.xml)
 

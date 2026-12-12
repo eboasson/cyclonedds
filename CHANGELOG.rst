@@ -156,13 +156,13 @@ Limitations on backwards compatibility:
   discarded. This is the first effect of the new handling of ``USE_DEFAULT``
   on values that contain others: a struct member, a union case, a sequence,
   an array, or the elements of a sequence or array of structs or unions with
-  ``USE_DEFAULT`` in the topic descriptor get their default value if
-  something inside them cannot be constructed, and an optional member is
-  then present with that value. Nothing in the key gets a default value.
-  Malformed data, a member that must be understood and a union discriminator
-  with ``DISCARD`` that cannot be constructed still reject or discard the
-  sample. Topic descriptors with ``TRIM``, or ``USE_DEFAULT`` together with
-  ``TRIM``, in these places are rejected. A sequence with ``TRIM`` still
+  ``USE_DEFAULT`` in the topic descriptor get their default value, or are
+  absent if they are optional members, if something inside them cannot be
+  constructed. Nothing in the key gets a default value. Malformed data, a
+  member that must be understood and a union discriminator with ``DISCARD``
+  that cannot be constructed still reject or discard the sample. Topic
+  descriptors with ``TRIM``, or ``USE_DEFAULT`` together with ``TRIM``, in
+  these places are rejected. A sequence with ``TRIM`` still
   discards the sample, or gives the enclosing value with ``USE_DEFAULT`` its
   default value, if an element cannot be constructed, wherever that element
   is, also beyond the bound. Giving the elements their own
@@ -198,6 +198,16 @@ Limitations on backwards compatibility:
   ``USE_DEFAULT`` for the outer elements and ``DISCARD`` for the inner
   elements, an inner element that cannot be constructed gets its default
   value, where the type information gives the whole inner array its default.
+* An optional member with ``@try_construct`` ``USE_DEFAULT`` is now absent if
+  its value cannot be constructed, as XTypes 1.3 initializes an optional
+  member whose value is not provided as not present. An optional bounded
+  string, wide string or sequence that is too long, and an optional enum
+  value that the reader does not know, used to be present with the default
+  value of its type: an empty string or sequence, or the default
+  enumerator. A bitmask value is not affected, as a reader keeps the bits
+  that its type names. ``TRIM`` still trims the value of an optional member.
+  The serialized data from ``dds_takecdr`` and ``dds_readcdr`` now keep the
+  value as received.
 
 Noteworthy bug fixes:
 

@@ -52,6 +52,19 @@ elements their own `@try_construct` contains such failures, as in
 where a string that is too long becomes empty and the sequence is still
 trimmed.
 
+## Try-construct of optional members
+
+An optional member with `USE_DEFAULT` whose value cannot be constructed is
+absent, rather than present with the default value of its type: XTypes
+initializes an optional member whose value is not provided as not present.
+This holds for every type, from a string that is too long to a struct with a
+value inside it that cannot be constructed. A bitmask with bits the reader
+does not know is not such a value: the reader drops those bits. `TRIM` still
+trims. The serialized data that `dds_takecdr` and `dds_readcdr` return keep
+the value as received, as they do for any value that gets its default value
+because something inside it cannot be constructed.
+[DDS-XTypes 1.3, §7.2.2.4.4.4.9](https://www.omg.org/spec/DDS-XTypes/1.3/PDF)
+
 ## Try-construct of array elements
 
 XTypes 1.3 gives the elements of an array a try-construct setting of their
@@ -77,7 +90,8 @@ behind a preprocessor condition.
 
 A reader follows the type information. With `USE_DEFAULT` for the member or
 case, an element that cannot be constructed gives the whole array its default
-value; with `USE_DEFAULT` for the elements, only that element. In the example,
+value, or makes an optional member absent; with `USE_DEFAULT` for the
+elements, only that element gets its default value. In the example,
 a string in `b` that is too long empties all of `b`, one in `a` only that
 string. A member of a typedef'd array has no element setting at the point of
 use, so `USE_DEFAULT` on it applies to the whole array. `TRIM` has no meaning

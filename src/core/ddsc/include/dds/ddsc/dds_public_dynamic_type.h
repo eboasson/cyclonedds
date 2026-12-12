@@ -410,8 +410,9 @@ DDS_EXPORT dds_return_t dds_dynamic_type_set_bit_bound (dds_dynamic_type_t *type
  * The try-construct value of the member or union case that holds an array
  * applies to the array as a whole, that of its elements is set with this
  * function, and is DISCARD by default. With USE_DEFAULT on the member, an
- * element that cannot be constructed gives the whole array its default value;
- * with USE_DEFAULT on the elements, only that element. TRIM on the member
+ * element that cannot be constructed gives the whole array its default value,
+ * or makes it absent if the member is optional; with USE_DEFAULT on the
+ * elements, only that element gets its default value. TRIM on the member
  * applies to elements that have DISCARD.
  *
  * @param[in,out] type Dynamic Type to set the try-construct value for. This must be a sequence or array type.
