@@ -3063,7 +3063,7 @@ static bool dds_stream_value_construct_fails (const dds_istream_t *is,
 | `dds_stream_read_union_case_value` | `dds_stream_default_union_case` (:2054), keeping the discriminator, then skip. |
 | `dds_stream_read_seq` | `initialize_sequence`, then `dds_stream_skip_sequence` (:7520). For an element-mode point, default that element. |
 | `dds_stream_read_arr` | Default all elements (member mode) or the one element (element mode). |
-| Optional EXT | The member becomes absent (R10). |
+| Optional EXT | The member becomes absent (R10). *As implemented:* present with the default value of its type, as an optional bounded sequence with USE_DEFAULT already was; the choice is open (R10). |
 
 The structure-only skip functions are valid because contained values are always fully normalized. Print (`prtf_*`) and `dds_stream_extract_key_from_data*` need no change: print shows the raw bytes, and key paths never contain.
 
@@ -3169,7 +3169,7 @@ For existing IDL this gives:
   - `set_try_construct` (:568-622) gains STRUCT, UNION, ARRAY and unbounded SEQUENCE, all DEF only. TRIM on an unbounded sequence has no effect and is not emitted (D5). It also applies to EXT members and to STU/UNI union cases (:1330-1352).
 - **Typebuilder.**
   - TK_ARRAY: elements get `typebuilder_tc_for (element_flags, …, ROLE_ELEMENT)` and the ARR op gets the position TC, both after the TRIM mapping.
-  - Nested arrays are flattened only if the outer element TC is DISCARD or the inner element TC is not DISCARD; otherwise the inner array stays a separate ARR op that carries the outer element mode.
+  - Nested arrays are always flattened, as before. *Changed during implementation:* the rule planned here (keep the inner array as a separate ARR op when the outer elements are USE_DEFAULT and the inner ones DISCARD) would add an XCDR2 DHEADER per inner array, because cdrstream writes one for every ARR whose subtype is not primitive. That is a wire change. The flattened elements take the innermost element mode that is not DISCARD, so in that one case only the failing innermost value gets its default, not the whole inner array as the TypeObject says. The release note names this lenient case.
   - `external_type_args` (:79-120) gains `tc`.
   - `get_type_flags` (:1265-1297) emits TC for EXT, SEQ, BSQ, ARR and STU/UNI JEQ4 (`get_ops_union_case` :1543-1550).
   - The SEQ case (:913-920) keeps USE_DEFAULT for unbounded sequences, and drops TRIM.
@@ -3503,7 +3503,7 @@ module TC2 {
 - Parity idlc ↔ typebuilder for `TypeBuilderTypes.idl` t50-t58, including :586, :599 and :678 (typedef and sequence-element TRIM on arrays → SUBTYPE/inner TRIM, ARR DISCARD). After commit 11 the t52 arrays `f1`, `f3`-`f5`, `f7` and `f8` reach the typebuilder with member DISCARD and element TRIM, and must still give the same ops as idlc.
 - Add to `TypeBuilderTypes.idl`: `@try_construct(TRIM) t56_bstring_arr x[2]` (TRIM has to go through two array levels), `typedef string<3> … @try_construct(TRIM) [2]` as a member, and a mixed declarator list `@try_construct(TRIM) string<3> a, b[2];`.
 - `typebuilder, array_trim_published_forms`: three received TypeObjects for `string<4>[2]`, with member/element flags TRIM/TRIM (older idlc), TRIM/DISCARD (dynamic, XML) and DISCARD/TRIM (new idlc), build identical ops.
-- `typebuilder, array_tc_flatten`: `typedef long A @try_construct(DISCARD) [3]; struct S { A b @try_construct(USE_DEFAULT) [2]; }` stays nested; with DISCARD outer elements it flattens.
+- `typebuilder, array_tc_flatten`: `typedef long A @try_construct(DISCARD) [3]; struct S { A b @try_construct(USE_DEFAULT) [2]; }` is flattened, and only the failing innermost value gets its default (changed during implementation, see the Typebuilder bullet in §2.2).
 - `typebuilder, invalid_trim_maps_to_discard`: a received TypeObject with enum TRIM or bitmask TRIM builds DISCARD ops for both reader and writer.
 - `typewrap, validate_disc_trim`: a T1|T2 discriminator is invalid, also with `AllowInvalidTryConstruct`.
 - `typewrap, validate_array_member_trim`: all of these are valid: member 0x0003 with element 0x0003; member 0x0003 with a typedef'd array whose element is 0x0001; member 0x0001 with element 0x0003. The flags need not agree.
@@ -3579,7 +3579,7 @@ All commits are part of the update. Numbers are kept stable because other packag
 - **R7. TypeIdentifier change.** Only for TRIM on an anonymous array member or case (commit 11). Nested final types stop matching until both sides are regenerated (§4). Release note.
 - **R8. Grammar extension.** The declarator annotation is non-standard; shared IDL needs `#ifdef` or typedefs.
 - **R9. Union case default.** `dds_stream_default_union_case` keeps the discriminator; it must agree with WP-U UNION-3/5/9's reading of Table 19.
-- **R10. Optional defaults.** A contained optional becomes absent; confirm with WP-U and WP-D.
+- **R10. Optional defaults.** A contained optional becomes absent; confirm with WP-U and WP-D. *Open:* the implementation makes it present with the default value of its type, which agrees with the existing behaviour for an optional bounded sequence with USE_DEFAULT (present and empty). Absent agrees with XTypes 1.3 7.2.2.4.4.4 (a member whose value is not provided is initialised as not present) but would also change that existing behaviour. The rule is applied in one place, `dds_stream_read_contained_member`.
 - **R11. Local behaviour change for discovered types** with enum TRIM (USE_DEFAULT-like → DISCARD), for dynamic and XML types with TRIM on a bitmask (accepted → refused), and for XML array-member USE_DEFAULT (per element → whole array). Release notes.
 - **R12. A TRIM sequence looks stricter than its name.** A user may expect TRIM to keep the good elements. It doesn't: a bad element with DISCARD still fails the sequence. Say so in the docs, with the remedy: give the elements their own `@try_construct`.
 - **Open: C++.** Coordinate the syntax, the array flags in `descriptor_type_meta.c` (commit 11) and the D8 warning with idlcxx.
