@@ -1206,3 +1206,38 @@ module TypeBuilderTrim {
     @try_construct(TRIM) string<3> b;
   };
 };
+
+// try-construct USE_DEFAULT on members, union cases and elements of struct
+// and union type and on unbounded sequences, which contains a failure to
+// construct something inside them; TRIM has no meaning there
+module TypeBuilderAggregateTryConstruct {
+  @final struct s { string<4> a; long b; };
+  @appendable union u switch (short) { case 1: s a; case 2: long b; };
+  @mutable struct m { @id(1) long x; };
+  @final struct t {
+    @key long k;
+    @try_construct(USE_DEFAULT) s f1;
+    @try_construct(USE_DEFAULT) u f2;
+    @optional @try_construct(USE_DEFAULT) s f3;
+    @external @try_construct(USE_DEFAULT) s f4;
+    @try_construct(USE_DEFAULT) sequence<long> f5;
+    sequence<@try_construct(USE_DEFAULT) s> f6;
+    @try_construct(USE_DEFAULT) sequence<@try_construct(USE_DEFAULT) u> f7;
+    sequence<@try_construct(USE_DEFAULT) sequence<long> > f8;
+    @try_construct(USE_DEFAULT) s f9[2];
+    @try_construct(TRIM) sequence<s> f10;
+    @try_construct(DISCARD) s f11;
+    @try_construct(USE_DEFAULT) m f12;
+    @key @try_construct(USE_DEFAULT) s f13;
+    @try_construct(USE_DEFAULT) sequence<s, 3> f14;
+  };
+  @final union cu switch (long) {
+    case 1: @try_construct(USE_DEFAULT) s a;
+    case 2: @try_construct(USE_DEFAULT) u b;
+    case 3: s c;
+    case 4: @try_construct(USE_DEFAULT) sequence<long> d;
+    case 5: @try_construct(USE_DEFAULT) @external s e;
+  };
+  @final struct tu { cu c; @try_construct(USE_DEFAULT) cu d; };
+  @mutable struct tm { @try_construct(USE_DEFAULT) s a; @try_construct(USE_DEFAULT) sequence<s> b; };
+};

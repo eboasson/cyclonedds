@@ -156,7 +156,9 @@ CU_TheoryDataPoints (ddsc_typebuilder, topic_desc) = {
                  &CdrStreamKeySize_shared_union_key_desc, &CdrStreamKeySize_shared_union_key_offsets_desc,
                  &CdrStreamMutable_newer_desc, &CdrStreamMutable_declared_desc,
                  &TypeBuilderKeylist_selected_first_desc, &TypeBuilderKeylist_ordinary_first_desc,
-                 &TypeBuilderTrim_unbounded_desc ),
+                 &TypeBuilderTrim_unbounded_desc,
+                 &TypeBuilderAggregateTryConstruct_t_desc, &TypeBuilderAggregateTryConstruct_cu_desc,
+                 &TypeBuilderAggregateTryConstruct_tu_desc, &TypeBuilderAggregateTryConstruct_tm_desc ),
 };
 #undef D
 
@@ -1386,4 +1388,78 @@ CU_Test (ddsc_typebuilder, unbounded_trim, .init = typebuilder_init, .fini = typ
   }
   CU_ASSERT_EQ (n, 5);
   CU_ASSERT_EQ (dds_delete (topic), DDS_RETCODE_OK);
+}
+
+/* The try-construct bits that idlc sets in the ops of members, union cases
+   and elements of struct and union type and of unbounded sequences (the
+   topic_desc test checks the type builder does the same) */
+struct aggr_tc_op { const char *what; uint32_t op, type, subtype, arg, tc; };
+
+static void check_aggr_tc_ops (const dds_topic_descriptor_t *desc, const struct aggr_tc_op *exp, size_t nexp)
+{
+  const uint32_t tc_ops = DDS_OP_FLAG_TYPE_TC_DEF | DDS_OP_FLAG_TYPE_TC_TRIM | DDS_OP_FLAG_SUBTYPE_TC_DEF | DDS_OP_FLAG_SUBTYPE_TC_TRIM;
+  for (size_t k = 0; k < nexp; k++)
+  {
+    tprintf ("%s\n", exp[k].what);
+    // the ops of the topic type come first, those of nested types may have
+    // instructions that look the same
+    bool found = false;
+    for (uint32_t i = 0; i + 1 < desc->m_nops && !found; i++)
+    {
+      // the member offset of an ADR, the label of a JEQ4
+      const uint32_t insn = desc->m_ops[i];
+      if (DDS_OP (insn) != exp[k].op || desc->m_ops[i + 1] != exp[k].arg)
+        continue;
+      if (exp[k].op == DDS_OP_ADR && (DDS_OP_TYPE (insn) != exp[k].type || (exp[k].subtype && DDS_OP_SUBTYPE (insn) != exp[k].subtype)))
+        continue;
+      if (exp[k].op == DDS_OP_JEQ4 && DDS_JEQ_TYPE (insn) != exp[k].type)
+        continue;
+      // the offset in a JEQ4 to the ops of the case overlaps the subtype bits
+      const uint32_t mask = (exp[k].op == DDS_OP_JEQ4) ? (DDS_OP_FLAG_TYPE_TC_DEF | DDS_OP_FLAG_TYPE_TC_TRIM) : tc_ops;
+      CU_ASSERT_EQ (insn & mask, exp[k].tc);
+      found = true;
+    }
+    CU_ASSERT (found);
+  }
+}
+
+CU_Test (ddsc_typebuilder, aggregate_try_construct_ops)
+{
+#define T(m) offsetof (TypeBuilderAggregateTryConstruct_t, m)
+#define DEF DDS_OP_FLAG_TYPE_TC_DEF
+#define SUBDEF DDS_OP_FLAG_SUBTYPE_TC_DEF
+  static const struct aggr_tc_op exp_t[] = {
+    { "struct", DDS_OP_ADR, DDS_OP_VAL_EXT, 0, T(f1), DEF },
+    { "union", DDS_OP_ADR, DDS_OP_VAL_EXT, 0, T(f2), DEF },
+    { "optional", DDS_OP_ADR, DDS_OP_VAL_EXT, 0, T(f3), DEF },
+    { "external", DDS_OP_ADR, DDS_OP_VAL_EXT, 0, T(f4), DEF },
+    { "unbounded sequence", DDS_OP_ADR, DDS_OP_VAL_SEQ, DDS_OP_VAL_4BY, T(f5), DEF },
+    { "struct element", DDS_OP_ADR, DDS_OP_VAL_SEQ, DDS_OP_VAL_STU, T(f6), SUBDEF },
+    { "unbounded sequence of unions", DDS_OP_ADR, DDS_OP_VAL_SEQ, DDS_OP_VAL_UNI, T(f7), DEF | SUBDEF },
+    { "sequence element", DDS_OP_ADR, DDS_OP_VAL_SEQ, DDS_OP_VAL_SEQ, T(f8), SUBDEF },
+    { "array of structs", DDS_OP_ADR, DDS_OP_VAL_ARR, DDS_OP_VAL_STU, T(f9), SUBDEF },
+    { "unbounded sequence, trim", DDS_OP_ADR, DDS_OP_VAL_SEQ, DDS_OP_VAL_STU, T(f10), 0 },
+    { "struct, discard", DDS_OP_ADR, DDS_OP_VAL_EXT, 0, T(f11), 0 },
+    { "mutable struct", DDS_OP_ADR, DDS_OP_VAL_EXT, 0, T(f12), DEF },
+    { "key", DDS_OP_ADR, DDS_OP_VAL_EXT, 0, T(f13), DEF },
+    { "bounded sequence", DDS_OP_ADR, DDS_OP_VAL_BSQ, DDS_OP_VAL_STU, T(f14), DEF }
+  };
+  static const struct aggr_tc_op exp_cu[] = {
+    { "struct case", DDS_OP_JEQ4, DDS_OP_VAL_STU, 0, 1, DEF },
+    { "union case", DDS_OP_JEQ4, DDS_OP_VAL_UNI, 0, 2, DEF },
+    { "struct case, discard", DDS_OP_JEQ4, DDS_OP_VAL_STU, 0, 3, 0 },
+    { "external case", DDS_OP_JEQ4, DDS_OP_VAL_STU, 0, 5, DEF }
+  };
+#undef SUBDEF
+#undef DEF
+#undef T
+  check_aggr_tc_ops (&TypeBuilderAggregateTryConstruct_t_desc, exp_t, sizeof (exp_t) / sizeof (exp_t[0]));
+  check_aggr_tc_ops (&TypeBuilderAggregateTryConstruct_cu_desc, exp_cu, sizeof (exp_cu) / sizeof (exp_cu[0]));
+
+  /* The ops validation accepts them */
+  struct dds_cdrstream_desc desc;
+  CU_ASSERT_EQ (dds_cdrstream_desc_from_topic_desc (&desc, &TypeBuilderAggregateTryConstruct_t_desc), DDS_RETCODE_OK);
+  dds_cdrstream_desc_fini (&desc, &dds_cdrstream_default_allocator);
+  CU_ASSERT_EQ (dds_cdrstream_desc_from_topic_desc (&desc, &TypeBuilderAggregateTryConstruct_cu_desc), DDS_RETCODE_OK);
+  dds_cdrstream_desc_fini (&desc, &dds_cdrstream_default_allocator);
 }

@@ -117,6 +117,7 @@ struct typebuilder_type
     struct
     {
       struct typebuilder_aggregated_type_ref external_type;
+      enum typebuilder_try_construct tc;
     } external_type_args;
   } args;
 };
@@ -916,6 +917,13 @@ static dds_return_t typebuilder_add_type_metadata (struct typebuilder_data *tbd,
         if (tc != TYPEBUILDER_TC_REJECT && tc != TYPEBUILDER_TC_DISCARD)
           tb_type->args.collection_args.tc = tc;
       }
+      else if (tc == TYPEBUILDER_TC_USE_DEFAULT)
+      {
+        /* An unbounded sequence is never too long, so TRIM has no effect on
+           it, but with USE_DEFAULT it gets its default value if an element
+           cannot be constructed */
+        tb_type->args.collection_args.tc = tc;
+      }
       if (!(tb_type->args.collection_args.element_type.type = ddsrt_calloc (1, sizeof (*tb_type->args.collection_args.element_type.type))))
       {
         ret = DDS_RETCODE_OUT_OF_RESOURCES;
@@ -983,6 +991,10 @@ static dds_return_t typebuilder_add_type_metadata (struct typebuilder_data *tbd,
           return ret;
       }
       tb_type->args.external_type_args.external_type.type = aggrtype;
+      /* With USE_DEFAULT a struct or union gets its default value if
+         something inside it cannot be constructed; it has no length to
+         TRIM */
+      tb_type->args.external_type_args.tc = (tc == TYPEBUILDER_TC_USE_DEFAULT) ? tc : TYPEBUILDER_TC_DISCARD;
       break;
     }
     case DDS_XTypes_TK_ANNOTATION:
@@ -1299,7 +1311,13 @@ static uint32_t get_type_flags (const struct typebuilder_type *tb_type, bool for
       flags |= get_tryconstruct_flags (tb_type->args.string_args.tc, for_subtype);
       break;
     case DDS_OP_VAL_BSQ:
+    case DDS_OP_VAL_SEQ:
       flags |= get_tryconstruct_flags (tb_type->args.collection_args.tc, for_subtype);
+      break;
+    case DDS_OP_VAL_EXT:
+    case DDS_OP_VAL_STU:
+    case DDS_OP_VAL_UNI:
+      flags |= get_tryconstruct_flags (tb_type->args.external_type_args.tc, for_subtype);
       break;
     default:
       break;
@@ -1406,6 +1424,7 @@ static dds_return_t get_ops_type (struct typebuilder_type *tb_type, uint32_t fla
     }
     case DDS_OP_VAL_EXT: {
       bool ext = flags & DDS_OP_FLAG_EXT;
+      flags |= get_type_flags (tb_type, false);
       tb_type->args.external_type_args.external_type.ref_base = ops->index;
       PUSH_OP ((uint32_t) DDS_OP_ADR | (uint32_t) DDS_OP_TYPE_EXT | flags);
       PUSH_ARG (member_offset);

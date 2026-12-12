@@ -167,6 +167,15 @@ Limitations on backwards compatibility:
   default value, if an element cannot be constructed, wherever that element
   is, also beyond the bound. Giving the elements their own
   ``@try_construct`` contains such failures.
+* ``idlc`` and the topic descriptor builder now put ``@try_construct``
+  ``USE_DEFAULT`` of struct members, union cases and unbounded sequences of
+  any type, and of the elements of sequences and arrays of structs and
+  unions, in the topic descriptor. A reader now gives such a value its
+  default value if something inside it cannot be constructed, for example an
+  enum value or a too long string in a struct, where it used to discard the
+  sample. ``TRIM`` on these has no meaning and is left out, the type
+  information does not change. An older library accepts topic descriptors
+  with these settings, but ignores them and discards such samples as before.
 
 Noteworthy bug fixes:
 

@@ -350,7 +350,7 @@ module CdrStreamTryconstructReadCtx {
 // USE_DEFAULT that get their default value if something inside them cannot
 // be constructed. The writer types (suffix W) have longer strings and more
 // enumerators. Where idlc does not yet emit the try-construct setting of an
-// aggregate in the ops, the test sets it.
+// array in the ops, the test sets it.
 module CdrStreamTryconstructContain {
   @final struct InR { string<4> s; unsigned long x; };
   @final struct InW { string<8> s; unsigned long x; };
@@ -375,7 +375,8 @@ module CdrStreamTryconstructContain {
   @final struct TrW { sequence<string<8> > t; sequence<string<8> > u; };
   @final struct TrOR { @try_construct(USE_DEFAULT) TrR in; unsigned long g; };
   @final struct TrOW { TrW in; unsigned long g; };
-  // b with USE_DEFAULT for the array, e with USE_DEFAULT for its elements
+  // b with USE_DEFAULT for the array and its elements, e with USE_DEFAULT
+  // for its elements
   @final struct ArR { @try_construct(USE_DEFAULT) InR b[2]; InR e[2]; unsigned long g; };
   @final struct ArW { InW b[2]; InW e[2]; unsigned long g; };
   @final struct OptR { @optional @try_construct(USE_DEFAULT) InR in; unsigned long g; };
@@ -410,4 +411,23 @@ module CdrStreamTryconstructContain {
     unsigned long g;
   };
   @final struct DeepW { DeepInW o; sequence<InW> q; unsigned long g; };
+};
+
+// A member with USE_DEFAULT that contains an enum value the reader does not
+// know in a type that is otherwise laid out in memory as in CDR
+module CdrStreamTryconstructContainFlat {
+  @final struct InR { CdrStreamTryconstructContain::E2 e; unsigned long x; };
+  @final struct InW { CdrStreamTryconstructContain::E3 e; unsigned long x; };
+  @final struct OutR { unsigned long a; @try_construct(USE_DEFAULT) InR in; unsigned long g; };
+  @final struct OutW { unsigned long a; InW in; unsigned long g; };
+  // Nothing in P can fail, so USE_DEFAULT does not prevent copying
+  @final struct P { long x, y; };
+  @final struct PR { unsigned long a; @try_construct(USE_DEFAULT) P p; unsigned long g; };
+};
+
+// An array that gets its default value as a whole, which idlc does not
+// emit, so the test sets it
+module CdrStreamTryconstructContainArray {
+  @final struct AwR { CdrStreamTryconstructContain::InR b[2]; unsigned long g; };
+  @final struct AwW { CdrStreamTryconstructContain::InW b[2]; unsigned long g; };
 };

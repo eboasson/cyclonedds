@@ -1297,8 +1297,21 @@ static inline bool check_optimize_impl (enum dds_cdr_enc_version xcdr_version, c
   return true;
 }
 
+/* Normalizing leaves a value that cannot be constructed inside a member or
+   array with try-construct USE_DEFAULT as it is, and reading gives the member
+   or array its default value instead. Copying the data would copy that value.
+   In a type that can be copied, only an enum value that the reader does not
+   know can be such a value, and only if the enum has DISCARD: integers cannot
+   fail, a bitmask can only be copied if it names every bit, and normalizing
+   gives an enum with USE_DEFAULT its default value in place. Whether an enum
+   with DISCARD is inside a member or array with USE_DEFAULT is CONTAINED. */
+static bool check_optimize_enum_may_be_contained (bool contained, uint32_t insn, bool for_subtype)
+{
+  return contained && tryconstruct_mode (insn, for_subtype) == TC_DISCARD;
+}
+
 ddsrt_nonnull_all
-static uint32_t dds_stream_check_optimize1 (const struct dds_cdrstream_desc *desc, enum dds_cdr_enc_version xcdr_version, const uint32_t *ops, uint32_t off, uint32_t member_offs)
+static uint32_t dds_stream_check_optimize1 (const struct dds_cdrstream_desc *desc, enum dds_cdr_enc_version xcdr_version, const uint32_t *ops, uint32_t off, uint32_t member_offs, bool contained)
 {
   uint32_t insn;
   while ((insn = *ops) != DDS_OP_RTS)
@@ -1320,6 +1333,8 @@ static uint32_t dds_stream_check_optimize1 (const struct dds_cdrstream_desc *des
         ops += 2;
         break;
       case DDS_SOP_VAL_ENU:
+        if (check_optimize_enum_may_be_contained (contained, insn, false))
+          return 0;
         if (DDS_OP_TYPE_SZ (insn) != 4 || !check_optimize_impl (xcdr_version, ops, sizeof (uint32_t), 1, &off, member_offs))
           return 0;
         ops += 3;
@@ -1348,6 +1363,8 @@ static uint32_t dds_stream_check_optimize1 (const struct dds_cdrstream_desc *des
           case DDS_SOP_VAL_ENU:
             if (xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_2) /* xcdr2 arrays have a dheader for non-primitive types */
               return 0;
+            if (check_optimize_enum_may_be_contained (contained || tryconstruct_mode (insn, false) == TC_USE_DEFAULT, insn, true))
+              return 0;
             if (DDS_OP_TYPE_SZ (insn) != 4 || !check_optimize_impl (xcdr_version, ops, sizeof (uint32_t), ops[2], &off, member_offs))
               return 0;
             ops += 4;
@@ -1369,7 +1386,7 @@ static uint32_t dds_stream_check_optimize1 (const struct dds_cdrstream_desc *des
         const uint32_t *jsr_ops = ops + DDS_OP_ADR_JSR (ops[2]);
         const uint32_t jmp = DDS_OP_ADR_JMP (ops[2]);
         if (DDS_OP_ADR_JSR (ops[2]) > 0)
-          off = dds_stream_check_optimize1 (desc, xcdr_version, jsr_ops, off, member_offs + ops[1]);
+          off = dds_stream_check_optimize1 (desc, xcdr_version, jsr_ops, off, member_offs + ops[1], contained || tryconstruct_mode (insn, false) == TC_USE_DEFAULT);
         ops += jmp ? jmp : 3;
         break;
       }
@@ -1394,7 +1411,7 @@ size_t dds_stream_check_optimize (const struct dds_cdrstream_desc *desc, enum dd
 {
   if (desc->member_ids.enum_value_sets != NULL)
     return 0;
-  size_t opt_size = dds_stream_check_optimize1 (desc, xcdr_version, desc->ops.ops, 0, 0);
+  size_t opt_size = dds_stream_check_optimize1 (desc, xcdr_version, desc->ops.ops, 0, 0, false);
   // off < desc can occur if desc->size includes "trailing" padding
   assert (opt_size <= desc->size);
   return opt_size;

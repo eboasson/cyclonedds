@@ -7250,8 +7250,9 @@ CU_Test (ddsc_cdrstream, tryconstruct_read_key_context)
 #define CT(n) CdrStreamTryconstructContain_##n
 
 /* Sets FLAG in every instruction with opcode OP, type TYPE, subtype SUBTYPE
-   (unless 0) and member offset OFF (for a JEQ4: the offset of the case) */
-struct contain_patch { uint32_t op, type, subtype, off, flag; };
+   (unless 0) and member offset OFF (for a JEQ4: the offset of the case), or
+   if EMITTED, checks that idlc has set it in all of them */
+struct contain_patch { uint32_t op, type, subtype, off, flag; bool emitted; };
 
 static uint32_t *contain_patched_ops (const dds_topic_descriptor_t *td, const struct contain_patch *patches)
 {
@@ -7264,7 +7265,10 @@ static uint32_t *contain_patched_ops (const dds_topic_descriptor_t *td, const st
       if (DDS_OP (ops[i]) == p->op && DDS_OP_TYPE (ops[i]) == p->type && (p->subtype == 0 || DDS_OP_SUBTYPE (ops[i]) == p->subtype) &&
           ops[i + (p->op == DDS_OP_JEQ4 ? 2 : 1)] == p->off)
       {
-        ops[i] |= p->flag;
+        if (p->emitted)
+          CU_ASSERT_EQ (ops[i] & p->flag, p->flag);
+        else
+          ops[i] |= p->flag;
         n++;
       }
     }
@@ -7461,7 +7465,7 @@ static void contain_check_ar_b (const void *vr)
 {
   const CT(ArR) *r = vr;
   contain_check_in (&r->b[0], "", 0);
-  contain_check_in (&r->b[1], "", 0);
+  contain_check_in (&r->b[1], "b", 2);
   contain_check_in (&r->e[0], "c", 3);
   contain_check_in (&r->e[1], "d", 4);
   CU_ASSERT_EQ (r->g, 7);
@@ -7474,6 +7478,15 @@ static void contain_check_ar_e (const void *vr)
   contain_check_in (&r->b[1], "b", 2);
   contain_check_in (&r->e[0], "c", 3);
   contain_check_in (&r->e[1], "", 0);
+  CU_ASSERT_EQ (r->g, 7);
+}
+
+static CdrStreamTryconstructContainArray_AwW contain_aw_bad = { .b = { { "a", 1 }, CT_IN_BAD }, .g = 7 };
+static void contain_check_aw (const void *vr)
+{
+  const CdrStreamTryconstructContainArray_AwR *r = vr;
+  contain_check_in (&r->b[0], "", 0);
+  contain_check_in (&r->b[1], "", 0);
   CU_ASSERT_EQ (r->g, 7);
 }
 
@@ -7555,25 +7568,29 @@ static void contain_check_deep_within (const void *vr)
 
 #define CT_DEF DDS_OP_FLAG_TYPE_TC_DEF
 #define CT_SUBDEF DDS_OP_FLAG_SUBTYPE_TC_DEF
-#define CT_EXT(t, m) { DDS_OP_ADR, DDS_OP_VAL_EXT, 0, offsetof (CT(t), m), CT_DEF }
-#define CT_CASE(t, m) { DDS_OP_JEQ4, DDS_OP_VAL_STU, 0, offsetof (CT(t), m), CT_DEF }
-#define CT_END { 0, 0, 0, 0, 0 }
+#define CT_EXT(t, m) { DDS_OP_ADR, DDS_OP_VAL_EXT, 0, offsetof (CT(t), m), CT_DEF, true }
+#define CT_CASE(t, m) { DDS_OP_JEQ4, DDS_OP_VAL_STU, 0, offsetof (CT(t), m), CT_DEF, true }
+#define CT_END { 0, 0, 0, 0, 0, false }
 
-/* The try-construct settings in the reader types that idlc does not emit in
-   the ops */
+/* The try-construct settings in the reader types that idlc emits in the ops,
+   and those of arrays, that the test sets */
 static const struct contain_patch contain_patch_out[] = { CT_EXT (OutR, in), CT_END };
 static const struct contain_patch contain_patch_outk[] = { CT_EXT (OutKR, in), CT_END };
 static const struct contain_patch contain_patch_u[] = { CT_CASE (UR, _u.a), CT_END };
 static const struct contain_patch contain_patch_sq[] = {
-  { DDS_OP_ADR, DDS_OP_VAL_SEQ, DDS_OP_VAL_STU, offsetof (CT(SqR), w), CT_SUBDEF },
-  { DDS_OP_ADR, DDS_OP_VAL_SEQ, DDS_OP_VAL_STU, offsetof (CT(SqR), z), CT_DEF },
+  { DDS_OP_ADR, DDS_OP_VAL_SEQ, DDS_OP_VAL_STU, offsetof (CT(SqR), w), CT_SUBDEF, true },
+  { DDS_OP_ADR, DDS_OP_VAL_SEQ, DDS_OP_VAL_STU, offsetof (CT(SqR), z), CT_DEF, true },
   CT_END
 };
 static const struct contain_patch contain_patch_none[] = { CT_END };
 static const struct contain_patch contain_patch_tro[] = { CT_EXT (TrOR, in), CT_END };
 static const struct contain_patch contain_patch_ar[] = {
-  { DDS_OP_ADR, DDS_OP_VAL_ARR, DDS_OP_VAL_STU, offsetof (CT(ArR), b), CT_DEF },
-  { DDS_OP_ADR, DDS_OP_VAL_ARR, DDS_OP_VAL_STU, offsetof (CT(ArR), e), CT_SUBDEF },
+  { DDS_OP_ADR, DDS_OP_VAL_ARR, DDS_OP_VAL_STU, offsetof (CT(ArR), b), CT_SUBDEF, true },
+  { DDS_OP_ADR, DDS_OP_VAL_ARR, DDS_OP_VAL_STU, offsetof (CT(ArR), e), CT_SUBDEF, false },
+  CT_END
+};
+static const struct contain_patch contain_patch_aw[] = {
+  { DDS_OP_ADR, DDS_OP_VAL_ARR, DDS_OP_VAL_STU, offsetof (CdrStreamTryconstructContainArray_AwR, b), CT_DEF, false },
   CT_END
 };
 static const struct contain_patch contain_patch_opt[] = { CT_EXT (OptR, in), CT_END };
@@ -7583,7 +7600,7 @@ static const struct contain_patch contain_patch_b[] = { CT_EXT (BR, u), CT_END }
 static const struct contain_patch contain_patch_mu[] = { CT_EXT (MuR, in), CT_END };
 static const struct contain_patch contain_patch_deep[] = {
   CT_EXT (DeepR, o), CT_EXT (DeepInR, in),
-  { DDS_OP_ADR, DDS_OP_VAL_BSQ, DDS_OP_VAL_STU, offsetof (CT(DeepR), q), CT_SUBDEF },
+  { DDS_OP_ADR, DDS_OP_VAL_BSQ, DDS_OP_VAL_STU, offsetof (CT(DeepR), q), CT_SUBDEF, true },
   CT_END
 };
 
@@ -7623,9 +7640,10 @@ CU_Test (ddsc_cdrstream, tryconstruct_containment)
     { "unbounded sequence, discard", T(TrW, TrR), contain_patch_none, &contain_tr_u_bad, sizeof (CT(TrR)), DROP, 0 },
     { "member, trimmed sequence", T(TrOW, TrOR), contain_patch_tro, &contain_tro_bad, sizeof (CT(TrOR)), OK, contain_check_tro_default },
     { "member, trimmed sequence beyond bound", T(TrOW, TrOR), contain_patch_tro, &contain_tro_bad_beyond, sizeof (CT(TrOR)), OK, contain_check_tro_default },
-    // b: the whole array, e: an element
+    // the annotation of an array member applies to its elements
     { "array", T(ArW, ArR), contain_patch_ar, &contain_ar_b_bad, sizeof (CT(ArR)), OK, contain_check_ar_b },
     { "array element", T(ArW, ArR), contain_patch_ar, &contain_ar_e_bad, sizeof (CT(ArR)), OK, contain_check_ar_e },
+    { "whole array", &CdrStreamTryconstructContainArray_AwW_desc, &CdrStreamTryconstructContainArray_AwR_desc, contain_patch_aw, &contain_aw_bad, sizeof (CdrStreamTryconstructContainArray_AwR), OK, contain_check_aw },
     // a sent optional member is present, with its default value
     { "optional member", T(OptW, OptR), contain_patch_opt, &contain_opt_bad, sizeof (CT(OptR)), OK, contain_check_opt_default },
     { "optional member, absent", T(OptW, OptR), contain_patch_opt, &contain_opt_absent, sizeof (CT(OptR)), OK, contain_check_opt_absent },
@@ -7682,6 +7700,51 @@ CU_Test (ddsc_cdrstream, tryconstruct_containment)
     dds_cdrstream_desc_fini (&rdesc, &dds_cdrstream_default_allocator);
     ddsrt_free (ops);
   }
+}
+
+CU_Test (ddsc_cdrstream, tryconstruct_containment_flat)
+{
+  /* A type in which every member has the same layout in memory as in CDR is
+     read by copying the data, but that would copy an enum value that the
+     reader does not know into a member that should get its default value */
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  static const CdrStreamTryconstructContainFlat_OutW w = { .a = 1, .in = { .e = CdrStreamTryconstructContain_E3C, .x = 5 }, .g = 7 };
+  struct dds_cdrstream_desc rdesc, wdesc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&rdesc, &CdrStreamTryconstructContainFlat_OutR_desc), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&wdesc, &CdrStreamTryconstructContainFlat_OutW_desc), DDS_RETCODE_OK);
+  rdesc.opt_size_xcdr1 = dds_stream_check_optimize (&rdesc, XCDR1);
+  rdesc.opt_size_xcdr2 = dds_stream_check_optimize (&rdesc, XCDR2);
+  static const enum dds_cdr_enc_version versions[] = { XCDR1, XCDR2 };
+  for (size_t v = 0; v < sizeof (versions) / sizeof (versions[0]); v++)
+  {
+    tprintf ("xcdr%d\n", versions[v] == XCDR1 ? 1 : 2);
+    // without USE_DEFAULT, the type would be copied
+    CU_ASSERT_NEQ (dds_stream_check_optimize (&wdesc, versions[v]), 0);
+    CdrStreamTryconstructContainFlat_OutR r;
+    memset (&r, 0xff, sizeof (r));
+    CU_ASSERT_EQ (contain_normalize (&CdrStreamTryconstructContainFlat_OutW_desc, &rdesc, &w, versions[v], false, &r, NULL, 0), DDS_STREAM_NORMALIZE_SUCCESS);
+    CU_ASSERT_EQ (r.a, 1);
+    CU_ASSERT_EQ (r.in.e, CdrStreamTryconstructContain_E2A);
+    CU_ASSERT_EQ (r.in.x, 0);
+    CU_ASSERT_EQ (r.g, 7);
+  }
+  dds_cdrstream_desc_fini (&wdesc, a);
+  dds_cdrstream_desc_fini (&rdesc, a);
+
+  /* A member with USE_DEFAULT that contains nothing that can fail is still
+     copied */
+  static const CdrStreamTryconstructContainFlat_PR pw = { .a = 1, .p = { .x = -2, .y = 3 }, .g = 7 };
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&rdesc, &CdrStreamTryconstructContainFlat_PR_desc), DDS_RETCODE_OK);
+  for (size_t v = 0; v < sizeof (versions) / sizeof (versions[0]); v++)
+  {
+    tprintf ("PR xcdr%d\n", versions[v] == XCDR1 ? 1 : 2);
+    CU_ASSERT_NEQ (dds_stream_check_optimize (&rdesc, versions[v]), 0);
+    CdrStreamTryconstructContainFlat_PR r;
+    memset (&r, 0xff, sizeof (r));
+    CU_ASSERT_EQ (contain_normalize (&CdrStreamTryconstructContainFlat_PR_desc, &rdesc, &pw, versions[v], false, &r, NULL, 0), DDS_STREAM_NORMALIZE_SUCCESS);
+    CU_ASSERT_EQ (memcmp (&r, &pw, sizeof (r)), 0);
+  }
+  dds_cdrstream_desc_fini (&rdesc, a);
 }
 
 CU_Test (ddsc_cdrstream, tryconstruct_containment_truncated)

@@ -571,6 +571,7 @@ static void set_try_construct (uint32_t *flags, const idl_type_spec_t *type_spec
   assert (!idl_is_typedef (type_spec) && !idl_is_forward (type_spec));
 
   bool final_check = false;
+  bool has_length = true;
   switch (idl_type (type_spec))
   {
     case IDL_STRING:
@@ -579,8 +580,17 @@ static void set_try_construct (uint32_t *flags, const idl_type_spec_t *type_spec
         return;
       break;
     case IDL_SEQUENCE:
+      // An unbounded sequence is never too long, so TRIM has no effect on it
+      // (XTypes 1.3 Table 11), but USE_DEFAULT gives it its default value if
+      // an element cannot be constructed
       if (!idl_is_bounded(type_spec))
-        return;
+        has_length = false;
+      break;
+    case IDL_STRUCT:
+    case IDL_UNION:
+      // USE_DEFAULT gives the value its default if something inside it
+      // cannot be constructed; there is no length to TRIM
+      has_length = false;
       break;
     case IDL_ENUM:
       // @final enum gets marked as "reject", @appendable gets marked as
@@ -610,7 +620,8 @@ static void set_try_construct (uint32_t *flags, const idl_type_spec_t *type_spec
         *flags |= 0;
         break;
       case IDL_TRIM:
-        *flags |= (for_subtype ? DDS_OP_FLAG_SUBTYPE_TC_TRIM : DDS_OP_FLAG_TYPE_TC_TRIM);
+        if (has_length)
+          *flags |= (for_subtype ? DDS_OP_FLAG_SUBTYPE_TC_TRIM : DDS_OP_FLAG_TYPE_TC_TRIM);
         break;
       case IDL_USE_DEFAULT:
         *flags |= (for_subtype ? DDS_OP_FLAG_SUBTYPE_TC_DEF : DDS_OP_FLAG_TYPE_TC_DEF);
@@ -1348,7 +1359,9 @@ emit_case(
       }
     }
 
-    if (case_type == INLINE)
+    /* The ops of an in-union case carry its try-construct themselves, a case
+       of struct or union type has it in the JEQ4 */
+    if (case_type == INLINE || case_type == EXTERNAL)
       set_try_construct (&opcode, type_spec, _case->try_construct.value, false);
 
     if ((ret = push_field(descriptor, _case, NULL)))
