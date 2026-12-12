@@ -630,6 +630,62 @@ static void set_try_construct (uint32_t *flags, const idl_type_spec_t *type_spec
   }
 }
 
+/* Splits the try-construct mode POSITION of the member, union case or
+   sequence element that holds an array between the ARR op itself (*ARR_TC)
+   and its elements (*ELEM_TC, which holds the mode of the elements in the
+   type object on entry, see array_element_try_construct), following the type
+   object (XTypes 1.3 7.3.1.2.1.12).
+
+   TRIM only applies to values that have a length (Table 11), so TRIM at the
+   position of an array means TRIM on its elements: the array gets DISCARD,
+   and elements with DISCARD get TRIM. That is how older idlc publishes TRIM
+   on an anonymous array, and the only way to write it for a typedef'd one.
+
+   The type builder implements the same rules (ddsi_typebuilder.c), and a
+   test checks that the ops of both are the same. */
+static void array_try_construct (idl_try_construct_t position, idl_try_construct_t *arr_tc, idl_try_construct_t *elem_tc)
+{
+  if (position == IDL_TRIM)
+  {
+    *arr_tc = IDL_DISCARD;
+    if (*elem_tc == IDL_DISCARD)
+      *elem_tc = IDL_TRIM;
+  }
+  else
+  {
+    *arr_tc = position;
+  }
+}
+
+/* The mode of the elements of array declarator DECLARATOR in the ops, given
+   the mode ELEM_TC of the elements of the array of which they are the
+   elements, or DISCARD if there is none. The ops flatten arrays of typedef'd
+   arrays into one array, which leaves no op for the inner arrays, so an
+   element mode of DISCARD takes that of the enclosing level. With
+   USE_DEFAULT for elements that are arrays of strings with DISCARD, a string
+   that cannot be constructed then gets its default value, rather than the
+   inner array that contains it. Keeping the inner arrays apart in the ops
+   would change the XCDR2 representation, which has a single DHEADER for the
+   flattened array. */
+static idl_try_construct_t array_element_try_construct (const idl_declarator_t *declarator, idl_try_construct_t elem_tc)
+{
+  const idl_try_construct_t tc = idl_array_element_try_construct (declarator);
+  return (tc != IDL_DISCARD) ? tc : elem_tc;
+}
+
+/* Whether a value of type TYPE_SPEC can fail to be constructed. A
+   try-construct mode on an array of values that cannot has no effect, and
+   leaving it out keeps arrays of primitives eligible for copying the data. */
+static bool may_fail_construction (const idl_type_spec_t *type_spec)
+{
+  type_spec = idl_strip (type_spec, IDL_STRIP_ALIASES|IDL_STRIP_FORWARD);
+  if (idl_is_base_type (type_spec))
+    return false;
+  if (idl_is_xstring (type_spec))
+    return idl_is_bounded (type_spec);
+  return true;
+}
+
 static idl_retcode_t add_typecode(const idl_pstate_t *pstate, const idl_type_spec_t *type_spec, uint32_t shift, bool struct_union_ext, uint32_t *add_to)
 {
   assert(add_to && (shift == 8 || shift == 16));
@@ -1815,27 +1871,29 @@ emit_sequence(
     }
 
     /* Array frames hold declarators, even when the dimensions come from a
-       typedef. The enclosing member, case or sequence supplies try-construct. */
+       typedef, and the mode of their elements. Otherwise the enclosing
+       member, case or sequence supplies try-construct. */
     idl_try_construct_t tc;
-    const struct stack_type *owner = stype;
-    while (idl_is_declarator (owner->node))
-      owner = owner->previous;
-    if (idl_is_struct (owner->node))
+    if (idl_is_declarator (stype->node))
     {
-      assert (idl_is_member (idl_parent(owner->fields->node)));
-      idl_member_t *m = (idl_member_t *) idl_parent(owner->fields->node);
+      tc = stype->elem_try_construct;
+    }
+    else if (idl_is_struct (stype->node))
+    {
+      assert (idl_is_member (idl_parent(stype->fields->node)));
+      idl_member_t *m = (idl_member_t *) idl_parent(stype->fields->node);
       tc = m->try_construct.value;
     }
-    else if (idl_is_union (owner->node))
+    else if (idl_is_union (stype->node))
     {
-      assert (idl_is_case (owner->fields->node));
-      idl_case_t *m = (idl_case_t *) owner->fields->node;
+      assert (idl_is_case (stype->fields->node));
+      idl_case_t *m = (idl_case_t *) stype->fields->node;
       tc = m->try_construct.value;
     }
     else
     {
-      assert (idl_is_sequence (owner->node));
-      idl_sequence_t *m = (idl_sequence_t *) owner->node;
+      assert (idl_is_sequence (stype->node));
+      idl_sequence_t *m = (idl_sequence_t *) stype->node;
       tc = m->elem_try_construct.value;
     }
     set_try_construct (&opcode, node, tc, false);
@@ -1893,24 +1951,30 @@ emit_array(
   const idl_type_spec_t *type_spec;
   bool simple = false;
   uint32_t dims = 1;
+  idl_try_construct_t elem_tc;
 
   if (idl_is_array(node)) {
     if (!idl_array_size(node, &dims))
       return IDL_RETCODE_BAD_PARAMETER;
+    elem_tc = array_element_try_construct(node, IDL_DISCARD);
     type_spec = idl_strip(idl_type_spec(node), IDL_STRIP_FORWARD);
   } else {
     type_spec = idl_strip(idl_type_spec(node), IDL_STRIP_ALIASES|IDL_STRIP_FORWARD);
     assert(idl_is_array(type_spec));
     if (!idl_array_size(type_spec, &dims))
       return IDL_RETCODE_BAD_PARAMETER;
+    elem_tc = array_element_try_construct(type_spec, IDL_DISCARD);
     type_spec = idl_type_spec(type_spec);
   }
 
   /* resolve aliases, squash multi-dimensional arrays */
-  for (; idl_is_alias(type_spec); type_spec = idl_type_spec(type_spec))
-    if (idl_is_array(type_spec) &&
-        !idl_multiply_by_array_size(type_spec, &dims))
+  for (; idl_is_alias(type_spec); type_spec = idl_type_spec(type_spec)) {
+    if (!idl_is_array(type_spec))
+      continue;
+    if (!idl_multiply_by_array_size(type_spec, &dims))
       return IDL_RETCODE_BAD_PARAMETER;
+    elem_tc = array_element_try_construct(type_spec, elem_tc);
+  }
 
   simple = (idl_mask(type_spec) & (IDL_BASE_TYPE|IDL_STRING|IDL_WSTRING|IDL_ENUM|IDL_BITMASK)) != 0;
 
@@ -1947,7 +2011,7 @@ emit_array(
     uint32_t off;
     uint32_t opcode = DDS_OP_ADR | DDS_OP_TYPE_ARR;
     uint32_t order = 0;
-    idl_try_construct_t tc = IDL_DISCARD;
+    idl_try_construct_t tc = IDL_DISCARD, arr_tc;
     struct field *field = NULL;
 
     /* type definitions do not introduce a field */
@@ -2004,7 +2068,10 @@ emit_array(
     } else if (idl_is_sequence (stype->node)) {
       tc = ((idl_sequence_t *) stype->node)->elem_try_construct.value;
     }
-    set_try_construct (&opcode, type_spec, tc, true);
+    array_try_construct (tc, &arr_tc, &elem_tc);
+    if (arr_tc == IDL_USE_DEFAULT && may_fail_construction (type_spec))
+      opcode |= DDS_OP_FLAG_TYPE_TC_DEF;
+    set_try_construct (&opcode, type_spec, elem_tc, true);
 
     off = ctype->instructions.count;
     /* generate data field opcode */
@@ -2048,6 +2115,7 @@ emit_array(
     if ((ret = push_type(descriptor, node, stype->ctype, &array_stype)))
       return ret;
     array_stype->offset = off;
+    array_stype->elem_try_construct = elem_tc;
     return IDL_VISIT_TYPE_SPEC | IDL_VISIT_UNALIAS_TYPE_SPEC | IDL_VISIT_REVISIT;
   }
   return IDL_RETCODE_OK;

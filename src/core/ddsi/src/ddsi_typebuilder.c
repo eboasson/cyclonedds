@@ -777,6 +777,20 @@ static enum typebuilder_try_construct typebuilder_tc_for (uint16_t flags, const 
   return TYPEBUILDER_TC_REJECT;
 }
 
+/* Whether a value with type TB_TYPE can fail to be constructed */
+static bool typebuilder_may_fail_construction (const struct typebuilder_type *tb_type)
+{
+  switch (tb_type->type_code)
+  {
+    case DDS_OP_VAL_BLN: case DDS_OP_VAL_1BY: case DDS_OP_VAL_2BY: case DDS_OP_VAL_4BY:
+    case DDS_OP_VAL_8BY: case DDS_OP_VAL_16BY: case DDS_OP_VAL_WCHAR:
+    case DDS_OP_VAL_STR: case DDS_OP_VAL_WSTR:
+      return false;
+    default:
+      return true;
+  }
+}
+
 static int uint32_cmp (const void *va, const void *vb)
 {
   const uint32_t a = *((const uint32_t *) va);
@@ -939,30 +953,48 @@ static dds_return_t typebuilder_add_type_metadata (struct typebuilder_data *tbd,
       break;
     }
     case DDS_XTypes_TK_ARRAY: {
+      /* The array itself gets the mode TC of the member, union case or
+         sequence element that holds it, and its elements their element
+         flags, with the rules that idlc applies (libidlc__descriptor.c,
+         array_try_construct): TRIM at the position of an array means TRIM on
+         its elements, and arrays of typedef'd arrays are flattened into one
+         array, the elements of which get the innermost element mode that is
+         not DISCARD. */
       uint32_t bound = 1;
-      for (uint32_t n = 0; n < type->xt._u.array.bounds._length; n++)
-        bound *= type->xt._u.array.bounds._buffer[n];
-
-      const struct ddsi_type *el_type = type_unalias (type->xt._u.array.c.element_type);
-      while (el_type->xt._d == DDS_XTypes_TK_ARRAY)
+      enum typebuilder_try_construct elem_tc = (tc == TYPEBUILDER_TC_TRIM) ? TYPEBUILDER_TC_TRIM : TYPEBUILDER_TC_DISCARD;
+      const struct ddsi_type *arr_type = type;
+      const struct ddsi_type *el_type;
+      while (true)
       {
-        for (uint32_t n = 0; n < el_type->xt._u.array.bounds._length; n++)
-          bound *= el_type->xt._u.array.bounds._buffer[n];
-        el_type = type_unalias (el_type->xt._u.array.c.element_type);
+        for (uint32_t n = 0; n < arr_type->xt._u.array.bounds._length; n++)
+          bound *= arr_type->xt._u.array.bounds._buffer[n];
+        el_type = type_unalias (arr_type->xt._u.array.c.element_type);
+        const enum typebuilder_try_construct el_tc = typebuilder_tc_for (arr_type->xt._u.array.c.element_flags, el_type, DDSI_XT_TC_ELEMENT);
+        if (el_tc != TYPEBUILDER_TC_DISCARD)
+          elem_tc = el_tc;
+        if (el_type->xt._d != DDS_XTypes_TK_ARRAY)
+          break;
+        arr_type = el_type;
       }
 
       tb_type->type_code = DDS_OP_VAL_ARR;
       tb_type->args.collection_args.bound = bound;
-      tb_type->args.collection_args.tc = TYPEBUILDER_TC_DISCARD;
       if (!(tb_type->args.collection_args.element_type.type = ddsrt_calloc (1, sizeof (*tb_type->args.collection_args.element_type.type))))
       {
         ret = DDS_RETCODE_OUT_OF_RESOURCES;
         goto err;
       }
-      if ((ret = typebuilder_add_type (tbd, tb_type->args.collection_args.element_type.type, el_type, false, false, tc)) != DDS_RETCODE_OK)
+      if ((ret = typebuilder_add_type (tbd, tb_type->args.collection_args.element_type.type, el_type, false, false, elem_tc)) != DDS_RETCODE_OK)
       {
         goto err;
       }
+      /* USE_DEFAULT gives the array its default value if an element cannot be
+         constructed; leaving it out where no element can fail keeps arrays
+         of primitives eligible for copying the data */
+      if (tc == TYPEBUILDER_TC_USE_DEFAULT && typebuilder_may_fail_construction (tb_type->args.collection_args.element_type.type))
+        tb_type->args.collection_args.tc = TYPEBUILDER_TC_USE_DEFAULT;
+      else
+        tb_type->args.collection_args.tc = TYPEBUILDER_TC_DISCARD;
       tb_type->args.collection_args.elem_sz = tb_type->args.collection_args.element_type.type->size;
       tb_type->args.collection_args.elem_align = tb_type->args.collection_args.element_type.type->align;
       break;
@@ -1437,6 +1469,9 @@ static dds_return_t get_ops_type (struct typebuilder_type *tb_type, uint32_t fla
     case DDS_OP_VAL_ARR: {
       struct typebuilder_type *element_type = tb_type->args.collection_args.element_type.type;
       assert (element_type);
+      /* not in get_type_flags, because the ops of a sequence of arrays have
+         the mode of the arrays in the ARR op only */
+      flags |= get_tryconstruct_flags (tb_type->args.collection_args.tc, false);
       flags |= get_type_flags (element_type, true);
       uint32_t adr_index = ops->index;
       PUSH_OP ((uint32_t) DDS_OP_ADR | (uint32_t) DDS_OP_TYPE_ARR | (element_type->type_code << 8u) | flags);

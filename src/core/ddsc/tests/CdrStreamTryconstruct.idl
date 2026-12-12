@@ -425,9 +425,53 @@ module CdrStreamTryconstructContainFlat {
   @final struct PR { unsigned long a; @try_construct(USE_DEFAULT) P p; unsigned long g; };
 };
 
+// A typedef'd enum array with USE_DEFAULT gets its default value as a whole,
+// so it is not copied either
+module CdrStreamTryconstructContainFlatArray {
+  typedef CdrStreamTryconstructContain::E2 E2A[2];
+  typedef CdrStreamTryconstructContain::E3 E3A[2];
+  @final struct AR { unsigned long a; @try_construct(USE_DEFAULT) E2A x; unsigned long g; };
+  @final struct AW { unsigned long a; E3A x; unsigned long g; };
+};
+
 // An array that gets its default value as a whole, which idlc does not
 // emit, so the test sets it
 module CdrStreamTryconstructContainArray {
   @final struct AwR { CdrStreamTryconstructContain::InR b[2]; unsigned long g; };
   @final struct AwW { CdrStreamTryconstructContain::InW b[2]; unsigned long g; };
+};
+
+// The try-construct of an array member applies to the array as a whole, that
+// of its elements to each element, also through a typedef. TRIM on the array
+// trims the elements. The writer types (suffix W) have longer strings.
+module CdrStreamTryconstructArray {
+  typedef string<4> SA[2];
+  typedef string<4> SAT @try_construct(TRIM) [2];
+  typedef string<8> SW[2];
+  @final struct InR { string<4> s; unsigned long x; };
+  @final struct InW { string<8> s; unsigned long x; };
+  @final union UR switch (long) { case 1: @try_construct(USE_DEFAULT) SA a; case 2: string<4> e @try_construct(USE_DEFAULT) [2]; };
+  @final union UW switch (long) { case 1: SW a; case 2: SW e; };
+  @final struct ArR {
+    @try_construct(USE_DEFAULT) string<4> a[2];
+    string<4> e @try_construct(USE_DEFAULT) [2];
+    @try_construct(USE_DEFAULT) string<4> w @try_construct(DISCARD) [2];
+    @try_construct(USE_DEFAULT) SA t;
+    @try_construct(USE_DEFAULT) InR b[2];
+    @try_construct(TRIM) string<4> r[2];
+    @try_construct(TRIM) SA s;
+    SAT y;
+    sequence<@try_construct(USE_DEFAULT) SA> q;
+    UR u;
+    unsigned long g;
+  };
+  @final struct ArW {
+    SW a; SW e; SW w; SW t; InW b[2]; SW r; SW s; SW y;
+    sequence<SW> q;
+    UW u;
+    unsigned long g;
+  };
+  // An array of strings without any try-construct
+  @final struct DiR { string<4> d[2]; unsigned long g; };
+  @final struct DiW { SW d; unsigned long g; };
 };

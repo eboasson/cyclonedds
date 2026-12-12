@@ -469,6 +469,7 @@ dds_return_t dds_dynamic_type_set_try_construct (dds_dynamic_type_t *type, enum 
   switch (xtkind_to_typekind (ddsi_type_get_kind (get_dtype_complete (type))))
   {
     case DDS_DYNAMIC_SEQUENCE:
+    case DDS_DYNAMIC_ARRAY:
       type->ret = ddsi_dynamic_type_set_try_construct (get_dtype_complete (type), try_construct);
       break;
     default:

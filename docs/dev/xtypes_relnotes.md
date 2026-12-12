@@ -75,6 +75,25 @@ elements that are strings or sequences, or typedef'd arrays of those. Other
 IDL compilers reject this syntax, so IDL shared with them has to hide it
 behind a preprocessor condition.
 
+A reader follows the type information. With `USE_DEFAULT` for the member or
+case, an element that cannot be constructed gives the whole array its default
+value; with `USE_DEFAULT` for the elements, only that element. In the example,
+a string in `b` that is too long empties all of `b`, one in `a` only that
+string. A member of a typedef'd array has no element setting at the point of
+use, so `USE_DEFAULT` on it applies to the whole array. `TRIM` has no meaning
+for an array as such (Table 11), so `TRIM` on the member or case applies to
+elements that have `DISCARD`. Arrays of typedef'd arrays are handled as one
+array, whose elements get the innermost element setting other than
+`DISCARD`. With `USE_DEFAULT` for the outer elements and `DISCARD` for the
+inner ones, an inner element that cannot be constructed therefore only gives
+itself its default value, not the whole inner array.
+
+The Dynamic Type API sets the element setting of an array type with
+`dds_dynamic_type_set_try_construct`, and XML type definitions with an
+`arrayElementTryConstruct` attribute next to `arrayDimensions`, both Cyclone
+extensions. A `tryConstruct` attribute on such a member applies to the
+array.
+
 ## Type discovery
 
 TypeLookup neither requests nor answers `getTypeDependencies`. With an

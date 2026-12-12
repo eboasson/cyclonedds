@@ -1356,8 +1356,9 @@ dds_return_t ddsi_dynamic_type_member_set_try_construct (struct ddsi_type *type,
 dds_return_t ddsi_dynamic_type_set_try_construct (struct ddsi_type *type, enum dds_dynamic_type_try_construct try_construct)
 {
   assert (type->state == DDSI_TYPE_CONSTRUCTING);
-  assert (type->xt._d == DDS_XTypes_TK_SEQUENCE);
-  return set_try_construct (&type->xt._u.seq.c.element_flags, type->xt._u.seq.c.element_type, DDSI_XT_TC_ELEMENT, try_construct);
+  assert (type->xt._d == DDS_XTypes_TK_SEQUENCE || type->xt._d == DDS_XTypes_TK_ARRAY);
+  struct xt_collection_common * const c = (type->xt._d == DDS_XTypes_TK_SEQUENCE) ? &type->xt._u.seq.c : &type->xt._u.array.c;
+  return set_try_construct (&c->element_flags, c->element_type, DDSI_XT_TC_ELEMENT, try_construct);
 }
 
 /* A previously installed graph can still be awaiting validation. Registration

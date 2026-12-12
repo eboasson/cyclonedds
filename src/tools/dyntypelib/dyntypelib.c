@@ -326,6 +326,16 @@ static dds_return_t get_typespec (const struct make_context *ctxt, const struct 
   if (arydimstr)
   {
 #define MAXDIMS 10
+    // Like elementTryConstruct, a Cyclone extension: XTypes 1.3 has element
+    // flags for arrays, but the XML syntax has no place for them. It needs
+    // its own name because a member can be both a sequence and an array.
+    enum dds_dynamic_type_try_construct tc;
+    if ((rc = get_try_construct (m, "arrayElementTryConstruct", &tc, err)) != 0)
+    {
+      if (mtspec.kind == DDS_DYNAMIC_TYPE_KIND_DEFINITION)
+        (void) dds_dynamic_type_unref (&mtspec.type.type);
+      return rc;
+    }
     uint32_t ndims = 0, dims[MAXDIMS];
     char *aryname; // Should I bake this name?
     ddsrt_asprintf (&aryname, "dds_array_%s", type);
@@ -355,6 +365,11 @@ static dds_return_t get_typespec (const struct make_context *ctxt, const struct 
       .num_bounds = ndims
     });
     ddsrt_free (aryname);
+    if (getattr (m, "arrayElementTryConstruct") && (rc = dds_dynamic_type_set_try_construct (&dary, tc)) != DDS_RETCODE_OK)
+    {
+      (void) dds_dynamic_type_unref (&dary);
+      return dtl_set_error (err, m, "set_try_construct failed for array element: %s\n", dds_strretcode (rc));
+    }
     mtspec = DDS_DYNAMIC_TYPE_SPEC (dary);
 #undef MAXDIMS
   }

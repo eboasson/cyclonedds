@@ -48,6 +48,18 @@ function(xmltype_expect_failure name diagnostic)
   xmltype_test_properties(${test})
 endfunction()
 
+set(xmltype_output_script "${CMAKE_CURRENT_SOURCE_DIR}/expect_output.cmake")
+
+# Check that the command succeeds and prints a line containing the expected
+# text, for example in the type descriptions that it prints without -e.
+function(xmltype_expect_output name expected)
+  set(test "xmltype_output_${name}")
+  set(command ${CMAKE_CROSSCOMPILING_EMULATOR} "$<TARGET_FILE:xmltype>" -x 2 -c 11001 ${ARGN})
+  add_test(NAME ${test} COMMAND "${CMAKE_COMMAND}"
+    "-Dcommand=${command}" "-Dexpected=${expected}" -P "${xmltype_output_script}")
+  xmltype_test_properties(${test})
+endfunction()
+
 add_subdirectory(nested_key)
 add_subdirectory(unions)
 add_subdirectory(variables)

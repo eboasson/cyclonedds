@@ -399,7 +399,7 @@ DDS_EXPORT dds_return_t dds_dynamic_type_set_extensibility (dds_dynamic_type_t *
 DDS_EXPORT dds_return_t dds_dynamic_type_set_bit_bound (dds_dynamic_type_t *type, uint16_t bit_bound);
 
 /**
- * @brief Set the try-construct for sequence elements
+ * @brief Set the try-construct for sequence or array elements
  * @ingroup dynamic_type
  * @component dynamic_type_api
  *
@@ -407,7 +407,14 @@ DDS_EXPORT dds_return_t dds_dynamic_type_set_bit_bound (dds_dynamic_type_t *type
  * length (XTypes 1.3 Table 11), so it requires an element type that is a string,
  * a sequence, or an array of those, also through typedefs.
  *
- * @param[in,out] type Dynamic Type to set the try-construct value for. This must be a sequence type.
+ * The try-construct value of the member or union case that holds an array
+ * applies to the array as a whole, that of its elements is set with this
+ * function, and is DISCARD by default. With USE_DEFAULT on the member, an
+ * element that cannot be constructed gives the whole array its default value;
+ * with USE_DEFAULT on the elements, only that element. TRIM on the member
+ * applies to elements that have DISCARD.
+ *
+ * @param[in,out] type Dynamic Type to set the try-construct value for. This must be a sequence or array type.
  * @param[in] try_construct The try-construct value to set.
  *
  * @return dds_return_t Return code. In case of an error, the return code field in the provided type is also set to this value.

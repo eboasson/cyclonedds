@@ -7745,6 +7745,26 @@ CU_Test (ddsc_cdrstream, tryconstruct_containment_flat)
     CU_ASSERT_EQ (memcmp (&r, &pw, sizeof (r)), 0);
   }
   dds_cdrstream_desc_fini (&rdesc, a);
+
+  /* A typedef'd array of enums with USE_DEFAULT whose elements have DISCARD
+     gets its default value as a whole, so it must not be copied either */
+  static const CdrStreamTryconstructContainFlatArray_AW aw = { .a = 1, .x = { CdrStreamTryconstructContain_E3B, CdrStreamTryconstructContain_E3C }, .g = 7 };
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&rdesc, &CdrStreamTryconstructContainFlatArray_AR_desc), DDS_RETCODE_OK);
+  rdesc.opt_size_xcdr1 = dds_stream_check_optimize (&rdesc, XCDR1);
+  rdesc.opt_size_xcdr2 = dds_stream_check_optimize (&rdesc, XCDR2);
+  for (size_t v = 0; v < sizeof (versions) / sizeof (versions[0]); v++)
+  {
+    tprintf ("AR xcdr%d\n", versions[v] == XCDR1 ? 1 : 2);
+    CU_ASSERT_EQ (dds_stream_check_optimize (&rdesc, versions[v]), 0);
+    CdrStreamTryconstructContainFlatArray_AR r;
+    memset (&r, 0xff, sizeof (r));
+    CU_ASSERT_EQ (contain_normalize (&CdrStreamTryconstructContainFlatArray_AW_desc, &rdesc, &aw, versions[v], false, &r, NULL, 0), DDS_STREAM_NORMALIZE_SUCCESS);
+    CU_ASSERT_EQ (r.a, 1);
+    CU_ASSERT_EQ (r.x[0], CdrStreamTryconstructContain_E2A);
+    CU_ASSERT_EQ (r.x[1], CdrStreamTryconstructContain_E2A);
+    CU_ASSERT_EQ (r.g, 7);
+  }
+  dds_cdrstream_desc_fini (&rdesc, a);
 }
 
 CU_Test (ddsc_cdrstream, tryconstruct_containment_truncated)
@@ -7772,6 +7792,189 @@ CU_Test (ddsc_cdrstream, tryconstruct_containment_truncated)
   dds_cdrstream_desc_fini (&rdesc, a);
   ddsrt_free (ops);
 }
+
+#define CA(n) CdrStreamTryconstructArray_##n
+
+/* Which string in the writer sample of the array tests is too long */
+enum array_tc_bad { ATB_NONE, ATB_A, ATB_E, ATB_W, ATB_T, ATB_B, ATB_R, ATB_S, ATB_Y, ATB_Q, ATB_UA, ATB_UE };
+
+static void array_tc_set2 (char (*dst)[9], const char *s0, const char *s1)
+{
+  ddsrt_strlcpy (dst[0], s0, sizeof (dst[0]));
+  ddsrt_strlcpy (dst[1], s1, sizeof (dst[1]));
+}
+
+static void array_tc_set2r (char (*dst)[5], const char *s0, const char *s1)
+{
+  ddsrt_strlcpy (dst[0], s0, sizeof (dst[0]));
+  ddsrt_strlcpy (dst[1], s1, sizeof (dst[1]));
+}
+
+/* Fills in writer sample W, with string BAD where ATB says, and in X what the
+   reader should get */
+static void array_tc_samples (CA(ArW) *w, CA(SW) *wq, CA(ArR) *x, CA(SA) *xq, enum array_tc_bad atb)
+{
+  static const char bad[] = "abcdefg", trimmed[] = "abcd";
+  memset (w, 0, sizeof (*w));
+  memset (x, 0, sizeof (*x));
+  array_tc_set2 (w->a, "a0", (atb == ATB_A) ? bad : "a1");
+  array_tc_set2 (w->e, "e0", (atb == ATB_E) ? bad : "e1");
+  array_tc_set2 (w->w, "w0", (atb == ATB_W) ? bad : "w1");
+  array_tc_set2 (w->t, "t0", (atb == ATB_T) ? bad : "t1");
+  ddsrt_strlcpy (w->b[0].s, "b0", sizeof (w->b[0].s));
+  w->b[0].x = 1;
+  ddsrt_strlcpy (w->b[1].s, (atb == ATB_B) ? bad : "b1", sizeof (w->b[1].s));
+  w->b[1].x = 2;
+  array_tc_set2 (w->r, "r0", (atb == ATB_R) ? bad : "r1");
+  array_tc_set2 (w->s, "s0", (atb == ATB_S) ? bad : "s1");
+  array_tc_set2 (w->y, "y0", (atb == ATB_Y) ? bad : "y1");
+  array_tc_set2 (wq[0], "q0", (atb == ATB_Q) ? bad : "q1");
+  array_tc_set2 (wq[1], "q2", "q3");
+  w->q = (dds_sequence_CdrStreamTryconstructArray_SW) { ._maximum = 2, ._length = 2, ._buffer = wq, ._release = false };
+  if (atb == ATB_UE)
+  {
+    w->u._d = 2;
+    array_tc_set2 (w->u._u.e, "u0", bad);
+  }
+  else
+  {
+    w->u._d = 1;
+    array_tc_set2 (w->u._u.a, "u0", (atb == ATB_UA) ? bad : "u1");
+  }
+  w->g = 7;
+
+  // USE_DEFAULT for the elements: only that element
+  array_tc_set2r (x->a, "a0", (atb == ATB_A) ? "" : "a1");
+  array_tc_set2r (x->e, "e0", (atb == ATB_E) ? "" : "e1");
+  // USE_DEFAULT for the array, DISCARD for the elements: the whole array,
+  // also for a typedef'd array, which has no element flags of its own here
+  array_tc_set2r (x->w, (atb == ATB_W) ? "" : "w0", (atb == ATB_W) ? "" : "w1");
+  array_tc_set2r (x->t, (atb == ATB_T) ? "" : "t0", (atb == ATB_T) ? "" : "t1");
+  ddsrt_strlcpy (x->b[0].s, "b0", sizeof (x->b[0].s));
+  x->b[0].x = 1;
+  ddsrt_strlcpy (x->b[1].s, (atb == ATB_B) ? "" : "b1", sizeof (x->b[1].s));
+  x->b[1].x = (atb == ATB_B) ? 0 : 2;
+  // TRIM on the member, on the member with a typedef'd array, and in the
+  // typedef: the elements are trimmed
+  array_tc_set2r (x->r, "r0", (atb == ATB_R) ? trimmed : "r1");
+  array_tc_set2r (x->s, "s0", (atb == ATB_S) ? trimmed : "s1");
+  array_tc_set2r (x->y, "y0", (atb == ATB_Y) ? trimmed : "y1");
+  // USE_DEFAULT on the elements of a sequence that are typedef'd arrays: the
+  // whole array that is an element
+  array_tc_set2r (xq[0], (atb == ATB_Q) ? "" : "q0", (atb == ATB_Q) ? "" : "q1");
+  array_tc_set2r (xq[1], "q2", "q3");
+  x->q = (dds_sequence_CdrStreamTryconstructArray_SA) { ._maximum = 2, ._length = 2, ._buffer = xq, ._release = false };
+  // the same in union cases
+  if (atb == ATB_UE)
+  {
+    x->u._d = 2;
+    array_tc_set2r (x->u._u.e, "u0", "");
+  }
+  else
+  {
+    x->u._d = 1;
+    array_tc_set2r (x->u._u.a, (atb == ATB_UA) ? "" : "u0", (atb == ATB_UA) ? "" : "u1");
+  }
+  x->g = 7;
+}
+
+static void array_tc_check2 (const char *what, const char (*r)[5], const char (*x)[5])
+{
+  for (int i = 0; i < 2; i++)
+  {
+    if (strcmp (r[i], x[i]) != 0)
+    {
+      tprintf ("%s[%d]: \"%s\", expected \"%s\"\n", what, i, r[i], x[i]);
+      CU_FAIL ("unexpected value");
+    }
+  }
+}
+
+static void array_tc_check (const CA(ArR) *r, const CA(ArR) *x)
+{
+  array_tc_check2 ("a", r->a, x->a);
+  array_tc_check2 ("e", r->e, x->e);
+  array_tc_check2 ("w", r->w, x->w);
+  array_tc_check2 ("t", r->t, x->t);
+  for (int i = 0; i < 2; i++)
+  {
+    CU_ASSERT_STREQ (r->b[i].s, x->b[i].s);
+    CU_ASSERT_EQ (r->b[i].x, x->b[i].x);
+  }
+  array_tc_check2 ("r", r->r, x->r);
+  array_tc_check2 ("s", r->s, x->s);
+  array_tc_check2 ("y", r->y, x->y);
+  CU_ASSERT_EQ_FATAL (r->q._length, x->q._length);
+  for (uint32_t i = 0; i < x->q._length; i++)
+    array_tc_check2 ("q", r->q._buffer[i], x->q._buffer[i]);
+  CU_ASSERT_EQ_FATAL (r->u._d, x->u._d);
+  if (x->u._d == 1)
+    array_tc_check2 ("u.a", r->u._u.a, x->u._u.a);
+  else
+    array_tc_check2 ("u.e", r->u._u.e, x->u._u.e);
+  CU_ASSERT_EQ (r->g, x->g);
+}
+
+/* The try-construct of a member, union case or sequence element that holds
+   an array applies to the array as a whole, and the element flags in the type
+   object to each element, also for a typedef'd array. TRIM on the array
+   applies to its elements. Written in both byte orders, normalized in place
+   and read. */
+CU_Test (ddsc_cdrstream, tryconstruct_array)
+{
+  static const struct { const char *what; enum array_tc_bad atb; } tests[] = {
+    { "valid", ATB_NONE },
+    { "member, also for the elements", ATB_A },
+    { "elements", ATB_E },
+    { "member, elements discard", ATB_W },
+    { "member, typedef'd array", ATB_T },
+    { "member, structs", ATB_B },
+    { "member trim", ATB_R },
+    { "member trim, typedef'd array", ATB_S },
+    { "trim in the typedef", ATB_Y },
+    { "sequence element, typedef'd array", ATB_Q },
+    { "union case, typedef'd array", ATB_UA },
+    { "union case, elements", ATB_UE }
+  };
+  static const enum dds_cdr_enc_version versions[] = { XCDR1, XCDR2 };
+  struct dds_cdrstream_desc rdesc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&rdesc, &CA(ArR_desc)), DDS_RETCODE_OK);
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    CA(ArW) w;
+    CA(SW) wq[2];
+    CA(ArR) x;
+    CA(SA) xq[2];
+    array_tc_samples (&w, wq, &x, xq, tests[i].atb);
+    for (size_t v = 0; v < sizeof (versions) / sizeof (versions[0]); v++)
+    {
+      for (int big_endian = 0; big_endian <= 1; big_endian++)
+      {
+        tprintf ("%s xcdr%d big_endian %d\n", tests[i].what, versions[v] == XCDR1 ? 1 : 2, big_endian);
+        CA(ArR) r;
+        memset (&r, 0, sizeof (r));
+        CU_ASSERT_EQ_FATAL (contain_normalize (&CA(ArW_desc), &rdesc, &w, versions[v], big_endian, &r, NULL, 0), DDS_STREAM_NORMALIZE_SUCCESS);
+        array_tc_check (&r, &x);
+        dds_stream_free_sample (&r, &dds_cdrstream_default_allocator, rdesc.ops.ops);
+      }
+    }
+  }
+  dds_cdrstream_desc_fini (&rdesc, &dds_cdrstream_default_allocator);
+
+  /* Without try-construct, an element that is too long discards the sample */
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&rdesc, &CA(DiR_desc)), DDS_RETCODE_OK);
+  CA(DiW) dw = { .g = 7 };
+  array_tc_set2 (dw.d, "d0", "abcdefg");
+  for (size_t v = 0; v < sizeof (versions) / sizeof (versions[0]); v++)
+  {
+    CA(DiR) r;
+    memset (&r, 0, sizeof (r));
+    CU_ASSERT_EQ (contain_normalize (&CA(DiW_desc), &rdesc, &dw, versions[v], false, &r, NULL, 0), DDS_STREAM_NORMALIZE_DISCARD);
+  }
+  dds_cdrstream_desc_fini (&rdesc, &dds_cdrstream_default_allocator);
+}
+
+#undef CA
 
 #undef CT_END
 #undef CT_CASE

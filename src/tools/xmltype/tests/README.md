@@ -430,7 +430,16 @@ a writer's string longer than the reader's bound of four reaches the reader
 as its first four characters. An unknown `elementTryConstruct` value fails
 to load, too.
 
-Run them with `ctest --test-dir build -R '^xmltype_(check_)?try_construct_'`.
+The [array cases](try_construct/arrays.xml) set the try-construct of the
+elements of an array with `arrayElementTryConstruct`, a Cyclone extension
+like `elementTryConstruct` for sequences: the XML syntax has no place for the
+element flags of an array. A string that is too long for the reader then
+gets an empty value with `use_default`, and is trimmed with `trim`. With
+`tryConstruct="use_default"` on the member instead, the whole array gets its
+default value. The element setting appears in the printed type information,
+and `trim` on the elements of an `int32` array fails to load.
+
+Run them with `ctest --test-dir build -R '^xmltype_(check_|output_)?try_construct_'`.
 
 ## Preventing type widening
 

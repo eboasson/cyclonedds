@@ -1241,3 +1241,64 @@ module TypeBuilderAggregateTryConstruct {
   @final struct tu { cu c; @try_construct(USE_DEFAULT) cu d; };
   @mutable struct tm { @try_construct(USE_DEFAULT) s a; @try_construct(USE_DEFAULT) sequence<s> b; };
 };
+
+// try-construct of arrays: that of the member, union case or sequence element
+// that holds an array goes on the array itself, the element flags in the
+// type object go on its elements. TRIM at the position of an array means TRIM
+// on its elements, and arrays of typedef'd arrays are flattened into one
+// array, the elements of which get the innermost element mode that is not
+// DISCARD.
+module TypeBuilderArrayTryConstruct {
+  @final struct s { string<4> a; long b; };
+  @appendable enum e { E1, E2 };
+  typedef string<4> sa[2];
+  typedef string<4> sat @try_construct(TRIM) [2];
+  typedef string<4> sau @try_construct(USE_DEFAULT) [2];
+  typedef sequence<long, 2> qa[2];
+  typedef e ea @try_construct(DISCARD) [3];
+  @final struct t {
+    @try_construct(USE_DEFAULT) string<4> f1[2];
+    string<4> f2 @try_construct(USE_DEFAULT) [2];
+    @try_construct(USE_DEFAULT) string<4> f3 @try_construct(DISCARD) [2];
+    @try_construct(USE_DEFAULT) sa f4;
+    @try_construct(TRIM) string<4> f5[2];
+    string<4> f6 @try_construct(TRIM) [2];
+    @try_construct(TRIM) sa f7;
+    sat f8;
+    @try_construct(USE_DEFAULT) sat f9;
+    @try_construct(USE_DEFAULT) s f10[2];
+    @try_construct(USE_DEFAULT) long f11[2];
+    @try_construct(USE_DEFAULT) sa f12[3];
+    @try_construct(TRIM) sa f13[3];
+    ea f14 @try_construct(USE_DEFAULT) [2];
+    ea f15[2];
+    @try_construct(USE_DEFAULT) qa f16;
+    @try_construct(TRIM) qa f17;
+    qa f18 @try_construct(USE_DEFAULT) [2];
+    @try_construct(TRIM) string<3> f19, f20[2];
+    sau f21;
+  };
+  @final struct q { sequence<@try_construct(USE_DEFAULT) sa> f1; };
+  @final struct qt { sequence<@try_construct(TRIM) sa, 2> f1; };
+  @final union u switch (long) {
+    case 1: @try_construct(USE_DEFAULT) sa a;
+    case 2: @try_construct(USE_DEFAULT) s b[2];
+    case 3: @try_construct(TRIM) qa c;
+    case 4: e d @try_construct(USE_DEFAULT) [2];
+  };
+  @final struct tu { u c; };
+};
+
+// An array of typedef'd arrays, with USE_DEFAULT for its elements and DISCARD
+// for the elements of the typedef'd array. The type information says that an
+// inner element that cannot be constructed gives the inner array its default
+// value. It is flattened into one array of the inner elements, so that only
+// that inner element gets its default value.
+module TypeBuilderArrayTcFlatten {
+  @appendable enum e { E1, E2 };
+  @appendable enum ew { EW1, EW2, EW3 };
+  typedef e ea @try_construct(DISCARD) [3];
+  typedef ew eaw[3];
+  @final struct s { ea b @try_construct(USE_DEFAULT) [2]; };
+  @final struct sw { eaw b[2]; };
+};

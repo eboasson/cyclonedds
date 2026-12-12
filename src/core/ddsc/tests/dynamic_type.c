@@ -1088,6 +1088,53 @@ CU_Test (ddsc_dynamic_type, element_try_construct_trim, .init = dynamic_type_ini
   }
 }
 
+/* The elements of an array have a try-construct setting of their own, with
+   the same rules as those of a sequence. The member setting applies to the
+   array as a whole. */
+CU_Test (ddsc_dynamic_type, array_element_try_construct, .init = dynamic_type_init, .fini = dynamic_type_fini)
+{
+  static const struct { enum trim_member_kind kind; enum dds_dynamic_type_try_construct tc; bool ok; uint16_t flags; } tests[] = {
+    { TMK_INT32, DDS_DYNAMIC_MEMBER_TRY_CONSTRUCT_TRIM, false, 0 },
+    { TMK_ENUM, DDS_DYNAMIC_MEMBER_TRY_CONSTRUCT_TRIM, false, 0 },
+    { TMK_BITMASK, DDS_DYNAMIC_MEMBER_TRY_CONSTRUCT_TRIM, false, 0 },
+    { TMK_STRUCT, DDS_DYNAMIC_MEMBER_TRY_CONSTRUCT_TRIM, false, 0 },
+    { TMK_INT32, DDS_DYNAMIC_MEMBER_TRY_CONSTRUCT_USE_DEFAULT, true, DDS_XTypes_TRY_CONSTRUCT_USE_DEFAULT },
+    { TMK_STRUCT, DDS_DYNAMIC_MEMBER_TRY_CONSTRUCT_USE_DEFAULT, true, DDS_XTypes_TRY_CONSTRUCT_USE_DEFAULT },
+    { TMK_BOUNDED_STRING, DDS_DYNAMIC_MEMBER_TRY_CONSTRUCT_USE_DEFAULT, true, DDS_XTypes_TRY_CONSTRUCT_USE_DEFAULT },
+    { TMK_BOUNDED_STRING, DDS_DYNAMIC_MEMBER_TRY_CONSTRUCT_TRIM, true, DDS_XTypes_TRY_CONSTRUCT_TRIM },
+    { TMK_BOUNDED_STRING, DDS_DYNAMIC_MEMBER_TRY_CONSTRUCT_DISCARD, true, DDS_XTypes_TRY_CONSTRUCT_DISCARD },
+    { TMK_SEQUENCE, DDS_DYNAMIC_MEMBER_TRY_CONSTRUCT_TRIM, true, DDS_XTypes_TRY_CONSTRUCT_TRIM },
+    { TMK_ALIASED_STRING_ARRAY, DDS_DYNAMIC_MEMBER_TRY_CONSTRUCT_TRIM, true, DDS_XTypes_TRY_CONSTRUCT_TRIM }
+  };
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    tprintf ("element kind %d try-construct %d\n", (int) tests[i].kind, (int) tests[i].tc);
+    dds_dynamic_type_t dary = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) {
+      .kind = DDS_DYNAMIC_ARRAY, .name = "a", .element_type = trim_member_type (tests[i].kind), .bounds = (uint32_t[]) { 2 }, .num_bounds = 1 });
+    CU_ASSERT_EQ_FATAL (dary.ret, DDS_RETCODE_OK);
+    dds_return_t ret = dds_dynamic_type_set_try_construct (&dary, tests[i].tc);
+    CU_ASSERT_EQ (ret, tests[i].ok ? DDS_RETCODE_OK : DDS_RETCODE_BAD_PARAMETER);
+    CU_ASSERT_EQ (dary.ret, ret);
+    if (!tests[i].ok)
+    {
+      dds_dynamic_type_unref (&dary);
+      continue;
+    }
+    dds_dynamic_type_t dstruct = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "t" });
+    ret = dds_dynamic_type_add_member (&dstruct, (dds_dynamic_member_descriptor_t) {
+      .type = DDS_DYNAMIC_TYPE_SPEC (dary), .name = "m", .id = 1, .index = DDS_DYNAMIC_MEMBER_INDEX_END });
+    CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_member_set_try_construct (&dstruct, 1, DDS_DYNAMIC_MEMBER_TRY_CONSTRUCT_USE_DEFAULT), DDS_RETCODE_OK);
+    const struct ddsi_type *type = get_ddsi_type (&dstruct);
+    const struct xt_struct_member *m = &type->xt._u.structure.members.seq[0];
+    const uint16_t tc_mask = DDS_XTypes_TRY_CONSTRUCT1 | DDS_XTypes_TRY_CONSTRUCT2;
+    CU_ASSERT_EQ (m->flags & tc_mask, DDS_XTypes_TRY_CONSTRUCT_USE_DEFAULT);
+    CU_ASSERT_EQ_FATAL (m->type->xt._d, DDS_XTypes_TK_ARRAY);
+    CU_ASSERT_EQ (m->type->xt._u.array.c.element_flags & tc_mask, tests[i].flags);
+    dds_dynamic_type_unref (&dstruct);
+  }
+}
+
 CU_Test (ddsc_dynamic_type, union_member_id_zero, .init = dynamic_type_init, .fini = dynamic_type_fini)
 {
   dds_dynamic_type_descriptor_t desc = {
