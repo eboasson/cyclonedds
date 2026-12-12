@@ -183,6 +183,13 @@ Noteworthy bug fixes:
   non-optional member still fails, as does a missing tail for a reader with
   ``DISALLOW_TYPE_COERCION``, as a writer of the reader's own type always
   sends the complete tail.
+* A reader that trims a received wide string with ``@try_construct``
+  ``TRIM``, or empties it with ``USE_DEFAULT``, no longer cuts a surrogate
+  pair in half. If the bound falls inside a pair, the string ends before it,
+  and an emptied string keeps no half of a pair at its start. On platforms
+  with a 16-bit ``wchar_t`` a trimming reader used to receive a lone high
+  surrogate, and normalizing the trimmed or emptied data again rejected it as
+  malformed.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

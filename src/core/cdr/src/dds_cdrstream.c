@@ -5146,18 +5146,33 @@ static enum dds_stream_normalize_result normalize_wstring (struct normalize_stat
         return normalize_error ();
       case TC_DISCARD:
         return normalize_discard ();
-      case TC_TRIM:
+      case TC_TRIM: {
         // Patch contents, but leave length untouched: else we need to move
-        // the remainder of the CDR forward
-        st->data[*off + 2 * (maxsz - 1)] = 0;
-        st->data[*off + 2 * (maxsz - 1) + 1] = 0;
+        // the remainder of the CDR forward. Remove a surrogate pair at the
+        // cut as a whole, so that no half of it remains, neither in the
+        // string nor beyond the terminator: the data then stays valid UTF-16
+        // and normalizing it again leaves it as it is.
+        const uint16_t *str = (const uint16_t *) (st->data + *off);
+        uint32_t cut = (uint32_t) maxsz - 1, n = 1;
+        if (cut > 0 && str[cut - 1] >= 0xd800 && str[cut - 1] < 0xdc00)
+        {
+          cut--;
+          n = 2;
+        }
+        else if (str[cut] >= 0xd800 && str[cut] < 0xdc00)
+          n = 2;
+        memset (st->data + *off + 2 * cut, 0, 2 * n);
         break;
-      case TC_USE_DEFAULT:
+      }
+      case TC_USE_DEFAULT: {
         // Patch contents, but leave length untouched: else we need to move
-        // the remainder of the CDR forward
-        st->data[*off] = 0;
-        st->data[*off + 1] = 0;
+        // the remainder of the CDR forward. As for TRIM, a surrogate pair at
+        // the start goes as a whole.
+        const uint16_t *str = (const uint16_t *) (st->data + *off);
+        const uint32_t n = (str[0] >= 0xd800 && str[0] < 0xdc00) ? 2 : 1;
+        memset (st->data + *off, 0, 2 * n);
         break;
+      }
     }
   }
   *off += sz;

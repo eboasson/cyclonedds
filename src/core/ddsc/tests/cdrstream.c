@@ -6468,6 +6468,61 @@ CU_Test (ddsc_cdrstream, tryconstruct)
   }
 }
 
+CU_Test (ddsc_cdrstream, tryconstruct_wstring_trim_surrogate_pair)
+{
+  /* Trimming a wide string to its bound must not cut a surrogate pair in
+     half: neither half may remain, in the string or beyond the terminator.
+     The result is valid UTF-16, and normalizing it again changes nothing.
+     The bound of t3.f2 is 3, so in "ab" + U+1F600 the high surrogate is
+     the last code unit to be kept, in "abc" + U+1F600 the first to be
+     removed. The same holds for USE_DEFAULT on t3.f3, which empties the
+     string by cutting it before the first code unit: a pair there goes as
+     a whole. The data is the same in XCDR1 and XCDR2. */
+  const struct {
+    uint32_t size;
+    const uint8_t *cdr;
+    const wchar_t *f2, *f3;
+  } tests[] = {
+    { CDR(WSTR(L'a'), PAD2, WSTR(L'a',L'b',0xd83d,0xde00), WSTR(L'c'), PAD2, WSTR(L'd')), L"ab", L"c" },
+    { CDR(WSTR(L'a'), PAD2, WSTR(L'a',L'b',L'c',0xd83d,0xde00), PAD2, WSTR(L'c'), PAD2, WSTR(L'd')), L"abc", L"c" },
+    { CDR(WSTR(L'a'), PAD2, WSTR(L'a',0xd83d,0xde00,L'b'), WSTR(L'c'), PAD2, WSTR(L'd')), L"a\U0001F600", L"c" },
+    { CDR(WSTR(L'a'), PAD2, WSTR(L'a'), PAD2, WSTR(0xd83d,0xde00,L'a',L'b',L'c'), PAD2, WSTR(L'd')), L"a", L"" }
+  };
+  struct dds_cdrstream_desc desc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, &CdrStreamTryconstruct_t3_desc), DDS_RETCODE_OK);
+  static const enum dds_cdr_enc_version versions[] = { XCDR1, XCDR2 };
+  for (size_t v = 0; v < sizeof (versions) / sizeof (versions[0]); v++)
+  {
+    for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+    {
+      tprintf ("running test %zu xcdr%d\n", i, versions[v] == XCDR1 ? 1 : 2);
+      unsigned char * const cdr = ddsrt_memdup (tests[i].cdr, tests[i].size);
+      uint32_t size1, size2;
+      CU_ASSERT_EQ_FATAL (dds_stream_normalize (cdr, tests[i].size, false, versions[v], &desc, false, &size1), DDS_STREAM_NORMALIZE_SUCCESS);
+      CU_ASSERT_EQ_FATAL (size1, tests[i].size);
+      unsigned char * const once = ddsrt_memdup (cdr, size1);
+      CU_ASSERT_EQ_FATAL (dds_stream_normalize (cdr, size1, false, versions[v], &desc, false, &size2), DDS_STREAM_NORMALIZE_SUCCESS);
+      CU_ASSERT_EQ_FATAL (size2, size1);
+      CU_ASSERT_EQ (memcmp (cdr, once, size1), 0);
+
+      dds_istream_t is;
+      dds_istream_init_well_formed (&is, size2, cdr, versions[v]);
+      CdrStreamTryconstruct_t3 r;
+      memset (&r, 0, sizeof (r));
+      dds_stream_read_sample (&is, &r, &dds_cdrstream_default_allocator, &desc);
+      CU_ASSERT_EQ (is.m_index, size2);
+      CU_ASSERT_EQ (wcscmp (r.f1, L"a"), 0);
+      CU_ASSERT_EQ (wcscmp (r.f2, tests[i].f2), 0);
+      CU_ASSERT_EQ (wcscmp (r.f3, tests[i].f3), 0);
+      CU_ASSERT_EQ (wcscmp (r.f4, L"d"), 0);
+      dds_stream_free_sample (&r, &dds_cdrstream_default_allocator, desc.ops.ops);
+      ddsrt_free (once);
+      ddsrt_free (cdr);
+    }
+  }
+  dds_cdrstream_desc_fini (&desc, &dds_cdrstream_default_allocator);
+}
+
 static void put_cdr_uint32 (unsigned char *dst, uint32_t v, bool bswap)
 {
   if (bswap)
