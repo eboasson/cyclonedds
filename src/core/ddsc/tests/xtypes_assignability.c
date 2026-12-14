@@ -1263,21 +1263,71 @@ static void sample_check_bitmask_uint8_default_long (void *wrptr, void *rdptr)
   CU_ASSERT_EQ_FATAL (rd_sample->_u.z, wr_sample->_u.x);
 }
 
+/* The writer has no case for C, the reader replaces it by A, whose case
+   gets its default value */
+static void sample_init_enum_union_extra_implicit_none (void *ptr)
+{
+  XSpaceEnumUnionWr_extra_implicit_none *sample = (XSpaceEnumUnionWr_extra_implicit_none *) ptr;
+  sample->_d = XSpaceEnumUnionWr_C;
+}
+
+static void sample_check_enum_union_extra_implicit_none (void *wrptr, void *rdptr)
+{
+  XSpaceEnumUnionWr_extra_implicit_none *wr_sample = (XSpaceEnumUnionWr_extra_implicit_none *) wrptr;
+  XSpaceEnumUnionRd_explicit_long *rd_sample = (XSpaceEnumUnionRd_explicit_long *) rdptr;
+  CU_ASSERT_EQ_FATAL (wr_sample->_d, XSpaceEnumUnionWr_C);
+  CU_ASSERT_EQ_FATAL (rd_sample->_d, XSpaceEnumUnionRd_A);
+  CU_ASSERT_EQ_FATAL (rd_sample->_u.a, 0);
+}
+
+/* The writer has no case for bit B2, the reader replaces the value by 0,
+   whose case gets its default value. The writer's type is a bitmask or a
+   uint8 with the same layout. */
+static void sample_init_bitmask_implicit_none (void *ptr)
+{
+  XSpaceEnumUnionWr_bitmask_implicit_none *sample = (XSpaceEnumUnionWr_bitmask_implicit_none *) ptr;
+  sample->_d = XSpaceEnumUnionWr_B2;
+}
+
+static void sample_check_bitmask_implicit_none (void *wrptr, void *rdptr)
+{
+  XSpaceEnumUnionWr_bitmask_implicit_none *wr_sample = (XSpaceEnumUnionWr_bitmask_implicit_none *) wrptr;
+  XSpaceEnumUnionRd_bitmask_uint_default_long *rd_sample = (XSpaceEnumUnionRd_bitmask_uint_default_long *) rdptr;
+  CU_ASSERT_EQ_FATAL (wr_sample->_d, XSpaceEnumUnionWr_B2);
+  CU_ASSERT_EQ_FATAL (rd_sample->_d, 0);
+  CU_ASSERT_EQ_FATAL (rd_sample->_u.z, 0);
+}
+
+static void sample_init_uint8_implicit_none (void *ptr)
+{
+  XSpaceEnumUnionWr_uint8_implicit_none *sample = (XSpaceEnumUnionWr_uint8_implicit_none *) ptr;
+  sample->_d = 4;
+}
+
+static void sample_check_uint8_implicit_none (void *wrptr, void *rdptr)
+{
+  XSpaceEnumUnionWr_uint8_implicit_none *wr_sample = (XSpaceEnumUnionWr_uint8_implicit_none *) wrptr;
+  XSpaceEnumUnionRd_bitmask_uint_default_long *rd_sample = (XSpaceEnumUnionRd_bitmask_uint_default_long *) rdptr;
+  CU_ASSERT_EQ_FATAL (wr_sample->_d, 4);
+  CU_ASSERT_EQ_FATAL (rd_sample->_d, 0);
+  CU_ASSERT_EQ_FATAL (rd_sample->_u.z, 0);
+}
+
 CU_Test (ddsc_xtypes_assignability, enum_union_discriminator_try_construct_default, .init = xtypes_assignability_init, .fini = xtypes_assignability_fini)
 {
   do_test (&XSpaceEnumUnionRd_explicit_default_string_desc, NULL, &XSpaceEnumUnionWr_extra_explicit_long_desc, NULL, true, sample_init_enum_union_extra_explicit_long, true, sample_check_enum_union_extra_explicit_long);
   do_test (&XSpaceEnumUnionRd_explicit_long_desc, NULL, &XSpaceEnumUnionWr_extra_default_long_desc, NULL, true, sample_init_enum_union_extra_default_long, true, sample_check_enum_union_extra_default_long);
   do_test (&XSpaceEnumUnionRd_explicit_default_string_desc, NULL, &XSpaceEnumUnionWr_extra_explicit_string_desc, NULL, false, 0, false, 0);
   do_test (&XSpaceEnumUnionRd_explicit_long_desc, NULL, &XSpaceEnumUnionWr_extra_default_string_desc, NULL, false, 0, false, 0);
-  do_test (&XSpaceEnumUnionRd_explicit_long_desc, NULL, &XSpaceEnumUnionWr_extra_implicit_none_desc, NULL, false, 0, false, 0);
+  do_test (&XSpaceEnumUnionRd_explicit_long_desc, NULL, &XSpaceEnumUnionWr_extra_implicit_none_desc, NULL, true, sample_init_enum_union_extra_implicit_none, true, sample_check_enum_union_extra_implicit_none);
 }
 
 CU_Test (ddsc_xtypes_assignability, bitmask_uint_union_discriminator_try_construct_default, .init = xtypes_assignability_init, .fini = xtypes_assignability_fini)
 {
   do_test (&XSpaceEnumUnionRd_bitmask_uint_default_long_desc, NULL, &XSpaceEnumUnionWr_uint8_default_long_desc, NULL, true, sample_init_bitmask_uint8_default_long, true, sample_check_bitmask_uint8_default_long);
   do_test (&XSpaceEnumUnionRd_bitmask_uint_default_long_desc, NULL, &XSpaceEnumUnionWr_uint8_default_string_desc, NULL, false, 0, false, 0);
-  do_test (&XSpaceEnumUnionRd_bitmask_uint_default_long_desc, NULL, &XSpaceEnumUnionWr_bitmask_implicit_none_desc, NULL, false, 0, false, 0);
-  do_test (&XSpaceEnumUnionRd_bitmask_uint_default_long_desc, NULL, &XSpaceEnumUnionWr_uint8_implicit_none_desc, NULL, false, 0, false, 0);
+  do_test (&XSpaceEnumUnionRd_bitmask_uint_default_long_desc, NULL, &XSpaceEnumUnionWr_bitmask_implicit_none_desc, NULL, true, sample_init_bitmask_implicit_none, true, sample_check_bitmask_implicit_none);
+  do_test (&XSpaceEnumUnionRd_bitmask_uint_default_long_desc, NULL, &XSpaceEnumUnionWr_uint8_implicit_none_desc, NULL, true, sample_init_uint8_implicit_none, true, sample_check_uint8_implicit_none);
 }
 
 /* A reader whose discriminator discards the values it cannot hold drops

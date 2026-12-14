@@ -4472,10 +4472,12 @@ static bool xt_union_writer_unlabeled_invalid_disc_values_assignable (struct dds
 
   /* If one of the two selects no member, the reader either gets a member
      that the writer did not send, or the writer sends a member that the
-     reader drops. A mutable union is delimited and its members are
-     parameters, so a reader handles both: the member it selects gets its
-     default value, and it skips a member it does not expect. */
-  const bool case_may_be_omitted = xt_get_extensibility (uctx->t1) == DDS_XTypes_IS_MUTABLE;
+     reader drops. Appendable and mutable unions are delimited, so a reader
+     handles both: the member it selects gets its default value, and it
+     skips a member it does not expect. XCDR1 has no DHEADER, but where a
+     type allows XCDR1 for such a union, the enclosing data bounds it. A
+     final union is not delimited. */
+  const bool case_may_be_omitted = xt_get_extensibility (uctx->t1) != DDS_XTypes_IS_FINAL;
   if (!uctx->t2_def_m)
   {
     if (!m1 || case_may_be_omitted)

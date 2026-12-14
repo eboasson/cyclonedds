@@ -411,6 +411,10 @@ Noteworthy bug fixes:
   already did for values that it can hold. Type matching used to reject
   these pairs. Older versions still do, so with an older peer the endpoints
   match on one side only.
+* The same now holds for appendable unions, in XCDR2 and, where the type
+  allows XCDR1 for such a union, also in XCDR1, now that a reader accepts
+  an appendable union in XCDR1 data that has only a discriminator. Final
+  unions still need the same labels and default case.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

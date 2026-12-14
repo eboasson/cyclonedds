@@ -721,9 +721,9 @@ CU_Test (ddsc_typewrap, union_writer_label_discarded, .init = unions_init, .fini
    which its enum does not have, by its default value A. If the writer has
    no member for C but the reader has one for A, the reader's member is
    omitted (b); if the writer has one but the reader has none, the writer's
-   member is truncated (c). Mutable unions are delimited and their members
-   are parameters, so the reader handles both. A final union is not
-   delimited, and the label sets would have to be the same. */
+   member is truncated (c). Appendable and mutable unions are delimited, so
+   the reader handles both. A final union is not delimited, and the label
+   sets would have to be the same. */
 CU_Test (ddsc_typewrap, union_use_default_omitted_cases, .init = unions_init, .fini = typewrap_fini)
 {
   struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
@@ -741,7 +741,7 @@ CU_Test (ddsc_typewrap, union_use_default_omitted_cases, .init = unions_init, .f
     enum ddsi_non_assignability_code b, c;
   } cases[] = {
     { DDS_XTypes_IS_FINAL, DDSI_NONASSIGN_MISSING_CASE, DDSI_NONASSIGN_MISSING_CASE },
-    { DDS_XTypes_IS_APPENDABLE, DDSI_NONASSIGN_MISSING_CASE, DDSI_NONASSIGN_MISSING_CASE },
+    { DDS_XTypes_IS_APPENDABLE, DDSI_NONASSIGN_ASSIGNABLE, DDSI_NONASSIGN_ASSIGNABLE },
     { DDS_XTypes_IS_MUTABLE, DDSI_NONASSIGN_ASSIGNABLE, DDSI_NONASSIGN_ASSIGNABLE }
   };
   for (size_t i = 0; i < sizeof (cases) / sizeof (cases[0]); i++)
