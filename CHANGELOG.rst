@@ -300,6 +300,12 @@ Limitations on backwards compatibility:
   those of earlier Cyclone versions. The setting is not sent to the writer,
   so it does not help against writers that use the 1.4 rules, and it
   accepts unions whose labels were swapped.
+* Creating a topic, or a topic descriptor, for a union type with an
+  ``int64`` discriminator and a negative case label, from discovery, an XML
+  type library or the Dynamic Type API, now fails with ``UNSUPPORTED``. The
+  serializer cannot represent such a label: a reader never selected the case
+  and read its data as the default case, if there was one. The C backend of
+  ``idlc`` already refused these labels.
 
 Noteworthy bug fixes:
 

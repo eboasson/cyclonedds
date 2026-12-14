@@ -994,6 +994,57 @@ CU_Test(ddsc_typebuilder, union_default_case_last, .init = typebuilder_init, .fi
   dds_dynamic_type_unref (&dtype);
 }
 
+/* A JEQ instruction holds a 32-bit label that the deserializer extends
+   with zeros to compare it with the discriminator. A negative label of an
+   int64 discriminator would need sign extension instead, so the type
+   builder refuses it rather than build a union that never selects the
+   case. Non-negative labels of 64-bit discriminators are fine. */
+CU_Test(ddsc_typebuilder, union_int64_label, .init = typebuilder_init, .fini = typebuilder_fini)
+{
+  static const struct {
+    dds_dynamic_type_kind_t disc;
+    int32_t label;
+    dds_return_t ret;
+  } tests[] = {
+    { DDS_DYNAMIC_INT64, 1, DDS_RETCODE_OK },
+    { DDS_DYNAMIC_INT64, -1, DDS_RETCODE_UNSUPPORTED },
+    { DDS_DYNAMIC_INT64, INT32_MIN, DDS_RETCODE_UNSUPPORTED },
+    { DDS_DYNAMIC_UINT64, 1, DDS_RETCODE_OK }
+  };
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    dds_dynamic_type_t dtype = dds_dynamic_type_create (g_participant, (dds_dynamic_type_descriptor_t) {
+      .kind = DDS_DYNAMIC_UNION,
+      .name = "int64_label_union",
+      .discriminator_type = DDS_DYNAMIC_TYPE_SPEC_PRIM (tests[i].disc)
+    });
+    CU_ASSERT_EQ_FATAL (dtype.ret, DDS_RETCODE_OK);
+    dds_return_t ret = dds_dynamic_type_add_member (&dtype,
+        DDS_DYNAMIC_UNION_MEMBER_PRIM (DDS_DYNAMIC_INT32, "a", 1, ((int32_t[]) { tests[i].label })));
+    CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+    ret = dds_dynamic_type_add_member (&dtype,
+        DDS_DYNAMIC_UNION_MEMBER_PRIM (DDS_DYNAMIC_INT32, "b", 1, ((int32_t[]) { INT32_MAX })));
+    CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+    ret = dds_dynamic_type_add_member (&dtype,
+        DDS_DYNAMIC_UNION_MEMBER_DEFAULT_PRIM (DDS_DYNAMIC_INT32, "d"));
+    CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+
+    dds_typeinfo_t *type_info;
+    ret = dds_dynamic_type_register (&dtype, &type_info);
+    CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+    dds_topic_descriptor_t *desc;
+    ret = dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, g_participant, type_info, 0, &desc);
+    CU_ASSERT_EQ (ret, tests[i].ret);
+    if (ret == DDS_RETCODE_OK)
+    {
+      assert_union_case_labels (desc, 3, (uint32_t[]) { (uint32_t) tests[i].label, INT32_MAX, 0 });
+      dds_delete_topic_descriptor (desc);
+    }
+    dds_free_typeinfo (type_info);
+    dds_dynamic_type_unref (&dtype);
+  }
+}
+
 CU_Test(ddsc_typebuilder, union_default_label_key, .init = typebuilder_init, .fini = typebuilder_fini)
 {
   const dds_entity_t topic = dds_create_topic (g_participant, &TypeBuilderTypes_t86_desc, "UnionDefaultLabelKey", NULL, NULL);
