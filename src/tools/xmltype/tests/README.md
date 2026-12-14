@@ -269,9 +269,11 @@ must-understand on the writer's member makes the reader require it. The
 [outside-key cases](key_mapping/outside-key.xml) check this in each
 position, with inherited key members and with key discriminators, and the
 same pairs as topic types as controls. A final struct in a sequence or as
-a member of an appendable or final struct has to have the same key and
-must-understand annotations, because such types are compared through
-their minimal identifiers, which include them.
+a member of an appendable or final struct is compared through its minimal
+identifier, which includes the key and must-understand annotations. The
+relaxed interpretation of strong assignability, the default, ignores them;
+with `Compatibility/StrictAssignability` they must be the same. As a key
+member, a final struct with other key members never matches.
 
 Each of the [key mapping pairs](key_mapping/CMakeLists.txt) has a
 narrow and a wide type. The narrow reader rejects the wide writer, and
@@ -546,12 +548,12 @@ requires strong assignability. A final struct is not delimited, so the
 minimal identifiers of the element types must be equal. By default Cyclone
 compares them with differences erased that do not change the type: the
 nested and automatic member id flags of structs and unions, aliases, the
-order of union labels and labels on the default case, and member names
-if the reader ignores them. A struct with automatically hashed member ids
-therefore matches one with the same ids given explicitly, and a member
-type given through an alias matches the type itself, unless
-`Compatibility/StrictAssignability` is set. Another member type is always
-incompatible.
+order of union labels and labels on the default case, key and
+must-understand flags, and member names if the reader ignores them. A
+struct with automatically hashed member ids therefore matches one with
+the same ids given explicitly, and a member type given through an alias
+matches the type itself, unless `Compatibility/StrictAssignability` is
+set. Another member type is always incompatible.
 
 ## Tool behavior
 

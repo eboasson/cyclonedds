@@ -186,3 +186,49 @@ module MELabels {
   @final struct SR1 { R1 u; };
   @final struct SR2 { R2 u; };
 };
+
+// Key and must-understand flags on members and discriminators of types
+// outside the topic key
+module MEKeys {
+  @final struct K0 { long a; long b; };
+  @final struct K1 { @key long a; long b; };
+  @final struct K2 { @key @must_understand long a; long b; };
+  @appendable struct OK0 { K0 k; };
+  @appendable struct OK1 { K1 k; };
+  @appendable struct OK2 { K2 k; };
+
+  @final union KD0 switch (long) { case 1: long a; };
+  @final union KD1 switch (@key long) { case 1: long a; };
+  @appendable struct OKD0 { KD0 d; };
+  @appendable struct OKD1 { KD1 d; };
+
+  // two-type SCCs that differ in a key flag
+  struct RK2;
+  @final struct RK1 { sequence<RK2> b; @key long x; };
+  @final struct RK2 { sequence<RK1> a; };
+  struct RN2;
+  @final struct RN1 { sequence<RN2> b; long x; };
+  @final struct RN2 { sequence<RN1> a; };
+  @appendable struct ORK { RK2 b; };
+  @appendable struct ORN { RN2 b; };
+
+  // as a key member, a final struct with another key set is another key
+  @appendable struct TK0 { @key K0 k; };
+  @appendable struct TK1 { @key K1 k; };
+  // also as the element of a sequence or an array, as a union case, through
+  // a base type and through an alias
+  @appendable struct TS0 { @key sequence<K0, 3> k; };
+  @appendable struct TS1 { @key sequence<K1, 3> k; };
+  @appendable struct TA0 { @key K0 k[2]; };
+  @appendable struct TA1 { @key K1 k[2]; };
+  @final union KU0 switch (long) { case 1: K0 x; };
+  @final union KU1 switch (long) { case 1: K1 x; };
+  @appendable struct TU0 { @key KU0 u; };
+  @appendable struct TU1 { @key KU1 u; };
+  @final struct KB0 : K0 { long c; };
+  @final struct KB1 : K1 { long c; };
+  @appendable struct TB0 { @key KB0 k; };
+  @appendable struct TB1 { @key KB1 k; };
+  typedef K1 K1A;
+  @appendable struct TL1 { @key K1A k; };
+};

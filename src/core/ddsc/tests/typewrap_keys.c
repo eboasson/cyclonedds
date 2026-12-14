@@ -300,11 +300,13 @@ CU_Test (ddsc_typewrap, keyless_base_chain_in_topic_key, .init = typewrap_init, 
 
 /* A recursive struct as a key member, with keys {a} on one side and {a, b}
    on the other: the key differs, whatever the extensibility of the struct.
-   The ordinary rules refuse the final pair today because its minimal
-   identifiers differ, but the key path must refuse it by itself. Outside
-   the topic key, the mutable pair is assignable. The identifiers of these
-   types are complete hashes; deriving the minimal ones would need the
-   strongly connected component. */
+   For the final pair the key path must refuse it by itself, because the
+   relaxed interpretation of strong assignability ignores key flags in the
+   minimal identifiers it compares. Outside the topic key, as a sequence
+   element, the mutable pair is assignable, and so is the final pair in the
+   relaxed interpretation; the strict one requires equal minimal
+   identifiers for the final pair. The identifiers of these types are
+   complete hashes, so the minimal ones are derived. */
 CU_Test (ddsc_typewrap, recursive_key_member_set, .init = typewrap_init, .fini = typewrap_fini)
 {
   struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
@@ -331,20 +333,21 @@ CU_Test (ddsc_typewrap, recursive_key_member_set, .init = typewrap_init, .fini =
       tprintf ("recursive_key_member_set: ext %d rd %d\n", (int) k, dir);
       struct ddsi_non_assignability_reason reason;
       CU_ASSERT (!keys_assignable (gv, &t[dir], &t[1 - dir], &reason));
-      if (ext[k] == DDS_XTypes_IS_MUTABLE)
+      CU_ASSERT_EQ (reason.code, DDSI_NONASSIGN_KEY_DIFFERS);
+      CU_ASSERT (strstr (reason.path, ".k[id=1].b[id=2]") != NULL);
+      struct ddsi_type seq[2], seq_top[2];
+      struct xt_struct_member seq_member[2];
+      for (int i = 0; i < 2; i++)
       {
-        CU_ASSERT_EQ (reason.code, DDSI_NONASSIGN_KEY_DIFFERS);
-        CU_ASSERT (strstr (reason.path, ".k[id=1].b[id=2]") != NULL);
-        struct ddsi_type seq[2], seq_top[2];
-        struct xt_struct_member seq_member[2];
-        for (int i = 0; i < 2; i++)
-        {
-          init_assignability_sequence (&seq[i], &r[i == 0 ? dir : 1 - dir], 0, false);
-          init_named_member (&seq_member[i], 1, "s", 0, &seq[i]);
-          init_assignability_struct (&seq_top[i], (uint8_t) (68 + i), DDS_XTypes_IS_MUTABLE, 1, &seq_member[i]);
-        }
-        CU_ASSERT (keys_assignable (gv, &seq_top[0], &seq_top[1], &reason));
+        init_assignability_sequence (&seq[i], &r[i == 0 ? dir : 1 - dir], 0, false);
+        init_named_member (&seq_member[i], 1, "s", 0, &seq[i]);
+        init_assignability_struct (&seq_top[i], (uint8_t) (68 + i), DDS_XTypes_IS_MUTABLE, 1, &seq_member[i]);
       }
+      CU_ASSERT (keys_assignable (gv, &seq_top[0], &seq_top[1], &reason));
+      const bool final = ext[k] == DDS_XTypes_IS_FINAL;
+      CU_ASSERT_EQ (ddsi_xt_is_assignable_from (gv, &seq_top[0].xt, &seq_top[1].xt, &keys_tce, DDSI_STRONG_ASSIGNABILITY_STRICT, &reason, 0), !final);
+      if (final)
+        CU_ASSERT_EQ (reason.code, DDSI_NONASSIGN_WR_TYPE_NOT_DELIMITED);
     }
   }
 }

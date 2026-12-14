@@ -7150,9 +7150,14 @@ void ddsi_xt_get_typeid_impl (const struct xt_type *xt, struct DDS_XTypes_TypeId
 
 uint32_t ddsi_xt_relaxed_erasure (const dds_type_consistency_enforcement_qospolicy_t *tce)
 {
-  uint32_t erase = DDSI_XT_ERASE_TYPE_FLAGS | DDSI_XT_ERASE_ALIASES | DDSI_XT_ERASE_UNION_LABEL_ORDER | DDSI_XT_ERASE_DEFAULT_MEMBER_LABELS;
-  /* Only for struct and union members: enum literals and bitmask flags keep
-     their names, as they do in the ordinary rules */
+  uint32_t erase = DDSI_XT_ERASE_TYPE_FLAGS | DDSI_XT_ERASE_ALIASES | DDSI_XT_ERASE_UNION_LABEL_ORDER | DDSI_XT_ERASE_DEFAULT_MEMBER_LABELS |
+    DDSI_XT_ERASE_KEY_MU_FLAGS;
+  /* Key and must-understand flags: if the identifiers are otherwise equal,
+     both types have the same members at every depth, so nothing is left to
+     be understood, and the key is compared by the key rules, which do not
+     use erased identifiers.
+     Member names only for struct and union members: enum literals and
+     bitmask flags keep their names, as they do in the ordinary rules. */
   if (tce->ignore_member_names)
     erase |= DDSI_XT_ERASE_MEMBER_NAMES;
   return erase;
@@ -7234,6 +7239,8 @@ static void xt_typeid_gen_emit_typeobject (struct xt_typeid_gen_context *context
         {
           mstruct->member_seq._buffer[n].common.member_id = xt->_u.structure.members.seq[n].id;
           mstruct->member_seq._buffer[n].common.member_flags = xt->_u.structure.members.seq[n].flags;
+          if (context->erase & DDSI_XT_ERASE_KEY_MU_FLAGS)
+            mstruct->member_seq._buffer[n].common.member_flags &= (DDS_XTypes_StructMemberFlag) ~(DDS_XTypes_IS_KEY | DDS_XTypes_IS_MUST_UNDERSTAND);
           xt_typeid_gen_emit_typeid (context, &xt->_u.structure.members.seq[n].type->xt, &mstruct->member_seq._buffer[n].common.member_type_id, DDSI_TYPEID_KIND_MINIMAL);
           get_minimal_member_detail (&mstruct->member_seq._buffer[n].detail, &xt->_u.structure.members.seq[n].detail);
           if (context->erase & DDSI_XT_ERASE_MEMBER_NAMES)
@@ -7249,6 +7256,8 @@ static void xt_typeid_gen_emit_typeobject (struct xt_typeid_gen_context *context
           munion->union_flags &= DDS_XTypes_TypeFlagMinimalMask;
         xt_typeid_gen_emit_typeid (context, &xt->_u.union_type.disc_type->xt, &munion->discriminator.common.type_id, DDSI_TYPEID_KIND_MINIMAL);
         munion->discriminator.common.member_flags = xt->_u.union_type.disc_flags;
+        if (context->erase & DDSI_XT_ERASE_KEY_MU_FLAGS)
+          munion->discriminator.common.member_flags &= (DDS_XTypes_UnionDiscriminatorFlag) ~(DDS_XTypes_IS_KEY | DDS_XTypes_IS_MUST_UNDERSTAND);
         munion->member_seq._buffer = ddsrt_malloc (xt->_u.union_type.members.length * sizeof (*munion->member_seq._buffer));
         munion->member_seq._length = munion->member_seq._maximum = xt->_u.union_type.members.length;
         munion->member_seq._release = true;

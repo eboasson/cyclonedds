@@ -511,6 +511,14 @@ Noteworthy bug fixes:
   have the same names as the writer's. Enum literals and bitmask flags
   still need the same names. ``Compatibility/StrictAssignability`` keeps
   the strict comparison, and the same rules apply as above.
+* Key and must-understand annotations on members of final structs, and key
+  annotations on discriminators of final unions, are now ignored in the
+  same positions, so that for example ``{@key long a; long b;}`` matches
+  ``{long a; long b;}`` there. Outside the topic key a key identifies
+  nothing, and with otherwise equal types nothing is left that must be
+  understood. In the topic key, the key members of such a struct still
+  have to be the same. ``Compatibility/StrictAssignability`` keeps the
+  strict comparison, and the same rules apply as above.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

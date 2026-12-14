@@ -228,13 +228,20 @@ xmltype_case(key_mapping_outside_key_string_bound_enforced XCDR 2 TCE 10001 -E E
   -q type-consistency outside-key.xml OutsideKey::NamedW/OutsideKey::NamedR)
 
 # Final types are compared by their minimal identifiers in these positions,
-# and these include key and must-understand flags.
+# and these include key and must-understand flags. The relaxed
+# interpretation of strong assignability, the default, ignores those flags;
+# the strict one does not.
 xmltype_case(key_mapping_outside_key_final_element -E RE=EA WE=EAB EX=final
-  -q type-consistency outside-key.xml OutsideKey::SeqW/OutsideKey::SeqR)
+  -e outside-seq-ab.xml outside-key.xml OutsideKey::SeqW/OutsideKey::SeqR outside-seq-ab.xml)
 xmltype_case(key_mapping_outside_key_final_element_must_understand -E RE=EAO WE=EAOM EX=final
+  -e outside-seq-a.xml outside-key.xml OutsideKey::SeqW/OutsideKey::SeqR outside-seq-a.xml)
+xmltype_case(key_mapping_outside_key_final_element_strict STRICT -E RE=EA WE=EAB EX=final
   -q type-consistency outside-key.xml OutsideKey::SeqW/OutsideKey::SeqR)
-# As key members, final types with different keys never match. The
-# ddsc_typewrap tests add a recursive pair.
+xmltype_case(key_mapping_outside_key_final_element_must_understand_strict STRICT -E RE=EAO WE=EAOM EX=final
+  -q type-consistency outside-key.xml OutsideKey::SeqW/OutsideKey::SeqR)
+# As key members, final types with different keys never match, also where
+# the relaxed interpretation ignores the key flags. The ddsc_typewrap tests
+# add a recursive pair.
 xmltype_case(key_mapping_final_key_member_set -E RE=FinalKeyless WE=FinalKeyA
   -q type-consistency outside-key.xml OutsideKey::FinalKeyW/OutsideKey::FinalKeyR)
 xmltype_case(key_mapping_final_key_member_set_reverse -E RE=FinalKeyA WE=FinalKeyless

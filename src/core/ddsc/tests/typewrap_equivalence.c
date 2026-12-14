@@ -34,6 +34,7 @@
 #define ERASE_LABELS (DDSI_XT_ERASE_UNION_LABEL_ORDER | DDSI_XT_ERASE_DEFAULT_MEMBER_LABELS)
 #define ERASE_FLAGS_LABELS (ERASE_FLAGS | ERASE_LABELS)
 #define ERASE_ALL_LABELS (ERASE_ALL | ERASE_LABELS)
+#define ERASE_RELAXED (ERASE_ALL_LABELS | DDSI_XT_ERASE_KEY_MU_FLAGS)
 
 /* A topic type from XSpaceMinimalEquivalence.idl, as registered in the
    type library: its minimal definition, from the minimal type object, and
@@ -212,7 +213,8 @@ static const dds_topic_descriptor_t *no_erasure_descs[] = {
   &MEScc_M1_desc, &MEScc_M2_desc, &MEScc_N1_desc, &MEScc_N2_desc, &MEScc_OM_desc, &MEScc_ON_desc,
   &MENames_PA_desc, &MENames_SeqA_desc, &MENames_DirA_desc, &MENames_OUA_desc, &MENames_SeqC_desc,
   &MEMixed_U_desc, &MEMixed_R_desc, &MEMixed_S1_desc, &MEMixed_S2_desc, &MEMixed_Mixed_desc,
-  &MELabels_S2_desc, &MELabels_Q2_desc, &MELabels_SD2_desc, &MELabels_S3_desc, &MELabels_SR2_desc
+  &MELabels_S2_desc, &MELabels_Q2_desc, &MELabels_SD2_desc, &MELabels_S3_desc, &MELabels_SR2_desc,
+  &MEKeys_OK1_desc, &MEKeys_OK2_desc, &MEKeys_OKD1_desc, &MEKeys_ORK_desc, &MEKeys_TK1_desc
 };
 
 /* Without anything to erase, the erased identifier is the one that is
@@ -314,7 +316,9 @@ static const dds_topic_descriptor_t *all_descs[] = {
   &MENames_UA_desc, &MENames_UB_desc, &MENames_OUA_desc, &MENames_OUB_desc, &MENames_PC_desc, &MENames_SeqC_desc,
   &MEMixed_U_desc, &MEMixed_R_desc, &MEMixed_S1_desc, &MEMixed_S2_desc, &MEMixed_Mixed_desc,
   &MELabels_S1_desc, &MELabels_S2_desc, &MELabels_Q1_desc, &MELabels_Q2_desc, &MELabels_SD1_desc, &MELabels_SD2_desc,
-  &MELabels_S3_desc, &MELabels_SR1_desc, &MELabels_SR2_desc
+  &MELabels_S3_desc, &MELabels_SR1_desc, &MELabels_SR2_desc,
+  &MEKeys_OK0_desc, &MEKeys_OK1_desc, &MEKeys_OK2_desc, &MEKeys_OKD0_desc, &MEKeys_OKD1_desc,
+  &MEKeys_RK1_desc, &MEKeys_RK2_desc, &MEKeys_ORK_desc, &MEKeys_ORN_desc, &MEKeys_TK1_desc
 };
 
 /* The erased identifier of a type is the same whether it is derived from
@@ -322,7 +326,7 @@ static const dds_topic_descriptor_t *all_descs[] = {
    order of the types in an SCC, or from the complete one */
 CU_Test (ddsc_typewrap, erased_id_complete_vs_minimal_kind, .init = typewrap_init, .fini = typewrap_fini)
 {
-  const uint32_t masks[] = { ERASE_FLAGS, ERASE_FLAGS_ALIASES, ERASE_ALL, ERASE_FLAGS_LABELS, ERASE_ALL_LABELS };
+  const uint32_t masks[] = { ERASE_FLAGS, ERASE_FLAGS_ALIASES, ERASE_ALL, ERASE_FLAGS_LABELS, ERASE_ALL_LABELS, ERASE_RELAXED };
   for (size_t i = 0; i < sizeof (all_descs) / sizeof (all_descs[0]); i++)
   {
     struct me_type t;
@@ -689,6 +693,8 @@ CU_TheoryDataPoints (ddsc_typewrap, strong_assignability_mode) = {
     &MENames_SeqB_desc, &MENames_DirB_desc, &MENames_OUB_desc, &MENames_SeqB_desc, &MENames_DirB_desc,
     /* the outermost alias is resolved in both interpretations */
     &MEAlias_OAA1_desc,
+    /* key and must-understand flags */
+    &MEKeys_OK1_desc, &MEKeys_OK2_desc, &MEKeys_OK2_desc, &MEKeys_OKD1_desc, &MEKeys_ORK_desc,
     /* negatives */
     &MELabels_S3_desc, &MEAlias_NS1_desc, &MEAlias_NI1_desc, &MEAlias_OXB_desc, &MENames_SeqC_desc, &MEScc_OM_desc),
   CU_DataPoints (const dds_topic_descriptor_t *,
@@ -697,6 +703,7 @@ CU_TheoryDataPoints (ddsc_typewrap, strong_assignability_mode) = {
     &MEAlias_AP2_desc, &MEAlias_SQ2_desc, &MEAlias_OT2_desc, &MEAlias_OWB_desc,
     &MENames_SeqA_desc, &MENames_DirA_desc, &MENames_OUA_desc, &MENames_SeqA_desc, &MENames_DirA_desc,
     &MEAlias_OAA2_desc,
+    &MEKeys_OK0_desc, &MEKeys_OK0_desc, &MEKeys_OK1_desc, &MEKeys_OKD0_desc, &MEKeys_ORN_desc,
     &MELabels_S1_desc, &MEAlias_AP2_desc, &MEAlias_AP2_desc, &MEAlias_OWB_desc, &MENames_SeqA_desc, &MEScc_ON_desc),
   CU_DataPoints (bool, /* ignore member names */
     false, false, false,
@@ -704,6 +711,7 @@ CU_TheoryDataPoints (ddsc_typewrap, strong_assignability_mode) = {
     false, false, false, false,
     true, true, true, false, false,
     false,
+    false, false, false, false, false,
     false, false, false, false, true, false),
   CU_DataPoints (bool, /* accepted in the strict interpretation */
     false, false, false,
@@ -711,6 +719,7 @@ CU_TheoryDataPoints (ddsc_typewrap, strong_assignability_mode) = {
     false, false, false, false,
     false, false, false, false, false,
     true,
+    false, false, false, false, false,
     false, false, false, false, false, false),
   CU_DataPoints (bool, /* accepted in the relaxed interpretation */
     true, true, true,
@@ -718,6 +727,7 @@ CU_TheoryDataPoints (ddsc_typewrap, strong_assignability_mode) = {
     true, true, true, true,
     true, true, true, false, false,
     true,
+    true, true, true, true, true,
     false, false, false, false, false, false)
 };
 
@@ -891,5 +901,77 @@ CU_Test (ddsc_typewrap, strong_assignability_unmasked_peer_typeobject, .init = t
     ddsi_typeobj_fini_impl (&outer_to);
     ddsi_typeobj_fini_impl (&inner_to);
     me_type_fini (&local);
+  }
+}
+
+/* In the topic key, the key members of a final key member must be the same,
+   so the erased key flags do not make struct {@key K k} with K = {@key a; b}
+   assignable from one with K = {a; b}; the key rules reject it in both
+   interpretations. The same holds where K is the element of a key sequence
+   or array, a case of a key union, the base of a key struct or behind an
+   alias: the relaxed interpretation rejects these for the key. Outside the
+   topic key the same K are interchangeable in the relaxed
+   interpretation. */
+CU_Test (ddsc_typewrap, strong_assignability_key_member, .init = typewrap_init, .fini = typewrap_fini)
+{
+  struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+  const dds_type_consistency_enforcement_qospolicy_t tce = { .kind = DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION };
+  /* In the strict interpretation the ordinary rules reject a pair of key
+     sequences or arrays first, because the minimal identifiers of their
+     elements differ */
+  static const struct {
+    const dds_topic_descriptor_t *a, *b;
+    bool strict_key_differs;
+  } key_pairs[] = {
+    { &MEKeys_TK0_desc, &MEKeys_TK1_desc, true },
+    { &MEKeys_TS0_desc, &MEKeys_TS1_desc, false },
+    { &MEKeys_TA0_desc, &MEKeys_TA1_desc, false },
+    { &MEKeys_TU0_desc, &MEKeys_TU1_desc, true },
+    { &MEKeys_TB0_desc, &MEKeys_TB1_desc, true },
+    { &MEKeys_TK0_desc, &MEKeys_TL1_desc, true }
+  };
+  struct me_type tk0, tk1, ok0, ok1;
+  me_type_init (&tk0, &MEKeys_TK0_desc);
+  me_type_init (&tk1, &MEKeys_TK1_desc);
+  me_type_init (&ok0, &MEKeys_OK0_desc);
+  me_type_init (&ok1, &MEKeys_OK1_desc);
+  CU_ASSERT (erased_equal (me_member (tk0.minimal, 0), me_member (tk1.minimal, 0), ERASE_RELAXED));
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  for (int mode = 0; mode < 2; mode++)
+  {
+    const enum ddsi_strong_assignability sa = mode ? DDSI_STRONG_ASSIGNABILITY_RELAXED : DDSI_STRONG_ASSIGNABILITY_STRICT;
+    for (int dir = 0; dir < 2; dir++)
+    {
+      struct ddsi_non_assignability_reason reason;
+      CU_ASSERT_EQ (ddsi_xt_is_assignable_from (gv, dir ? ok0.minimal : ok1.minimal, dir ? ok1.minimal : ok0.minimal, &tce, sa, &reason, 0), mode == 1);
+    }
+  }
+  ddsrt_mutex_unlock (&gv->typelib_lock);
+  me_type_fini (&tk0);
+  me_type_fini (&tk1);
+  me_type_fini (&ok0);
+  me_type_fini (&ok1);
+
+  for (size_t i = 0; i < sizeof (key_pairs) / sizeof (key_pairs[0]); i++)
+  {
+    struct me_type t[2];
+    me_type_init (&t[0], key_pairs[i].a);
+    me_type_init (&t[1], key_pairs[i].b);
+    ddsrt_mutex_lock (&gv->typelib_lock);
+    for (int mode = 0; mode < 2; mode++)
+    {
+      const enum ddsi_strong_assignability sa = mode ? DDSI_STRONG_ASSIGNABILITY_RELAXED : DDSI_STRONG_ASSIGNABILITY_STRICT;
+      for (int dir = 0; dir < 2; dir++)
+      {
+        struct ddsi_non_assignability_reason reason;
+        const bool result = ddsi_xt_is_assignable_from (gv, t[dir].minimal, t[1 - dir].minimal, &tce, sa, &reason, DDSI_NONASSIGN_REASON_DETAIL_PATH);
+        CU_ASSERT (!result);
+        if (mode == 1 || key_pairs[i].strict_key_differs)
+          CU_ASSERT_EQ (reason.code, DDSI_NONASSIGN_KEY_DIFFERS);
+      }
+    }
+    ddsrt_mutex_unlock (&gv->typelib_lock);
+    me_type_fini (&t[0]);
+    me_type_fini (&t[1]);
   }
 }

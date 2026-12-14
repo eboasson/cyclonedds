@@ -122,9 +122,9 @@ differ, a key member may exist on one side only and then gets its default
 value or is dropped, and the discriminator of such a union may be a key on
 one side only. Only an explicit must-understand member can still make
 such a member required, as described below. Final types in a sequence or as
-members of an appendable or final struct have to agree on their key
-annotations all the same, as they are compared through their minimal type
-identifiers.
+members of an appendable or final struct are compared through their minimal
+type identifiers, which include the key and must-understand annotations;
+see strong assignability below for when these are ignored.
 [DDS-XTypes 1.3, §7.2.4.4.8](https://www.omg.org/spec/DDS-XTypes/1.3/PDF#page=84)
 
 ## Must-understand members
@@ -227,6 +227,11 @@ differences erased, at every depth:
 - The names of struct and union members, if the reader's type consistency
   policy sets ignore_member_names. The names of enum literals and bitmask
   flags still count.
+- The key and must-understand flags of struct members and union
+  discriminators. If the identifiers are otherwise equal, both types have
+  the same members, so there is nothing left to be understood. In the
+  topic key, the key members are compared separately, so a final struct
+  with other key members still does not match there.
 
 `Compatibility/StrictAssignability` makes Cyclone require equal minimal
 identifiers, as 1.3 says and as Cyclone DDS 11.1 and older do. The relaxed
