@@ -13,8 +13,10 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include <stdbool.h>
 #include "dds/dds.h"
 #include "dds/version.h"
+#include "dds/ddsi/ddsi_protocol.h"
 #include "ddsi__xt_impl.h"
 
 typedef void (*typeobj_modify) (dds_sequence_DDS_XTypes_TypeIdentifierTypeObjectPair *type_id_obj_seq, uint32_t kind);
@@ -23,6 +25,16 @@ void typeinfo_ser (struct dds_type_meta_ser *ser, DDS_XTypes_TypeInformation *ti
 void typeinfo_deser (DDS_XTypes_TypeInformation **ti, const struct dds_type_meta_ser *ser);
 void typemap_ser (struct dds_type_meta_ser *ser, DDS_XTypes_TypeMapping *tmap);
 void typemap_deser (DDS_XTypes_TypeMapping **tmap, const struct dds_type_meta_ser *ser);
+/* The vendor of a proxy participant created by test_proxy_ep_create, and
+   the flags of its version info, if it has any */
+struct test_proxy_pp_info {
+  ddsi_vendorid_t vendor;
+  bool has_version_info;
+  uint32_t version_info_flags;
+};
+
+void test_proxy_ep_create (struct ddsi_domaingv *gv, const char *topic_name, DDS_XTypes_TypeInformation *ti, bool writer, const struct test_proxy_pp_info *ppinfo, dds_return_t exp_ret, const ddsi_guid_t *pp_guid, const ddsi_guid_t *ep_guid);
+void test_proxy_ep_fini (struct ddsi_domaingv *gv, bool writer, const ddsi_guid_t *pp_guid, const ddsi_guid_t *ep_guid);
 void test_proxy_rd_create (struct ddsi_domaingv *gv, const char *topic_name, DDS_XTypes_TypeInformation *ti, dds_return_t exp_ret, const ddsi_guid_t *pp_guid, const ddsi_guid_t *rd_guid);
 void test_proxy_rd_fini (struct ddsi_domaingv *gv, const ddsi_guid_t *pp_guid, const ddsi_guid_t *rd_guid);
 void xtypes_util_modify_type_meta (dds_topic_descriptor_t *dst_desc, const dds_topic_descriptor_t *src_desc, typeobj_modify mod, bool update_typeinfo, uint32_t kind);

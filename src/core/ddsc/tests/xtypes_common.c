@@ -23,6 +23,7 @@
 #include "ddsi__proxy_participant.h"
 #include "ddsi__typewrap.h"
 #include "ddsi__addrset.h"
+#include "ddsi__plist.h"
 #include "ddsi__vendor.h"
 #include "test_common.h"
 #include "xtypes_common.h"
@@ -53,7 +54,7 @@ void typemap_deser (DDS_XTypes_TypeMapping **tmap, const struct dds_type_meta_se
   xcdr2_deser (ser->data, ser->sz, (void **) tmap, &DDS_XTypes_TypeMapping_desc);
 }
 
-void test_proxy_rd_create (struct ddsi_domaingv *gv, const char *topic_name, DDS_XTypes_TypeInformation *ti, dds_return_t exp_ret, const ddsi_guid_t *pp_guid, const ddsi_guid_t *rd_guid)
+void test_proxy_ep_create (struct ddsi_domaingv *gv, const char *topic_name, DDS_XTypes_TypeInformation *ti, bool writer, const struct test_proxy_pp_info *ppinfo, dds_return_t exp_ret, const ddsi_guid_t *pp_guid, const ddsi_guid_t *ep_guid)
 {
   ddsi_plist_t *plist = ddsrt_calloc (1, sizeof (*plist));
   plist->qos.present |= DDSI_QP_TOPIC_NAME | DDSI_QP_TYPE_NAME | DDSI_QP_TYPE_INFORMATION | DDSI_QP_DATA_REPRESENTATION | DDSI_QP_LIVELINESS;
@@ -65,6 +66,11 @@ void test_proxy_rd_create (struct ddsi_domaingv *gv, const char *topic_name, DDS
   plist->qos.data_representation.value.ids[0] = DDS_DATA_REPRESENTATION_XCDR2;
   plist->qos.liveliness.kind = DDS_LIVELINESS_AUTOMATIC;
   plist->qos.liveliness.lease_duration = DDS_INFINITY;
+  if (ppinfo->has_version_info)
+  {
+    plist->present |= PP_ADLINK_PARTICIPANT_VERSION_INFO;
+    plist->adlink_participant_version_info.flags = ppinfo->version_info_flags;
+  }
 
   struct ddsi_thread_state * const thrst = ddsi_lookup_thread_state ();
   ddsi_thread_state_awake (thrst, gv);
@@ -72,29 +78,52 @@ void test_proxy_rd_create (struct ddsi_domaingv *gv, const char *topic_name, DDS
   ddsi_add_locator_to_addrset (gv, as, &gv->loc_default_uc, gv->xmit_conns_data);
   ddsi_ref_addrset (as); // increase refc to 2, new_proxy_participant does not add a ref
   struct ddsi_proxy_participant *proxy_participant;
-  int rc = ddsi_new_proxy_participant (&proxy_participant, gv, pp_guid, 0, as, as, plist, DDS_INFINITY, DDSI_VENDORID_ECLIPSE, ddsrt_time_wallclock (), 1);
+  int rc = ddsi_new_proxy_participant (&proxy_participant, gv, pp_guid, 0, as, as, plist, DDS_INFINITY, ppinfo->vendor, ddsrt_time_wallclock (), 1);
   CU_ASSERT_NEQ_FATAL (rc, 0);
 
-  ddsi_xqos_mergein_missing (&plist->qos, &ddsi_default_qos_reader, ~(uint64_t)0);
-  struct ddsi_proxy_reader *proxy_reader;
+  if (writer)
+  {
+    ddsi_xqos_mergein_missing (&plist->qos, &ddsi_default_qos_writer, ~(uint64_t)0);
+    struct ddsi_proxy_writer *proxy_writer;
+    rc = ddsi_new_proxy_writer (&proxy_writer, gv, pp_guid, ep_guid, as, plist, gv->user_dqueue, gv->xevents, ddsrt_time_wallclock (), 1);
+  }
+  else
+  {
+    ddsi_xqos_mergein_missing (&plist->qos, &ddsi_default_qos_reader, ~(uint64_t)0);
+    struct ddsi_proxy_reader *proxy_reader;
 #ifdef DDSRT_HAVE_SSM
-  rc = ddsi_new_proxy_reader (&proxy_reader, gv, pp_guid, rd_guid, as, plist, ddsrt_time_wallclock (), 1, 0);
+    rc = ddsi_new_proxy_reader (&proxy_reader, gv, pp_guid, ep_guid, as, plist, ddsrt_time_wallclock (), 1, 0);
 #else
-  rc = ddsi_new_proxy_reader (&proxy_reader, gv, pp_guid, rd_guid, as, plist, ddsrt_time_wallclock (), 1);
+    rc = ddsi_new_proxy_reader (&proxy_reader, gv, pp_guid, ep_guid, as, plist, ddsrt_time_wallclock (), 1);
 #endif
+  }
   CU_ASSERT_EQ_FATAL (rc, exp_ret);
   ddsi_plist_fini (plist);
   ddsrt_free (plist);
   ddsi_thread_state_asleep (thrst);
 }
 
-void test_proxy_rd_fini (struct ddsi_domaingv *gv, const ddsi_guid_t *pp_guid, const ddsi_guid_t *rd_guid)
+void test_proxy_ep_fini (struct ddsi_domaingv *gv, bool writer, const ddsi_guid_t *pp_guid, const ddsi_guid_t *ep_guid)
 {
   struct ddsi_thread_state * const thrst = ddsi_lookup_thread_state ();
   ddsi_thread_state_awake (thrst, gv);
-  ddsi_delete_proxy_reader (gv, rd_guid, ddsrt_time_wallclock (), false);
+  if (writer)
+    ddsi_delete_proxy_writer (gv, ep_guid, ddsrt_time_wallclock (), false);
+  else
+    ddsi_delete_proxy_reader (gv, ep_guid, ddsrt_time_wallclock (), false);
   ddsi_delete_proxy_participant_by_guid (gv, pp_guid, ddsrt_time_wallclock (), false);
   ddsi_thread_state_asleep (thrst);
+}
+
+void test_proxy_rd_create (struct ddsi_domaingv *gv, const char *topic_name, DDS_XTypes_TypeInformation *ti, dds_return_t exp_ret, const ddsi_guid_t *pp_guid, const ddsi_guid_t *rd_guid)
+{
+  const struct test_proxy_pp_info ppinfo = { .vendor = DDSI_VENDORID_ECLIPSE, .has_version_info = false };
+  test_proxy_ep_create (gv, topic_name, ti, false, &ppinfo, exp_ret, pp_guid, rd_guid);
+}
+
+void test_proxy_rd_fini (struct ddsi_domaingv *gv, const ddsi_guid_t *pp_guid, const ddsi_guid_t *rd_guid)
+{
+  test_proxy_ep_fini (gv, false, pp_guid, rd_guid);
 }
 
 void xtypes_util_modify_type_meta (dds_topic_descriptor_t *dst_desc, const dds_topic_descriptor_t *src_desc, typeobj_modify mod, bool update_typeinfo, uint32_t kind)

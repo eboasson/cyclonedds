@@ -341,9 +341,10 @@ static void logger (void *ptr, const dds_log_data_t *data)
     ddsrt_atomic_or32 (&arg->match, 1);
 }
 
-static void setup_and_start (void)
+static void setup_and_start_strictness (bool strict_assignability)
 {
   setup ();
+  gv.config.strict_assignability = strict_assignability;
   dds_set_log_sink (&logger, &logger_arg);
   dds_set_trace_sink (&logger, &logger_arg);
   // not very proper to do this here
@@ -359,6 +360,16 @@ static void setup_and_start (void)
   thrst->state = DDSI_THREAD_STATE_ALIVE;
   ddsrt_atomic_stvoidp (&thrst->gv, &gv);
   ddsrt_atomic_st32 (&logger_arg.match, 0);
+}
+
+static void setup_and_start (void)
+{
+  setup_and_start_strictness (false);
+}
+
+static void setup_and_start_strict (void)
+{
+  setup_and_start_strictness (true);
 }
 
 static void stop_and_teardown (void)
@@ -610,7 +621,8 @@ CU_Test (ddsi_plist, spdp_relaxed_assignability)
   }
 }
 
-CU_Test (ddsi_plist, spdp_type_consistency_default, .init = setup_and_start, .fini = stop_and_teardown)
+/* The version info flags of the local participant's SPDP message */
+static uint32_t local_participant_version_info_flags (void)
 {
   const ddsi_guid_t guid = create_local_participant ();
   struct ddsi_thread_state * const thrst = ddsi_lookup_thread_state ();
@@ -623,9 +635,30 @@ CU_Test (ddsi_plist, spdp_type_consistency_default, .init = setup_and_start, .fi
   ddsrt_mutex_unlock (&pp->e.lock);
   ddsi_thread_state_asleep (thrst);
   CU_ASSERT_FATAL (decoded);
-  CU_ASSERT ((plist.present & PP_ADLINK_PARTICIPANT_VERSION_INFO) &&
-             (plist.adlink_participant_version_info.flags & DDSI_CYCLONE_FL_DISCOVERY_TCE_DISALLOW));
+  CU_ASSERT_FATAL (plist.present & PP_ADLINK_PARTICIPANT_VERSION_INFO);
+  const uint32_t flags = plist.adlink_participant_version_info.flags;
   ddsi_plist_fini (&plist);
+  return flags;
+}
+
+CU_Test (ddsi_plist, spdp_type_consistency_default, .init = setup_and_start, .fini = stop_and_teardown)
+{
+  const uint32_t flags = local_participant_version_info_flags ();
+  CU_ASSERT (flags & DDSI_CYCLONE_FL_DISCOVERY_TCE_DISALLOW);
+  /* Relaxed strong assignability is the default, and is announced if
+     there is a type library to do the check */
+#ifdef DDS_HAS_TYPELIB
+  CU_ASSERT (flags & DDSI_CYCLONE_FL_RELAXED_ASSIGNABILITY);
+#else
+  CU_ASSERT (!(flags & DDSI_CYCLONE_FL_RELAXED_ASSIGNABILITY));
+#endif
+}
+
+CU_Test (ddsi_plist, spdp_strict_assignability, .init = setup_and_start_strict, .fini = stop_and_teardown)
+{
+  const uint32_t flags = local_participant_version_info_flags ();
+  CU_ASSERT (flags & DDSI_CYCLONE_FL_DISCOVERY_TCE_DISALLOW);
+  CU_ASSERT (!(flags & DDSI_CYCLONE_FL_RELAXED_ASSIGNABILITY));
 }
 
 static void ddsi_plist_leasedur_new_proxyrd_impl (bool include_lease_duration, bool use_correct_prefix, const struct reader_discovery_case *tc)

@@ -497,9 +497,8 @@ Noteworthy bug fixes:
   member id flags (``@nested``, ``@autoid(HASH)``) and the order of the
   labels of a union case, also labels on the default case. Such types
   failed to match before. ``Compatibility/StrictAssignability`` keeps the
-  strict comparison. The relaxed one applies between a reader and a writer
-  in one domain instance and with other vendors; other Cyclone
-  participants are compared strictly.
+  strict comparison. Which comparison applies to a remote peer is
+  described below.
 * In the same positions, aliases are now ignored at every depth, as they are
   where XTypes 1.3 does not require equal minimal TypeIdentifiers. A final
   struct with a member of type ``L``, a typedef of ``long``, used to match
@@ -519,6 +518,16 @@ Noteworthy bug fixes:
   understood. In the topic key, the key members of such a struct still
   have to be the same. ``Compatibility/StrictAssignability`` keeps the
   strict comparison, and the same rules apply as above.
+* Participants now announce in SPDP whether they use the relaxed
+  comparison of the previous items, which is the default, or the strict
+  one, selected with ``Compatibility/StrictAssignability``. Between two
+  Cyclone DDS participants the relaxed comparison applies only if both use
+  it, so that both sides reach the same decision. Cyclone DDS 11.1 and
+  older do not announce it and compare strictly, so with them the strict
+  comparison applies on both sides. Other vendors do not announce which
+  comparison they use; for those the local option decides, so a pair that
+  only the relaxed comparison accepts may match on one side only. A
+  reader and a writer in one domain instance always follow the option.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

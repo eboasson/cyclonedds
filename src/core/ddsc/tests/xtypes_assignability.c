@@ -31,6 +31,7 @@
 #include "ddsi__endpoint_match.h"
 #include "ddsi__proxy_endpoint.h"
 #include "ddsi__proxy_participant.h"
+#include "ddsi__plist.h"
 #include "ddsi__typelookup.h"
 #include "ddsi__typewrap.h"
 #include "ddsi__vendor.h"
@@ -40,6 +41,7 @@
 #include "dds__entity.h"
 #include "config_env.h"
 #include "test_common.h"
+#include "xtypes_common.h"
 
 #include "CdrStreamTryconstruct.h"
 #include "CdrStreamUnionCase.h"
@@ -1781,6 +1783,44 @@ static dds_entity_t create_participant_config (dds_domainid_t domainid, const ch
   return pp;
 }
 
+/* Creates domain DOMAINID with the configuration of these tests, plus the
+   strict interpretation of strong assignability if STRICT, and returns a
+   participant in it */
+static dds_entity_t create_participant_strictness (dds_domainid_t domainid, bool strict, dds_entity_t *domain)
+{
+  return create_participant_config (domainid, strict ? STRICT_ASSIGNABILITY_CONFIG : "", domain);
+}
+
+/* Waits until reader or writer ENTITY has reported an incompatible type consistency policy
+   at least once: with a remote peer, the check repeats when a type gets
+   resolved */
+static bool wait_for_incompatible (dds_entity_t entity, bool is_reader, dds_duration_t timeout)
+{
+  const dds_time_t tend = dds_time () + timeout;
+  do {
+    uint32_t count;
+    dds_qos_policy_id_t policy;
+    if (is_reader)
+    {
+      dds_requested_incompatible_qos_status_t st;
+      CU_ASSERT_EQ_FATAL (dds_get_requested_incompatible_qos_status (entity, &st), DDS_RETCODE_OK);
+      count = st.total_count;
+      policy = st.last_policy_id;
+    }
+    else
+    {
+      dds_offered_incompatible_qos_status_t st;
+      CU_ASSERT_EQ_FATAL (dds_get_offered_incompatible_qos_status (entity, &st), DDS_RETCODE_OK);
+      count = st.total_count;
+      policy = st.last_policy_id;
+    }
+    if (count > 0)
+      return policy == DDS_TYPE_CONSISTENCY_ENFORCEMENT_QOS_POLICY_ID;
+    dds_sleepfor (DDS_MSECS (10));
+  } while (dds_time () < tend);
+  return false;
+}
+
 /* Checks that a reader and a writer match or report the type consistency
    policy as incompatible on both sides */
 static void check_match_or_incompatible (dds_entity_t reader, dds_entity_t writer, bool match)
@@ -1792,8 +1832,8 @@ static void check_match_or_incompatible (dds_entity_t reader, dds_entity_t write
   }
   else
   {
-    CU_ASSERT (wait_for_status_count (reader, DDS_REQUESTED_INCOMPATIBLE_QOS_STATUS, 1, DDS_SECS (5)));
-    CU_ASSERT (wait_for_status_count (writer, DDS_OFFERED_INCOMPATIBLE_QOS_STATUS, 1, DDS_SECS (5)));
+    CU_ASSERT (wait_for_incompatible (reader, true, DDS_SECS (5)));
+    CU_ASSERT (wait_for_incompatible (writer, false, DDS_SECS (5)));
     CU_ASSERT (wait_for_status_count (reader, DDS_SUBSCRIPTION_MATCHED_STATUS, 0, 0));
     CU_ASSERT (wait_for_status_count (writer, DDS_PUBLICATION_MATCHED_STATUS, 0, 0));
   }
@@ -1856,4 +1896,236 @@ CU_Test (ddsc_xtypes_assignability, strong_assignability_local)
     CU_ASSERT_EQ (ddsrt_atomic_ld32 (&trace.strict) > 0, strict);
     CU_ASSERT_EQ (ddsrt_atomic_ld32 (&trace.relaxed) > 0, !strict);
   }
+}
+
+/* Two domain instances in one process communicate as remote peers. Each
+   announces whether it uses the relaxed interpretation of strong
+   assignability, and the two use it only if both do, so that they reach the
+   same decision. */
+CU_TheoryDataPoints (ddsc_xtypes_assignability, minimal_equivalence) = {
+  CU_DataPoints (bool, false, false, true, true), /* publishing side strict */
+  CU_DataPoints (bool, false, true, false, true)  /* subscribing side strict */
+};
+
+CU_Theory ((bool pub_strict, bool sub_strict), ddsc_xtypes_assignability, minimal_equivalence)
+{
+  /* A reader of the first type and a writer of the second, in both
+     orders, with the reader ignoring member names or not. Most pairs match
+     only if both sides are relaxed; the remote writer must then also
+     follow the policy of the reader. */
+  enum me_match { ME_NEVER, ME_RELAXED, ME_ALWAYS };
+  const struct {
+    const dds_topic_descriptor_t *a, *b;
+    bool ignore_member_names;
+    enum me_match match;
+  } pairs[] = {
+    { &MEFlags_ON1_desc, &MEFlags_ON2_desc, false, ME_RELAXED },
+    { &MEAlias_AP1_desc, &MEAlias_AP2_desc, false, ME_RELAXED },
+    /* recursion through an alias, and a two-type SCC with an alias */
+    { &MEAlias_OT1_desc, &MEAlias_OT2_desc, false, ME_RELAXED },
+    { &MEAlias_ORB_desc, &MEAlias_OWB_desc, false, ME_RELAXED },
+    { &MELabels_S1_desc, &MELabels_S2_desc, false, ME_RELAXED },
+    { &MEKeys_OK1_desc, &MEKeys_OK0_desc, false, ME_RELAXED },
+    { &MENames_SeqA_desc, &MENames_SeqB_desc, true, ME_RELAXED },
+    { &MENames_DirA_desc, &MENames_DirB_desc, true, ME_RELAXED },
+    { &MENames_SeqA_desc, &MENames_SeqB_desc, false, ME_NEVER },
+    /* the outermost alias is resolved in both interpretations */
+    { &MEAlias_OAA1_desc, &MEAlias_OAA2_desc, false, ME_ALWAYS },
+    /* other types, and two-type SCCs whose names sort in the other order */
+    { &MELabels_S3_desc, &MELabels_S1_desc, false, ME_NEVER },
+    { &MEAlias_NS1_desc, &MEAlias_AP2_desc, false, ME_NEVER },
+    { &MEScc_OM_desc, &MEScc_ON_desc, false, ME_NEVER }
+  };
+  dds_qos_t *rd_qos = dds_create_qos ();
+  dds_entity_t pub_domain, sub_domain;
+  const dds_entity_t pub_pp = create_participant_strictness (DDS_DOMAINID_PUB, pub_strict, &pub_domain);
+  const dds_entity_t sub_pp = create_participant_strictness (DDS_DOMAINID_SUB, sub_strict, &sub_domain);
+  for (size_t i = 0; i < sizeof (pairs) / sizeof (pairs[0]); i++)
+  {
+    for (int dir = 0; dir < 2; dir++)
+    {
+      const dds_topic_descriptor_t *rd_desc = dir ? pairs[i].b : pairs[i].a;
+      const dds_topic_descriptor_t *wr_desc = dir ? pairs[i].a : pairs[i].b;
+      char topic_name[100];
+      create_unique_topic_name ("ddsc_xtypes_assignability", topic_name, sizeof (topic_name));
+      const dds_entity_t tp_rd = dds_create_topic (sub_pp, rd_desc, topic_name, NULL, NULL);
+      CU_ASSERT_GT_FATAL (tp_rd, 0);
+      const dds_entity_t tp_wr = dds_create_topic (pub_pp, wr_desc, topic_name, NULL, NULL);
+      CU_ASSERT_GT_FATAL (tp_wr, 0);
+      dds_qset_type_consistency (rd_qos, DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION, true, true, pairs[i].ignore_member_names, false, false);
+      const dds_entity_t reader = dds_create_reader (sub_pp, tp_rd, rd_qos, NULL);
+      CU_ASSERT_GT_FATAL (reader, 0);
+      const dds_entity_t writer = dds_create_writer (pub_pp, tp_wr, NULL, NULL);
+      CU_ASSERT_GT_FATAL (writer, 0);
+      tprintf ("%s reading %s%s, %s writing %s\n", sub_strict ? "strict" : "relaxed", rd_desc->m_typename,
+               pairs[i].ignore_member_names ? " ignoring member names" : "", pub_strict ? "strict" : "relaxed", wr_desc->m_typename);
+      check_match_or_incompatible (reader, writer, pairs[i].match == ME_ALWAYS || (pairs[i].match == ME_RELAXED && !pub_strict && !sub_strict));
+      CU_ASSERT_EQ (dds_delete (writer), DDS_RETCODE_OK);
+      CU_ASSERT_EQ (dds_delete (reader), DDS_RETCODE_OK);
+    }
+  }
+  CU_ASSERT_EQ (dds_delete (sub_domain), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (dds_delete (pub_domain), DDS_RETCODE_OK);
+  dds_delete_qos (rd_qos);
+}
+
+/* Creates a reader of RD_DESC in PP and a proxy writer of WR_DESC from a
+   peer described by PPINFO, and checks whether they match. If MINIMAL_UNKNOWN,
+   the writer announces a minimal type that is unknown, so that only its
+   complete type can be used. The writer's type is known because PP has a
+   topic of it. */
+static void check_proxy_writer_match (dds_entity_t pp, const dds_topic_descriptor_t *rd_desc, const dds_topic_descriptor_t *wr_desc, const struct test_proxy_pp_info *ppinfo, bool minimal_unknown, bool match)
+{
+  struct ddsi_domaingv *gv = get_domaingv (pp);
+  char topic_name[100];
+  create_unique_topic_name ("ddsc_xtypes_assignability", topic_name, sizeof (topic_name));
+  const dds_entity_t tp_rd = dds_create_topic (pp, rd_desc, topic_name, NULL, NULL);
+  CU_ASSERT_GT_FATAL (tp_rd, 0);
+  const dds_entity_t tp_wr = dds_create_topic (pp, wr_desc, topic_name, NULL, NULL);
+  CU_ASSERT_GT_FATAL (tp_wr, 0);
+  const dds_entity_t reader = dds_create_reader (pp, tp_rd, NULL, NULL);
+  CU_ASSERT_GT_FATAL (reader, 0);
+
+  DDS_XTypes_TypeInformation *ti;
+  typeinfo_deser (&ti, &wr_desc->type_information);
+  if (minimal_unknown)
+  {
+    CU_ASSERT_EQ_FATAL (ti->minimal.typeid_with_size.type_id._d, DDS_XTypes_EK_MINIMAL);
+    ti->minimal.typeid_with_size.type_id._u.equivalence_hash[0] ^= 0xff;
+  }
+  struct ddsi_guid pp_guid, wr_guid;
+  gen_test_guid (gv, &pp_guid, DDSI_ENTITYID_PARTICIPANT);
+  gen_test_guid (gv, &wr_guid, DDSI_ENTITYID_KIND_WRITER_NO_KEY);
+  test_proxy_ep_create (gv, topic_name, ti, true, ppinfo, DDS_RETCODE_OK, &pp_guid, &wr_guid);
+  if (match)
+    CU_ASSERT (wait_for_status_count (reader, DDS_SUBSCRIPTION_MATCHED_STATUS, 1, DDS_SECS (5)));
+  else
+  {
+    CU_ASSERT (wait_for_incompatible (reader, true, DDS_SECS (5)));
+    CU_ASSERT (wait_for_status_count (reader, DDS_SUBSCRIPTION_MATCHED_STATUS, 0, 0));
+  }
+  test_proxy_ep_fini (gv, true, &pp_guid, &wr_guid);
+  ddsi_typeinfo_fini ((ddsi_typeinfo_t *) ti);
+  ddsrt_free (ti);
+  CU_ASSERT_EQ (dds_delete (reader), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (dds_delete (tp_wr), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (dds_delete (tp_rd), DDS_RETCODE_OK);
+}
+
+/* The interpretation a peer uses follows from its vendor id and from the
+   flags in its version info. A Cyclone peer is relaxed only if it says so;
+   for other vendors the local setting decides, also if they happen to set
+   the same bit. The discovery trace says which interpretation was used. */
+CU_Test (ddsc_xtypes_assignability, strong_assignability_by_peer)
+{
+  static const struct {
+    const char *name;
+    struct test_proxy_pp_info ppinfo;
+    bool relaxed;
+  } cases[] = {
+    { "Eclipse without version info", { DDSI_VENDORID_INIT (ECLIPSE), false, 0 }, false },
+    { "Eclipse without flags", { DDSI_VENDORID_INIT (ECLIPSE), true, 0 }, false },
+    { "Eclipse with other flags", { DDSI_VENDORID_INIT (ECLIPSE), true, DDSI_ADLINK_FL_PTBES_FIXED_0 | DDSI_ADLINK_FL_DDSI2_PARTICIPANT_FLAG | DDSI_ADLINK_FL_SUPPORTS_STATUSINFOX }, false },
+    { "Eclipse with the TCE flag", { DDSI_VENDORID_INIT (ECLIPSE), true, DDSI_CYCLONE_FL_DISCOVERY_TCE_DISALLOW }, false },
+    { "Eclipse relaxed", { DDSI_VENDORID_INIT (ECLIPSE), true, DDSI_CYCLONE_FL_DISCOVERY_TCE_DISALLOW | DDSI_CYCLONE_FL_RELAXED_ASSIGNABILITY }, true },
+    { "eProsima without version info", { DDSI_VENDORID_INIT (EPROSIMA), false, 0 }, true },
+    { "ADLINK Lite with the relaxed bit", { DDSI_VENDORID_INIT (ADLINK_LITE), true, DDSI_CYCLONE_FL_RELAXED_ASSIGNABILITY }, true }
+  };
+  const dds_topic_descriptor_t *pairs[][2] = {
+    { &MEAlias_AP1_desc, &MEAlias_AP2_desc }, { &MEFlags_ON2_desc, &MEFlags_ON1_desc }
+  };
+  struct assignability_trace trace;
+  dds_set_trace_sink (assignability_trace_sink, &trace);
+  for (int strict = 0; strict <= 1; strict++)
+  {
+    dds_entity_t domain;
+    const dds_entity_t pp = create_participant_config (DDS_DOMAINID_PUB,
+      strict ? STRICT_ASSIGNABILITY_CONFIG "<Tracing><Category>discovery</Category><OutputFile>stderr</OutputFile></Tracing>"
+             : "<Tracing><Category>discovery</Category><OutputFile>stderr</OutputFile></Tracing>", &domain);
+    for (size_t i = 0; i < sizeof (cases) / sizeof (cases[0]); i++)
+    {
+      ddsrt_atomic_st32 (&trace.strict, 0);
+      ddsrt_atomic_st32 (&trace.relaxed, 0);
+      const bool match = cases[i].relaxed && !strict;
+      for (size_t j = 0; j < sizeof (pairs) / sizeof (pairs[0]); j++)
+      {
+        tprintf ("%s: %s reading %s\n", strict ? "strict" : "relaxed", cases[i].name, pairs[j][0]->m_typename);
+        check_proxy_writer_match (pp, pairs[j][0], pairs[j][1], &cases[i].ppinfo, false, match);
+      }
+      /* Equal types match regardless */
+      check_proxy_writer_match (pp, &MEAlias_AP1_desc, &MEAlias_AP1_desc, &cases[i].ppinfo, false, true);
+      /* A peer that is not relaxed makes the local side strict as well */
+      CU_ASSERT_EQ (ddsrt_atomic_ld32 (&trace.strict) > 0, !match);
+      CU_ASSERT_EQ (ddsrt_atomic_ld32 (&trace.relaxed), 0);
+    }
+    CU_ASSERT_EQ (dds_delete (domain), DDS_RETCODE_OK);
+  }
+  dds_set_trace_sink (NULL, NULL);
+}
+
+/* A peer may provide only a complete type that the local node can use. The
+   erased identifiers are the same as those derived from the minimal
+   types, so the relaxed interpretation accepts the same pairs. */
+CU_Test (ddsc_xtypes_assignability, strong_complete_only_operand)
+{
+  const struct test_proxy_pp_info ppinfo = { DDSI_VENDORID_INIT (ECLIPSE), true, DDSI_CYCLONE_FL_DISCOVERY_TCE_DISALLOW | DDSI_CYCLONE_FL_RELAXED_ASSIGNABILITY };
+  const struct { const dds_topic_descriptor_t *rd, *wr; bool relaxed; } pairs[] = {
+    { &MEFlags_ON1_desc, &MEFlags_ON2_desc, true },
+    { &MEAlias_OT1_desc, &MEAlias_OT2_desc, true },
+    { &MEAlias_OWB_desc, &MEAlias_OXB_desc, false }
+  };
+  for (int strict = 0; strict <= 1; strict++)
+  {
+    dds_entity_t domain;
+    const dds_entity_t pp = create_participant_strictness (DDS_DOMAINID_PUB, strict, &domain);
+    for (size_t i = 0; i < sizeof (pairs) / sizeof (pairs[0]); i++)
+    {
+      tprintf ("%s: %s reading complete %s\n", strict ? "strict" : "relaxed", pairs[i].rd->m_typename, pairs[i].wr->m_typename);
+      check_proxy_writer_match (pp, pairs[i].rd, pairs[i].wr, &ppinfo, true, pairs[i].relaxed && !strict);
+    }
+    CU_ASSERT_EQ (dds_delete (domain), DDS_RETCODE_OK);
+  }
+}
+
+/* DISALLOW_TYPE_COERCION requires equal minimal identifiers in either
+   interpretation: the relaxed one only changes strong assignability */
+CU_Test (ddsc_xtypes_assignability, disallow_exact)
+{
+  const struct { const dds_topic_descriptor_t *rd, *wr; bool match; } pairs[] = {
+    { &MEFlags_ON1_desc, &MEFlags_ON2_desc, false },
+    { &MEAlias_A1_desc, &MEAlias_A2_desc, false },
+    { &MENames_PA_desc, &MENames_PB_desc, false },
+    /* union labels in another order, in a final struct and in a sequence */
+    { &MELabels_S1_desc, &MELabels_S2_desc, false },
+    { &MELabels_Q1_desc, &MELabels_Q2_desc, false },
+    { &MEFlags_ON1_desc, &MEFlags_ON1_desc, true },
+    { &MEAlias_A1_desc, &MEAlias_A1_desc, true },
+    { &MENames_PA_desc, &MENames_PA_desc, true }
+  };
+  dds_qos_t *qos = dds_create_qos ();
+  for (int strict = 0; strict <= 1; strict++)
+  {
+    dds_entity_t domain;
+    const dds_entity_t pp = create_participant_strictness (DDS_DOMAINID_PUB, strict, &domain);
+    for (size_t i = 0; i < sizeof (pairs) / sizeof (pairs[0]); i++)
+    {
+      for (int ignore_names = 0; ignore_names <= 1; ignore_names++)
+      {
+        dds_qset_type_consistency (qos, DDS_TYPE_CONSISTENCY_DISALLOW_TYPE_COERCION, false, false, ignore_names, false, false);
+        char topic_name[100];
+        create_unique_topic_name ("ddsc_xtypes_assignability", topic_name, sizeof (topic_name));
+        const dds_entity_t tp_rd = dds_create_topic (pp, pairs[i].rd, topic_name, NULL, NULL);
+        CU_ASSERT_GT_FATAL (tp_rd, 0);
+        const dds_entity_t tp_wr = dds_create_topic (pp, pairs[i].wr, topic_name, NULL, NULL);
+        CU_ASSERT_GT_FATAL (tp_wr, 0);
+        const dds_entity_t reader = dds_create_reader (pp, tp_rd, qos, NULL);
+        CU_ASSERT_GT_FATAL (reader, 0);
+        const dds_entity_t writer = dds_create_writer (pp, tp_wr, NULL, NULL);
+        CU_ASSERT_GT_FATAL (writer, 0);
+        check_match_or_incompatible (reader, writer, pairs[i].match);
+      }
+    }
+    CU_ASSERT_EQ (dds_delete (domain), DDS_RETCODE_OK);
+  }
+  dds_delete_qos (qos);
 }

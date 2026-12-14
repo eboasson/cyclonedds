@@ -234,10 +234,14 @@ differences erased, at every depth:
   with other key members still does not match there.
 
 `Compatibility/StrictAssignability` makes Cyclone require equal minimal
-identifiers, as 1.3 says and as Cyclone DDS 11.1 and older do. The relaxed
-comparison applies to a reader and a writer in the same domain instance
-and to endpoints of other vendors; endpoints of other Cyclone participants
-are compared strictly.
+identifiers, as 1.3 says and as Cyclone DDS 11.1 and older do. A
+participant announces in its SPDP message which comparison it uses. Two
+Cyclone participants use the relaxed comparison only if both announce it,
+so that they make the same decision; with Cyclone DDS 11.1 and older,
+which do not announce it, the comparison is strict. Other vendors do not
+announce it, and for them the local option decides, so a pair that only
+the relaxed comparison accepts may match on the Cyclone side only. A
+reader and a writer in the same domain instance always follow the option.
 
 ## Type discovery
 
