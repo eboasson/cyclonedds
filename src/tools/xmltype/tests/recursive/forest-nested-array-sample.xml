@@ -1,0 +1,17 @@
+<sample>
+  <forest_id>5</forest_id>
+  <trees>
+    <item>
+      <item>
+        <mark>41</mark>
+        <kids>
+          <item><item><mark>42</mark><kids><item/><item/></kids><tree_guard>0xc0000030</tree_guard></item></item>
+          <item/>
+        </kids>
+        <tree_guard>0xc0000031</tree_guard>
+      </item>
+    </item>
+    <item/>
+  </trees>
+  <guard>0xc0dec0de</guard>
+</sample>

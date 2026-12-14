@@ -240,11 +240,15 @@ xmltype_case(key_mapping_outside_key_final_element_strict STRICT -E RE=EA WE=EAB
 xmltype_case(key_mapping_outside_key_final_element_must_understand_strict STRICT -E RE=EAO WE=EAOM EX=final
   -q type-consistency outside-key.xml OutsideKey::SeqW/OutsideKey::SeqR)
 # As key members, final types with different keys never match, also where
-# the relaxed interpretation ignores the key flags. The ddsc_typewrap tests
-# add a recursive pair.
+# the relaxed interpretation ignores the key flags, and also for recursive
+# types.
 xmltype_case(key_mapping_final_key_member_set -E RE=FinalKeyless WE=FinalKeyA
   -q type-consistency outside-key.xml OutsideKey::FinalKeyW/OutsideKey::FinalKeyR)
 xmltype_case(key_mapping_final_key_member_set_reverse -E RE=FinalKeyA WE=FinalKeyless
+  -q type-consistency outside-key.xml OutsideKey::FinalKeyW/OutsideKey::FinalKeyR)
+xmltype_case(key_mapping_final_key_member_set_recursive -E RE=FinalRecKeyA WE=FinalRecKeyAB
+  -q type-consistency outside-key.xml OutsideKey::FinalKeyW/OutsideKey::FinalKeyR)
+xmltype_case(key_mapping_final_key_member_set_recursive_reverse -E RE=FinalRecKeyAB WE=FinalRecKeyA
   -q type-consistency outside-key.xml OutsideKey::FinalKeyW/OutsideKey::FinalKeyR)
 xmltype_case(key_mapping_final_key_member_union -E RE=FinalChoice WE=FinalChoiceKey
   -q type-consistency outside-key.xml OutsideKey::FinalKeyW/OutsideKey::FinalKeyR)

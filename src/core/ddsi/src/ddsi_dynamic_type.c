@@ -38,6 +38,8 @@ struct dynamic_type_replaced_node {
 struct dynamic_type_finalize_state {
   struct ddsrt_hh *visited;
   struct dynamic_type_replaced_node *replaced;
+  struct ddsi_type **finish; /* identified types in post-order */
+  uint32_t n_finish, max_finish;
   bool validation_deferred;
 };
 
@@ -398,6 +400,77 @@ static void dynamic_type_replace_locked (struct ddsi_type **type, struct ddsi_ty
   ddsi_type_unref_locked (gv, old_type);
 }
 
+static dds_return_t dynamic_type_append_finish (struct dynamic_type_finalize_state *state, struct ddsi_type *type)
+{
+  if (state->n_finish == state->max_finish)
+  {
+    const uint32_t max_finish = state->max_finish ? 2 * state->max_finish : 8;
+    struct ddsi_type **finish = ddsrt_realloc_s (state->finish, max_finish * sizeof (*finish));
+    if (finish == NULL)
+      return DDS_RETCODE_OUT_OF_RESOURCES;
+    state->finish = finish;
+    state->max_finish = max_finish;
+  }
+  state->finish[state->n_finish++] = type;
+  return DDS_RETCODE_OK;
+}
+
+/* Registers the dependencies of the types identified while finalizing a
+   graph, then installs their definitions, both in the depth-first post-order
+   in which they were identified.
+
+   A collection or alias on a cycle joins the SCC when a dependency edge is
+   registered that completes a chain of edges from it to a member of the SCC.
+   The SCC accepts no further types once all types it has have a definition.
+   So all edges must be registered before any definition is installed, and
+   the edges of the members of SCCs come last, because every chain through
+   collections and aliases ends at a member. Finishing each type as soon as
+   its dependencies are finalized fails when a member is reached through a
+   collection that is still being finalized further up the stack, as in
+   struct Top { sequence<sequence<Node>> e; } with struct Node { long a;
+   sequence<sequence<Node>> kids; }, where the inner sequence of Top is only
+   finished after Node. */
+static dds_return_t dynamic_type_finish_locked (struct ddsi_domaingv *gv, struct dynamic_type_finalize_state *state)
+{
+  dds_return_t ret = DDS_RETCODE_OK;
+  for (int pass = 0; pass < 2; pass++)
+  {
+    for (uint32_t n = 0; n < state->n_finish; n++)
+    {
+      struct ddsi_type *type = state->finish[n];
+      const bool scc_member = type->xt.id.x._d == DDS_XTypes_TI_STRONGLY_CONNECTED_COMPONENT;
+      if (scc_member != (pass == 1))
+        continue;
+      assert (type->state == DDSI_TYPE_COMPLETING || type->state == DDSI_TYPE_INVALID);
+      dds_return_t rc;
+      if (type->state == DDSI_TYPE_COMPLETING && (rc = dynamic_type_ref_deps (type)) != DDS_RETCODE_OK)
+      {
+        /* Types depending on it then fail to register their dependency */
+        type->state = DDSI_TYPE_INVALID;
+        if (ret == DDS_RETCODE_OK)
+          ret = rc;
+      }
+    }
+  }
+  for (uint32_t n = 0; n < state->n_finish; n++)
+  {
+    struct ddsi_type *type = state->finish[n];
+    if (type->state != DDSI_TYPE_COMPLETING)
+      continue;
+    type->state = DDSI_TYPE_PARTIAL_RESOLVED;
+    /* Registration checks the constructed graph before hashing and the
+       state update validates its canonical definition before publishing.
+       A scratch allocation failure leaves a complete definition available
+       for retry. Finish installing its parents and their dependency edges. */
+    dds_return_t rc = ddsi_type_update_state_locked (gv, type);
+    if (rc == DDS_RETCODE_OUT_OF_RESOURCES)
+      state->validation_deferred = true;
+    else if (rc != DDS_RETCODE_OK && ret == DDS_RETCODE_OK)
+      ret = rc;
+  }
+  return ret;
+}
+
 static dds_return_t dynamic_type_finalize_locked (struct ddsi_type **type, struct dynamic_type_finalize_state *state)
 {
   dds_return_t ret = DDS_RETCODE_OK;
@@ -457,7 +530,15 @@ static dds_return_t dynamic_type_finalize_locked (struct ddsi_type **type, struc
         ref_type->xt.kind = ddsi_typeid_kind (&ref_type->xt.id);
       }
       dynamic_type_replace_locked (type, ref_type);
-      (void) ddsi_type_visit_seen (state->visited, *type);
+      if (ddsi_type_visit_seen (state->visited, *type))
+      {
+        /* Another construction record with the same identifier was reached
+           through a recursive dependency, e.g. the sequence<Node> in Node for
+           the one in a struct containing Node. The call that is finalizing
+           the type that replaced it is further up the stack. */
+        assert ((*type)->state == DDSI_TYPE_COMPLETING);
+        goto err_typeid;
+      }
     }
 
     if (ref_type == NULL)
@@ -480,24 +561,9 @@ static dds_return_t dynamic_type_finalize_locked (struct ddsi_type **type, struc
         assert (ref_type == NULL); // if a valid type with same ID exists, the constructed type can't be invalid
         (*type)->state = DDSI_TYPE_INVALID;
       }
-      else if ((ret = dynamic_type_ref_deps (*type)) != DDS_RETCODE_OK)
+      else if ((ret = dynamic_type_append_finish (state, *type)) != DDS_RETCODE_OK)
       {
-        assert (ref_type == NULL); // if a valid type with same ID exists, the constructed type can't be invalid
         (*type)->state = DDSI_TYPE_INVALID;
-      }
-      else
-      {
-        (*type)->state = DDSI_TYPE_PARTIAL_RESOLVED;
-        /* Registration checks the constructed graph before hashing and the
-           state update validates its canonical definition before publishing.
-           A scratch allocation failure leaves a complete definition available
-           for retry. Finish installing its parents and their dependency edges. */
-        ret = ddsi_type_update_state_locked (gv, *type);
-        if (ret == DDS_RETCODE_OUT_OF_RESOURCES)
-        {
-          state->validation_deferred = true;
-          ret = DDS_RETCODE_OK;
-        }
       }
     }
     else
@@ -542,6 +608,11 @@ static dds_return_t dynamic_type_complete_locked (struct ddsi_type **type)
   struct dynamic_type_finalize_state state = { .visited = ddsi_type_visit_new () };
   ret = dynamic_type_finalize_locked (type, &state);
   ddsi_type_visit_free (state.visited);
+  /* Also after a failure: types finalized before it remain valid */
+  dds_return_t ret_finish = dynamic_type_finish_locked (gv, &state);
+  if (ret == DDS_RETCODE_OK)
+    ret = ret_finish;
+  ddsrt_free (state.finish);
   dynamic_type_free_replaced_locked (gv, state.replaced, ret == DDS_RETCODE_OK);
   if (ret == DDS_RETCODE_OK && state.validation_deferred && (*type)->state != DDSI_TYPE_RESOLVED)
     ret = DDS_RETCODE_OUT_OF_RESOURCES;

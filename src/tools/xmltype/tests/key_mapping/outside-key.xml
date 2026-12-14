@@ -314,6 +314,18 @@
         <discriminator type="int32" key="true"/>
         <case><caseDiscriminator value="1"/><member name="a" id="1" type="int32"/></case>
       </union>
+      <!-- The same for a recursive struct: {@key a; b; sequence<self> kids}
+           against {@key a; @key b; sequence<self> kids}. -->
+      <struct name="FinalRecKeyA" extensibility="final">
+        <member name="a" id="1" type="int32" key="true"/>
+        <member name="b" id="2" type="int32"/>
+        <member name="kids" id="3" type="nonBasic" nonBasicTypeName="FinalRecKeyA" sequenceMaxLength="-1"/>
+      </struct>
+      <struct name="FinalRecKeyAB" extensibility="final">
+        <member name="a" id="1" type="int32" key="true"/>
+        <member name="b" id="2" type="int32" key="true"/>
+        <member name="kids" id="3" type="nonBasic" nonBasicTypeName="FinalRecKeyAB" sequenceMaxLength="-1"/>
+      </struct>
       <struct name="FinalKeyR" extensibility="mutable">
         <member name="k" id="1" type="nonBasic" nonBasicTypeName="${RE:-EA}" key="true"/>
       </struct>

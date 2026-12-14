@@ -2183,6 +2183,144 @@ CU_Test (ddsc_dynamic_type, recursive_two_slot_duplicate_sequence_register_all_r
   dds_dynamic_type_unref (&db);
 }
 
+/* Wraps a reference to the element in a sequence or, for 'a', an array of
+   two, applying the kinds in kinds from the inside out */
+static dds_dynamic_type_t shared_seq_wrap (dds_dynamic_type_t *element, const char *kinds)
+{
+  dds_dynamic_type_t t = dds_dynamic_type_ref (element);
+  CU_ASSERT_EQ_FATAL (t.ret, DDS_RETCODE_OK);
+  for (const char *k = kinds; *k; k++)
+  {
+    static uint32_t bounds[] = { 2 };
+    dds_dynamic_type_t w = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) {
+      .kind = (*k == 'a') ? DDS_DYNAMIC_ARRAY : DDS_DYNAMIC_SEQUENCE,
+      .name = (*k == 'a') ? "dds_array_nonBasic" : "dds_sequence_nonBasic",
+      .element_type = DDS_DYNAMIC_TYPE_SPEC (t),
+      .bounds = (*k == 'a') ? bounds : NULL,
+      .num_bounds = (*k == 'a') ? 1 : 0
+    });
+    CU_ASSERT_EQ_FATAL (w.ret, DDS_RETCODE_OK);
+    t = w;
+  }
+  return t;
+}
+
+/* struct Top { sequence<Node> e; } with struct Node { long a; sequence<Node>
+   kids; }: both sequences have the same identifier. Finalizing Top reaches
+   its own sequence first, and through Node the second one, which is then
+   replaced by the first while that one is still being finalized. The
+   sequence must be finalized once, as a member of the SCC of Node. The same
+   holds for a sequence of sequences and an array of sequences, and when
+   Top and Node use the same dynamic type for the collection, in which case
+   the collection is reached a second time while it is being finalized. */
+CU_Test (ddsc_dynamic_type, recursive_sequence_shared_with_container, .init = dynamic_type_init, .fini = dynamic_type_fini)
+{
+  static const struct {
+    const char *kinds; /* collections from the inside out: s = sequence, a = array */
+    bool shared; /* Top and Node use the same dynamic type for it */
+  } shapes[] = {
+    { "s", false }, { "ss", false }, { "sa", false },
+    { "s", true }, { "ss", true }, { "sa", true }
+  };
+  const enum dds_dynamic_type_extensibility ext[] = { DDS_DYNAMIC_TYPE_EXT_FINAL, DDS_DYNAMIC_TYPE_EXT_MUTABLE };
+  struct ddsi_domaingv *gv = get_domaingv (participant);
+  for (size_t sh = 0; sh < sizeof (shapes) / sizeof (shapes[0]); sh++)
+  for (size_t k = 0; k < sizeof (ext) / sizeof (ext[0]); k++)
+  {
+    char node_name[32], top_name[32];
+    (void) snprintf (node_name, sizeof (node_name), "SharedSeqNode%d_%d", (int) sh, (int) k);
+    (void) snprintf (top_name, sizeof (top_name), "SharedSeqTop%d_%d", (int) sh, (int) k);
+    dds_dynamic_type_t dnode = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = node_name });
+    CU_ASSERT_EQ_FATAL (dnode.ret, DDS_RETCODE_OK);
+    dds_return_t ret = dds_dynamic_type_set_extensibility (&dnode, ext[k]);
+    CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+    dds_dynamic_type_t dkids = shared_seq_wrap (&dnode, shapes[sh].kinds);
+    ret = dds_dynamic_type_add_member (&dnode, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_INT32, "a"));
+    CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+    ret = dds_dynamic_type_add_member (&dnode, DDS_DYNAMIC_MEMBER (shapes[sh].shared ? dds_dynamic_type_ref (&dkids) : dkids, "kids"));
+    CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+
+    dds_dynamic_type_t dtop = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = top_name });
+    CU_ASSERT_EQ_FATAL (dtop.ret, DDS_RETCODE_OK);
+    ret = dds_dynamic_type_set_extensibility (&dtop, DDS_DYNAMIC_TYPE_EXT_MUTABLE);
+    CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+    dds_dynamic_type_t de = shapes[sh].shared ? dkids : shared_seq_wrap (&dnode, shapes[sh].kinds);
+    ret = dds_dynamic_type_add_member (&dtop, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_INT32, "id"));
+    CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+    ret = dds_dynamic_type_add_member (&dtop, DDS_DYNAMIC_MEMBER (de, "e"));
+    CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+
+    dds_typeinfo_t *type_info;
+    ret = dds_dynamic_type_register (&dtop, &type_info);
+    CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+
+    struct ddsi_typeinfo *dti = (struct ddsi_typeinfo *) type_info;
+    struct ddsi_type *top = ddsi_type_lookup (gv, ddsi_typeinfo_complete_typeid (dti));
+    CU_ASSERT_NEQ_FATAL (top, NULL);
+    CU_ASSERT_EQ_FATAL (top->state, DDSI_TYPE_RESOLVED);
+    /* Every collection between Top and Node is a member of the SCC of Node,
+       and Node's kids is the same record as Top's e. */
+    const struct ddsi_type *coll = top->xt._u.structure.members.seq[1].type, *node = coll;
+    const size_t ncoll = strlen (shapes[sh].kinds);
+    for (size_t n = 0; n < ncoll; n++)
+    {
+      const char kind = shapes[sh].kinds[ncoll - 1 - n];
+      CU_ASSERT_EQ_FATAL (node->xt._d, (kind == 'a') ? DDS_XTypes_TK_ARRAY : DDS_XTypes_TK_SEQUENCE);
+      CU_ASSERT_EQ_FATAL (node->state, DDSI_TYPE_RESOLVED);
+      node = (kind == 'a') ? node->xt._u.array.c.element_type : node->xt._u.seq.c.element_type;
+    }
+    CU_ASSERT_EQ_FATAL (node->xt._d, DDS_XTypes_TK_STRUCTURE);
+    CU_ASSERT_EQ_FATAL (node->state, DDSI_TYPE_RESOLVED);
+    CU_ASSERT_NEQ_FATAL (node->scc, NULL);
+    CU_ASSERT_FATAL (node->scc->active);
+    CU_ASSERT_EQ_FATAL (node->scc->n_wire_types, 1);
+    CU_ASSERT_EQ_FATAL (node->scc->n_types, 1 + ncoll);
+    for (const struct ddsi_type *t = coll; t != node; t = (t->xt._d == DDS_XTypes_TK_ARRAY) ? t->xt._u.array.c.element_type : t->xt._u.seq.c.element_type)
+      CU_ASSERT_FATAL (t->scc == node->scc);
+    CU_ASSERT_FATAL (node->xt._u.structure.members.seq[1].type == coll);
+
+    /* TypeObjects received from a peer have one record per identifier, so
+       the same types imported through a TypeMap never had the problem. */
+    unsigned char *typemap_ser;
+    uint32_t typemap_ser_sz;
+    ret = ddsi_type_get_typemap_ser (gv, top, &typemap_ser, &typemap_ser_sz);
+    CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+    ddsi_typemap_t *type_map = ddsi_typemap_deser (typemap_ser, typemap_ser_sz);
+    ddsrt_free (typemap_ser);
+    CU_ASSERT_NEQ_FATAL (type_map, NULL);
+    char *config = test_config_from_env (DDS_CONFIG, 1);
+    dds_entity_t import_domain = dds_create_domain (1, config);
+    ddsrt_free (config);
+    CU_ASSERT_GEQ_FATAL (import_domain, 0);
+    dds_entity_t import_participant = dds_create_participant (1, NULL, NULL);
+    CU_ASSERT_GEQ_FATAL (import_participant, 0);
+    struct ddsi_domaingv *import_gv = get_domaingv (import_participant);
+    struct ddsi_type *imported_minimal = NULL, *imported_complete = NULL;
+    ret = ddsi_type_add (import_gv, &imported_minimal, &imported_complete, dti, type_map);
+    CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+    CU_ASSERT_FATAL (ddsi_type_resolved (import_gv, imported_minimal, DDSI_TYPE_INCLUDE_DEPS));
+    CU_ASSERT_FATAL (ddsi_type_resolved (import_gv, imported_complete, DDSI_TYPE_INCLUDE_DEPS));
+    ddsrt_mutex_lock (&import_gv->typelib_lock);
+    ddsi_type_unref_locked (import_gv, imported_minimal);
+    ddsi_type_unref_locked (import_gv, imported_complete);
+    ddsrt_mutex_unlock (&import_gv->typelib_lock);
+    ddsi_typemap_fini (type_map);
+    ddsrt_free (type_map);
+    ret = dds_delete (import_domain);
+    CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+
+    ddsi_typeid_t node_id;
+    ddsi_typeid_copy (&node_id, &node->xt.id);
+    dds_free_typeinfo (type_info);
+    dds_dynamic_type_unref (&dtop);
+    dds_dynamic_type_unref (&dnode);
+
+    /* Once every reference is gone, so is the component. */
+    CU_ASSERT_EQ (ddsi_type_lookup (gv, &node_id), NULL);
+    ddsi_typeid_fini (&node_id);
+  }
+}
+
 static uint32_t count_scc_typeobject_pairs (const dds_sequence_DDS_XTypes_TypeIdentifierTypeObjectPair *pairs)
 {
   uint32_t count = 0;

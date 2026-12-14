@@ -1,0 +1,30 @@
+<dds>
+  <types>
+    <module name="ForestNested">
+      <!-- As in forest.xml, but with the sequence of trees nested in another
+           collection: a sequence of a typedef'd sequence, and an array of
+           sequences. -->
+      <typedef name="Trees" type="nonBasic" nonBasicTypeName="SeqTree" sequenceMaxLength="-1"/>
+      <struct name="SeqTree" extensibility="${TREE_EXTENSIBILITY:-final}">
+        <member name="mark" id="0" type="uint16"/>
+        <member name="kids" id="1" type="nonBasic" nonBasicTypeName="Trees" sequenceMaxLength="-1"/>
+        <member name="tree_guard" id="2" type="uint32"/>
+      </struct>
+      <struct name="SeqEnvelope" extensibility="mutable">
+        <member name="forest_id" id="0" type="uint32" key="true"/>
+        <member name="trees" id="1" type="nonBasic" nonBasicTypeName="Trees" sequenceMaxLength="-1"/>
+        <member name="guard" id="2" type="uint32"/>
+      </struct>
+      <struct name="ArrayTree" extensibility="${TREE_EXTENSIBILITY:-final}">
+        <member name="mark" id="0" type="uint16"/>
+        <member name="kids" id="1" type="nonBasic" nonBasicTypeName="ArrayTree" sequenceMaxLength="-1" arrayDimensions="2"/>
+        <member name="tree_guard" id="2" type="uint32"/>
+      </struct>
+      <struct name="ArrayEnvelope" extensibility="mutable">
+        <member name="forest_id" id="0" type="uint32" key="true"/>
+        <member name="trees" id="1" type="nonBasic" nonBasicTypeName="ArrayTree" sequenceMaxLength="-1" arrayDimensions="2"/>
+        <member name="guard" id="2" type="uint32"/>
+      </struct>
+    </module>
+  </types>
+</dds>

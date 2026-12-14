@@ -528,6 +528,18 @@ Noteworthy bug fixes:
   comparison they use; for those the local option decides, so a pair that
   only the relaxed comparison accepts may match on one side only. A
   reader and a writer in one domain instance always follow the option.
+* Registering a dynamic type, also from an XML type library, that contains
+  a collection of a recursive type, where that recursive type contains a
+  collection of the same type, as in a struct with a ``sequence<Node>``
+  member and ``struct Node { long a; sequence<Node> kids; }``, now works.
+  With separate dynamic types for the two collections, debug builds aborted
+  on an assertion and release builds dropped one reference to the recursive
+  type too many, so that releasing the dynamic type handles could access
+  freed memory. With one dynamic type for both, or with the collection
+  inside another collection, such as ``sequence<sequence<Node>>`` or an
+  array of ``sequence<Node>``, registration failed and left records in the
+  type library, on which debug builds aborted at shutdown. Types received
+  from other participants were not affected.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

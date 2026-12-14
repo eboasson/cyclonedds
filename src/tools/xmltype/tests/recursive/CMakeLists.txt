@@ -37,3 +37,23 @@ xmltype_case(recursive_incompatible_writer -E COST_TYPE=string -q type-consisten
 # Prune the tree, change just its envelope key, then restore both trees.
 xmltype_case(recursive_instance_identity -I v1.xml ${old}
   A base.xml A pruned.xml B rekeyed.xml A base.xml B rekeyed.xml)
+
+# The envelope holds a sequence of the same type as a tree's children,
+# which the type library shares between the envelope and the tree. XCDR1
+# cannot encode an appendable tree in the mutable envelope.
+foreach(ext final appendable mutable)
+  if(ext STREQUAL "appendable")
+    set(xcdr XCDR 2)
+  else()
+    set(xcdr)
+  endif()
+  xmltype_case(recursive_shared_sequence_${ext} ${xcdr} -E TREE_EXTENSIBILITY=${ext}
+    -e forest-sample.xml forest.xml Forest::Envelope forest-sample.xml)
+  # The same with that sequence inside a sequence or an array.
+  foreach(outer Seq Array)
+    string(TOLOWER ${outer} lower)
+    xmltype_case(recursive_shared_nested_${lower}_${ext} ${xcdr} -E TREE_EXTENSIBILITY=${ext}
+      -e forest-nested-${lower}-sample.xml forest-nested.xml
+      ForestNested::${outer}Envelope forest-nested-${lower}-sample.xml)
+  endforeach()
+endforeach()
