@@ -227,6 +227,11 @@ Limitations on backwards compatibility:
   types in older versions no longer match. Adding them in increasing order, or
   ordering the XML elements that way, avoids this without upgrading. Type
   matching assumes this order and could give the wrong result for such types.
+* Types from discovery are now invalid, and so do not match, if more than one
+  literal of an enum is marked as the default. Type matching used the first of
+  these and a reader the last, as the value for data that the reader cannot
+  represent. ``idlc``, the Dynamic Type API and XML type libraries do not
+  allow more than one default literal.
 
 Noteworthy bug fixes:
 

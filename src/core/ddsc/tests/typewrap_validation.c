@@ -26,6 +26,7 @@
 struct enum_literal {
   const char *name;
   int32_t value;
+  uint16_t flags;
 };
 
 struct bitflag {
@@ -78,6 +79,7 @@ static void check_enum_typeobject (
   for (uint32_t n = 0; n < n_literals; n++)
   {
     literal_buf[n].common.value = literals[n].value;
+    literal_buf[n].common.flags = literals[n].flags;
     ddsrt_strlcpy (literal_buf[n].detail.name, literals[n].name, sizeof (literal_buf[n].detail.name));
   }
 
@@ -151,6 +153,7 @@ static void check_enum_typeobject_minimal (
   for (uint32_t n = 0; n < n_literals; n++)
   {
     literal_buf[n].common.value = literals[n].value;
+    literal_buf[n].common.flags = literals[n].flags;
     ddsi_xt_get_namehash (literal_buf[n].detail.name_hash, literals[n].name);
   }
 
@@ -370,6 +373,7 @@ static void check_union_enum_typeobject (
   for (uint32_t n = 0; n < n_literals; n++)
   {
     literal_buf[n].common.value = literals[n].value;
+    literal_buf[n].common.flags = literals[n].flags;
     ddsrt_strlcpy (literal_buf[n].detail.name, literals[n].name, sizeof (literal_buf[n].detail.name));
   }
 
@@ -735,6 +739,33 @@ CU_Test (ddsc_typewrap, invalid_enum_typeobject, .init = typewrap_init, .fini = 
   };
   check_enum_typeobject ("NegativeValues", 1, negative_values,
       sizeof (negative_values) / sizeof (negative_values[0]), DDS_RETCODE_OK);
+
+  /* At most one literal can be the default */
+  const struct enum_literal two_defaults[] = {
+    { "TwoDefaultsA", 0, DDS_XTypes_IS_DEFAULT },
+    { "TwoDefaultsB", 1, DDS_XTypes_IS_DEFAULT }
+  };
+  check_enum_typeobject ("TwoDefaults", 4, two_defaults,
+      sizeof (two_defaults) / sizeof (two_defaults[0]), DDS_RETCODE_BAD_PARAMETER);
+  check_enum_typeobject_minimal (4, two_defaults,
+      sizeof (two_defaults) / sizeof (two_defaults[0]), DDS_RETCODE_BAD_PARAMETER);
+
+  const struct enum_literal one_default[] = {
+    { "OneDefaultA", 0, 0 },
+    { "OneDefaultB", 1, DDS_XTypes_IS_DEFAULT },
+    { "OneDefaultC", 2, 0 }
+  };
+  check_enum_typeobject ("OneDefault", 4, one_default,
+      sizeof (one_default) / sizeof (one_default[0]), DDS_RETCODE_OK);
+  check_enum_typeobject_minimal (4, one_default,
+      sizeof (one_default) / sizeof (one_default[0]), DDS_RETCODE_OK);
+
+  const struct enum_literal no_default[] = {
+    { "NoDefaultA", 0, 0 },
+    { "NoDefaultB", 1, 0 }
+  };
+  check_enum_typeobject ("NoDefault", 4, no_default,
+      sizeof (no_default) / sizeof (no_default[0]), DDS_RETCODE_OK);
 }
 
 CU_Test (ddsc_typewrap, invalid_bitmask_typeobject, .init = typewrap_init, .fini = typewrap_fini)

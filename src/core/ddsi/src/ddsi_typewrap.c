@@ -1468,6 +1468,7 @@ static dds_return_t xt_valid_enum_values (struct ddsi_domaingv *gv, const struct
     goto failed;
   }
 
+  uint32_t n_default = 0;
   for (uint32_t n = 0; n < cnt; n++)
   {
     const int32_t value = t->_u.enum_type.literals.seq[n].value;
@@ -1492,9 +1493,18 @@ static dds_return_t xt_valid_enum_values (struct ddsi_domaingv *gv, const struct
       ret = DDS_RETCODE_BAD_PARAMETER;
       goto failed_names;
     }
+    if (t->_u.enum_type.literals.seq[n].flags & DDS_XTypes_IS_DEFAULT)
+      n_default++;
     memcpy (name_hashes[n], t->_u.enum_type.literals.seq[n].detail.name_hash, sizeof (name_hashes[n]));
   }
-  if (!xt_namehashes_unique (name_hashes, cnt))
+  /* An enum has one default literal: the one with the default flag, or else
+     the first. With several flags the default would be ambiguous. */
+  if (n_default > 1)
+  {
+    GVTRACE ("enum has %"PRIu32" default literals\n", n_default);
+    ret = DDS_RETCODE_BAD_PARAMETER;
+  }
+  else if (!xt_namehashes_unique (name_hashes, cnt))
   {
     GVTRACE ("duplicate enum literal name hash\n");
     ret = DDS_RETCODE_BAD_PARAMETER;
