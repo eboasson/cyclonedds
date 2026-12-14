@@ -30,6 +30,9 @@
 #define ERASE_FLAGS DDSI_XT_ERASE_TYPE_FLAGS
 #define ERASE_FLAGS_ALIASES (DDSI_XT_ERASE_TYPE_FLAGS | DDSI_XT_ERASE_ALIASES)
 #define ERASE_ALL (DDSI_XT_ERASE_TYPE_FLAGS | DDSI_XT_ERASE_ALIASES | DDSI_XT_ERASE_MEMBER_NAMES)
+#define ERASE_LABELS (DDSI_XT_ERASE_UNION_LABEL_ORDER | DDSI_XT_ERASE_DEFAULT_MEMBER_LABELS)
+#define ERASE_FLAGS_LABELS (ERASE_FLAGS | ERASE_LABELS)
+#define ERASE_ALL_LABELS (ERASE_ALL | ERASE_LABELS)
 
 /* A topic type from XSpaceMinimalEquivalence.idl, as registered in the
    type library: its minimal definition, from the minimal type object, and
@@ -207,7 +210,8 @@ static const dds_topic_descriptor_t *no_erasure_descs[] = {
   &MEAlias_S1_desc, &MEAlias_NS1_desc, &MEAlias_XA_desc, &MEAlias_XB_desc, &MEAlias_OXB_desc,
   &MEScc_M1_desc, &MEScc_M2_desc, &MEScc_N1_desc, &MEScc_N2_desc, &MEScc_OM_desc, &MEScc_ON_desc,
   &MENames_PA_desc, &MENames_SeqA_desc, &MENames_DirA_desc, &MENames_OUA_desc, &MENames_SeqC_desc,
-  &MEMixed_U_desc, &MEMixed_R_desc, &MEMixed_S1_desc, &MEMixed_S2_desc, &MEMixed_Mixed_desc
+  &MEMixed_U_desc, &MEMixed_R_desc, &MEMixed_S1_desc, &MEMixed_S2_desc, &MEMixed_Mixed_desc,
+  &MELabels_S2_desc, &MELabels_Q2_desc, &MELabels_SD2_desc, &MELabels_S3_desc, &MELabels_SR2_desc
 };
 
 /* Without anything to erase, the erased identifier is the one that is
@@ -307,7 +311,9 @@ static const dds_topic_descriptor_t *all_descs[] = {
   &MEScc_M1_desc, &MEScc_M2_desc, &MEScc_N1_desc, &MEScc_N2_desc, &MEScc_OM_desc, &MEScc_ON_desc,
   &MENames_PA_desc, &MENames_PB_desc, &MENames_SeqA_desc, &MENames_SeqB_desc, &MENames_DirA_desc, &MENames_DirB_desc,
   &MENames_UA_desc, &MENames_UB_desc, &MENames_OUA_desc, &MENames_OUB_desc, &MENames_PC_desc, &MENames_SeqC_desc,
-  &MEMixed_U_desc, &MEMixed_R_desc, &MEMixed_S1_desc, &MEMixed_S2_desc, &MEMixed_Mixed_desc
+  &MEMixed_U_desc, &MEMixed_R_desc, &MEMixed_S1_desc, &MEMixed_S2_desc, &MEMixed_Mixed_desc,
+  &MELabels_S1_desc, &MELabels_S2_desc, &MELabels_Q1_desc, &MELabels_Q2_desc, &MELabels_SD1_desc, &MELabels_SD2_desc,
+  &MELabels_S3_desc, &MELabels_SR1_desc, &MELabels_SR2_desc
 };
 
 /* The erased identifier of a type is the same whether it is derived from
@@ -315,7 +321,7 @@ static const dds_topic_descriptor_t *all_descs[] = {
    order of the types in an SCC, or from the complete one */
 CU_Test (ddsc_typewrap, erased_id_complete_vs_minimal_kind, .init = typewrap_init, .fini = typewrap_fini)
 {
-  const uint32_t masks[] = { ERASE_FLAGS, ERASE_FLAGS_ALIASES, ERASE_ALL };
+  const uint32_t masks[] = { ERASE_FLAGS, ERASE_FLAGS_ALIASES, ERASE_ALL, ERASE_FLAGS_LABELS, ERASE_ALL_LABELS };
   for (size_t i = 0; i < sizeof (all_descs) / sizeof (all_descs[0]); i++)
   {
     struct me_type t;
@@ -332,6 +338,26 @@ CU_Test (ddsc_typewrap, erased_id_complete_vs_minimal_kind, .init = typewrap_ini
       CU_ASSERT (ok);
     }
     me_type_fini (&t);
+  }
+
+  /* Unions with the labels of a member in another order, or with labels on
+     the default member: the minimal definition of one and the complete
+     definition of the other */
+  const dds_topic_descriptor_t *label_pairs[][2] = {
+    { &MELabels_S1_desc, &MELabels_S2_desc }, { &MELabels_Q1_desc, &MELabels_Q2_desc },
+    { &MELabels_SD1_desc, &MELabels_SD2_desc }, { &MELabels_SR1_desc, &MELabels_SR2_desc }
+  };
+  for (size_t i = 0; i < sizeof (label_pairs) / sizeof (label_pairs[0]); i++)
+  {
+    struct me_type a, b;
+    me_type_init (&a, label_pairs[i][0]);
+    me_type_init (&b, label_pairs[i][1]);
+    CU_ASSERT (!erased_equal (a.minimal, b.complete, ERASE_ALL));
+    CU_ASSERT (erased_equal (a.minimal, b.complete, ERASE_FLAGS_LABELS));
+    CU_ASSERT (erased_equal (a.complete, b.minimal, ERASE_FLAGS_LABELS));
+    CU_ASSERT (erased_equal (me_member (a.minimal, 0), me_member (b.complete, 0), ERASE_ALL_LABELS));
+    me_type_fini (&a);
+    me_type_fini (&b);
   }
 }
 
@@ -389,6 +415,124 @@ CU_Test (ddsc_typewrap, erased_scc_order, .init = typewrap_init, .fini = typewra
   me_type_fini (&ra);
   me_type_fini (&rb);
   me_type_fini (&wa);
+
+  /* A recursive union with the labels of a member out of order is derived
+     anew, not from its stored identifier, and gets the identifier of the
+     sorted form */
+  struct me_type sr1, sr2;
+  me_type_init (&sr1, &MELabels_SR1_desc);
+  me_type_init (&sr2, &MELabels_SR2_desc);
+  const struct xt_type *r1 = me_member (sr1.minimal, 0), *r2 = me_member (sr2.minimal, 0);
+  CU_ASSERT_EQ_FATAL (r1->id.x._d, DDS_XTypes_TI_STRONGLY_CONNECTED_COMPONENT);
+  CU_ASSERT_EQ_FATAL (r2->id.x._d, DDS_XTypes_TI_STRONGLY_CONNECTED_COMPONENT);
+  CU_ASSERT (!literal_equal (r1, r2));
+  CU_ASSERT (!erased_equal (r1, r2, ERASE_ALL));
+  CU_ASSERT (erased_equals_id (r1, ERASE_FLAGS_LABELS, &r2->id.x));
+  CU_ASSERT (erased_equals_id (me_member (sr1.complete, 0), ERASE_FLAGS_LABELS, &r2->id.x));
+  CU_ASSERT (erased_equals_id (sr1.minimal, ERASE_FLAGS_LABELS, &sr2.minimal->id.x));
+  me_type_fini (&sr1);
+  me_type_fini (&sr2);
+}
+
+/* The labels of a union member form a set, and labels on the default member
+   select it anyway: the order of the labels and the labels on the default
+   member are left out of erased identifiers, the set of labels is not */
+CU_Test (ddsc_typewrap, union_label_order_equivalence, .init = typewrap_init, .fini = typewrap_fini)
+{
+  struct me_type s1, s2, q1, q2, sd1, sd2, s3;
+  me_type_init (&s1, &MELabels_S1_desc);
+  me_type_init (&s2, &MELabels_S2_desc);
+  me_type_init (&q1, &MELabels_Q1_desc);
+  me_type_init (&q2, &MELabels_Q2_desc);
+  me_type_init (&sd1, &MELabels_SD1_desc);
+  me_type_init (&sd2, &MELabels_SD2_desc);
+  me_type_init (&s3, &MELabels_S3_desc);
+
+  /* A final struct and a sequence of the union with unsorted labels and
+     with sorted labels. That the published identifiers differ depends on
+     idlc keeping the labels in the order of declaration. */
+  const struct me_type *order_pairs[][2] = { { &s1, &s2 }, { &q1, &q2 } };
+  for (size_t i = 0; i < sizeof (order_pairs) / sizeof (order_pairs[0]); i++)
+  {
+    const struct me_type *a = order_pairs[i][0], *b = order_pairs[i][1];
+    CU_ASSERT (!literal_equal (a->minimal, b->minimal));
+    CU_ASSERT (!literal_equal (me_member (a->minimal, 0), me_member (b->minimal, 0)));
+    CU_ASSERT (!erased_equal (a->minimal, b->minimal, ERASE_ALL | DDSI_XT_ERASE_DEFAULT_MEMBER_LABELS));
+    CU_ASSERT (erased_equal (a->minimal, b->minimal, DDSI_XT_ERASE_UNION_LABEL_ORDER));
+    CU_ASSERT (erased_equal (a->complete, b->complete, ERASE_FLAGS_LABELS));
+    CU_ASSERT (erased_equal (me_member (a->minimal, 0), me_member (b->minimal, 0), ERASE_ALL_LABELS));
+    /* Sorted is the published form */
+    CU_ASSERT (erased_equals_id (a->minimal, ERASE_FLAGS_LABELS, &b->minimal->id.x));
+    CU_ASSERT (erased_equals_id (b->minimal, ERASE_FLAGS_LABELS, &b->minimal->id.x));
+  }
+
+  /* {case 1: default: a; case 2: b} and {default: a; case 2: b} */
+  CU_ASSERT (!literal_equal (sd1.minimal, sd2.minimal));
+  CU_ASSERT (!erased_equal (sd1.minimal, sd2.minimal, ERASE_ALL | DDSI_XT_ERASE_UNION_LABEL_ORDER));
+  CU_ASSERT (erased_equal (sd1.minimal, sd2.minimal, DDSI_XT_ERASE_DEFAULT_MEMBER_LABELS));
+  CU_ASSERT (erased_equal (sd1.complete, sd2.minimal, ERASE_ALL_LABELS));
+  CU_ASSERT (erased_equals_id (sd1.minimal, ERASE_FLAGS_LABELS, &sd2.minimal->id.x));
+
+  /* Another set of labels is another type */
+  CU_ASSERT (!erased_equal (s1.minimal, s3.minimal, ERASE_ALL_LABELS));
+  CU_ASSERT (!erased_equal (s2.minimal, s3.minimal, ERASE_ALL_LABELS));
+  CU_ASSERT (!erased_equal (s1.complete, s3.minimal, ERASE_ALL_LABELS));
+
+  /* In strict mode the published identifiers must be equal, and these are
+     not. With another set of labels, the unions themselves differ. */
+  struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+  const dds_type_consistency_enforcement_qospolicy_t tce = { .kind = DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION };
+  const struct {
+    const struct me_type *rd, *wr;
+    enum ddsi_non_assignability_code code;
+  } strict_pairs[] = {
+    { &s2, &s1, DDSI_NONASSIGN_WR_TYPE_NOT_DELIMITED }, { &s1, &s2, DDSI_NONASSIGN_WR_TYPE_NOT_DELIMITED },
+    { &q2, &q1, DDSI_NONASSIGN_WR_TYPE_NOT_DELIMITED }, { &sd2, &sd1, DDSI_NONASSIGN_WR_TYPE_NOT_DELIMITED },
+    { &s3, &s1, DDSI_NONASSIGN_MISSING_CASE }
+  };
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  for (size_t i = 0; i < sizeof (strict_pairs) / sizeof (strict_pairs[0]); i++)
+  {
+    struct ddsi_non_assignability_reason reason;
+    CU_ASSERT (!ddsi_xt_is_assignable_from (gv, strict_pairs[i].rd->minimal, strict_pairs[i].wr->minimal, &tce,
+                                            DDSI_STRONG_ASSIGNABILITY_STRICT, &reason, 0));
+    CU_ASSERT_EQ (reason.code, strict_pairs[i].code);
+  }
+  ddsrt_mutex_unlock (&gv->typelib_lock);
+
+  me_type_fini (&s1);
+  me_type_fini (&s2);
+  me_type_fini (&q1);
+  me_type_fini (&q2);
+  me_type_fini (&sd1);
+  me_type_fini (&sd2);
+  me_type_fini (&s3);
+
+  /* The order is that of the labels as stored in a type object, a signed
+     int32, also for an unsigned discriminator */
+  struct ddsi_type uinteger = { .refc = 1, .xt = { .kind = DDSI_TYPEID_KIND_FULLY_DESCRIPTIVE,
+    ._d = DDS_XTypes_TK_UINT32, .id.x._d = DDS_XTypes_TK_UINT32 } };
+  int32_t labels[2][2] = { { 1, INT32_MIN }, { INT32_MIN, 1 } };
+  struct xt_union_member umember[2];
+  struct ddsi_type u[2];
+  for (uint32_t i = 0; i < 2; i++)
+  {
+    init_union_member (&umember[i], 1, "x", &uinteger, labels[i]);
+    umember[i].label_seq._length = umember[i].label_seq._maximum = 2;
+    u[i] = (struct ddsi_type) { .refc = 1, .xt = { .kind = DDSI_TYPEID_KIND_COMPLETE, ._d = DDS_XTypes_TK_UNION,
+      ._u.union_type = { .flags = DDS_XTypes_IS_FINAL, .disc_type = &uinteger, .disc_flags = DDS_XTypes_TRY_CONSTRUCT1,
+        .members = { .length = 1, .seq = &umember[i] } } } };
+    ddsi_xt_get_typeid_impl (&u[i].xt, &u[i].xt.id.x, DDSI_TYPEID_KIND_MINIMAL);
+    u[i].xt.kind = DDSI_TYPEID_KIND_MINIMAL;
+  }
+  CU_ASSERT (!literal_equal (&u[0].xt, &u[1].xt));
+  CU_ASSERT (erased_equals_id (&u[0].xt, ERASE_FLAGS_LABELS, &u[1].xt.id.x));
+  CU_ASSERT (erased_equals_id (&u[1].xt, ERASE_FLAGS_LABELS, &u[1].xt.id.x));
+  /* The labels in the type itself are not changed */
+  CU_ASSERT_EQ (labels[0][0], 1);
+  CU_ASSERT_EQ (labels[0][1], INT32_MIN);
+  for (uint32_t i = 0; i < 2; i++)
+    ddsi_typeid_fini_impl (&u[i].xt.id.x);
 }
 
 /* Without all definitions there is no erased identifier */

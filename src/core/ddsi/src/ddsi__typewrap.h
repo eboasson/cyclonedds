@@ -51,9 +51,11 @@ void ddsi_xt_get_typeid_impl (const struct xt_type *xt, struct DDS_XTypes_TypeId
    between types that do not matter for strong assignability. Each is
    applied to the minimal type objects from which the identifier is derived,
    at every depth. */
-#define DDSI_XT_ERASE_TYPE_FLAGS     1u /**< only the extensibility in struct and union flags */
-#define DDSI_XT_ERASE_ALIASES        2u /**< aliases replaced by their related types */
-#define DDSI_XT_ERASE_MEMBER_NAMES   4u /**< no name hashes of struct and union members */
+#define DDSI_XT_ERASE_TYPE_FLAGS            1u /**< only the extensibility in struct and union flags */
+#define DDSI_XT_ERASE_ALIASES               2u /**< aliases replaced by their related types */
+#define DDSI_XT_ERASE_MEMBER_NAMES          4u /**< no name hashes of struct and union members */
+#define DDSI_XT_ERASE_UNION_LABEL_ORDER     8u /**< labels of each union member in increasing (signed int32) order */
+#define DDSI_XT_ERASE_DEFAULT_MEMBER_LABELS 16u /**< no explicit labels on the default union member */
 
 /** @brief The minimal identifier of a type with the erasures in ERASE
  *

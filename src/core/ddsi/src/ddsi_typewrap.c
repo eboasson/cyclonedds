@@ -1122,6 +1122,14 @@ static int xt_union_label_cmp (const void *va, const void *vb)
   return (*l1 == *l2) ? 0 : (*l1 < *l2) ? -1 : 1;
 }
 
+/* Order of the labels in a TypeObject: by the int32 value as stored, also
+   where the discriminator type is unsigned */
+static int xt_union_stored_label_cmp (const void *va, const void *vb)
+{
+  const int32_t *l1 = va, *l2 = vb;
+  return (*l1 == *l2) ? 0 : (*l1 < *l2) ? -1 : 1;
+}
+
 struct xt_union_label_range {
   int64_t min;
   uint64_t max;
@@ -7179,12 +7187,21 @@ static void xt_typeid_gen_emit_typeobject (struct xt_typeid_gen_context *context
           munion->member_seq._buffer[n].common.member_flags = xt->_u.union_type.members.seq[n].flags;
           xt_typeid_gen_emit_typeid (context, &xt->_u.union_type.members.seq[n].type->xt, &munion->member_seq._buffer[n].common.type_id, DDSI_TYPEID_KIND_MINIMAL);
           munion->member_seq._buffer[n].common.label_seq._length = xt->_u.union_type.members.seq[n].label_seq._length;
+          /* Labels on the default member select the same member as the
+             default does, so they can be left out */
+          if ((context->erase & DDSI_XT_ERASE_DEFAULT_MEMBER_LABELS) && (xt->_u.union_type.members.seq[n].flags & DDS_XTypes_IS_DEFAULT))
+            munion->member_seq._buffer[n].common.label_seq._length = 0;
           if (munion->member_seq._buffer[n].common.label_seq._length > 0) {
             munion->member_seq._buffer[n].common.label_seq._buffer =
               ddsrt_memdup (xt->_u.union_type.members.seq[n].label_seq._buffer,
                             xt->_u.union_type.members.seq[n].label_seq._length * sizeof (*xt->_u.union_type.members.seq[n].label_seq._buffer));
             munion->member_seq._buffer[n].common.label_seq._maximum = munion->member_seq._buffer[n].common.label_seq._length;
             munion->member_seq._buffer[n].common.label_seq._release = true;
+            /* The labels of a member are a set: sort them as Annex B
+               requires, whatever the order in the type */
+            if (context->erase & DDSI_XT_ERASE_UNION_LABEL_ORDER)
+              qsort (munion->member_seq._buffer[n].common.label_seq._buffer, munion->member_seq._buffer[n].common.label_seq._length,
+                     sizeof (*munion->member_seq._buffer[n].common.label_seq._buffer), xt_union_stored_label_cmp);
           } else {
             munion->member_seq._buffer[n].common.label_seq._buffer = NULL;
             munion->member_seq._buffer[n].common.label_seq._release = false;
