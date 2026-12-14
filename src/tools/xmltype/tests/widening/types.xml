@@ -26,6 +26,16 @@
         <member name="i" id="0" type="nonBasic" nonBasicTypeName="InAppOpt"/>
         <member name="g" id="1" type="uint32"/>
       </struct>
+      <!-- A mutable writer with an optional member that the reader has as a
+           non-optional member -->
+      <struct name="MW" extensibility="mutable">
+        <member name="a" id="0" type="int32"/>
+        <member name="b" id="1" type="int32" optional="true"/>
+      </struct>
+      <struct name="MR" extensibility="mutable">
+        <member name="a" id="0" type="int32"/>
+        <member name="b" id="1" type="int32"/>
+      </struct>
     </module>
   </types>
 </dds>

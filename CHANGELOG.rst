@@ -314,6 +314,15 @@ Limitations on backwards compatibility:
   serializer cannot represent such a label: a reader never selected the case
   and read its data as the default case, if there was one. The C backend of
   ``idlc`` already refused these labels.
+* A reader with ``prevent_type_widening`` no longer matches a writer whose
+  type has an ``@optional`` member that the reader's type has as a
+  non-optional member. The writer may leave the member out, and the reader
+  would give it its default value, which is the widening the option
+  prevents. Such a reader used to match and then drop the samples without
+  the member. A rejection because of the option is now reported as type
+  widening rather than as a difference in the number of members. Older
+  versions accept these pairs, so with an older peer the endpoints match
+  on one side only.
 
 Noteworthy bug fixes:
 

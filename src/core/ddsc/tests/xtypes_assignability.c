@@ -576,7 +576,11 @@ CU_Test (ddsc_xtypes_assignability, type_widening, .init = xtypes_assignability_
     { D (t5_2), D (t5_1), { true, false } },
     { D (t5_3), D (t5_1), { true, false } },
     { D (t5_4), D (t5_1), { true, true } },
-    { D (t6_2), D (t6_1), { true, false } }
+    { D (t6_2), D (t6_1), { true, false } },
+    // the writer may leave out an optional member, which the reader would
+    // then give its default value
+    { D (t6_2), D (t6_3), { true, false } },
+    { D (t6_3), D (t6_2), { true, true } }
   };
   for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
   {

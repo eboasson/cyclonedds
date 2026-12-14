@@ -509,6 +509,10 @@ with `-c 11011`. An appendable reader with an optional member that the
 writer lacks receives the writer's samples with that member absent, also
 when the appendable type is nested in a mutable one.
 
+A reader member that is not optional while the writer's is optional is
+widening: the writer may leave it out. Such a pair does not match, while
+the reverse pair does.
+
 ## Tool behavior
 
 The [wide-discriminator union cases](unions/CMakeLists.txt) check that

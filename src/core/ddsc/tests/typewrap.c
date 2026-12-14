@@ -818,6 +818,62 @@ CU_Test (ddsc_typewrap, non_assignability_reason_member_path, .init = typewrap_i
   CU_ASSERT (strstr (reason.path, "reader .payload[id=1] <= writer .payload[id=1]") != NULL);
 }
 
+/* With prevent_type_widening, a non-optional reader member is widening if
+   the writer lacks it or has it as an optional member: either way the
+   writer may leave out a value that the reader then gives its default. An
+   optional reader member opposite a writer member that is not optional is
+   fine. */
+CU_Test (ddsc_typewrap, struct_prevent_widening_optional, .init = typewrap_init, .fini = typewrap_fini)
+{
+  struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+  struct ddsi_type int32_type = { .refc = 1, .xt = { .kind = DDSI_TYPEID_KIND_FULLY_DESCRIPTIVE, ._d = DDS_XTypes_TK_INT32, .id.x._d = DDS_XTypes_TK_INT32 } };
+  struct xt_struct_member wm[2] = {
+    { .id = 1, .flags = DDS_XTypes_TRY_CONSTRUCT1, .type = &int32_type },
+    { .id = 2, .flags = DDS_XTypes_TRY_CONSTRUCT1 | DDS_XTypes_IS_OPTIONAL, .type = &int32_type }
+  };
+  struct xt_struct_member rm[2] = {
+    { .id = 1, .flags = DDS_XTypes_TRY_CONSTRUCT1, .type = &int32_type },
+    { .id = 2, .flags = DDS_XTypes_TRY_CONSTRUCT1, .type = &int32_type }
+  };
+  static const char *names[2] = { "a", "b" };
+  for (int i = 0; i < 2; i++)
+  {
+    ddsrt_strlcpy (wm[i].detail.name, names[i], sizeof (wm[i].detail.name));
+    ddsi_xt_get_namehash (wm[i].detail.name_hash, names[i]);
+    rm[i].detail = wm[i].detail;
+  }
+  struct ddsi_type wr, rd;
+  init_assignability_struct (&wr, 1, DDS_XTypes_IS_MUTABLE, 2, wm);
+  init_assignability_struct (&rd, 2, DDS_XTypes_IS_MUTABLE, 2, rm);
+  dds_type_consistency_enforcement_qospolicy_t tce = { .kind = DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION, .prevent_type_widening = true };
+  struct ddsi_non_assignability_reason reason;
+  CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &rd.xt, &wr.xt, &tce, &reason, DDSI_NONASSIGN_REASON_DETAIL_PATH));
+  CU_ASSERT_EQ (reason.code, DDSI_NONASSIGN_WIDENING);
+  printf ("%s: %s\n", reason.path, reason.detail);
+  CU_ASSERT (strstr (reason.detail, "reader member would take a default the writer did not send") != NULL);
+  CU_ASSERT (strstr (reason.detail, "reader member b[id=2]") != NULL);
+  CU_ASSERT (strstr (reason.detail, "writer member b[id=2]") != NULL);
+  /* The other way around, the reader member is optional and the writer
+     always sends a value */
+  CU_ASSERT (ddsi_xt_is_assignable_from (gv, &wr.xt, &rd.xt, &tce, &reason, 0));
+  /* An optional member on both sides is never widening */
+  rm[1].flags |= DDS_XTypes_IS_OPTIONAL;
+  CU_ASSERT (ddsi_xt_is_assignable_from (gv, &rd.xt, &wr.xt, &tce, &reason, 0));
+  rm[1].flags &= (DDS_XTypes_StructMemberFlag) ~DDS_XTypes_IS_OPTIONAL;
+
+  /* A reader member that the writer lacks gets the same reason code, with
+     the writer member missing in the detail */
+  wr.xt._u.structure.members.length = 1;
+  CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &rd.xt, &wr.xt, &tce, &reason, DDSI_NONASSIGN_REASON_DETAIL_PATH));
+  CU_ASSERT_EQ (reason.code, DDSI_NONASSIGN_WIDENING);
+  CU_ASSERT (strstr (reason.detail, "writer member <missing>") != NULL);
+  wr.xt._u.structure.members.length = 2;
+
+  /* No widening check without the flag */
+  tce.prevent_type_widening = false;
+  CU_ASSERT (ddsi_xt_is_assignable_from (gv, &rd.xt, &wr.xt, &tce, &reason, 0));
+}
+
 struct test_enum_literal {
   const char *name;
   int32_t value;

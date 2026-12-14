@@ -21,3 +21,11 @@ xmltype_case(widening_optional_tail TCE 11011
   -e a.xml types.xml Widening::AppA/Widening::AppAOpt a.xml)
 xmltype_case(widening_nested_optional_tail TCE 11011
   -e o.xml types.xml Widening::OutW/Widening::OutR o.xml)
+
+# A writer member that is optional while the reader's is not is widening:
+# the writer may leave it out, and the reader would give it its default
+# value. The other way around, the reader receives every value.
+xmltype_case(widening_optional_writer_member TCE 11011
+  -q type-consistency types.xml Widening::MW/Widening::MR)
+xmltype_case(widening_optional_reader_member TCE 11011
+  -e ab.xml types.xml Widening::MR/Widening::MW ab.xml)

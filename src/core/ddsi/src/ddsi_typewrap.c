@@ -3685,6 +3685,10 @@ static void xt_nonassign_format_detail (const struct xt_assignability_context *c
         xt_nonassign_append (&cursor, end,
                              "same label selects members with different names or ids");
       break;
+    case DDSI_NONASSIGN_WIDENING:
+      xt_nonassign_append (&cursor, end,
+                           "reader member would take a default the writer did not send");
+      break;
     default:
       break;
   }
@@ -5167,7 +5171,10 @@ static bool xt_is_assignable_from_struct (struct ddsi_domaingv *gv, struct xt_as
     const struct xt_struct_member *m1 = &te1->_u.structure.members.seq[i1];
     const struct xt_type *m1t = ddsi_xt_unalias (&m1->type->xt);
 
-    bool match = false,
+    const struct xt_struct_member *m2_match = NULL;
+    uint32_t i2_match = 0;
+    bool match = false, m2_opt = false,
+      m1_opt = (m1->flags & DDS_XTypes_IS_OPTIONAL),
       m1_k = topic_key && (m1->flags & DDS_XTypes_IS_KEY);
 
     /* Rule: Any members in T1 and T2 that have the same name also have the same ID and any members
@@ -5194,6 +5201,9 @@ static bool xt_is_assignable_from_struct (struct ddsi_domaingv *gv, struct xt_as
         const bool m2_k = topic_key && (m2->flags & DDS_XTypes_IS_KEY);
         any_member_match = true;
         match = true;
+        m2_opt = (m2->flags & DDS_XTypes_IS_OPTIONAL);
+        m2_match = m2;
+        i2_match = i2 % i2_max;
         const struct xt_type *m2t = ddsi_xt_unalias (&m2->type->xt);
 
         /* Rule: "For any member m2 in T2, if there is a member m1 in T1 with the same member ID, then the type
@@ -5276,10 +5286,21 @@ static bool xt_is_assignable_from_struct (struct ddsi_domaingv *gv, struct xt_as
           goto struct_failed;
       }
     }
-    /* if T1 is final, or prevent type-widening is set: ... [continued] in addition T1 and T2 have the same set of member IDs */
-    if ((xt_get_extensibility (te1) == DDS_XTypes_IS_FINAL || (tce->prevent_type_widening && !(m1->flags & DDS_XTypes_IS_OPTIONAL))) && !match)
+    /* if T1 is final: ... [continued] in addition T1 and T2 have the same set of member IDs */
+    if (xt_get_extensibility (te1) == DDS_XTypes_IS_FINAL && !match)
     {
       xt_non_assignable_struct_member (context, DDSI_NONASSIGN_NUMBER_OF_MEMBERS, t1, t2, m1->id, m1, i1, NULL, 0);
+      goto struct_failed;
+    }
+    /* prevent_type_widening: the reader is the wider type, and the writer may
+       not leave out a value that the reader would then give its default. So
+       no non-optional member of T1 may be missing from T2 or optional in T2.
+       An optional member of T1 is absent if the writer does not send it.
+       Optional flags of matching members can only differ in mutable types:
+       the rule for appendable and final types above rejects that. */
+    if (tce->prevent_type_widening && !m1_opt && (!match || m2_opt))
+    {
+      xt_non_assignable_struct_member (context, DDSI_NONASSIGN_WIDENING, t1, t2, m1->id, m1, i1, m2_match, i2_match);
       goto struct_failed;
     }
   } /* for members in T1 */
@@ -5291,8 +5312,10 @@ static bool xt_is_assignable_from_struct (struct ddsi_domaingv *gv, struct xt_as
         would be lost silently. In a mutable type, the must-understand flag in the data lets the reader drop exactly the
         samples that contain it.
       - Members marked as key in either T1 or T2 appear (i.e., have a corresponding member of the same member ID) in both T1 and T2.
-      - If T1 is final, or prevent type-widening is set: ... [continued] in addition T1 and T2 have the same set of member IDs
-    [Note that the key rule is checked here for T2 members only, in the loop above this was checked for T1 members] */
+      - If T1 is final: ... [continued] in addition T1 and T2 have the same set of member IDs
+    [Note that the key rule is checked here for T2 members only, in the loop above this was checked for T1 members]
+    prevent_type_widening does not apply to T2 members: XTypes 1.3 7.6.3.4.1 describes the reader as the wider type,
+    so a writer member that the reader lacks is not widening. */
   for (uint32_t i2 = 0; i2 < i2_max; i2++)
   {
     struct xt_struct_member *m2 = &te2->_u.structure.members.seq[i2 % i2_max];
