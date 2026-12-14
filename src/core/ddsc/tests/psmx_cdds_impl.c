@@ -52,6 +52,7 @@ struct cdds_psmx {
   dds_entity_t on_data_waitset;
   dds_entity_t stop_cond;
   ddsrt_atomic_uint32_t on_data_thread_state;
+  ddsrt_thread_t on_data_tid;
   ddsrt_atomic_uint32_t endpoint_refs;
 };
 
@@ -159,10 +160,9 @@ static struct dds_psmx_topic * cdds_psmx_create_topic (struct dds_psmx * psmx,
     struct on_data_available_thread_arg *data = dds_alloc (sizeof (*data));
     data->cpsmx = cpsmx;
 
-    ddsrt_thread_t tid;
     ddsrt_threadattr_t tattr;
     ddsrt_threadattr_init (&tattr);
-    ddsrt_thread_create (&tid, "psmx_cdds_ondata", &tattr, on_data_available_thread, data);
+    ddsrt_thread_create (&cpsmx->on_data_tid, "psmx_cdds_ondata", &tattr, on_data_available_thread, data);
   }
 
   struct cdds_psmx_topic *ctp = dds_alloc (sizeof (*ctp));
@@ -186,12 +186,14 @@ static dds_return_t cdds_psmx_delete_topic (struct dds_psmx_topic *psmx_topic)
 static uint32_t deinit_thread (void *arg)
 {
   struct cdds_psmx *cpsmx = (struct cdds_psmx *) arg;
-  // It only starts the receive thread once a topic is created
+  // It only starts the receive thread once a topic is created.  Join it
+  // rather than wait for it to report that it stopped: the thread called
+  // into Cyclone and so has thread-local storage, which it only releases
+  // on exiting, and its code is in this library, which gets unloaded after
+  // this.  The process can otherwise exit while the thread is still alive,
+  // and LeakSanitizer then reports the thread-local storage as leaked.
   if (ddsrt_atomic_ld32 (&cpsmx->on_data_thread_state) != ON_DATA_INIT)
-  {
-    while (ddsrt_atomic_ld32 (&cpsmx->on_data_thread_state) != ON_DATA_STOPPED)
-      dds_sleepfor (DDS_MSECS (10));
-  }
+    ddsrt_thread_join (cpsmx->on_data_tid, NULL);
   dds_delete (cpsmx->participant); // in separate thread because of thread state
   return 0;
 }
