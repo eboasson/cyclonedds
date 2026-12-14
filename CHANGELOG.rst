@@ -256,6 +256,16 @@ Limitations on backwards compatibility:
   refuse a must-understand member that only the reader has and accept the
   appendable optional one, so with an older peer the endpoints match on one
   side only.
+* Type matching of unions no longer depends on the order in which the type
+  information lists the labels of a case. XTypes 1.3 Annex B orders them by
+  value, but Cyclone DDS 11.1 and older list them in the order of
+  declaration, so that ``case 3: case 1:`` and ``case 1: case 3:`` gave
+  final unions that did not match, also as a key of the topic type. A
+  writer label that a reader had in another order selected no reader case,
+  so the types of the two cases were not compared: appendable and mutable
+  unions where such a label selects cases of incompatible types, which the
+  reader used to misread, no longer match. Older versions still decide by
+  the order, so with an older peer the endpoints may match on one side only.
 
 Noteworthy bug fixes:
 

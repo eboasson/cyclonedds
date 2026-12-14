@@ -177,6 +177,7 @@ if(ENABLE_TYPELIB)
     "typewrap_validation.c"
     "typewrap_tryconstruct.c"
     "typewrap_keys.c"
+    "typewrap_unions.c"
   )
 endif()
 
