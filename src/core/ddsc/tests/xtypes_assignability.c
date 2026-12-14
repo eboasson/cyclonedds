@@ -21,6 +21,7 @@
 #include "dds/ddsrt/heap.h"
 #include "dds/ddsrt/log.h"
 #include "dds/ddsrt/string.h"
+#include "dds/ddsrt/io.h"
 #include "dds/ddsi/ddsi_entity.h"
 #include "dds/ddsi/ddsi_entity_index.h"
 #include "dds/ddsi/ddsi_typelib.h"
@@ -49,6 +50,7 @@
 #include "XSpaceNestedKey.h"
 #include "XSpaceTypeConsistencyEnforcement.h"
 #include "XSpaceUnionLabels.h"
+#include "XSpaceMinimalEquivalence.h"
 #include "XSpaceNoTypeInfo.h"
 #include "TypeBuilderTypes.h"
 
@@ -1759,4 +1761,99 @@ CU_Test (ddsc_xtypes_assignability, union_xtypes_1_3_option, .init = xtypes_assi
 
   dds_delete_qos (rd_qos);
   dds_delete_qos (wr_qos);
+}
+
+#define STRICT_ASSIGNABILITY_CONFIG "<Compatibility><StrictAssignability>true</StrictAssignability></Compatibility>"
+
+/* Creates domain DOMAINID with the configuration of these tests, plus
+   EXTRA, and returns a participant in it */
+static dds_entity_t create_participant_config (dds_domainid_t domainid, const char *extra, dds_entity_t *domain)
+{
+  char *conf = ddsrt_expand_envvars (DDS_CONFIG, domainid);
+  char *full = NULL;
+  (void) ddsrt_asprintf (&full, "%s%s", conf, extra);
+  *domain = dds_create_domain (domainid, full);
+  CU_ASSERT_GT_FATAL (*domain, 0);
+  dds_free (full);
+  dds_free (conf);
+  const dds_entity_t pp = dds_create_participant (domainid, NULL, NULL);
+  CU_ASSERT_GT_FATAL (pp, 0);
+  return pp;
+}
+
+/* Checks that a reader and a writer match or report the type consistency
+   policy as incompatible on both sides */
+static void check_match_or_incompatible (dds_entity_t reader, dds_entity_t writer, bool match)
+{
+  if (match)
+  {
+    CU_ASSERT (wait_for_status_count (reader, DDS_SUBSCRIPTION_MATCHED_STATUS, 1, DDS_SECS (5)));
+    CU_ASSERT (wait_for_status_count (writer, DDS_PUBLICATION_MATCHED_STATUS, 1, DDS_SECS (5)));
+  }
+  else
+  {
+    CU_ASSERT (wait_for_status_count (reader, DDS_REQUESTED_INCOMPATIBLE_QOS_STATUS, 1, DDS_SECS (5)));
+    CU_ASSERT (wait_for_status_count (writer, DDS_OFFERED_INCOMPATIBLE_QOS_STATUS, 1, DDS_SECS (5)));
+    CU_ASSERT (wait_for_status_count (reader, DDS_SUBSCRIPTION_MATCHED_STATUS, 0, 0));
+    CU_ASSERT (wait_for_status_count (writer, DDS_PUBLICATION_MATCHED_STATUS, 0, 0));
+  }
+}
+
+/* Counts the trace lines of failed assignability checks, by the
+   interpretation of strong assignability they say was used */
+struct assignability_trace {
+  ddsrt_atomic_uint32_t strict, relaxed;
+};
+
+static void assignability_trace_sink (void *varg, const dds_log_data_t *msg)
+{
+  struct assignability_trace *arg = varg;
+  if (strstr (msg->message, "assignability check failed (strict)"))
+    ddsrt_atomic_inc32 (&arg->strict);
+  else if (strstr (msg->message, "assignability check failed (relaxed)"))
+    ddsrt_atomic_inc32 (&arg->relaxed);
+}
+
+/* A reader and a writer in one domain instance: the local option alone
+   decides on the interpretation of strong assignability. The final member
+   of the appendable struct uses an alias in one of the types, or
+   another type. */
+CU_Test (ddsc_xtypes_assignability, strong_assignability_local)
+{
+  /* The last pair differs in a member type, which the relaxed
+     interpretation also rejects */
+  const struct { const dds_topic_descriptor_t *rd, *wr; bool relaxed; } pairs[] = {
+    { &MEAlias_AP1_desc, &MEAlias_AP2_desc, true }, { &MEAlias_AP2_desc, &MEAlias_AP1_desc, true },
+    { &MEAlias_NS1_desc, &MEAlias_AP2_desc, false }
+  };
+  for (int strict = 0; strict <= 1; strict++)
+  {
+    /* The discovery trace says which interpretation a failed check used */
+    struct assignability_trace trace;
+    ddsrt_atomic_st32 (&trace.strict, 0);
+    ddsrt_atomic_st32 (&trace.relaxed, 0);
+    dds_set_trace_sink (assignability_trace_sink, &trace);
+    dds_entity_t domain;
+    const dds_entity_t pp = create_participant_config (DDS_DOMAINID_PUB,
+      strict ? STRICT_ASSIGNABILITY_CONFIG "<Tracing><Category>discovery</Category><OutputFile>stderr</OutputFile></Tracing>"
+             : "<Tracing><Category>discovery</Category><OutputFile>stderr</OutputFile></Tracing>", &domain);
+    for (size_t i = 0; i < sizeof (pairs) / sizeof (pairs[0]); i++)
+    {
+      char topic_name[100];
+      create_unique_topic_name ("ddsc_xtypes_assignability", topic_name, sizeof (topic_name));
+      const dds_entity_t tp_rd = dds_create_topic (pp, pairs[i].rd, topic_name, NULL, NULL);
+      CU_ASSERT_GT_FATAL (tp_rd, 0);
+      const dds_entity_t tp_wr = dds_create_topic (pp, pairs[i].wr, topic_name, NULL, NULL);
+      CU_ASSERT_GT_FATAL (tp_wr, 0);
+      const dds_entity_t reader = dds_create_reader (pp, tp_rd, NULL, NULL);
+      CU_ASSERT_GT_FATAL (reader, 0);
+      const dds_entity_t writer = dds_create_writer (pp, tp_wr, NULL, NULL);
+      CU_ASSERT_GT_FATAL (writer, 0);
+      check_match_or_incompatible (reader, writer, pairs[i].relaxed && !strict);
+    }
+    CU_ASSERT_EQ (dds_delete (domain), DDS_RETCODE_OK);
+    dds_set_trace_sink (NULL, NULL);
+    CU_ASSERT_EQ (ddsrt_atomic_ld32 (&trace.strict) > 0, strict);
+    CU_ASSERT_EQ (ddsrt_atomic_ld32 (&trace.relaxed) > 0, !strict);
+  }
 }

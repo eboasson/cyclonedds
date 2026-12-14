@@ -22,5 +22,10 @@ xmltype_case(minimal_equivalence_autohash_vs_explicit -e values.xml ${types} Equ
 xmltype_case(minimal_equivalence_explicit_vs_autohash -e values.xml ${types} Equiv::ExplicitHashSeq/Equiv::AutoHashSeq values.xml)
 xmltype_case(minimal_equivalence_autohash_vs_explicit_strict STRICT -q type-consistency ${types} Equiv::AutoHashSeq/Equiv::ExplicitHashSeq)
 
+# A member type given through an alias against the type itself
+xmltype_case(minimal_equivalence_alias_vs_plain -e values.xml ${types} Equiv::AliasedSeq/Equiv::PlainSeq values.xml)
+xmltype_case(minimal_equivalence_plain_vs_alias -e values.xml ${types} Equiv::PlainSeq/Equiv::AliasedSeq values.xml)
+xmltype_case(minimal_equivalence_alias_vs_plain_strict STRICT -q type-consistency ${types} Equiv::AliasedSeq/Equiv::PlainSeq)
+
 # Another member type is another type
 xmltype_case(minimal_equivalence_short_vs_plain -q type-consistency ${types} Equiv::ShortSeq/Equiv::PlainSeq)

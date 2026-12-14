@@ -220,6 +220,9 @@ differences erased, at every depth:
 
 - The nested and automatic member id flags of structs and unions, which
   `@nested` and `@autoid(HASH)` set and which say how a type was declared.
+- Aliases, which XTypes 1.3 itself treats as their related type
+  elsewhere, but which have type objects of their own below the outermost
+  level.
 - The order of the labels of a union case, and labels on the default case.
 
 `Compatibility/StrictAssignability` makes Cyclone require equal minimal

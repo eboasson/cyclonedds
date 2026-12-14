@@ -500,6 +500,12 @@ Noteworthy bug fixes:
   strict comparison. The relaxed one applies between a reader and a writer
   in one domain instance and with other vendors; other Cyclone
   participants are compared strictly.
+* In the same positions, aliases are now ignored at every depth, as they are
+  where XTypes 1.3 does not require equal minimal TypeIdentifiers. A final
+  struct with a member of type ``L``, a typedef of ``long``, used to match
+  the same struct with a ``long`` member only as the topic type itself, not
+  as a member or a collection element. ``Compatibility/StrictAssignability``
+  keeps the strict comparison, and the same rules apply as above.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

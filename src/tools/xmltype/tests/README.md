@@ -538,10 +538,11 @@ final struct as the element of a bounded sequence, where XTypes 1.3
 requires strong assignability. A final struct is not delimited, so the
 minimal identifiers of the element types must be equal. By default Cyclone
 compares them with differences erased that do not change the type: the
-nested and automatic member id flags of structs and unions, the order of
-union labels and labels on the default case. A struct with automatically
-hashed member ids therefore matches one with the same ids given
-explicitly, unless `Compatibility/StrictAssignability` is set. Another
+nested and automatic member id flags of structs and unions, aliases, the
+order of union labels and labels on the default case. A struct with
+automatically hashed member ids therefore matches one with the same ids
+given explicitly, and a member type given through an alias matches the
+type itself, unless `Compatibility/StrictAssignability` is set. Another
 member type is always incompatible.
 
 ## Tool behavior

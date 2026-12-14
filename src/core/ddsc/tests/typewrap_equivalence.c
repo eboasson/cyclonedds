@@ -715,7 +715,7 @@ CU_TheoryDataPoints (ddsc_typewrap, strong_assignability_mode) = {
   CU_DataPoints (bool, /* accepted in the relaxed interpretation */
     true, true, true,
     true, true, true, true,
-    false, false, false, false,
+    true, true, true, true,
     false, false, false, false, false,
     true,
     false, false, false, false, false, false)
