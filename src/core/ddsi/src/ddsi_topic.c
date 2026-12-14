@@ -352,6 +352,7 @@ static struct ddsi_topic_definition * new_topic_definition (struct ddsi_domaingv
   if (!tpd->type_pair)
   {
     ddsi_xqos_fini (tpd->xqos);
+    ddsrt_free (tpd->xqos);
     ddsrt_free (tpd);
     tpd = NULL;
     goto err;
@@ -371,6 +372,7 @@ static struct ddsi_topic_definition * new_topic_definition (struct ddsi_domaingv
       if (ret == DDS_RETCODE_OK)
         ddsi_type_unref (gv, tpd->type_pair->minimal);
       ddsi_xqos_fini (tpd->xqos);
+      ddsrt_free (tpd->xqos);
       ddsrt_free (tpd->type_pair);
       ddsrt_free (tpd);
       tpd = NULL;

@@ -38,6 +38,9 @@
 #include "ddsi__protocol.h"
 #include "ddsi__vendor.h"
 #include "ddsi__xt_impl.h"
+#include "ddsi__addrset.h"
+#include "ddsi__proxy_participant.h"
+#include "ddsi__topic.h"
 #include "dds/dds.h"
 #include "dds/version.h"
 #include "dds__domain.h"
@@ -2337,6 +2340,43 @@ static void check_failed_type_pair_does_not_match (struct ddsi_domaingv *gv, con
   ddsi_xqos_fini (&wrqos);
 }
 
+#ifdef DDS_HAS_TOPIC_DISCOVERY
+/* A remote topic with type information TI is refused: there is neither a
+   proxy topic nor a topic definition for it */
+static void check_proxy_topic_refused (struct ddsi_domaingv *gv, const char *topic_name, DDS_XTypes_TypeInformation *ti)
+{
+  ddsi_plist_t plist;
+  ddsi_plist_init_empty (&plist);
+  plist.qos.present |= DDSI_QP_TOPIC_NAME | DDSI_QP_TYPE_NAME | DDSI_QP_TYPE_INFORMATION;
+  plist.qos.topic_name = ddsrt_strdup (topic_name);
+  plist.qos.type_name = ddsrt_strdup ("dummy");
+  plist.qos.type_information = ddsi_typeinfo_dup ((struct ddsi_typeinfo *) ti);
+  ddsi_xqos_mergein_missing (&plist.qos, &ddsi_default_qos_topic, ~(uint64_t)0);
+
+  struct ddsi_guid pp_guid, tp_guid;
+  gen_test_guid (gv, &pp_guid, DDSI_ENTITYID_PARTICIPANT);
+  gen_test_guid (gv, &tp_guid, DDSI_ENTITYID_KIND_CYCLONE_TOPIC_USER);
+  struct ddsi_thread_state * const thrst = ddsi_lookup_thread_state ();
+  ddsi_thread_state_awake (thrst, gv);
+  struct ddsi_addrset *as = ddsi_new_addrset ();
+  ddsi_add_locator_to_addrset (gv, as, &gv->loc_default_uc, gv->xmit_conns_data);
+  ddsi_ref_addrset (as); // new_proxy_participant does not add a ref
+  struct ddsi_proxy_participant *proxypp;
+  CU_ASSERT_NEQ_FATAL (ddsi_new_proxy_participant (&proxypp, gv, &pp_guid, 0, as, as, &plist, DDS_INFINITY, DDSI_VENDORID_ECLIPSE, ddsrt_time_wallclock (), 1), 0);
+  const ddsi_typeid_t *tid_minimal = ddsi_typeinfo_minimal_typeid (plist.qos.type_information);
+  const ddsi_typeid_t *tid_complete = ddsi_typeinfo_complete_typeid (plist.qos.type_information);
+  CU_ASSERT_EQ (ddsi_new_proxy_topic (proxypp, 1, &tp_guid, tid_minimal, tid_complete, &plist.qos, ddsrt_time_wallclock ()), DDS_RETCODE_BAD_PARAMETER);
+  CU_ASSERT_EQ (ddsi_lookup_proxy_topic (proxypp, &tp_guid), NULL);
+  ddsi_typeid_t *matched_type_id = NULL;
+  dds_qos_t *tpqos = ddsi_lookup_topic_definition_qos (gv, topic_name, tid_complete, &matched_type_id);
+  CU_ASSERT_EQ (tpqos, NULL);
+  CU_ASSERT_EQ (matched_type_id, NULL);
+  ddsi_delete_proxy_participant_by_guid (gv, &pp_guid, ddsrt_time_wallclock (), false);
+  ddsi_thread_state_asleep (thrst);
+  ddsi_plist_fini (&plist);
+}
+#endif
+
 CU_Test (ddsc_typelookup, scc_identifier_root_refused, .init = typelookup_init, .fini = typelookup_fini)
 {
   struct recursive_scc_dynamic_type dtype;
@@ -2410,6 +2450,12 @@ CU_Test (ddsc_typelookup, scc_identifier_root_refused, .init = typelookup_init, 
     }
     test_proxy_ep_fini (gv, writer, &pp_guid, &ep_guid);
   }
+
+#ifdef DDS_HAS_TOPIC_DISCOVERY
+  /* A remote topic announcing it is ignored, with the warning */
+  check_proxy_topic_refused (gv, topic_name, ti);
+  CU_ASSERT_EQ (ddsrt_atomic_ld32 (&nwarnings), 4);
+#endif
   dds_set_log_sink (NULL, NULL);
 
   /* A single TypeObject can't represent a component */

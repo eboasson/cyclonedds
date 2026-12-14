@@ -593,6 +593,9 @@ Noteworthy bug fixes:
   list them twice if a type and its dependency were in the same component.
   Cyclone DDS 11.1.0 does not answer such requests, but its recursive types
   have other identifiers anyway.
+* With topic discovery enabled, every discovery message for a remote topic
+  whose type information could not be used, for example because its topic
+  type is not a valid topic type, leaked a copy of the topic's QoS.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------
