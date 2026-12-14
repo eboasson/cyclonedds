@@ -1883,6 +1883,41 @@ CU_Test (ddsc_typewrap, invalid_union_typeobject, .init = typewrap_init, .fini =
   check_final_union_typeobject ("LabelOutsideDiscriminatorRange", DDS_XTypes_TK_INT8, label_outside_discriminator_range,
       sizeof (label_outside_discriminator_range) / sizeof (label_outside_discriminator_range[0]), DDS_RETCODE_BAD_PARAMETER);
 
+  /* The labels of a uint32 discriminator are the bit pattern of the value,
+     so INT32_MIN is 2^31 and -1 is UINT32_MAX. Narrower unsigned types and
+     uint64 take only non-negative labels. */
+  static const struct {
+    const char *name;
+    uint8_t disc;
+    int32_t label;
+    dds_return_t ret;
+  } unsigned_labels[] = {
+    { "Uint32LabelHighBit", DDS_XTypes_TK_UINT32, INT32_MIN, DDS_RETCODE_OK },
+    { "Uint32LabelMax", DDS_XTypes_TK_UINT32, -1, DDS_RETCODE_OK },
+    { "Uint64LabelNegative", DDS_XTypes_TK_UINT64, -1, DDS_RETCODE_BAD_PARAMETER },
+    { "Uint64LabelInt32Max", DDS_XTypes_TK_UINT64, INT32_MAX, DDS_RETCODE_OK },
+    { "Uint16LabelNegative", DDS_XTypes_TK_UINT16, -1, DDS_RETCODE_BAD_PARAMETER },
+    { "Uint16LabelMax", DDS_XTypes_TK_UINT16, UINT16_MAX, DDS_RETCODE_OK },
+    { "Char8LabelNegative", DDS_XTypes_TK_CHAR8, -23, DDS_RETCODE_BAD_PARAMETER },
+    { "Char8LabelHigh", DDS_XTypes_TK_CHAR8, 233, DDS_RETCODE_OK },
+    { "Int64LabelNegative", DDS_XTypes_TK_INT64, INT32_MIN, DDS_RETCODE_OK }
+  };
+  for (size_t i = 0; i < sizeof (unsigned_labels) / sizeof (unsigned_labels[0]); i++)
+  {
+    const struct union_member members[] = {
+      { "unsigned_label_a", 1, 1 },
+      { "unsigned_label_b", 2, unsigned_labels[i].label }
+    };
+    check_final_union_typeobject (unsigned_labels[i].name, unsigned_labels[i].disc, members, 2, unsigned_labels[i].ret);
+  }
+  const struct union_member uint32_duplicate[] = {
+    { "uint32_duplicate_a", 1, INT32_MIN },
+    { "uint32_duplicate_b", 2, 1 },
+    { "uint32_duplicate_c", 3, INT32_MIN }
+  };
+  check_final_union_typeobject ("Uint32LabelDuplicate", DDS_XTypes_TK_UINT32, uint32_duplicate,
+      sizeof (uint32_duplicate) / sizeof (uint32_duplicate[0]), DDS_RETCODE_BAD_PARAMETER);
+
   const struct enum_literal sparse_enum[] = {
     { "sparse_a", 1 },
     { "sparse_b", 3 },

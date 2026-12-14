@@ -1375,6 +1375,29 @@ CU_Test (ddsc_xtypes_assignability, enum_union_discriminator_discard_skips_label
   dds_sample_free (&samples[0], &XSpaceEnumUnionRd_discard_default_string_desc, DDS_FREE_CONTENTS);
 }
 
+/* A union with a uint32 discriminator and a label of 2^31 or more, which
+   the type object holds as a negative int32. The reader in the other
+   domain validates the writer's type object, and takes the sample. */
+static void sample_init_union_uint32_high_label (void *ptr)
+{
+  XSpaceUnionLabels_UHigh *sample = ptr;
+  sample->_d = UINT32_C (0x80000000);
+  sample->_u.b = 77;
+}
+
+static void sample_check_union_uint32_high_label (void *wrptr, void *rdptr)
+{
+  (void) wrptr;
+  const XSpaceUnionLabels_UHigh *rd = rdptr;
+  CU_ASSERT_EQ_FATAL (rd->_d, UINT32_C (0x80000000));
+  CU_ASSERT_EQ (rd->_u.b, 77);
+}
+
+CU_Test (ddsc_xtypes_assignability, union_uint32_high_label, .init = xtypes_assignability_init, .fini = xtypes_assignability_fini)
+{
+  do_test (&XSpaceUnionLabels_UHigh_desc, NULL, &XSpaceUnionLabels_UHigh_desc, NULL, true, sample_init_union_uint32_high_label, true, sample_check_union_uint32_high_label);
+}
+
 static void count_historical_conversion_warnings (void *arg, const dds_log_data_t *msg)
 {
   if ((msg->priority & DDS_LC_WARNING) && strstr (msg->message, "failed in topic type conversion"))

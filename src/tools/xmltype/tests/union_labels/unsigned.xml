@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  A union with a label of 2^31. A type object holds the labels of a uint32
+  discriminator as the bit pattern of the value, so this one as INT32_MIN.
+  DISC_TYPE and HIGH_LABEL allow checking labels outside the range of the
+  discriminator. HighT has the same cases, with the typedef DISC_TYPEDEF as
+  its discriminator; the range is that of the type at the end of the chain.
+-->
+<dds>
+  <types>
+    <module name="UnionUnsigned">
+      <typedef name="U8" type="uint8"/>
+      <typedef name="U8b" type="nonBasic" nonBasicTypeName="U8"/>
+      <typedef name="U32" type="uint32"/>
+      <union name="High" extensibility="final">
+        <discriminator type="${DISC_TYPE:-uint32}"/>
+        <case>
+          <caseDiscriminator value="1"/>
+          <member name="a" id="1" type="int32"/>
+        </case>
+        <case>
+          <caseDiscriminator value="${HIGH_LABEL:-0x80000000}"/>
+          <member name="b" id="2" type="int32"/>
+        </case>
+      </union>
+      <struct name="HighS" extensibility="mutable">
+        <member name="u" id="1" type="nonBasic" nonBasicTypeName="High"/>
+        <member name="guard" id="2" type="uint32"/>
+      </struct>
+      <union name="HighT" extensibility="final">
+        <discriminator type="nonBasic" nonBasicTypeName="${DISC_TYPEDEF:-U32}"/>
+        <case>
+          <caseDiscriminator value="1"/>
+          <member name="a" id="1" type="int32"/>
+        </case>
+        <case>
+          <caseDiscriminator value="${HIGH_LABEL:-0x80000000}"/>
+          <member name="b" id="2" type="int32"/>
+        </case>
+      </union>
+      <struct name="HighTS" extensibility="mutable">
+        <member name="u" id="1" type="nonBasic" nonBasicTypeName="HighT"/>
+        <member name="guard" id="2" type="uint32"/>
+      </struct>
+    </module>
+  </types>
+</dds>

@@ -27,4 +27,7 @@ module XSpaceUnionLabels {
   @appendable union U12 switch (long) { case 1: @id(10) long x; case 2: @id(30) long long weight; };
   @appendable union U12y switch (long) { case 1: @id(10) long x; case 2: @id(30) long long y; };
   @appendable union U13 switch (long) { case 1: @id(10) long x; case 2: @id(20) long long w; };
+
+  // The type object holds label 0x80000000 as its bit pattern, INT32_MIN
+  @final union UHigh switch (unsigned long) { case 1: long a; case 0x80000000: long b; };
 };

@@ -39,7 +39,9 @@ static void *calloc_no_fail (size_t count, size_t size)
 }
 
 /* In a type object, case label is stored as 32 bits signed integer,
-   so this test should be enabled when type object generation is enabled */
+   so this test should be enabled when type object generation is enabled.
+   The labels of a uint32 discriminator are the bit pattern of the value,
+   those of a 64-bit discriminator must fit an int32. */
 CU_Test(idlc_type_meta, union_max_label_value)
 {
   idl_retcode_t ret;
@@ -52,18 +54,23 @@ CU_Test(idlc_type_meta, union_max_label_value)
     int64_t label_value;
     idl_retcode_t result_descr;
     idl_retcode_t result_meta;
+    int32_t label; /* in the type object, if generated */
   } tests[] = {
-    { true, "int32",  INT32_MAX,               IDL_RETCODE_OK,            IDL_RETCODE_OK },
-    { true, "int32",  INT32_MIN,               IDL_RETCODE_OK,            IDL_RETCODE_OK },
-    { true, "int32",  (int64_t) INT32_MAX + 1, IDL_RETCODE_OUT_OF_RANGE,  0 },
-    { true, "uint32", INT32_MAX,               IDL_RETCODE_OK,            IDL_RETCODE_OK },
-    { true, "uint32", (int64_t) INT32_MAX + 1, IDL_RETCODE_OK,            IDL_RETCODE_OUT_OF_RANGE },
-    { true, "int64",  (int64_t) INT64_MAX,     IDL_RETCODE_OUT_OF_RANGE,  IDL_RETCODE_OUT_OF_RANGE },
-    { true, "int64",  (int64_t) INT64_MIN,     IDL_RETCODE_OUT_OF_RANGE,  IDL_RETCODE_OUT_OF_RANGE },
+    { true, "int32",  INT32_MAX,               IDL_RETCODE_OK,            IDL_RETCODE_OK, INT32_MAX },
+    { true, "int32",  INT32_MIN,               IDL_RETCODE_OK,            IDL_RETCODE_OK, INT32_MIN },
+    { true, "int32",  (int64_t) INT32_MAX + 1, IDL_RETCODE_OUT_OF_RANGE,  0, 0 },
+    { true, "uint32", INT32_MAX,               IDL_RETCODE_OK,            IDL_RETCODE_OK, INT32_MAX },
+    { true, "uint32", (int64_t) INT32_MAX + 1, IDL_RETCODE_OK,            IDL_RETCODE_OK, INT32_MIN },
+    { true, "uint32", UINT32_MAX,              IDL_RETCODE_OK,            IDL_RETCODE_OK, -1 },
+    { true, "uint64", INT32_MAX,               IDL_RETCODE_OK,            IDL_RETCODE_OK, INT32_MAX },
+    { true, "uint64", (int64_t) INT32_MAX + 1, IDL_RETCODE_OK,            IDL_RETCODE_OUT_OF_RANGE, 0 },
+    { true, "int64",  INT32_MIN,               IDL_RETCODE_OUT_OF_RANGE,  0, 0 },
+    { true, "int64",  (int64_t) INT64_MAX,     IDL_RETCODE_OUT_OF_RANGE,  IDL_RETCODE_OUT_OF_RANGE, 0 },
+    { true, "int64",  (int64_t) INT64_MIN,     IDL_RETCODE_OUT_OF_RANGE,  IDL_RETCODE_OUT_OF_RANGE, 0 },
 
-    { false, "uint32", (int64_t) INT32_MAX + 1, IDL_RETCODE_OK,           IDL_RETCODE_OK },
-    { false, "int64",  (int64_t) INT64_MAX,     IDL_RETCODE_OUT_OF_RANGE, IDL_RETCODE_OK },
-    { false, "int64",  (int64_t) INT64_MIN,     IDL_RETCODE_OUT_OF_RANGE, IDL_RETCODE_OK }
+    { false, "uint32", (int64_t) INT32_MAX + 1, IDL_RETCODE_OK,           IDL_RETCODE_OK, 0 },
+    { false, "int64",  (int64_t) INT64_MAX,     IDL_RETCODE_OUT_OF_RANGE, IDL_RETCODE_OK, 0 },
+    { false, "int64",  (int64_t) INT64_MIN,     IDL_RETCODE_OUT_OF_RANGE, IDL_RETCODE_OK, 0 }
   };
 
   uint32_t flags = IDL_FLAG_EXTENDED_DATA_TYPES |
@@ -90,6 +97,17 @@ CU_Test(idlc_type_meta, union_max_label_value)
     {
       ret = generate_descriptor_type_meta (pstate, descriptor.topic, &dtm);
       CU_ASSERT_EQ_FATAL (ret, tests[i].result_meta);
+      if (ret == IDL_RETCODE_OK)
+      {
+        const DDS_XTypes_CompleteUnionMemberSeq *cseq = &dtm.admin->to_complete->_u.complete._u.union_type.member_seq;
+        const DDS_XTypes_MinimalUnionMemberSeq *mseq = &dtm.admin->to_minimal->_u.minimal._u.union_type.member_seq;
+        CU_ASSERT_EQ_FATAL (cseq->_length, 1);
+        CU_ASSERT_EQ_FATAL (cseq->_buffer[0].common.label_seq._length, 1);
+        CU_ASSERT_EQ (cseq->_buffer[0].common.label_seq._buffer[0], tests[i].label);
+        CU_ASSERT_EQ_FATAL (mseq->_length, 1);
+        CU_ASSERT_EQ_FATAL (mseq->_buffer[0].common.label_seq._length, 1);
+        CU_ASSERT_EQ (mseq->_buffer[0].common.label_seq._buffer[0], tests[i].label);
+      }
       descriptor_type_meta_fini (&dtm);
     }
 

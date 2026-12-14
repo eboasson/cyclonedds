@@ -300,6 +300,14 @@ Limitations on backwards compatibility:
   those of earlier Cyclone versions. The setting is not sent to the writer,
   so it does not help against writers that use the 1.4 rules, and it
   accepts unions whose labels were swapped.
+* Union case labels outside the range that a type object can carry, or
+  outside the range of the discriminator, are now refused rather than
+  wrapped around. ``idlc`` refuses a label of a ``uint64`` discriminator
+  from 2^64-2^31 up when generating type information, which it used to
+  emit as a negative label, and an XML type library refuses a label outside
+  the range of the discriminator, also through typedefs, where it used to
+  load 0x80000000 or 4294967295 for an ``int32`` discriminator as the
+  labels -2147483648 and -1.
 * Creating a topic, or a topic descriptor, for a union type with an
   ``int64`` discriminator and a negative case label, from discovery, an XML
   type library or the Dynamic Type API, now fails with ``UNSUPPORTED``. The
@@ -421,6 +429,15 @@ Noteworthy bug fixes:
   allows XCDR1 for such a union, also in XCDR1, now that a reader accepts
   an appendable union in XCDR1 data that has only a discriminator. Final
   unions still need the same labels and default case.
+* Unions with a ``uint32`` discriminator can have case labels of 2^31 and up.
+  A type object holds labels as 32-bit signed integers, so ``idlc`` refused
+  such labels when generating type information, and type validation refused
+  the negative labels that represent them, also from other vendors. Now the
+  label of a ``uint32`` or bitmask discriminator is the bit pattern of the
+  value, so that 0x80000000 is label -2147483648, in ``idlc``, in type
+  validation, in XML type libraries and in the Dynamic Type API. Type
+  information for other IDL does not change. Older versions consider a type
+  with such a label invalid and ignore endpoints that use it.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

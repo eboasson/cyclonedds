@@ -1096,7 +1096,7 @@ static int xt_member_id_cmp (const void *va, const void *vb)
 
 static int xt_union_label_cmp (const void *va, const void *vb)
 {
-  const int32_t *l1 = va, *l2 = vb;
+  const int64_t *l1 = va, *l2 = vb;
   return (*l1 == *l2) ? 0 : (*l1 < *l2) ? -1 : 1;
 }
 
@@ -1173,6 +1173,56 @@ static dds_return_t xt_union_label_range (const struct xt_type *dt, struct xt_un
       return DDS_RETCODE_UNSUPPORTED;
   }
   return DDS_RETCODE_OK;
+}
+
+/* Case labels are int32 in a type object (XTypes 1.3 Annex B); the value of
+   the discriminator that a label stands for depends on the type of the
+   discriminator. The labels of a uint32 or a bitmask discriminator are the
+   bit pattern of the value, so that values of 2^31 and up are negative
+   labels. Labels of narrower unsigned types are their non-negative value:
+   accepting a sign-extended label as well would give a value two labels.
+   A uint64 or int64 value must fit in an int32, as 1.3 has no way of
+   writing a larger label. Returns false if the label is outside the range
+   of the discriminator type. Membership of an enum or bitmask is checked
+   separately. */
+ddsrt_nonnull_all
+static bool xt_union_label_value (const struct xt_type *disc_type, int32_t label, int64_t *value)
+{
+  int64_t min, max;
+  switch (disc_type->_d)
+  {
+    case DDS_XTypes_TK_BOOLEAN:
+      min = 0; max = 1;
+      break;
+    case DDS_XTypes_TK_BYTE:
+    case DDS_XTypes_TK_CHAR8:
+    case DDS_XTypes_TK_UINT8:
+      min = 0; max = UINT8_MAX;
+      break;
+    case DDS_XTypes_TK_CHAR16:
+    case DDS_XTypes_TK_UINT16:
+      min = 0; max = UINT16_MAX;
+      break;
+    case DDS_XTypes_TK_INT8:
+      min = INT8_MIN; max = INT8_MAX;
+      break;
+    case DDS_XTypes_TK_INT16:
+      min = INT16_MIN; max = INT16_MAX;
+      break;
+    case DDS_XTypes_TK_UINT32:
+    case DDS_XTypes_TK_BITMASK:
+      *value = (int64_t) (uint32_t) label;
+      return true;
+    case DDS_XTypes_TK_UINT64:
+      min = 0; max = INT32_MAX;
+      break;
+    default:
+      /* int32, int64 and enumerated types */
+      min = INT32_MIN; max = INT32_MAX;
+      break;
+  }
+  *value = label;
+  return label >= min && label <= max;
 }
 
 static bool xt_union_label_in_enum (const struct xt_type *disc_type, int32_t label)
@@ -1374,14 +1424,14 @@ static dds_return_t xt_valid_union_case_labels (struct ddsi_domaingv *gv, const 
       GVTRACE ("union member without case labels or default\n");
       return DDS_RETCODE_BAD_PARAMETER;
     }
-    if (member->label_seq._length > SIZE_MAX / sizeof (int32_t) - cnt)
+    if (member->label_seq._length > SIZE_MAX / sizeof (int64_t) - cnt)
       return DDS_RETCODE_OUT_OF_RESOURCES;
     cnt += member->label_seq._length;
   }
   if (cnt == 0)
     return DDS_RETCODE_OK;
 
-  int32_t *labels = ddsrt_malloc_s (cnt * sizeof (*labels));
+  int64_t *labels = ddsrt_malloc_s (cnt * sizeof (*labels));
   if (labels == NULL)
   {
     GVTRACE ("out-of-memory while checking union case labels\n");
@@ -1402,7 +1452,10 @@ static dds_return_t xt_valid_union_case_labels (struct ddsi_domaingv *gv, const 
     for (uint32_t m = 0; m < labels1->_length; m++)
     {
       const int32_t label = labels1->_buffer[m];
-      if (label < range.min || (label >= 0 && (uint64_t) label > range.max))
+      /* Without the discriminator type, compare the labels themselves, and
+         check them again once it is known */
+      int64_t value = label;
+      if (disc_type && !xt_union_label_value (disc_type, label, &value))
       {
         GVTRACE ("union case label %"PRId32" outside discriminator range\n", label);
         ret = DDS_RETCODE_BAD_PARAMETER;
@@ -1414,13 +1467,13 @@ static dds_return_t xt_valid_union_case_labels (struct ddsi_domaingv *gv, const 
         ret = DDS_RETCODE_BAD_PARAMETER;
         goto failed_labels;
       }
-      if (disc_type && disc_type->_d == DDS_XTypes_TK_BITMASK && (((uint64_t) (uint32_t) label) & ~bitmask_allowed_mask) != 0)
+      if (disc_type && disc_type->_d == DDS_XTypes_TK_BITMASK && ((uint64_t) value & ~bitmask_allowed_mask) != 0)
       {
         GVTRACE ("union case label %"PRId32" sets bits not present in bitmask discriminator\n", label);
         ret = DDS_RETCODE_BAD_PARAMETER;
         goto failed_labels;
       }
-      labels[cnt1++] = labels1->_buffer[m];
+      labels[cnt1++] = value;
     }
     /* Annex B orders the labels of a member by value, but Cyclone DDS 11.1
        and older send them in the order of declaration. Accept them: type
@@ -1440,7 +1493,7 @@ static dds_return_t xt_valid_union_case_labels (struct ddsi_domaingv *gv, const 
   {
     if (labels[n] == labels[n - 1])
     {
-      GVTRACE ("duplicate union case label %"PRId32"\n", labels[n]);
+      GVTRACE ("duplicate union case label %"PRId64"\n", labels[n]);
       ret = DDS_RETCODE_BAD_PARAMETER;
       goto failed_labels;
     }
@@ -4103,17 +4156,6 @@ static enum xt_try_construct xt_member_try_construct (uint16_t flags)
   }
 }
 
-/* Case labels are int32 in a type object; the value of the discriminator
-   that a label stands for depends on the type of the discriminator. A
-   bitmask value is unsigned, as xt_union_disc_value_valid reads it. */
-ddsrt_nonnull_all
-static int64_t xt_union_label_value (const struct xt_type *disc_type, int32_t label)
-{
-  if (disc_type->_d == DDS_XTypes_TK_BITMASK)
-    return (int64_t) (uint32_t) label;
-  return label;
-}
-
 ddsrt_nonnull_all
 static bool xt_union_disc_value_valid (const struct xt_type *disc_type, int64_t value)
 {
@@ -4177,7 +4219,13 @@ static void xt_union_labels_init (struct xt_union_labels *ul, const struct xt_ty
     if ((m->flags & DDS_XTypes_IS_DEFAULT) && ul->def == UINT32_MAX)
       ul->def = i;
     for (uint32_t j = 0; j < m->label_seq._length; j++)
-      ul->v[k++] = (struct xt_union_label) { .value = xt_union_label_value (ul->disc, m->label_seq._buffer[j]), .member = i };
+    {
+      /* Validation refuses labels outside the range of the discriminator.
+         Should one get here anyway, the label itself is the value. */
+      int64_t value;
+      (void) xt_union_label_value (ul->disc, m->label_seq._buffer[j], &value);
+      ul->v[k++] = (struct xt_union_label) { .value = value, .member = i };
+    }
   }
   if (ul->n > 1)
     qsort (ul->v, ul->n, sizeof (*ul->v), xt_union_label_index_cmp);

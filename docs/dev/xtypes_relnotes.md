@@ -187,6 +187,25 @@ Cyclone keeps it local to the reader: a writer on another node does not
 know it and uses its own rules, so the setting only helps against writers
 that use the 1.3 rules themselves, such as earlier versions of Cyclone.
 
+## Union case labels of unsigned discriminators
+
+A TypeObject holds case labels as 32-bit signed integers, so XTypes 1.3
+gives no label for the values from 2^31 up of a `uint32` discriminator, and
+none outside the `int32` range for 64-bit discriminators.
+[DDS-XTypes 1.3, Annex B](https://www.omg.org/spec/DDS-XTypes/1.3/PDF#page=291)
+Cyclone reads the label of a `uint32` or bitmask discriminator as the bit
+pattern of the value, so that 0x80000000 is label -2147483648, and IDLC,
+the XML type library and the Dynamic Type API produce such labels. Labels
+of narrower unsigned discriminators must be the non-negative value: a label
+with the sign extended, such as -1 for an `octet` value of 255, is invalid.
+Labels of `uint64` discriminators must be in the range 0 to 2^31-1, those
+of `int64` discriminators in the `int32` range. The C serializer cannot
+represent a negative label of an `int64` discriminator: the C backend of
+IDLC refuses it, and a topic for such a type from discovery, XML or the
+Dynamic Type API cannot be created. XTypes 1.4 adds 64-bit labels, which
+Cyclone does not support yet. Other implementations may refuse TypeObjects
+with such labels, or read them otherwise.
+
 ## Type discovery
 
 TypeLookup neither requests nor answers `getTypeDependencies`. With an

@@ -12,6 +12,7 @@
 
 #define _CRT_SECURE_NO_WARNINGS // sscanf
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -590,8 +591,69 @@ static dds_return_t union_case_labels_add (struct union_case_labels *labels, int
   return DDS_RETCODE_OK;
 }
 
+/* The kind of the discriminator type that ELEM names, looking through
+   typedefs, or TK_NONE if it is not a valid discriminator type. Type
+   validation rejects an invalid one, this only serves to read the labels. */
+static dds_return_t union_discriminator_kind (const struct make_context *ctxt, const struct elem *elem, const char *owner, DDS_XTypes_TypeKind *kind, struct dyntypelib_error *err)
+{
+  static const struct { const char *name; DDS_XTypes_TypeKind kind; } basic[] = {
+    { "boolean", DDS_XTypes_TK_BOOLEAN }, { "byte", DDS_XTypes_TK_BYTE }, { "octet", DDS_XTypes_TK_BYTE },
+    { "char8", DDS_XTypes_TK_CHAR8 }, { "char16", DDS_XTypes_TK_CHAR16 },
+    { "int8", DDS_XTypes_TK_INT8 }, { "uint8", DDS_XTypes_TK_UINT8 }, { "int16", DDS_XTypes_TK_INT16 },
+    { "uint16", DDS_XTypes_TK_UINT16 }, { "int32", DDS_XTypes_TK_INT32 }, { "uint32", DDS_XTypes_TK_UINT32 },
+    { "int64", DDS_XTypes_TK_INT64 }, { "uint64", DDS_XTypes_TK_UINT64 }
+  };
+  /* A chain of typedefs longer than this is surely a cycle */
+  for (int depth = 0; depth < 100; depth++)
+  {
+    const char *type = getattr (elem, "type");
+    if (type == NULL)
+      return dtl_set_error (err, elem, "type missing\n");
+    if (strcmp (type, "nonBasic") != 0)
+    {
+      *kind = DDS_XTypes_TK_NONE;
+      for (size_t i = 0; i < sizeof (basic) / sizeof (basic[0]); i++)
+        if (strcmp (type, basic[i].name) == 0)
+          *kind = basic[i].kind;
+      return DDS_RETCODE_OK;
+    }
+    const char *nbtype = getattr (elem, "nonBasicTypeName");
+    const struct dyntype *t = nbtype ? lookup_type (ctxt, owner, nbtype) : NULL;
+    if (t == NULL)
+      return dtl_set_error (err, elem, "unknown non-basic type %s\n", nbtype ? nbtype : "(missing)");
+    if (t->kind != DDS_XTypes_TK_ALIAS || t->definition == NULL)
+    {
+      *kind = (t->kind != DDS_XTypes_TK_ALIAS) ? t->kind : DDS_XTypes_TK_NONE;
+      return DDS_RETCODE_OK;
+    }
+    elem = t->definition;
+    owner = t->name;
+  }
+  return dtl_set_error (err, elem, "typedef chain too long\n");
+}
+
+/* The range of a caseDiscriminator value for a discriminator of kind KIND.
+   Case labels are 32-bit integers in a type object (XTypes 1.3 Annex B):
+   those of a uint32 or a bitmask discriminator are the bit pattern of the
+   value, those of 64-bit discriminators must fit in an int32. An enum label
+   is the value of a literal. */
+static void union_label_range (DDS_XTypes_TypeKind kind, long long *min, long long *max)
+{
+  switch (kind)
+  {
+    case DDS_XTypes_TK_BOOLEAN: *min = 0; *max = 1; break;
+    case DDS_XTypes_TK_BYTE: case DDS_XTypes_TK_CHAR8: case DDS_XTypes_TK_UINT8: *min = 0; *max = UINT8_MAX; break;
+    case DDS_XTypes_TK_CHAR16: case DDS_XTypes_TK_UINT16: *min = 0; *max = UINT16_MAX; break;
+    case DDS_XTypes_TK_INT8: *min = INT8_MIN; *max = INT8_MAX; break;
+    case DDS_XTypes_TK_INT16: *min = INT16_MIN; *max = INT16_MAX; break;
+    case DDS_XTypes_TK_UINT32: case DDS_XTypes_TK_BITMASK: *min = 0; *max = UINT32_MAX; break;
+    case DDS_XTypes_TK_UINT64: *min = 0; *max = INT32_MAX; break;
+    default: *min = INT32_MIN; *max = INT32_MAX; break;
+  }
+}
+
 static dds_return_t collect_union_case_labels (const struct make_context *ctxt, const struct elem *case_elem, const struct elem *discriminator_elem,
-    const char *owner, struct union_case_labels *labels, bool *isdefault, struct dyntypelib_error *err)
+    DDS_XTypes_TypeKind disc_kind, const char *owner, struct union_case_labels *labels, bool *isdefault, struct dyntypelib_error *err)
 {
   dds_return_t rc;
   for (const struct elem *m = case_elem->children; m; m = m->next)
@@ -614,7 +676,13 @@ static dds_return_t collect_union_case_labels (const struct make_context *ctxt, 
     else
     {
       char *endptr;
-      int32_t label = (int32_t) strtol (valstr, &endptr, 0);
+      errno = 0;
+      const long long value = strtoll (valstr, &endptr, 0);
+      long long min, max;
+      union_label_range (disc_kind, &min, &max);
+      if (*endptr == 0 && (errno == ERANGE || value < min || value > max))
+        return dtl_set_error (err, m, "caseDiscriminator value %s outside the range of the discriminator\n", valstr);
+      int32_t label = (int32_t) (uint32_t) value;
       if (*endptr)
       {
         if (getattr (discriminator_elem, "type") == NULL ||
@@ -657,6 +725,7 @@ static dds_return_t make_union (const struct make_context *ctxt, struct dyntype 
   bool discriminator_is_key = false;
   enum dds_dynamic_type_try_construct discriminator_try_construct = DDS_DYNAMIC_MEMBER_TRY_CONSTRUCT_DISCARD;
   dds_dynamic_type_spec_t discts = DDS_DYNAMIC_TYPE_SPEC_PRIM (DDS_DYNAMIC_BOOLEAN);
+  DDS_XTypes_TypeKind disc_kind = DDS_XTypes_TK_NONE;
   {
     bool discts_set = false;
     for (const struct elem *c = elem->children; c; c = c->next)
@@ -664,6 +733,8 @@ static dds_return_t make_union (const struct make_context *ctxt, struct dyntype 
       if (strcmp (c->name, "discriminator") != 0)
         continue;
       discriminator_elem = c;
+      if ((rc = union_discriminator_kind (ctxt, c, t->name, &disc_kind, err)) != 0)
+        return rc;
       if ((rc = get_typespec (ctxt, c, t->name, &discts, NULL, err)) != 0)
         return rc;
       discts_set = true;
@@ -707,7 +778,7 @@ static dds_return_t make_union (const struct make_context *ctxt, struct dyntype 
 
     struct union_case_labels labels = { 0 };
     bool isdefault = false;
-    if ((rc = collect_union_case_labels (ctxt, c, discriminator_elem, t->name, &labels, &isdefault, err)) != DDS_RETCODE_OK)
+    if ((rc = collect_union_case_labels (ctxt, c, discriminator_elem, disc_kind, t->name, &labels, &isdefault, err)) != DDS_RETCODE_OK)
     {
       union_case_labels_fini (&labels);
       return rc;

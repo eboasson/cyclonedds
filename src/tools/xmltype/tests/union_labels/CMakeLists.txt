@@ -146,3 +146,28 @@ xmltype_case(union_labels_use_default_defaulted_mutable_in_sequence -E TC_EXT=mu
   -e defaulted-qa.xml try-construct.xml UnionTC::DefaultedWQ/UnionTC::DefaultedRQ defaulted-qc.xml)
 xmltype_case(union_labels_use_default_truncated_mutable_in_sequence -E TC_EXT=mutable
   -e truncated-qa.xml try-construct.xml UnionTC::TruncatedWQ/UnionTC::TruncatedRQ truncated-qc.xml)
+
+# The labels of a uint32 discriminator are bit patterns in the type object,
+# so 0x80000000 is valid. A label outside the range of the discriminator
+# fails to load rather than wrapping around.
+xmltype_case(union_labels_uint32_high -E DISC_TYPE=uint32
+  -e high.xml unsigned.xml UnionUnsigned::HighS high.xml)
+foreach(bad int32:0x80000000 uint32:0x100000000 uint8:-1 uint64:0x80000000)
+  string(REPLACE ":" ";" bad "${bad}")
+  list(GET bad 0 type)
+  list(GET bad 1 label)
+  xmltype_expect_failure(union_labels_out_of_range_${type}
+    "caseDiscriminator value ${label} outside the range of the discriminator"
+    -E DISC_TYPE=${type} HIGH_LABEL=${label} unsigned.xml UnionUnsigned::HighS)
+endforeach()
+# The range is that of the type at the end of a chain of typedefs.
+xmltype_case(union_labels_uint32_high_typedef -E DISC_TYPEDEF=U32
+  -e high.xml unsigned.xml UnionUnsigned::HighTS high.xml)
+foreach(bad U8b:-1 U8b:256 U32:-1)
+  string(REPLACE ":" ";" bad "${bad}")
+  list(GET bad 0 type)
+  list(GET bad 1 label)
+  xmltype_expect_failure(union_labels_out_of_range_typedef_${type}_${label}
+    "caseDiscriminator value ${label} outside the range of the discriminator"
+    -E DISC_TYPEDEF=${type} HIGH_LABEL=${label} unsigned.xml UnionUnsigned::HighTS)
+endforeach()

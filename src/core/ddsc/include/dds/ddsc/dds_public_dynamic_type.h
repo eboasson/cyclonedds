@@ -258,7 +258,7 @@ typedef struct dds_dynamic_member_descriptor {
   char *default_value; /**< Default value for the member */
   uint32_t index; /**< Member index, applicable for struct and union members. DDS_DYNAMIC_MEMBER_INDEX_START and DDS_DYNAMIC_MEMBER_INDEX_END can be used to add a member as first or last member in the parent type. */
   uint32_t num_labels; /**< Number of explicit labels for union members, required when not default_label and optional when default_label */
-  int32_t *labels; /**< Explicit labels for a union member, 1..n required when not default_label and optional when default_label */
+  int32_t *labels; /**< Explicit labels for a union member, 1..n required when not default_label and optional when default_label. As in a type object, a label is an int32: for a uint32 or bitmask discriminator it is the bit pattern of the value, so (int32_t) 0x80000000 is 2^31; for other discriminators it is the value, which must be in the range of the discriminator type, so that a uint64 label is at most INT32_MAX and a uint8 label may not be negative. */
   bool default_label; /**< Is default union member */
 } dds_dynamic_member_descriptor_t;
 

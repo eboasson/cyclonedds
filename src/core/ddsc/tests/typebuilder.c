@@ -998,8 +998,10 @@ CU_Test(ddsc_typebuilder, union_default_case_last, .init = typebuilder_init, .fi
    with zeros to compare it with the discriminator. A negative label of an
    int64 discriminator would need sign extension instead, so the type
    builder refuses it rather than build a union that never selects the
-   case. Non-negative labels of 64-bit discriminators are fine. */
-CU_Test(ddsc_typebuilder, union_int64_label, .init = typebuilder_init, .fini = typebuilder_fini)
+   case. Non-negative labels of 64-bit discriminators are fine, and so are
+   the labels of a uint32 discriminator, which are the bit pattern of the
+   value. */
+CU_Test(ddsc_typebuilder, union_label_jeq_value, .init = typebuilder_init, .fini = typebuilder_fini)
 {
   static const struct {
     dds_dynamic_type_kind_t disc;
@@ -1009,13 +1011,15 @@ CU_Test(ddsc_typebuilder, union_int64_label, .init = typebuilder_init, .fini = t
     { DDS_DYNAMIC_INT64, 1, DDS_RETCODE_OK },
     { DDS_DYNAMIC_INT64, -1, DDS_RETCODE_UNSUPPORTED },
     { DDS_DYNAMIC_INT64, INT32_MIN, DDS_RETCODE_UNSUPPORTED },
-    { DDS_DYNAMIC_UINT64, 1, DDS_RETCODE_OK }
+    { DDS_DYNAMIC_UINT64, 1, DDS_RETCODE_OK },
+    { DDS_DYNAMIC_UINT32, INT32_MIN, DDS_RETCODE_OK },
+    { DDS_DYNAMIC_UINT32, -1, DDS_RETCODE_OK }
   };
   for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
   {
     dds_dynamic_type_t dtype = dds_dynamic_type_create (g_participant, (dds_dynamic_type_descriptor_t) {
       .kind = DDS_DYNAMIC_UNION,
-      .name = "int64_label_union",
+      .name = "jeq_value_union",
       .discriminator_type = DDS_DYNAMIC_TYPE_SPEC_PRIM (tests[i].disc)
     });
     CU_ASSERT_EQ_FATAL (dtype.ret, DDS_RETCODE_OK);

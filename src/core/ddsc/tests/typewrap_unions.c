@@ -759,3 +759,28 @@ CU_Test (ddsc_typewrap, union_use_default_omitted_cases, .init = unions_init, .f
     check_union_rw (gv, &r, &w, &tce, cases[i].c);
   }
 }
+
+/* The labels of a uint32 discriminator are the bit pattern of the value, so
+   label INT32_MIN stands for 2^31. Labels of one case may be in any order. */
+CU_Test (ddsc_typewrap, union_uint32_labels, .init = unions_init, .fini = typewrap_fini)
+{
+  struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+  struct ddsi_type disc = { .refc = 1, .xt = { .kind = DDSI_TYPEID_KIND_FULLY_DESCRIPTIVE, ._d = DDS_XTypes_TK_UINT32, .id.x._d = DDS_XTypes_TK_UINT32 } };
+  const dds_type_consistency_enforcement_qospolicy_t tce = { .kind = DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION };
+  const struct union_spec ascending = { 2, { C2 ("a", 1, 1, INT32_MIN, CT_LONG), C1 ("b", 2, 2, CT_SHORT) } };
+  const struct union_spec descending = { 2, { C2 ("a", 1, INT32_MIN, 1, CT_LONG), C1 ("b", 2, 2, CT_SHORT) } };
+  const struct union_spec other = { 2, { C2 ("a", 1, 1, -1, CT_LONG), C1 ("b", 2, 2, CT_SHORT) } };
+  struct test_union u1, u2, u3;
+  build_union (&u1, &ascending, DDS_XTypes_IS_FINAL, &disc, 1);
+  build_union (&u2, &descending, DDS_XTypes_IS_FINAL, &disc, 2);
+  build_union (&u3, &other, DDS_XTypes_IS_FINAL, &disc, 3);
+  CU_ASSERT_EQ (ddsi_xt_validate (gv, &u1.type), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (ddsi_xt_validate (gv, &u2.type), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (ddsi_xt_validate (gv, &u3.type), DDS_RETCODE_OK);
+  check_union_pair (gv, &u1, &u2, &tce, DDSI_NONASSIGN_ASSIGNABLE);
+  check_union_pair (gv, &u1, &u3, &tce, DDSI_NONASSIGN_MISSING_CASE);
+
+  /* The same value twice */
+  u1.labels[0][0] = INT32_MIN;
+  CU_ASSERT_EQ (ddsi_xt_validate (gv, &u1.type), DDS_RETCODE_BAD_PARAMETER);
+}
