@@ -2520,6 +2520,20 @@ static void assert_scc_vector (const ddsi_typeid_t *tid, const struct recursive_
   CU_ASSERT_EQ (memcmp (tid->x._u.sc_component_id.sc_component_id._u.hash, hash, 14), 0);
 }
 
+/* The only dependency is the SCCIdentifier of the type's own component, with
+   the size of its TypeObjectSeq */
+static void assert_scc_identifier_dep (const struct DDS_XTypes_TypeIdentifierWithDependencies *x, const struct recursive_vector *v, const uint8_t *hash, uint32_t seq_size)
+{
+  CU_ASSERT_EQ_FATAL (x->dependent_typeid_count, 1);
+  CU_ASSERT_EQ_FATAL (x->dependent_typeids._length, 1);
+  const ddsi_typeid_t *dep = (const ddsi_typeid_t *) &x->dependent_typeids._buffer[0].type_id;
+  CU_ASSERT_EQ_FATAL (dep->x._d, DDS_XTypes_TI_STRONGLY_CONNECTED_COMPONENT);
+  CU_ASSERT_EQ (dep->x._u.sc_component_id.scc_length, v->scc_length);
+  CU_ASSERT_EQ (dep->x._u.sc_component_id.scc_index, 0);
+  CU_ASSERT_EQ (memcmp (dep->x._u.sc_component_id.sc_component_id._u.hash, hash, 14), 0);
+  CU_ASSERT_EQ (x->dependent_typeids._buffer[0].typeobject_serialized_size, seq_size);
+}
+
 static void assert_dynamic_type_scc_vectors (dds_dynamic_type_t *dtype, const struct recursive_vector *v)
 {
   dds_typeinfo_t *type_info;
@@ -2527,12 +2541,16 @@ static void assert_dynamic_type_scc_vectors (dds_dynamic_type_t *dtype, const st
   CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
   assert_scc_vector (ddsi_typeinfo_minimal_typeid (type_info), v, v->minimal);
   assert_scc_vector (ddsi_typeinfo_complete_typeid (type_info), v, v->complete);
+  const struct ddsi_typeinfo *ti = (const struct ddsi_typeinfo *) type_info;
+  assert_scc_identifier_dep (&ti->x.minimal, v, v->minimal, v->minimal_seq_size);
+  assert_scc_identifier_dep (&ti->x.complete, v, v->complete, v->complete_seq_size);
   dds_free_typeinfo (type_info);
 }
 
 /* Recursive types made with the Dynamic Type API have the same identifiers
    as those from idlc, and those are the fixed values of XTypes 1.3
-   7.3.4.9.2; the type information and type map are the same, too */
+   7.3.4.9.2; the type information, which lists the SCCIdentifier of the
+   component, and the type map are the same, too */
 CU_Test (ddsc_dynamic_type, recursive_scc_ids_match_idlc, .init = dynamic_type_init, .fini = dynamic_type_fini)
 {
   dds_dynamic_type_t dtree = create_final_struct ("M::TreeNode");

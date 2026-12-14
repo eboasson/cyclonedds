@@ -254,10 +254,13 @@ dependency and no endpoint triggers the follow-up request.
 A recursive type belongs to a strongly connected component (SCC) of types
 that refer to each other. Its SCCIdentifier, the type identifier of a member
 with `scc_index` 0, stands for the whole component (XTypes 1.3 7.3.4.9.3).
-Cyclone accepts it among the dependencies in type information, requests the
-types of a component with it, and answers a `getTypes` request for it with
-the TypeObjects of all members, keyed by their own identifiers. A component
-is in a reply completely or not at all; a component that is not completely
+Cyclone lists it among the dependencies in type information instead of the
+members, with the size of the sequence of their TypeObjects, also for the
+component of the topic type itself (XTypes 1.3 7.6.3.2.1). It accepts both
+forms in type information from others, requests the types of a component
+with the SCCIdentifier, and answers a `getTypes` request for it with the
+TypeObjects of all members, keyed by their own identifiers. A component is
+in a reply completely or not at all; a component that is not completely
 known is left out of the reply, and the other types requested are still
 answered. Pairs keyed by an SCCIdentifier in a reply or a type map are
 ignored.
@@ -276,7 +279,11 @@ warning that the code must be regenerated, unless
 identifiers. A component accepted under that option keeps the hash it came
 with, but the minimal identifiers Cyclone derives from a complete component
 use the current hash, so they can differ from the minimal identifiers its
-producer announces.
+producer announces. Cyclone DDS 11.1.0 ignores remote endpoints whose type
+information lists an SCCIdentifier. An endpoint there without type
+information therefore ignores an endpoint of this version for a recursive
+type, while this version matches it by type name: the match is on one side
+only.
 
 A topic type that is an SCCIdentifier does not identify a type. Local type
 information with such a topic type is refused. A remote endpoint with one is

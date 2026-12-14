@@ -20,6 +20,7 @@
 #include "dds/ddsi/ddsi_typewrap.h"
 #include "dds/ddsc/dds_opcodes.h"
 #include "dds/cdr/dds_cdrstream.h"
+#include "idl/heap.h"
 #include "idl/string.h"
 #include "libidlc__descriptor.h"
 #include "idlc/generator.h"
@@ -1511,6 +1512,67 @@ CU_Test(idlc_type_meta, recursive_scc_hash_vectors)
   check_scc_vector (&tm->to_complete->_u.complete._u.struct_type.member_seq._buffer[1].common.member_type_id,
                     DDS_XTypes_EK_COMPLETE, 1, 1, vectors[0].complete);
   descriptor_type_meta_fini (&dtm);
+  idl_delete_pstate (pstate);
+}
+
+static void check_scc_identifier_dep (const DDS_XTypes_TypeIdentifierWithDependencies *x, DDS_XTypes_EquivalenceKind kind, int32_t length, const uint8_t hash[14], uint32_t seq_size)
+{
+  CU_ASSERT_EQ_FATAL (x->dependent_typeid_count, 1);
+  CU_ASSERT_EQ_FATAL (x->dependent_typeids._length, 1);
+  check_scc_vector (&x->dependent_typeids._buffer[0].type_id, kind, length, 0, hash);
+  CU_ASSERT_EQ (x->dependent_typeids._buffer[0].typeobject_serialized_size, seq_size);
+}
+
+/* The dependencies in TypeInformation list the SCCIdentifier (scc_index 0) of a
+   component of recursive types, once, with the size of the TypeObjectSeq of
+   the component (XTypes 1.3 7.6.3.2.1), also for the topic type's own
+   component */
+CU_Test(idlc_type_meta, typeinfo_scc_identifier_deps)
+{
+  static const struct {
+    const char *module, *name;
+    int32_t length;
+    uint8_t minimal[14], complete[14];
+    uint32_t minimal_seq_size, complete_seq_size;
+  } vectors[] = {
+    { "M", "TreeNode", 1,
+      { 0xe3, 0x5c, 0xe6, 0x5b, 0x37, 0x26, 0x18, 0x65, 0x6c, 0x79, 0x9d, 0xdc, 0xe0, 0x08 },
+      { 0x93, 0xc2, 0x8e, 0xa7, 0x20, 0xc6, 0x3b, 0xc1, 0xe5, 0x7d, 0x85, 0x81, 0xea, 0xe4 },
+      96, 131 },
+    { "M", "A", 2,
+      { 0x00, 0x47, 0x7e, 0x77, 0xd4, 0x0b, 0x93, 0x72, 0xe9, 0x6e, 0x87, 0xe5, 0xce, 0xb0 },
+      { 0x4b, 0x68, 0x6c, 0x98, 0xed, 0xfe, 0x1e, 0x6a, 0x15, 0xc3, 0xcc, 0x76, 0x2c, 0xa1 },
+      183, 236 },
+    { "M2", "Holder", 1,
+      { 0xe3, 0x5c, 0xe6, 0x5b, 0x37, 0x26, 0x18, 0x65, 0x6c, 0x79, 0x9d, 0xdc, 0xe0, 0x08 },
+      { 0x93, 0xc2, 0x8e, 0xa7, 0x20, 0xc6, 0x3b, 0xc1, 0xe5, 0x7d, 0x85, 0x81, 0xea, 0xe4 },
+      96, 131 }
+  };
+  const uint32_t flags = IDL_FLAG_EXTENDED_DATA_TYPES | IDL_FLAG_ANONYMOUS_TYPES | IDL_FLAG_ANNOTATIONS;
+  idl_pstate_t *pstate = NULL;
+  idl_retcode_t ret = idl_create_pstate (flags, NULL, &pstate);
+  CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
+  ret = idl_parse_string (pstate, recursive_vectors_idl);
+  CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
+  for (size_t i = 0; i < sizeof (vectors) / sizeof (vectors[0]); i++)
+  {
+    idl_typeinfo_typemap_t meta;
+    ret = generate_type_meta_ser (pstate, find_struct_node (pstate, vectors[i].module, vectors[i].name), &meta);
+    CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
+    DDS_XTypes_TypeInformation *ti;
+    xcdr2_deser (meta.typeinfo, (uint32_t) meta.typeinfo_size, (void **) &ti, &DDS_XTypes_TypeInformation_cdrstream_desc);
+    check_scc_identifier_dep (&ti->minimal, DDS_XTypes_EK_MINIMAL, vectors[i].length, vectors[i].minimal, vectors[i].minimal_seq_size);
+    check_scc_identifier_dep (&ti->complete, DDS_XTypes_EK_COMPLETE, vectors[i].length, vectors[i].complete, vectors[i].complete_seq_size);
+    /* The topic type keeps its own identifier */
+    if (ti->minimal.typeid_with_size.type_id._d == DDS_XTypes_TI_STRONGLY_CONNECTED_COMPONENT)
+      CU_ASSERT_EQ (ti->minimal.typeid_with_size.type_id._u.sc_component_id.scc_index, 1);
+    if (ti->complete.typeid_with_size.type_id._d == DDS_XTypes_TI_STRONGLY_CONNECTED_COMPONENT)
+      CU_ASSERT_EQ (ti->complete.typeid_with_size.type_id._u.sc_component_id.scc_index, 1);
+    dds_stream_free_sample (ti, &dds_cdrstream_default_allocator, DDS_XTypes_TypeInformation_desc.m_ops);
+    free (ti);
+    idl_free (meta.typeinfo);
+    idl_free (meta.typemap);
+  }
   idl_delete_pstate (pstate);
 }
 

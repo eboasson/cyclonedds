@@ -2746,6 +2746,29 @@ static dds_return_t DDS_XTypes_TypeIdentifierWithDependencies_deps_init (DDS_XTy
   return DDS_RETCODE_OK;
 }
 
+static dds_return_t DDS_XTypes_TypeIdentifierWithDependencies_deps_append_with_size (DDS_XTypes_TypeIdentifierWithDependencies *x, const DDS_XTypes_TypeIdentifierWithSize *typeid_with_size)
+  ddsrt_attribute_warn_unused_result ddsrt_nonnull_all;
+
+static dds_return_t DDS_XTypes_TypeIdentifierWithDependencies_deps_append_with_size (DDS_XTypes_TypeIdentifierWithDependencies *x, const DDS_XTypes_TypeIdentifierWithSize *typeid_with_size)
+{
+  assert (x->dependent_typeid_count >= 0  && (uint32_t) x->dependent_typeid_count == x->dependent_typeids._length);
+  // if identical to one already present, ignore it
+  for (uint32_t i = 0; i < x->dependent_typeids._length; i++)
+  {
+    if (ddsi_typeid_compare_impl (&x->dependent_typeids._buffer[i].type_id, &typeid_with_size->type_id) == 0)
+    {
+      assert (x->dependent_typeids._buffer[i].typeobject_serialized_size == typeid_with_size->typeobject_serialized_size);
+      return DDS_RETCODE_OK;
+    }
+  }
+  assert (x->dependent_typeids._length < x->dependent_typeids._maximum);
+  ddsi_typeid_copy_impl (&x->dependent_typeids._buffer[x->dependent_typeids._length].type_id, &typeid_with_size->type_id);
+  x->dependent_typeids._buffer[x->dependent_typeids._length].typeobject_serialized_size = typeid_with_size->typeobject_serialized_size;
+  x->dependent_typeid_count++;
+  x->dependent_typeids._length++;
+  return DDS_RETCODE_OK;
+}
+
 static dds_return_t DDS_XTypes_TypeIdentifierWithDependencies_deps_append (DDS_XTypes_TypeIdentifierWithDependencies *x, const DDS_XTypes_TypeIdentifier *ti, const DDS_XTypes_TypeObject *to)
   ddsrt_attribute_warn_unused_result ddsrt_nonnull_all;
 
@@ -2923,20 +2946,89 @@ static dds_return_t ddsi_type_ref_minimal_locked (
   return DDS_RETCODE_OK;
 }
 
-/* On success, return one owned minimal reference for the dependency traversal. */
-static dds_return_t ddsi_typeinfo_deps_append (struct ddsi_domaingv *gv, struct ddsi_typeinfo *type_info, const ddsi_typeid_t *dep_type_id, struct ddsi_type **dep_type_m)
+/* The SCCIdentifier (scc_index 0) of the component of MEMBER, with the size
+   of the serialized TypeObjectSeq of the component in index order: the input
+   of the hash (XTypes 1.3 7.3.4.9.2) */
+static dds_return_t type_scc_identifier_with_size (const struct ddsi_type *member, DDS_XTypes_TypeIdentifierWithSize *typeid_with_size)
   ddsrt_attribute_warn_unused_result ddsrt_nonnull_all;
 
-static dds_return_t ddsi_typeinfo_deps_append (struct ddsi_domaingv *gv, struct ddsi_typeinfo *type_info, const ddsi_typeid_t *dep_type_id, struct ddsi_type **dep_type_m)
+static dds_return_t type_scc_identifier_with_size (const struct ddsi_type *member, DDS_XTypes_TypeIdentifierWithSize *typeid_with_size)
 {
-  struct ddsi_type * const dep_type_c = ddsi_type_lookup_locked (gv, dep_type_id);
-  DDS_XTypes_TypeObject to_dep_m, to_dep_c;
+  const struct ddsi_type_scc *scc = member->scc;
+  assert (member->xt.id.x._d == DDS_XTypes_TI_STRONGLY_CONNECTED_COMPONENT);
+  memset (typeid_with_size, 0, sizeof (*typeid_with_size));
+  if (scc == NULL || !ddsi_type_scc_wire_complete (scc))
+    return DDS_RETCODE_BAD_PARAMETER;
+  for (uint32_t n = 0; n < scc->n_wire_types; n++)
+  {
+    if (!type_state_has_valid_typeobj (scc->types[n]->state))
+      return DDS_RETCODE_BAD_PARAMETER;
+  }
+
+  DDS_XTypes_TypeObject *type_objs = ddsrt_calloc_s (scc->n_wire_types, sizeof (*type_objs));
+  const DDS_XTypes_TypeObject **ptrs = ddsrt_malloc_s (scc->n_wire_types * sizeof (*ptrs));
+  if (type_objs == NULL || ptrs == NULL)
+  {
+    ddsrt_free (type_objs);
+    ddsrt_free (ptrs);
+    return DDS_RETCODE_OUT_OF_RESOURCES;
+  }
+  for (uint32_t n = 0; n < scc->n_wire_types; n++)
+  {
+    ddsi_xt_get_typeobject_impl (&scc->types[n]->xt, &type_objs[n]);
+    ptrs[n] = &type_objs[n];
+  }
+  dds_ostreamLE_t os;
+  dds_return_t ret = DDS_RETCODE_OK;
+  if (!ddsi_typeobj_seq_serializeLE (&os, &dds_cdrstream_default_allocator, ptrs, scc->n_wire_types))
+    ret = (os.x.m_buffer == NULL) ? DDS_RETCODE_OUT_OF_RESOURCES : DDS_RETCODE_BAD_PARAMETER;
+  else
+  {
+    ddsi_typeid_copy_impl (&typeid_with_size->type_id, &member->xt.id.x);
+    typeid_with_size->type_id._u.sc_component_id.scc_index = 0;
+    typeid_with_size->typeobject_serialized_size = os.x.m_index;
+  }
+  dds_ostreamLE_fini (&os, &dds_cdrstream_default_allocator);
+  for (uint32_t n = 0; n < scc->n_wire_types; n++)
+    ddsi_typeobj_fini_impl (&type_objs[n]);
+  ddsrt_free (type_objs);
+  ddsrt_free (ptrs);
+  return ret;
+}
+
+/* Appends TYPE, or for a member of a strongly connected component its
+   SCCIdentifier, to the dependencies, unless it is there already */
+static dds_return_t typeinfo_deps_append_type (DDS_XTypes_TypeIdentifierWithDependencies *x, const struct ddsi_type *type)
+  ddsrt_attribute_warn_unused_result ddsrt_nonnull_all;
+
+static dds_return_t typeinfo_deps_append_type (DDS_XTypes_TypeIdentifierWithDependencies *x, const struct ddsi_type *type)
+{
+  dds_return_t ret;
+  if (type->xt.id.x._d != DDS_XTypes_TI_STRONGLY_CONNECTED_COMPONENT)
+  {
+    DDS_XTypes_TypeObject to;
+    ddsi_xt_get_typeobject_impl (&type->xt, &to);
+    ret = DDS_XTypes_TypeIdentifierWithDependencies_deps_append (x, &type->xt.id.x, &to);
+    ddsi_typeobj_fini_impl (&to);
+    return ret;
+  }
+  DDS_XTypes_TypeIdentifierWithSize scc_id;
+  if ((ret = type_scc_identifier_with_size (type, &scc_id)) != DDS_RETCODE_OK)
+    return ret;
+  ret = DDS_XTypes_TypeIdentifierWithDependencies_deps_append_with_size (x, &scc_id);
+  ddsi_typeid_fini_impl (&scc_id.type_id);
+  return ret;
+}
+
+/* On success, return one owned minimal reference for the dependency traversal. */
+static dds_return_t ddsi_typeinfo_deps_append (struct ddsi_domaingv *gv, struct ddsi_typeinfo *type_info, struct ddsi_type *dep_type_c, struct ddsi_type **dep_type_m)
+  ddsrt_attribute_warn_unused_result ddsrt_nonnull_all;
+
+static dds_return_t ddsi_typeinfo_deps_append (struct ddsi_domaingv *gv, struct ddsi_typeinfo *type_info, struct ddsi_type *dep_type_c, struct ddsi_type **dep_type_m)
+{
+  DDS_XTypes_TypeObject to_dep_m;
   ddsi_typeid_t ti_dep_m;
   dds_return_t ret;
-
-  *dep_type_m = NULL;
-  if (dep_type_c == NULL)
-    return DDS_RETCODE_ERROR;
 
   ddsi_xt_get_typeobject_kind_impl (&dep_type_c->xt, &to_dep_m, DDSI_TYPEID_KIND_MINIMAL);
   ddsi_xt_get_typeid_impl (&dep_type_c->xt, &ti_dep_m.x, DDSI_TYPEID_KIND_MINIMAL);
@@ -2944,14 +3036,12 @@ static dds_return_t ddsi_typeinfo_deps_append (struct ddsi_domaingv *gv, struct 
   if ((ret = ddsi_type_ref_minimal_locked (gv, dep_type_m, dep_type_c, &ti_dep_m.x, &to_dep_m)) != DDS_RETCODE_OK)
     goto err_dep_type_m;
 
-  ddsi_xt_get_typeobject_kind_impl (&dep_type_c->xt, &to_dep_c, DDSI_TYPEID_KIND_COMPLETE);
-
-  // append dedups because two different complete type ids can map to the same minimal type id
+  // append dedups because two different complete type ids can map to the same minimal type id,
+  // and because all members of a strongly connected component give the same SCCIdentifier
   // (it does so inefficiently, but ... well ... good enough for now)
-  if ((ret = DDS_XTypes_TypeIdentifierWithDependencies_deps_append (&type_info->x.minimal, &ti_dep_m.x, &to_dep_m)) == DDS_RETCODE_OK)
-    ret = DDS_XTypes_TypeIdentifierWithDependencies_deps_append (&type_info->x.complete, &dep_type_c->xt.id.x, &to_dep_c);
+  if ((ret = typeinfo_deps_append_type (&type_info->x.minimal, *dep_type_m)) == DDS_RETCODE_OK)
+    ret = typeinfo_deps_append_type (&type_info->x.complete, dep_type_c);
 
-  ddsi_typeobj_fini_impl (&to_dep_c);
 err_dep_type_m:
   if (ret != DDS_RETCODE_OK)
   {
@@ -3258,39 +3348,45 @@ static uint32_t get_type_ndeps_hash_r (struct ddsi_domaingv *gv, const ddsi_type
   return n_deps;
 }
 
-ddsrt_nonnull_all
-static dds_return_t add_type_info_hash_deps_r (struct ddsi_domaingv *gv, const ddsi_typeid_t *type_id_c, struct ddsi_typeinfo *type_info, struct ddsrt_hh *visited, bool include_self, struct ddsi_type **minimal_deps, uint32_t *n_minimal_deps)
+struct type_walk_hash_deps {
+  struct ddsi_domaingv *gv;
+  struct ddsrt_hh *visited;
+  struct ddsrt_hh *sccs_visited;
+  ddsi_type_walk_hash_deps_visit_t visit;
+  void *arg;
+};
+
+static dds_return_t type_walk_hash_deps_r (struct type_walk_hash_deps *w, const ddsi_typeid_t *type_id, bool include_self)
 {
-  // appends dependencies to type_info, on error leaves it in well-formed state containing fewer dependencies than exist
   dds_return_t ret = DDS_RETCODE_OK;
-  if (type_id_visit_seen (gv, type_id_c, visited))
+  if (type_id_visit_seen (w->gv, type_id, w->visited))
     return ret;
 
   struct ddsi_type_dep tmpl;
   memset (&tmpl, 0, sizeof (tmpl));
-  ddsi_typeid_copy (&tmpl.src_type_id, type_id_c);
+  ddsi_typeid_copy (&tmpl.src_type_id, type_id);
 
-  struct ddsi_type_dep *dep_c = &tmpl;
+  struct ddsi_type_dep *dep = &tmpl;
   while (ret == DDS_RETCODE_OK
-      && (dep_c = ddsrt_avl_lookup_succ (&ddsi_typedeps_treedef, &gv->typedeps, dep_c))
-      && ddsi_typeid_compare (type_id_c, &dep_c->src_type_id) == 0)
+      && (dep = ddsrt_avl_lookup_succ (&ddsi_typedeps_treedef, &w->gv->typedeps, dep))
+      && ddsi_typeid_compare (type_id, &dep->src_type_id) == 0)
   {
-    if (!dep_c->from_definition)
+    if (!dep->from_definition)
       continue;
     /* XTypes spec 7.6.3.2.1: The TypeIdentifiers included in the TypeInformation shall include only direct HASH TypeIdentifiers,
      so we'll skip fully descriptive and indirect hash identifiers (kind DDSI_TYPEID_KIND_PLAIN_COLLECTION_MINIMAL and
      DDSI_TYPEID_KIND_PLAIN_COLLECTION_COMPLETE), but we need to include the element type (in case this is a HASH type) and its
      dependent types */
-    switch (ddsi_typeid_kind (&dep_c->dep_type_id))
+    switch (ddsi_typeid_kind (&dep->dep_type_id))
     {
       case DDSI_TYPEID_KIND_PLAIN_COLLECTION_MINIMAL:
       case DDSI_TYPEID_KIND_PLAIN_COLLECTION_COMPLETE:
-        ret = add_type_info_hash_deps_r (gv, &dep_c->dep_type_id, type_info, visited, false, minimal_deps, n_minimal_deps);
+        ret = type_walk_hash_deps_r (w, &dep->dep_type_id, false);
         break;
 
       case DDSI_TYPEID_KIND_MINIMAL:
       case DDSI_TYPEID_KIND_COMPLETE:
-        ret = add_type_info_hash_deps_r (gv, &dep_c->dep_type_id, type_info, visited, true, minimal_deps, n_minimal_deps);
+        ret = type_walk_hash_deps_r (w, &dep->dep_type_id, true);
         break;
 
       case DDSI_TYPEID_KIND_FULLY_DESCRIPTIVE:
@@ -3302,13 +3398,44 @@ static dds_return_t add_type_info_hash_deps_r (struct ddsi_domaingv *gv, const d
     }
   }
   ddsi_typeid_fini (&tmpl.src_type_id);
-  if (ret == DDS_RETCODE_OK && include_self && type_id_kind_is_hash_dependency (ddsi_typeid_kind (type_id_c)))
+  if (ret == DDS_RETCODE_OK && include_self && type_id_kind_is_hash_dependency (ddsi_typeid_kind (type_id)))
   {
-    assert (*n_minimal_deps < type_info->x.complete.dependent_typeids._maximum);
-    ret = ddsi_typeinfo_deps_append (gv, type_info, type_id_c, &minimal_deps[*n_minimal_deps]);
-    if (ret == DDS_RETCODE_OK)
-      (*n_minimal_deps)++;
+    struct ddsi_type *type = ddsi_type_lookup_locked (w->gv, type_id);
+    if (type == NULL)
+      ret = DDS_RETCODE_ERROR;
+    else if (type->scc != NULL && type->scc->n_wire_types > 0 && type->scc->types[0] != NULL && ddsi_type_visit_seen (w->sccs_visited, type->scc->types[0]))
+      ; /* another member of its component was visited */
+    else
+      ret = w->visit (w->gv, type, w->arg);
   }
+  return ret;
+}
+
+dds_return_t ddsi_type_walk_hash_deps_locked (struct ddsi_domaingv *gv, const struct ddsi_type *root, ddsi_type_walk_hash_deps_visit_t visit, void *arg)
+{
+  struct type_walk_hash_deps w = {
+    .gv = gv, .visited = ddsi_type_visit_new (), .sccs_visited = ddsi_type_visit_new (), .visit = visit, .arg = arg
+  };
+  /* The root's own component counts as visited only if a dependency is in it */
+  const dds_return_t ret = type_walk_hash_deps_r (&w, &root->xt.id, false);
+  ddsi_type_visit_free (w.sccs_visited);
+  ddsi_type_visit_free (w.visited);
+  return ret;
+}
+
+struct add_type_info_hash_deps_arg {
+  struct ddsi_typeinfo *type_info;
+  struct ddsi_type **minimal_deps;
+  uint32_t n_minimal_deps;
+};
+
+static dds_return_t add_type_info_hash_dep (struct ddsi_domaingv *gv, struct ddsi_type *dep_type_c, void *varg)
+{
+  struct add_type_info_hash_deps_arg * const arg = varg;
+  assert (arg->n_minimal_deps < arg->type_info->x.complete.dependent_typeids._maximum);
+  dds_return_t ret = ddsi_typeinfo_deps_append (gv, arg->type_info, dep_type_c, &arg->minimal_deps[arg->n_minimal_deps]);
+  if (ret == DDS_RETCODE_OK)
+    arg->n_minimal_deps++;
   return ret;
 }
 
@@ -3325,6 +3452,10 @@ dds_return_t ddsi_type_get_typeinfo_locked (struct ddsi_domaingv *gv, struct dds
   struct ddsrt_hh *visited = ddsi_type_visit_new ();
   uint32_t n_deps = get_type_ndeps_hash_r (gv, &type_c->xt.id, visited, false);
   ddsi_type_visit_free (visited);
+  /* plus the SCCIdentifier of the topic type's own component */
+  const bool root_in_scc = type_c->xt.id.x._d == DDS_XTypes_TI_STRONGLY_CONNECTED_COMPONENT;
+  if (root_in_scc)
+    n_deps++;
   if ((ret = ddsi_typeinfo_deps_init (type_info, n_deps)) != DDS_RETCODE_OK)
   {
     ddsi_typeinfo_deps_fini (type_info);
@@ -3342,12 +3473,19 @@ dds_return_t ddsi_type_get_typeinfo_locked (struct ddsi_domaingv *gv, struct dds
     ddsi_typeinfo_deps_fini (type_info);
     goto err_toplevel;
   }
-  uint32_t n_minimal_deps = 0;
-  visited = ddsi_type_visit_new ();
-  ret = add_type_info_hash_deps_r (gv, &type_c->xt.id, type_info, visited, false, minimal_deps, &n_minimal_deps);
-  ddsi_type_visit_free (visited);
+  struct add_type_info_hash_deps_arg arg = { .type_info = type_info, .minimal_deps = minimal_deps, .n_minimal_deps = 0 };
+  ret = ddsi_type_walk_hash_deps_locked (gv, type_c, add_type_info_hash_dep, &arg);
+  /* The topic type's own SCCIdentifier is announced also if it is the only
+     member of its component; if there are others, they are dependencies and
+     have added it already. The minimal type was materialized for the
+     top-level information. */
+  if (ret == DDS_RETCODE_OK && root_in_scc)
+  {
+    if ((ret = typeinfo_deps_append_type (&type_info->x.minimal, *type_m)) == DDS_RETCODE_OK)
+      ret = typeinfo_deps_append_type (&type_info->x.complete, type_c);
+  }
   if (minimal_deps != &minimal_deps_dummy)
-    type_unref_many_locked (gv, minimal_deps, n_minimal_deps);
+    type_unref_many_locked (gv, minimal_deps, arg.n_minimal_deps);
 #ifndef NDEBUG
   if (ret == DDS_RETCODE_OK)
     debug_typeinfo_assert_minimal_closure (gv, type_c, type_info);

@@ -2009,6 +2009,61 @@ static void use_scc_identifier_root(ddsi_typeinfo_t *type_info, uint32_t target)
     id._u.sc_component_id.scc_index = 0;
 }
 
+/* Replaces a dependency that is a member of a strongly connected component
+   by the SCCIdentifier (scc_index 0) of the component, with the size of the
+   TypeObjectSeq of its members in the type map as the size, which is how
+   Cyclone announces it; 0 if the type map doesn't have all members */
+static void use_scc_identifier_dep(ddsi_typeinfo_t *type_info, const ddsi_typemap_t *type_map, uint32_t target)
+{
+  if (type_info == nullptr || type_map == nullptr)
+    return;
+  const bool complete = (target & 1u) == 0;
+  DDS_XTypes_TypeIdentifierWithDependencies &half = complete ? type_info->x.complete : type_info->x.minimal;
+  const dds_sequence_DDS_XTypes_TypeIdentifierTypeObjectPair &pairs =
+    complete ? type_map->x.identifier_object_pair_complete : type_map->x.identifier_object_pair_minimal;
+  DDS_XTypes_TypeIdentifierWithSize *dep = nullptr;
+  for (uint32_t n = 0, k = target >> 1; n < half.dependent_typeids._length; n++)
+  {
+    DDS_XTypes_TypeIdentifierWithSize &cand = half.dependent_typeids._buffer[n];
+    if (cand.type_id._d == DDS_XTypes_TI_STRONGLY_CONNECTED_COMPONENT && cand.type_id._u.sc_component_id.scc_index != 0)
+    {
+      dep = &cand;
+      if (k-- == 0)
+        break;
+    }
+  }
+  if (dep == nullptr)
+    return;
+  const DDS_XTypes_StronglyConnectedComponentId &scc_id = dep->type_id._u.sc_component_id;
+  uint32_t size = 0;
+  if (scc_id.scc_length > 0 && static_cast<uint32_t>(scc_id.scc_length) <= kMaxTypes)
+  {
+    const uint32_t len = static_cast<uint32_t>(scc_id.scc_length);
+    std::vector<const DDS_XTypes_TypeObject *> objs(len, nullptr);
+    uint32_t nseen = 0;
+    for (uint32_t n = 0; n < pairs._length; n++)
+    {
+      const DDS_XTypes_TypeIdentifier &id = pairs._buffer[n].type_identifier;
+      if (id._d != DDS_XTypes_TI_STRONGLY_CONNECTED_COMPONENT ||
+          !ddsi_type_scc_id_same_component_impl(&id._u.sc_component_id, &scc_id) ||
+          id._u.sc_component_id.scc_index < 1 || static_cast<uint32_t>(id._u.sc_component_id.scc_index) > len ||
+          objs[static_cast<uint32_t>(id._u.sc_component_id.scc_index) - 1] != nullptr)
+        continue;
+      objs[static_cast<uint32_t>(id._u.sc_component_id.scc_index) - 1] = &pairs._buffer[n].type_object;
+      nseen++;
+    }
+    if (nseen == len)
+    {
+      dds_ostreamLE_t os;
+      if (ddsi_typeobj_seq_serializeLE(&os, &dds_cdrstream_default_allocator, objs.data(), len))
+        size = os.x.m_index;
+      dds_ostreamLE_fini(&os, &dds_cdrstream_default_allocator);
+    }
+  }
+  dep->type_id._u.sc_component_id.scc_index = 0;
+  dep->typeobject_serialized_size = size;
+}
+
 static void apply_typeinfo_typemap_mutations(ddsi_typeinfo_t *type_info, ddsi_typemap_t *type_map, const fuzz_type_graph::FuzzMsg &msg)
 {
   const uint32_t n = bounded_count(msg.mutations_size(), kMaxMutations);
@@ -2079,6 +2134,9 @@ static void apply_typeinfo_typemap_mutations(ddsi_typeinfo_t *type_info, ddsi_ty
         break;
       case fuzz_type_graph::MUTATION_SCC_IDENTIFIER_ROOT:
         use_scc_identifier_root(type_info, target);
+        break;
+      case fuzz_type_graph::MUTATION_SCC_IDENTIFIER_DEP:
+        use_scc_identifier_dep(type_info, type_map, target);
         break;
       default:
         break;

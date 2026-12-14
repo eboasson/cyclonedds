@@ -370,6 +370,18 @@ Limitations on backwards compatibility:
   this. A reader with ``DISALLOW_TYPE_COERCION`` compares the published
   identifiers exactly, so it rejects any writer whose identifier is from
   the other version.
+* The type information of recursive types, and of types that contain one,
+  now lists each strongly connected component of recursive types once
+  among the dependencies, by its SCCIdentifier (``scc_index`` 0) with the
+  size of the serialized sequence of its TypeObjects, instead of listing
+  its members. This includes the component of the topic type itself, also
+  if that type is the only member. XTypes 1.3 7.6.3.2.1 specifies this,
+  and the Python binding does the same. Cyclone DDS 11.1.0 ignores remote
+  readers and writers with such type information. With identifiers that
+  differ already that changes nothing, except for an endpoint in 11.1.0
+  that has no type information, for example from code generated with
+  ``idlc -t``: this version still matches it by type name, but 11.1.0 now
+  ignores the endpoint of this version, so the match is on one side only.
 
 Noteworthy bug fixes:
 

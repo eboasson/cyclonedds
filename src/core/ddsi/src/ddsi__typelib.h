@@ -117,6 +117,30 @@ dds_return_t ddsi_type_ref_id_locked (struct ddsi_domaingv *gv, struct ddsi_type
 bool ddsi_typeinfo_root_is_scc_identifier (struct ddsi_domaingv *gv, const ddsi_typeinfo_t *type_info, const ddsi_guid_t *proxy_guid);
 
 /** @component type_system */
+typedef dds_return_t (*ddsi_type_walk_hash_deps_visit_t) (struct ddsi_domaingv *gv, struct ddsi_type *type, void *arg);
+
+/**
+ * @brief Visit the types with a direct hash identifier that a type depends on
+ * @component type_system
+ *
+ * Visits each type that the type refers to, directly or through plain
+ * collections, recursively, once, dependencies before the types that refer to
+ * them, and calls VISIT for it. It is called for only one member of each
+ * strongly connected component. ROOT itself is not visited, but if it is in a
+ * component with other members, one of those is. Stops at the first error.
+ * Must be called with the type library lock held.
+ *
+ * @param[in] gv domain
+ * @param[in] root the type to visit the dependencies of
+ * @param[in] visit the function to call
+ * @param[in] arg the argument for VISIT
+ * @returns DDS_RETCODE_OK, the error VISIT returned, or an error if a
+ *   dependency is not in the type library
+ */
+dds_return_t ddsi_type_walk_hash_deps_locked (struct ddsi_domaingv *gv, const struct ddsi_type *root, ddsi_type_walk_hash_deps_visit_t visit, void *arg)
+  ddsrt_nonnull ((1, 2, 3));
+
+/** @component type_system */
 dds_return_t ddsi_type_ref_proxy (struct ddsi_domaingv *gv, struct ddsi_type **type, const ddsi_typeinfo_t *type_info, ddsi_typeid_kind_t kind, const ddsi_guid_t *proxy_guid);
 
 /** @component type_system */

@@ -2200,6 +2200,39 @@ ADD_TO_SEQ_STRUCT(DDS_XTypes_TypeIdentifierWithSize)
 ADD_TO_SEQ_STRUCT(DDS_XTypes_TypeIdentifierTypeObjectPair)
 ADD_TO_SEQ_STRUCT(DDS_XTypes_TypeIdentifierPair)
 
+/* Appends the type of TM to the dependencies, unless it is there already,
+   which happens for minimal types that differ only in names. A member of a
+   strongly connected component is represented by the SCCIdentifier
+   (scc_index 0) of its component, with the size of its TypeObjectSeq. */
+static idl_retcode_t
+add_typeinfo_dep (
+  DDS_XTypes_TypeIdentifierWithDependencies *deps,
+  const struct type_meta *tm,
+  bool minimal)
+{
+  DDS_XTypes_TypeIdentifier *ti = minimal ? tm->ti_minimal : tm->ti_complete;
+  DDS_XTypes_TypeIdentifierWithSize tidws;
+  idl_retcode_t ret;
+
+  if (ti->_d == DDS_XTypes_TI_STRONGLY_CONNECTED_COMPONENT) {
+    assert (tm->scc && tm->scc->recursive);
+    memcpy (&tidws.type_id, ti, sizeof (tidws.type_id));
+    tidws.type_id._u.sc_component_id.scc_index = 0;
+    tidws.typeobject_serialized_size = minimal ? tm->scc->seq_size_minimal : tm->scc->seq_size_complete;
+  } else if ((ret = get_typeid_with_size (&tidws, ti, minimal ? tm->to_minimal : tm->to_complete)) < 0) {
+    return ret;
+  }
+
+  for (uint32_t n = 0; n < deps->dependent_typeids._length; n++) {
+    if (!ddsi_typeid_compare ((struct ddsi_typeid *) &deps->dependent_typeids._buffer[n].type_id, (struct ddsi_typeid *) &tidws.type_id))
+      return IDL_RETCODE_OK;
+  }
+  if ((ret = add_to_seq_DDS_XTypes_TypeIdentifierWithSize (&deps->dependent_typeids, &tidws)) < 0)
+    return ret;
+  deps->dependent_typeid_count++;
+  return IDL_RETCODE_OK;
+}
+
 static idl_retcode_t
 generate_type_meta_ser_impl (
   const idl_pstate_t *pstate,
@@ -2223,28 +2256,17 @@ generate_type_meta_ser_impl (
 
   /* dependent type ids, skip first (top-level) */
   for (struct type_meta *tm = dtm.admin->admin_next; tm; tm = tm->admin_next) {
-    DDS_XTypes_TypeIdentifierWithSize tidws;
-
-    if ((ret = get_typeid_with_size (&tidws, tm->ti_minimal, tm->to_minimal)) < 0)
+    if ((ret = add_typeinfo_dep (&type_information->minimal, tm, true)) < 0
+        || (ret = add_typeinfo_dep (&type_information->complete, tm, false)) < 0)
       goto err_dep;
+  }
 
-    /* Minimal type ids can be equal for different types (e.g. only type name differs for an typedef),
-       so check if the type id is already in the list and don't add duplicates */
-    bool found = false;
-    for (uint32_t n = 0; !found && n < type_information->minimal.dependent_typeids._length; n++)
-      found = !ddsi_typeid_compare ((struct ddsi_typeid *) &type_information->minimal.dependent_typeids._buffer[n].type_id, (struct ddsi_typeid *) &tidws.type_id);
-    if (!found)
-    {
-      if ((ret = add_to_seq_DDS_XTypes_TypeIdentifierWithSize (&type_information->minimal.dependent_typeids, &tidws)) < 0)
-        goto err_dep;
-      type_information->minimal.dependent_typeid_count++;
-    }
-
-    if ((ret = get_typeid_with_size (&tidws, tm->ti_complete, tm->to_complete)) < 0)
+  /* The SCCIdentifier of the top-level type's own component, also if it is
+     the only member; with other members it is present already */
+  if (dtm.admin->ti_complete->_d == DDS_XTypes_TI_STRONGLY_CONNECTED_COMPONENT) {
+    if ((ret = add_typeinfo_dep (&type_information->minimal, dtm.admin, true)) < 0
+        || (ret = add_typeinfo_dep (&type_information->complete, dtm.admin, false)) < 0)
       goto err_dep;
-    if ((ret = add_to_seq_DDS_XTypes_TypeIdentifierWithSize (&type_information->complete.dependent_typeids, &tidws)) < 0)
-      goto err_dep;
-    type_information->complete.dependent_typeid_count++;
   }
 
   if ((ret = xcdr2_ser (type_information, &DDS_XTypes_TypeInformation_cdrstream_desc, os_typeinfo)) < 0)
