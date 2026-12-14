@@ -210,8 +210,28 @@ struct xt_typeid_gen_context {
      minimal identifier: the identifiers are those of the sorted equivalent,
      as a local type has it. Caches xt_depends_on_sorted_copy. */
   struct ddsrt_ehh *sorted_copy_memo;
+  /* Erasures (DDSI_XT_ERASE_...) for erased minimal identifiers, 0 for
+     identifiers that are published. If set, no stored identifier or SCC
+     hash is reused: everything is derived from the type definitions. */
+  uint32_t erase;
   /* Next Tarjan discovery index. */
   uint32_t next_index;
+};
+
+/* Erased minimal identifiers by type, generated on first use; see
+   xt_erased_minimal_id */
+struct xt_erased_id {
+  const struct xt_type *xt;
+  bool valid;
+  struct DDS_XTypes_TypeIdentifier id;
+};
+
+struct xt_erased_ids {
+  uint32_t erase;
+  /* See xt_typeid_gen_context */
+  struct ddsrt_ehh *sorted_copy_memo;
+  /* struct xt_erased_id, keyed by xt pointer; NULL until first use */
+  struct ddsrt_hh *ids;
 };
 
 struct xt_assignability_ids {
@@ -5932,8 +5952,10 @@ static bool xt_typeid_gen_is_non_hash (const struct xt_typeid_gen_context *conte
   /* A received collection may have a TypeObject because of an annotation,
      even when its element flags alone would allow a plain identifier. One
      with a minimal identifier gets here only if it depends on a sorted copy
-     of an enum or bitmask, otherwise its identifier is reused. */
-  if (context->reuse_minimal_ids && ddsi_typeid_is_hash (&xt->id))
+     of an enum or bitmask, otherwise its identifier is reused. Erased
+     identifiers keep it hash-identified as well, as the comparison of the
+     published identifiers does. */
+  if ((context->reuse_minimal_ids || context->erase) && ddsi_typeid_is_hash (&xt->id))
     return false;
   return xt_is_non_hash (xt);
 }
@@ -6161,19 +6183,43 @@ static dds_return_t xt_typeid_gen_node_add_deps (struct xt_typeid_gen_context *c
     case DDS_XTypes_TK_BITSET:
       break;
     default:
-      if (context->reuse_minimal_ids)
+      if (context->reuse_minimal_ids || context->erase)
         ret = DDS_RETCODE_UNSUPPORTED;
       break;
   }
   return ret;
 }
 
+/* Whether an erased identifier leaves out this alias. XTypes 1.3 has units
+   and ranges on an alias only in complete type objects, which minimal
+   identifiers do not cover. If they appear in minimal ones (XTypes 1.4),
+   such an alias is more than another name for its related type. */
+static bool xt_alias_is_transparent (const struct xt_type *alias)
+{
+  assert (alias->_d == DDS_XTypes_TK_ALIAS);
+  (void) alias;
+  return true;
+}
+
+/* The type an erased identifier uses for XT: with DDSI_XT_ERASE_ALIASES,
+   aliases are replaced by their related types */
+static const struct xt_type *xt_typeid_gen_erase_alias (const struct xt_typeid_gen_context *context, const struct xt_type *xt)
+{
+  if (context->erase & DDSI_XT_ERASE_ALIASES)
+    while (xt->_d == DDS_XTypes_TK_ALIAS && xt_alias_is_transparent (xt))
+      xt = &xt->_u.alias.related_type->xt;
+  return xt;
+}
+
 static dds_return_t xt_typeid_gen_add_dep (struct xt_typeid_gen_context *context, struct xt_typeid_gen_node *src, const struct xt_type *dep)
 {
+  /* Forwarding the edge keeps an erased alias out of the graph, so that it
+     is not part of an SCC either */
+  dep = xt_typeid_gen_erase_alias (context, dep);
   if (xt_typeid_gen_reuse_minimal_id (context, dep))
     return DDS_RETCODE_OK;
   if (ddsi_xt_missing_definition (dep))
-    return context->reuse_minimal_ids ? DDS_RETCODE_BAD_PARAMETER : DDS_RETCODE_OK;
+    return (context->reuse_minimal_ids || context->erase) ? DDS_RETCODE_BAD_PARAMETER : DDS_RETCODE_OK;
   if (xt_typeid_gen_is_non_hash (context, dep))
     return xt_typeid_gen_add_dep_non_hash (context, src, dep);
 
@@ -6295,14 +6341,17 @@ static dds_return_t xt_typeid_gen_schedule_sccs (struct xt_typeid_gen_context *c
   return ret;
 }
 
-static dds_return_t xt_typeid_gen_context_init (struct xt_typeid_gen_context *context, const struct xt_type *root, ddsi_typeid_kind_t kind, bool reuse_minimal_ids, struct ddsrt_ehh *sorted_copy_memo)
+static dds_return_t xt_typeid_gen_context_init_erase (struct xt_typeid_gen_context *context, const struct xt_type *root, ddsi_typeid_kind_t kind, bool reuse_minimal_ids, struct ddsrt_ehh *sorted_copy_memo, uint32_t erase)
 {
   dds_return_t ret = DDS_RETCODE_OK;
   memset (context, 0, sizeof (*context));
   context->kind = kind == DDSI_TYPEID_KIND_MINIMAL || kind == DDSI_TYPEID_KIND_PLAIN_COLLECTION_MINIMAL
     ? DDSI_TYPEID_KIND_MINIMAL : DDSI_TYPEID_KIND_COMPLETE;
+  /* Erased identifiers are minimal ones derived from the definitions */
+  assert (erase == 0 || (context->kind == DDSI_TYPEID_KIND_MINIMAL && !reuse_minimal_ids));
   context->reuse_minimal_ids = reuse_minimal_ids;
-  assert (sorted_copy_memo == NULL || reuse_minimal_ids);
+  context->erase = erase;
+  assert (sorted_copy_memo == NULL || reuse_minimal_ids || erase);
   context->sorted_copy_memo = sorted_copy_memo;
   if ((context->nodes = ddsrt_hh_new (1, xt_typeid_gen_node_hash, xt_typeid_gen_node_equal)) == NULL)
     return DDS_RETCODE_OUT_OF_RESOURCES;
@@ -6317,6 +6366,11 @@ static dds_return_t xt_typeid_gen_context_init (struct xt_typeid_gen_context *co
   if (ret == DDS_RETCODE_OK)
     ret = xt_typeid_gen_schedule_sccs (context);
   return ret;
+}
+
+static dds_return_t xt_typeid_gen_context_init (struct xt_typeid_gen_context *context, const struct xt_type *root, ddsi_typeid_kind_t kind, bool reuse_minimal_ids, struct ddsrt_ehh *sorted_copy_memo)
+{
+  return xt_typeid_gen_context_init_erase (context, root, kind, reuse_minimal_ids, sorted_copy_memo, 0);
 }
 
 ddsrt_nonnull_all
@@ -6351,6 +6405,29 @@ static int xt_typeid_gen_node_name_cmp (const void *va, const void *vb)
   if (a->type->_d != b->type->_d)
     return a->type->_d < b->type->_d ? -1 : 1;
   return a->index < b->index ? -1 : a->index > b->index;
+}
+
+/* Order of the nodes of an SCC in an erased identifier. Nodes of the same
+   stored minimal SCC keep their stored order. That order is the name order
+   of the complete types if Cyclone derived it, so it matches the order the
+   fallback to xt_typeid_gen_node_name_cmp gives the same types when they
+   are complete. Erasing aliases removes nodes from an SCC but does not
+   change the relative order of the others. */
+static int xt_typeid_gen_node_stored_scc_cmp (const void *va, const void *vb)
+{
+  const struct xt_typeid_gen_node *a = *(struct xt_typeid_gen_node * const *) va;
+  const struct xt_typeid_gen_node *b = *(struct xt_typeid_gen_node * const *) vb;
+  const struct DDS_XTypes_TypeIdentifier *ia = &a->type->id.x, *ib = &b->type->id.x;
+  if (ia->_d == DDS_XTypes_TI_STRONGLY_CONNECTED_COMPONENT && ib->_d == DDS_XTypes_TI_STRONGLY_CONNECTED_COMPONENT &&
+      ia->_u.sc_component_id.sc_component_id._d == DDS_XTypes_EK_MINIMAL &&
+      ib->_u.sc_component_id.sc_component_id._d == DDS_XTypes_EK_MINIMAL &&
+      memcmp (ia->_u.sc_component_id.sc_component_id._u.hash, ib->_u.sc_component_id.sc_component_id._u.hash,
+              sizeof (ia->_u.sc_component_id.sc_component_id._u.hash)) == 0)
+  {
+    const int32_t x = ia->_u.sc_component_id.scc_index, y = ib->_u.sc_component_id.scc_index;
+    return x < y ? -1 : x > y;
+  }
+  return xt_typeid_gen_node_name_cmp (va, vb);
 }
 
 static DDS_XTypes_EquivalenceKind xt_typeid_gen_equiv_kind (ddsi_typeid_kind_t kind)
@@ -6681,9 +6758,11 @@ static dds_return_t xt_typeid_gen_finalize_recursive_scc (struct xt_typeid_gen_c
 {
   assert (scc->recursive);
   assert (scc->n_nodes <= INT32_MAX);
-  if (!context->reuse_minimal_ids && xt_typeid_gen_finalize_runtime_scc (context, scc))
+  /* An erased identifier has the hash of the erased type objects, so it
+     cannot use the stored hash */
+  if (!context->reuse_minimal_ids && !context->erase && xt_typeid_gen_finalize_runtime_scc (context, scc))
     return DDS_RETCODE_OK;
-  qsort (scc->nodes, scc->n_nodes, sizeof (*scc->nodes), xt_typeid_gen_node_name_cmp);
+  qsort (scc->nodes, scc->n_nodes, sizeof (*scc->nodes), context->erase ? xt_typeid_gen_node_stored_scc_cmp : xt_typeid_gen_node_name_cmp);
 
   const int32_t scc_length = (int32_t) scc->n_nodes;
   const DDS_XTypes_EquivalenceKind equiv_kind = xt_typeid_gen_equiv_kind (context->kind);
@@ -6860,6 +6939,7 @@ static void ddsi_xt_get_non_hash_id (struct xt_typeid_gen_context *context, cons
 ddsrt_nonnull_all
 static void xt_typeid_gen_emit_typeid (struct xt_typeid_gen_context *context, const struct xt_type *xt, struct DDS_XTypes_TypeIdentifier *ti, ddsi_typeid_kind_t kind)
 {
+  xt = xt_typeid_gen_erase_alias (context, xt);
   if (xt_typeid_gen_reuse_minimal_id (context, xt))
     ddsi_typeid_copy_to_impl (ti, &xt->id);
   else if (xt_typeid_gen_is_non_hash (context, xt))
@@ -6916,6 +6996,75 @@ static const struct DDS_XTypes_TypeIdentifier *xt_assignability_minimal_id (stru
   return node && node->type_id_valid ? &node->type_id : NULL;
 }
 
+static uint32_t xt_erased_id_hash (const void *ventry)
+{
+  const struct xt_erased_id *entry = ventry;
+  const uintptr_t x = (uintptr_t) entry->xt;
+  return ddsrt_mh3 (&x, sizeof (x), 0);
+}
+
+static bool xt_erased_id_equal (const void *ventry_a, const void *ventry_b)
+{
+  const struct xt_erased_id *a = ventry_a;
+  const struct xt_erased_id *b = ventry_b;
+  return a->xt == b->xt;
+}
+
+static void xt_erased_id_free (void *ventry, void *arg)
+{
+  struct xt_erased_id *entry = ventry;
+  (void) arg;
+  if (entry->valid)
+    ddsi_typeid_fini_impl (&entry->id);
+  ddsrt_free (entry);
+}
+
+static void xt_erased_ids_init (struct xt_erased_ids *ids, uint32_t erase, struct ddsrt_ehh *sorted_copy_memo)
+{
+  ids->erase = erase;
+  ids->sorted_copy_memo = sorted_copy_memo;
+  ids->ids = NULL;
+}
+
+static void xt_erased_ids_fini (struct xt_erased_ids *ids)
+{
+  if (ids->ids == NULL)
+    return;
+  ddsrt_hh_enum (ids->ids, xt_erased_id_free, NULL);
+  ddsrt_hh_free (ids->ids);
+  ids->ids = NULL;
+}
+
+/* The minimal identifier of XT with the erasures of IDS applied, or NULL if
+   it cannot be derived because a definition is missing. It is generated
+   from the graph reachable from XT itself: the fallback order of the nodes
+   of an SCC then depends only on that graph, and each type has one erased
+   identifier. Erased identifiers are compared, never published. */
+static const struct DDS_XTypes_TypeIdentifier *xt_erased_minimal_id (struct xt_erased_ids *ids, const struct xt_type *xt)
+{
+  assert (ids->erase != 0);
+  if (ids->ids == NULL)
+    ids->ids = ddsrt_hh_new (1, xt_erased_id_hash, xt_erased_id_equal);
+  const struct xt_erased_id templ = { .xt = xt };
+  struct xt_erased_id *entry;
+  if ((entry = ddsrt_hh_lookup (ids->ids, &templ)) == NULL)
+  {
+    entry = ddsrt_malloc (sizeof (*entry));
+    entry->xt = xt;
+    entry->valid = false;
+    struct xt_typeid_gen_context gen;
+    if (xt_typeid_gen_context_init_erase (&gen, xt, DDSI_TYPEID_KIND_MINIMAL, false, ids->sorted_copy_memo, ids->erase) == DDS_RETCODE_OK &&
+        xt_typeid_gen_finalize_sccs (&gen) == DDS_RETCODE_OK)
+    {
+      xt_typeid_gen_emit_typeid (&gen, xt, &entry->id, DDSI_TYPEID_KIND_MINIMAL);
+      entry->valid = true;
+    }
+    xt_typeid_gen_context_fini (&gen);
+    ddsrt_hh_add_absent (ids->ids, entry);
+  }
+  return entry->valid ? &entry->id : NULL;
+}
+
 ddsrt_nonnull_all
 void ddsi_xt_get_typeid_impl (const struct xt_type *xt, struct DDS_XTypes_TypeIdentifier *ti, ddsi_typeid_kind_t kind)
 {
@@ -6925,6 +7074,18 @@ void ddsi_xt_get_typeid_impl (const struct xt_type *xt, struct DDS_XTypes_TypeId
     abort ();
   xt_typeid_gen_emit_typeid (&context, xt, ti, kind);
   xt_typeid_gen_context_fini (&context);
+}
+
+ddsrt_nonnull_all
+dds_return_t ddsi_xt_get_erased_minimal_typeid_impl (const struct xt_type *xt, struct DDS_XTypes_TypeIdentifier *ti, uint32_t erase)
+{
+  struct xt_erased_ids ids;
+  xt_erased_ids_init (&ids, erase, NULL);
+  const struct DDS_XTypes_TypeIdentifier *id = xt_erased_minimal_id (&ids, xt);
+  if (id != NULL)
+    ddsi_typeid_copy_impl (ti, id);
+  xt_erased_ids_fini (&ids);
+  return id != NULL ? DDS_RETCODE_OK : DDS_RETCODE_BAD_PARAMETER;
 }
 
 /* The literal of an enum at position N in the type object it was created
@@ -6980,6 +7141,8 @@ static void xt_typeid_gen_emit_typeobject (struct xt_typeid_gen_context *context
       {
         struct DDS_XTypes_MinimalStructType *mstruct = &mto->_u.struct_type;
         mstruct->struct_flags = xt->_u.structure.flags;
+        if (context->erase & DDSI_XT_ERASE_TYPE_FLAGS)
+          mstruct->struct_flags &= DDS_XTypes_TypeFlagMinimalMask;
         if (xt->_u.structure.base_type)
           xt_typeid_gen_emit_typeid (context, &xt->_u.structure.base_type->xt, &mstruct->header.base_type, DDSI_TYPEID_KIND_MINIMAL);
         mstruct->member_seq._buffer = ddsrt_malloc (xt->_u.structure.members.length * sizeof (*mstruct->member_seq._buffer));
@@ -6991,6 +7154,8 @@ static void xt_typeid_gen_emit_typeobject (struct xt_typeid_gen_context *context
           mstruct->member_seq._buffer[n].common.member_flags = xt->_u.structure.members.seq[n].flags;
           xt_typeid_gen_emit_typeid (context, &xt->_u.structure.members.seq[n].type->xt, &mstruct->member_seq._buffer[n].common.member_type_id, DDSI_TYPEID_KIND_MINIMAL);
           get_minimal_member_detail (&mstruct->member_seq._buffer[n].detail, &xt->_u.structure.members.seq[n].detail);
+          if (context->erase & DDSI_XT_ERASE_MEMBER_NAMES)
+            memset (mstruct->member_seq._buffer[n].detail.name_hash, 0, sizeof (mstruct->member_seq._buffer[n].detail.name_hash));
         }
         break;
       }
@@ -6998,6 +7163,8 @@ static void xt_typeid_gen_emit_typeobject (struct xt_typeid_gen_context *context
       {
         struct DDS_XTypes_MinimalUnionType *munion = &mto->_u.union_type;
         munion->union_flags = xt->_u.union_type.flags;
+        if (context->erase & DDSI_XT_ERASE_TYPE_FLAGS)
+          munion->union_flags &= DDS_XTypes_TypeFlagMinimalMask;
         xt_typeid_gen_emit_typeid (context, &xt->_u.union_type.disc_type->xt, &munion->discriminator.common.type_id, DDSI_TYPEID_KIND_MINIMAL);
         munion->discriminator.common.member_flags = xt->_u.union_type.disc_flags;
         munion->member_seq._buffer = ddsrt_malloc (xt->_u.union_type.members.length * sizeof (*munion->member_seq._buffer));
@@ -7020,6 +7187,8 @@ static void xt_typeid_gen_emit_typeobject (struct xt_typeid_gen_context *context
             munion->member_seq._buffer[n].common.label_seq._release = false;
           }
           get_minimal_member_detail (&munion->member_seq._buffer[n].detail, &xt->_u.union_type.members.seq[n].detail);
+          if (context->erase & DDSI_XT_ERASE_MEMBER_NAMES)
+            memset (munion->member_seq._buffer[n].detail.name_hash, 0, sizeof (munion->member_seq._buffer[n].detail.name_hash));
         }
         break;
       }

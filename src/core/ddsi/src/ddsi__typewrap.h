@@ -47,6 +47,34 @@ const char * ddsi_typekind_descr (unsigned char disc);
 void ddsi_xt_get_typeid_impl (const struct xt_type *xt, struct DDS_XTypes_TypeIdentifier *ti, ddsi_typeid_kind_t kind)
   ddsrt_nonnull_all;
 
+/* Erasures for erased minimal identifiers, which leave out differences
+   between types that do not matter for strong assignability. Each is
+   applied to the minimal type objects from which the identifier is derived,
+   at every depth. */
+#define DDSI_XT_ERASE_TYPE_FLAGS     1u /**< only the extensibility in struct and union flags */
+#define DDSI_XT_ERASE_ALIASES        2u /**< aliases replaced by their related types */
+#define DDSI_XT_ERASE_MEMBER_NAMES   4u /**< no name hashes of struct and union members */
+
+/** @brief The minimal identifier of a type with the erasures in ERASE
+ *
+ * Erased identifiers are derived from the type definitions, also where the
+ * type has a stored minimal identifier, and are never published.
+ *
+ * Received enums and bitmasks contribute their literals and flags in the
+ * order of their type objects, as assignability does when
+ * Compatibility/AllowUnsortedLiterals is off. With that option on,
+ * assignability uses the sorted copies instead, so for such types the
+ * result can differ from the identifiers assignability compares.
+ *
+ * @param[in] xt    type
+ * @param[out] ti   erased minimal identifier, set only on success
+ * @param[in] erase erasures (DDSI_XT_ERASE_...), not 0
+ * @return DDS_RETCODE_OK, or DDS_RETCODE_BAD_PARAMETER if a definition the
+ *   identifier depends on is missing
+ * @component xtypes_wrapper */
+dds_return_t ddsi_xt_get_erased_minimal_typeid_impl (const struct xt_type *xt, struct DDS_XTypes_TypeIdentifier *ti, uint32_t erase)
+  ddsrt_nonnull_all;
+
 
 /** @component xtypes_wrapper */
 dds_return_t ddsi_typeobj_get_hash_id (const struct DDS_XTypes_TypeObject *type_obj, ddsi_typeid_t *type_id)
