@@ -513,6 +513,14 @@ A reader member that is not optional while the writer's is optional is
 widening: the writer may leave it out. Such a pair does not match, while
 the reverse pair does.
 
+For unions, a discriminator value that is valid in both types must not
+select a reader case while it selects no writer case: the reader would
+construct that case with its default value. So an extra reader case or
+label, or a reader default member, only matches a writer with a default
+member, whereas a writer case that the reader lacks matches, and the
+reader drops that sample. The cases cover `int32`, enum and boolean
+discriminators. Appendable unions use XCDR2 only.
+
 ## Tool behavior
 
 The [wide-discriminator union cases](unions/CMakeLists.txt) check that

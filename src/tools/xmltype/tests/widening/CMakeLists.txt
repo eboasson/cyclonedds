@@ -29,3 +29,32 @@ xmltype_case(widening_optional_writer_member TCE 11011
   -q type-consistency types.xml Widening::MW/Widening::MR)
 xmltype_case(widening_optional_reader_member TCE 11011
   -e ab.xml types.xml Widening::MR/Widening::MW ab.xml)
+
+# Unions: a discriminator value that the writer may send, but that selects
+# no writer case, must not select a reader case, which the reader would
+# construct with its default value. That needs a writer without a default
+# member. A writer case that the reader lacks is truncated, which is fine.
+# Appendable unions cannot be used with XCDR1.
+foreach(pair SX/SN SL/SN SD/SN)
+  string(REPLACE "/" "_" name ${pair})
+  string(REPLACE "/" "/Widening::" pair "Widening::${pair}")
+  string(TOLOWER ${name} name)
+  xmltype_case(widening_union_${name} TCE 11011 XCDR 2 -e u1.xml types.xml ${pair} u1.xml)
+endforeach()
+# Writer value 4 selects the writer's default member and the reader's w
+xmltype_case(widening_union_sd_sdx TCE 11011 XCDR 2
+  -e u4.xml types.xml Widening::SD/Widening::SDX u4z.xml)
+xmltype_case(widening_union_se3_se2d TCE 11011 XCDR 2
+  -e ue.xml types.xml Widening::SE3/Widening::SE2D ue.xml)
+xmltype_case(widening_union_sb2_sbd TCE 11011 XCDR 2
+  -e ub.xml types.xml Widening::SB2/Widening::SBD ub.xml)
+foreach(pair SN/SX SN/SL SN/SD SX/SD SE2/SE2D SB1/SBD)
+  string(REPLACE "/" "_" name ${pair})
+  string(REPLACE "/" "/Widening::" pair "Widening::${pair}")
+  string(TOLOWER ${name} name)
+  xmltype_case(widening_union_${name} TCE 11011 XCDR 2 -q type-consistency types.xml ${pair})
+endforeach()
+xmltype_case(widening_mutable_union_msx_msn TCE 11011
+  -e u1.xml types.xml Widening::MSX/Widening::MSN u1.xml)
+xmltype_case(widening_mutable_union_msn_msx TCE 11011
+  -q type-consistency types.xml Widening::MSN/Widening::MSX)

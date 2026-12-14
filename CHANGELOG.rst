@@ -447,6 +447,16 @@ Noteworthy bug fixes:
   validation, in XML type libraries and in the Dynamic Type API. Type
   information for other IDL does not change. Older versions consider a type
   with such a label invalid and ignore endpoints that use it.
+* A reader with ``prevent_type_widening`` now decides for unions per
+  discriminator value: it does not match a writer only if a value that is
+  valid in both types selects a case of the reader's union but none of the
+  writer's, so that the reader would construct that case with its default
+  value. Previously any difference in the cases rejected the pair, also a
+  writer case that the reader lacks, which the reader drops, and an extra
+  reader case when the writer's union has a default member, which every
+  other value selects. Older versions do not accept these pairs, so with an
+  older peer the endpoints match on one side only. A rejection because of
+  the option is reported as type widening, with the discriminator value.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

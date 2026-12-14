@@ -36,4 +36,13 @@ module XSpaceTypeConsistencyEnforcement
   @mutable struct t6_3 { long f1; @optional long f2; };
   @appendable union t7_1 switch (long) { case 1: long f1; };
   @appendable union t7_2 switch (long) { case 1: long f1; case 2: short f2; };
+  @appendable union t7_3 switch (long) { case 1: long f1; case 2: short f2; default: long f3; };
+  @appendable union t7_4 switch (long) { case 1: case 3: long f1; };
+  enum E3 { A, B, C };
+  @appendable union t8_1 switch (E3) { case A: long f1; case B: long f2; };
+  @appendable union t8_2 switch (E3) { case A: long f1; case B: long f2; case C: long f3; };
+  @appendable union t8_3 switch (E3) { case A: long f1; case B: long f2; default: long f3; };
+  @appendable union t9_1 switch (boolean) { case TRUE: long f1; };
+  @appendable union t9_2 switch (boolean) { case TRUE: long f1; case FALSE: long f2; };
+  @appendable union t9_3 switch (boolean) { case TRUE: long f1; default: long f2; };
 };

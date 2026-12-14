@@ -581,6 +581,30 @@ dds_qunset_bprop (
  * affects the policy. The QoS getter preserves the four other option values
  * supplied by the application.
  *
+ * With prevent_type_widening, the reader's type is the wider type, as in the
+ * rationale of XTypes 1.3 7.6.3.4.1: the reader does not match a writer if
+ * some value of the writer's type would make the reader give a non-optional
+ * member its default value without the writer having sent it. That is the
+ * case for:
+ * - a non-optional member of the reader's struct that the writer's struct
+ *   lacks or has as an optional member;
+ * - a discriminator value, valid in both unions, that selects a member of
+ *   the reader's union but none of the writer's, which can only happen if
+ *   the writer's union has no default member.
+ *
+ * An optional reader member that the writer lacks is simply absent, and
+ * members or cases that only the writer has are dropped by the reader. A
+ * value that the reader gives its default because of its own try_construct
+ * setting does not count. XTypes 1.4 Beta 1 takes the writer's type as the
+ * wider type, so peers that follow it decide differently, and a match may
+ * then exist on one side only.
+ *
+ * A reader also applies the option to writers matched by type name alone,
+ * without type information: it drops samples that lack a non-optional member
+ * of its type. With DDS_TYPE_CONSISTENCY_DISALLOW_TYPE_COERCION, where the
+ * option is always set, a reader drops any sample of an appendable type that
+ * lacks members at the end, as a writer of its own type always sends them.
+ *
  * @param[in,out] qos - Pointer to a dds_qos_t structure that will store the policy
  * @param[in] kind - Type consistency policy kind
  * @param[in] ignore_sequence_bounds - Ignore sequence bounds in type assignability checking

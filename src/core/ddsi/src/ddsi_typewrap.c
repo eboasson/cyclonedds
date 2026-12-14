@@ -3688,6 +3688,8 @@ static void xt_nonassign_format_detail (const struct xt_assignability_context *c
     case DDSI_NONASSIGN_WIDENING:
       xt_nonassign_append (&cursor, end,
                            "reader member would take a default the writer did not send");
+      if (leaf && leaf->kind == XT_NONASSIGN_PATH_UNION_MEMBER && leaf->label.valid)
+        xt_nonassign_append (&cursor, end, " (discriminator value %"PRId64")", leaf->label.value);
       break;
     default:
       break;
@@ -4739,6 +4741,131 @@ static bool xt_union_members_correspond (struct ddsi_domaingv *gv, struct xt_ass
   return true;
 }
 
+/* Whether every discriminator value that is valid in both T1 and T2 is an
+   explicit label of T2. If not, sets *WITNESS to the smallest such value
+   that is not and returns false with *HAVE_WITNESS set, unless that value
+   cannot be represented (a bitmask with a flag at position 63). Values are
+   normalised as in struct xt_union_label. The arithmetic avoids overflow at
+   the ends of the 64-bit ranges: the count compares a cardinality minus one
+   in uint64_t, and the walk over the sorted labels only increments a value
+   that is less than the upper bound. */
+ddsrt_nonnull_all
+static bool xt_union_writer_labels_cover_common_values (const struct xt_union_assignability_ctx *uctx, bool *have_witness, int64_t *witness)
+{
+  const struct xt_type *t1_disc = uctx->t1_disc, *t2_disc = uctx->t2_disc;
+  const struct xt_union_labels *l2 = &uctx->l2;
+  *have_witness = false;
+  *witness = 0;
+
+  if (t2_disc->_d == DDS_XTypes_TK_ENUM)
+  {
+    for (uint32_t n = 0; n < t2_disc->_u.enum_type.literals.length; n++)
+    {
+      const int32_t value = t2_disc->_u.enum_type.literals.seq[n].value;
+      if (xt_union_disc_value_valid (t1_disc, value) && xt_union_labels_explicit (l2, value) == NULL)
+      {
+        *have_witness = true;
+        *witness = value;
+        return false;
+      }
+    }
+    return true;
+  }
+
+  if (t1_disc->_d == DDS_XTypes_TK_BITMASK || t2_disc->_d == DDS_XTypes_TK_BITMASK)
+  {
+    /* A bitmask is strongly assignable from an unsigned integer and vice
+       versa: the common values are those with only bits that both allow */
+    const uint64_t mask1 = (t1_disc->_d == DDS_XTypes_TK_BITMASK) ? xt_union_label_bitmask_allowed_mask (t1_disc) : xt_uint_max (t1_disc);
+    const uint64_t mask2 = (t2_disc->_d == DDS_XTypes_TK_BITMASK) ? xt_union_label_bitmask_allowed_mask (t2_disc) : xt_uint_max (t2_disc);
+    const uint64_t mask = mask1 & mask2;
+    uint64_t nlabels = 0;
+    for (uint32_t k = 0; k < l2->n; k++)
+      if (l2->v[k].value >= 0 && ((uint64_t) l2->v[k].value & ~mask) == 0)
+        nlabels++;
+    const uint32_t bits = xt_popcount64 (mask);
+    if (bits < 64 && nlabels == (UINT64_C (1) << bits))
+      return true;
+    /* Enumerate the values with only bits in the mask in increasing order.
+       Each step finds the witness or passes a label, so it takes at most
+       nlabels + 1 steps. */
+    uint64_t v = 0;
+    do {
+      if (v > INT64_MAX)
+        break;
+      if (xt_union_labels_explicit (l2, (int64_t) v) == NULL)
+      {
+        *have_witness = true;
+        *witness = (int64_t) v;
+        break;
+      }
+      v = (v - mask) & mask;
+    } while (v != 0);
+    return false;
+  }
+
+  /* Integers, characters and booleans: the discriminators are strongly
+     assignable, hence of the same kind, and every label of T2 is valid in
+     T1 */
+  struct xt_union_label_range range;
+  if (xt_union_label_range (t2_disc, &range) != DDS_RETCODE_OK)
+    return false;
+  if (l2->n > 0 && (uint64_t) (l2->n - 1) == range.max - (uint64_t) range.min)
+    return true;
+  const int64_t hi = (range.max > INT64_MAX) ? INT64_MAX : (int64_t) range.max;
+  int64_t c = range.min;
+  for (uint32_t k = 0; k < l2->n; k++)
+  {
+    const int64_t value = l2->v[k].value;
+    if (value < c)
+      continue;
+    else if (value > c)
+      break;
+    else if (c == hi)
+      return false;
+    else
+      c++;
+  }
+  *have_witness = true;
+  *witness = c;
+  return false;
+}
+
+/* prevent_type_widening for unions: T1 is not assignable from T2 if a
+   discriminator value that is valid in both selects no member in T2 but
+   selects one in T1. XTypes allows a union value that selects no member,
+   and the reader would then construct its member with the default value,
+   which it cannot tell from a value that the writer sent. So every value
+   selects a writer member if T2 has a default member, and nothing is
+   widened however many cases T1 adds; otherwise every value that selects a
+   member in T1 must be an explicit label of T2. A writer case that the
+   reader does not have is truncated, which is not widening. A value that
+   is invalid in T1 follows T1's @try_construct setting, and a default that
+   comes from the reader's own setting does not count. Union members cannot
+   be optional (XTypes 1.3 7.2.2.4.4.4.7). */
+ddsrt_nonnull_all
+static bool xt_union_no_widening (struct xt_assignability_context *context, const struct xt_union_assignability_ctx *uctx)
+{
+  if (uctx->t2_def_m)
+    return true;
+  for (uint32_t k = 0; k < uctx->l1.n; k++)
+  {
+    const int64_t value = uctx->l1.v[k].value;
+    if (xt_union_disc_value_valid (uctx->t2_disc, value) && xt_union_labels_explicit (&uctx->l2, value) == NULL)
+    {
+      const uint32_t i1 = uctx->l1.v[k].member;
+      return xt_non_assignable_union_member (context, DDSI_NONASSIGN_WIDENING, uctx->t1, uctx->t2, xt_union_labels_member (&uctx->l1, i1)->id,
+                                             xt_union_labels_member (&uctx->l1, i1), i1, NULL, 0, xt_nonassign_label (value));
+    }
+  }
+  bool have_witness;
+  int64_t witness;
+  if (uctx->t1_def_m && !xt_union_writer_labels_cover_common_values (uctx, &have_witness, &witness))
+    return xt_non_assignable_union_member (context, DDSI_NONASSIGN_WIDENING, uctx->t1, uctx->t2, uctx->t1_def_m->id, uctx->t1_def_m, uctx->l1.def,
+                                           NULL, 0, have_witness ? xt_nonassign_label (witness) : xt_nonassign_no_label ());
+  return true;
+}
+
 ddsrt_nonnull_all
 static bool xt_is_assignable_from_union_cases (struct ddsi_domaingv *gv, struct xt_assignability_context *context, const struct xt_union_assignability_ctx *uctx, const dds_type_consistency_enforcement_qospolicy_t *tce)
 {
@@ -4747,8 +4874,9 @@ static bool xt_is_assignable_from_union_cases (struct ddsi_domaingv *gv, struct 
 
   /* Rule: If T1 (and therefore T2) extensibility is final then the set of labels is identical. The default
      label counts as a label, explicit labels of the default member do not: such a label selects the same member
-     with or without it. Under prevent_type_widening the same applies to the other extensibilities. */
-  if (final || tce->prevent_type_widening)
+     with or without it. prevent_type_widening is checked per discriminator value instead, see
+     xt_union_no_widening. */
+  if (final)
   {
     int64_t value;
     if ((uctx->t1_def_m == NULL) != (uctx->t2_def_m == NULL))
@@ -4803,8 +4931,6 @@ static bool xt_is_assignable_from_union_cases (struct ddsi_domaingv *gv, struct 
     const struct xt_union_member *m1 = xt_union_selected_reader_member (uctx, value);
     if (m1 && !xt_union_member_pair_assignable (gv, context, uctx, m1, m2, xt_nonassign_label (value), tce))
       return false;
-    if (!m1 && tce->prevent_type_widening)
-      return xt_non_assignable_union_member (context, DDSI_NONASSIGN_MISSING_CASE, t1, t2, m2->id, NULL, 0, m2, i2, xt_nonassign_label (value));
   }
 
   /* Discriminator values that are valid in T2 but invalid in T1 may have no explicit writer case labels.  They
@@ -4818,6 +4944,11 @@ static bool xt_is_assignable_from_union_cases (struct ddsi_domaingv *gv, struct 
      the value selects the same member with or without it. */
   if (!final && !xt_union_labels_common (&uctx->l1, &uctx->l2))
     return xt_non_assignable (context, DDSI_NONASSIGN_NO_OVERLAP, t1, t2, 0);
+
+  /* prevent_type_widening comes last, so that it only ever turns a pair that matches without it into one that
+     does not, and a rejection for type widening means that the pair would match without the option. */
+  if (tce->prevent_type_widening && !xt_union_no_widening (context, uctx))
+    return false;
   return true;
 }
 

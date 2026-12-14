@@ -784,3 +784,217 @@ CU_Test (ddsc_typewrap, union_uint32_labels, .init = unions_init, .fini = typewr
   u1.labels[0][0] = INT32_MIN;
   CU_ASSERT_EQ (ddsi_xt_validate (gv, &u1.type), DDS_RETCODE_BAD_PARAMETER);
 }
+
+/* A union for the prevent_type_widening checks: member a (id 1) with the
+   N labels in LABELS, and if WITH_DEFAULT, default member d (id 2) */
+struct widening_union {
+  struct ddsi_type type;
+  struct xt_union_member members[2];
+};
+
+static void build_widening_union (struct widening_union *u, struct ddsi_type *disc, int32_t *labels, uint32_t n, bool with_default, uint8_t id)
+{
+  static const char *names[] = { "a", "d" };
+  for (uint32_t i = 0; i < 2; i++)
+  {
+    u->members[i] = (struct xt_union_member) {
+      .id = i + 1, .flags = (DDS_XTypes_UnionMemberFlag) (DDS_XTypes_TRY_CONSTRUCT1 | (i == 1 ? DDS_XTypes_IS_DEFAULT : 0)),
+      .type = &case_types[CT_LONG],
+      .label_seq = { ._length = (i == 0) ? n : 0, ._maximum = (i == 0) ? n : 0, ._buffer = (i == 0) ? labels : NULL }
+    };
+    ddsrt_strlcpy (u->members[i].detail.name, names[i], sizeof (u->members[i].detail.name));
+    ddsi_xt_get_namehash (u->members[i].detail.name_hash, names[i]);
+  }
+  u->type = (struct ddsi_type) { .refc = 1, .xt = { .kind = DDSI_TYPEID_KIND_COMPLETE, ._d = DDS_XTypes_TK_UNION,
+    ._u.union_type = { .flags = DDS_XTypes_IS_APPENDABLE, .disc_type = disc, .disc_flags = DDS_XTypes_TRY_CONSTRUCT1,
+      .members = { .length = with_default ? 2 : 1, .seq = u->members } } } };
+  init_test_hash_id (&u->type.xt.id, id);
+}
+
+static void set_primitive_disc (struct ddsi_type *disc, DDS_XTypes_TypeKind kind)
+{
+  *disc = (struct ddsi_type) { .refc = 1, .xt = { .kind = DDSI_TYPEID_KIND_FULLY_DESCRIPTIVE, ._d = kind, .id.x._d = kind } };
+}
+
+/* A bitmask of BIT_BOUND bits with flags at the N positions in POSITIONS */
+static void set_bitmask_disc (struct ddsi_type *disc, struct xt_bitflag *flags, const uint16_t *positions, uint32_t n, DDS_XTypes_BitBound bit_bound, uint8_t id)
+{
+  static const char *names[] = { "F0", "F1" };
+  assert (n <= sizeof (names) / sizeof (names[0]));
+  for (uint32_t i = 0; i < n; i++)
+  {
+    flags[i] = (struct xt_bitflag) { .position = positions[i] };
+    ddsrt_strlcpy (flags[i].detail.name, names[i], sizeof (flags[i].detail.name));
+    ddsi_xt_get_namehash (flags[i].detail.name_hash, names[i]);
+  }
+  *disc = (struct ddsi_type) { .refc = 1, .xt = { .kind = DDSI_TYPEID_KIND_COMPLETE, ._d = DDS_XTypes_TK_BITMASK,
+    ._u.bitmask = { .flags = DDS_XTypes_IS_FINAL, .bit_bound = bit_bound, .bitflags = { .length = n, .seq = flags } } } };
+  init_test_hash_id (&disc->xt.id, id);
+}
+
+/* Checks that RD is not assignable from WR because of type widening, with
+   WITNESS the discriminator value in the detail, or none if NULL */
+static void check_widening (struct ddsi_domaingv *gv, struct widening_union *rd, struct widening_union *wr, const dds_type_consistency_enforcement_qospolicy_t *tce, const char *witness)
+{
+  struct ddsi_non_assignability_reason reason;
+  memset (&reason, 0, sizeof (reason));
+  const bool ok = ddsi_xt_is_assignable_from (gv, &rd->type.xt, &wr->type.xt, tce, &reason, DDSI_NONASSIGN_REASON_DETAIL_PATH);
+  if (ok || reason.code != DDSI_NONASSIGN_WIDENING)
+    printf ("expected type widening, got %s (%d) %s %s\n", ok ? "assignable" : "not assignable", (int) reason.code, reason.path, reason.detail);
+  CU_ASSERT_FATAL (!ok);
+  CU_ASSERT_EQ (reason.code, DDSI_NONASSIGN_WIDENING);
+  CU_ASSERT_NEQ (strstr (reason.detail, "reader member would take a default the writer did not send"), NULL);
+  if (witness)
+  {
+    char expected[64];
+    (void) snprintf (expected, sizeof (expected), "(discriminator value %s)", witness);
+    if (strstr (reason.detail, expected) == NULL)
+      printf ("expected %s in: %s\n", expected, reason.detail);
+    CU_ASSERT_NEQ (strstr (reason.detail, expected), NULL);
+  }
+  else
+  {
+    CU_ASSERT_EQ (strstr (reason.detail, "(discriminator value"), NULL);
+  }
+}
+
+static bool widening_assignable (struct ddsi_domaingv *gv, struct widening_union *rd, struct widening_union *wr, const dds_type_consistency_enforcement_qospolicy_t *tce)
+{
+  struct ddsi_non_assignability_reason reason;
+  const bool ok = ddsi_xt_is_assignable_from (gv, &rd->type.xt, &wr->type.xt, tce, &reason, DDSI_NONASSIGN_REASON_DETAIL_PATH);
+  if (!ok)
+    printf ("not assignable (%d) %s %s\n", (int) reason.code, reason.path, reason.detail);
+  return ok;
+}
+
+/* With prevent_type_widening, a discriminator value that is valid in both
+   types and that selects a reader member but no writer member is widening.
+   The writer may send it, and the reader would give its member the default
+   value. A writer with a default member always selects a member. The check
+   covers the whole range of each kind of discriminator, including the 64-bit
+   ones, where the search for the smallest such value must not overflow. Run
+   it with UBSAN_OPTIONS=halt_on_error=1. */
+CU_Test (ddsc_typewrap, union_prevent_widening_domains, .init = unions_init, .fini = typewrap_fini)
+{
+  struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+  dds_type_consistency_enforcement_qospolicy_t tce = { .kind = DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION, .prevent_type_widening = true };
+  struct ddsi_type disc, wdisc;
+  struct widening_union r, w;
+  int32_t all[256], rlabels[2] = { 0, 0 };
+  for (uint32_t i = 0; i < 256; i++)
+    all[i] = INT8_MIN + (int32_t) i;
+
+  /* int8: the writer covers the domain, so every value selects a writer
+     member; without -128 or 127 it does not */
+  set_primitive_disc (&disc, DDS_XTypes_TK_INT8);
+  build_widening_union (&r, &disc, rlabels, 1, true, 1);
+  build_widening_union (&w, &disc, all, 256, false, 2);
+  CU_ASSERT (widening_assignable (gv, &r, &w, &tce));
+  build_widening_union (&w, &disc, all + 1, 255, false, 2);
+  check_widening (gv, &r, &w, &tce, "-128");
+  {
+    struct ddsi_non_assignability_reason reason;
+    CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &r.type.xt, &w.type.xt, &tce, &reason, DDSI_NONASSIGN_REASON_DETAIL_PATH));
+    CU_ASSERT_NEQ (strstr (reason.detail, "reader member d[id=2]"), NULL);
+    CU_ASSERT_NEQ (strstr (reason.detail, "writer member <missing>"), NULL);
+  }
+  build_widening_union (&w, &disc, all, 255, false, 2);
+  check_widening (gv, &r, &w, &tce, "127");
+  tce.prevent_type_widening = false;
+  CU_ASSERT (widening_assignable (gv, &r, &w, &tce));
+  tce.prevent_type_widening = true;
+
+  /* int64 and uint64: the smallest value without a writer label is the
+     lower end of the range */
+  set_primitive_disc (&disc, DDS_XTypes_TK_INT64);
+  check_widening (gv, &r, &w, &tce, "-9223372036854775808");
+  int32_t u8[256];
+  for (uint32_t i = 0; i < 256; i++)
+    u8[i] = (int32_t) i;
+  set_primitive_disc (&disc, DDS_XTypes_TK_UINT64);
+  build_widening_union (&w, &disc, u8, 256, false, 2);
+  check_widening (gv, &r, &w, &tce, "256");
+  u8[127] = 255; /* 0..254 without 127 */
+  build_widening_union (&w, &disc, u8, 255, false, 2);
+  CU_ASSERT_EQ (ddsi_xt_validate (gv, &w.type), DDS_RETCODE_OK);
+  check_widening (gv, &r, &w, &tce, "127");
+  u8[127] = -1;
+  CU_ASSERT_EQ (ddsi_xt_validate (gv, &w.type), DDS_RETCODE_BAD_PARAMETER);
+  u8[127] = 127;
+
+  /* uint32: label -1 is 2^32-1, also in the detail */
+  int32_t wl[3] = { 0, 1, 4 };
+  set_primitive_disc (&disc, DDS_XTypes_TK_UINT32);
+  rlabels[0] = 1; rlabels[1] = -1;
+  build_widening_union (&r, &disc, rlabels, 2, false, 1);
+  build_widening_union (&w, &disc, wl, 2, false, 2);
+  check_widening (gv, &r, &w, &tce, "4294967295");
+
+  /* Without a common label, the pair is rejected for that reason, with or
+     without the flag */
+  set_primitive_disc (&disc, DDS_XTypes_TK_INT32);
+  rlabels[0] = 5;
+  build_widening_union (&r, &disc, rlabels, 1, false, 1);
+  build_widening_union (&w, &disc, wl, 3, false, 2);
+  {
+    struct ddsi_non_assignability_reason reason;
+    for (int ptw = 0; ptw <= 1; ptw++)
+    {
+      tce.prevent_type_widening = ptw;
+      CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &r.type.xt, &w.type.xt, &tce, &reason, 0));
+      CU_ASSERT_EQ (reason.code, DDSI_NONASSIGN_NO_OVERLAP);
+    }
+  }
+
+  /* A bitmask with flags at 0 and 2 has values 0, 1, 4 and 5 */
+  struct xt_bitflag flags[2];
+  set_bitmask_disc (&disc, flags, (const uint16_t[]) { 0, 2 }, 2, 8, 3);
+  int32_t bl[4] = { 0, 1, 4, 5 };
+  rlabels[0] = 1;
+  build_widening_union (&r, &disc, rlabels, 1, true, 1);
+  build_widening_union (&w, &disc, bl, 4, false, 2);
+  CU_ASSERT (widening_assignable (gv, &r, &w, &tce));
+  build_widening_union (&w, &disc, bl, 3, false, 2);
+  check_widening (gv, &r, &w, &tce, "5");
+  /* A reader without a default member and a label the writer lacks, and
+     one with only labels the writer has */
+  rlabels[1] = 5;
+  build_widening_union (&r, &disc, rlabels, 2, false, 1);
+  check_widening (gv, &r, &w, &tce, "5");
+  rlabels[1] = 4;
+  CU_ASSERT (widening_assignable (gv, &r, &w, &tce));
+
+  /* A uint8 writer and the same bitmask at the reader: the values the
+     reader cannot hold follow its try_construct setting */
+  set_primitive_disc (&wdisc, DDS_XTypes_TK_UINT8);
+  build_widening_union (&r, &disc, rlabels, 1, true, 1);
+  build_widening_union (&w, &wdisc, bl, 3, false, 2);
+  check_widening (gv, &r, &w, &tce, "5");
+  build_widening_union (&w, &wdisc, bl, 4, false, 2);
+  CU_ASSERT (widening_assignable (gv, &r, &w, &tce));
+
+  /* A bitmask of 64 bits with flags at 0 and 63: value 2^63 has no label,
+     and is not reported as a value, which would not fit */
+  set_bitmask_disc (&disc, flags, (const uint16_t[]) { 0, 63 }, 2, 64, 4);
+  build_widening_union (&r, &disc, rlabels, 1, true, 1);
+  build_widening_union (&w, &disc, bl, 2, false, 2);
+  check_widening (gv, &r, &w, &tce, NULL);
+
+  /* An enum: the writer lacks C */
+  struct xt_enum_literal lit3[3];
+  init_enum_disc (&disc, lit3, 3, 5);
+  rlabels[0] = 0;
+  build_widening_union (&r, &disc, rlabels, 1, true, 1);
+  build_widening_union (&w, &disc, bl, 2, false, 2);
+  check_widening (gv, &r, &w, &tce, "2");
+  int32_t el[3] = { 0, 1, 2 };
+  build_widening_union (&w, &disc, el, 3, false, 2);
+  CU_ASSERT (widening_assignable (gv, &r, &w, &tce));
+
+  /* A writer with a default member always selects a member */
+  set_primitive_disc (&disc, DDS_XTypes_TK_INT64);
+  rlabels[0] = 1; rlabels[1] = 2;
+  build_widening_union (&r, &disc, rlabels, 2, true, 1);
+  build_widening_union (&w, &disc, rlabels, 1, true, 2);
+  CU_ASSERT (widening_assignable (gv, &r, &w, &tce));
+}

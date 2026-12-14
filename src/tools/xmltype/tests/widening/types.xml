@@ -36,6 +36,99 @@
         <member name="a" id="0" type="int32"/>
         <member name="b" id="1" type="int32"/>
       </struct>
+      <!-- Unions without a default member (N), with an extra case (X), with
+           a default member (D), with an extra label (L) and with a default
+           member and an extra case (DX), each in an appendable struct -->
+      <union name="UN" extensibility="appendable">
+        <discriminator type="int32"/>
+        <case><caseDiscriminator value="1"/><member name="x" id="1" type="int32"/></case>
+        <case><caseDiscriminator value="2"/><member name="y" id="2" type="int32"/></case>
+      </union>
+      <union name="UX" extensibility="appendable">
+        <discriminator type="int32"/>
+        <case><caseDiscriminator value="1"/><member name="x" id="1" type="int32"/></case>
+        <case><caseDiscriminator value="2"/><member name="y" id="2" type="int32"/></case>
+        <case><caseDiscriminator value="3"/><member name="z" id="3" type="int32"/></case>
+      </union>
+      <union name="UD" extensibility="appendable">
+        <discriminator type="int32"/>
+        <case><caseDiscriminator value="1"/><member name="x" id="1" type="int32"/></case>
+        <case><caseDiscriminator value="2"/><member name="y" id="2" type="int32"/></case>
+        <case><caseDiscriminator value="default"/><member name="z" id="3" type="int32"/></case>
+      </union>
+      <union name="UL" extensibility="appendable">
+        <discriminator type="int32"/>
+        <case><caseDiscriminator value="1"/><caseDiscriminator value="3"/><member name="x" id="1" type="int32"/></case>
+        <case><caseDiscriminator value="2"/><member name="y" id="2" type="int32"/></case>
+      </union>
+      <union name="UDX" extensibility="appendable">
+        <discriminator type="int32"/>
+        <case><caseDiscriminator value="1"/><member name="x" id="1" type="int32"/></case>
+        <case><caseDiscriminator value="2"/><member name="y" id="2" type="int32"/></case>
+        <case><caseDiscriminator value="default"/><member name="z" id="3" type="int32"/></case>
+        <case><caseDiscriminator value="4"/><member name="w" id="4" type="int32"/></case>
+      </union>
+      <struct name="SN" extensibility="appendable"><member name="u" id="0" type="nonBasic" nonBasicTypeName="UN"/></struct>
+      <struct name="SX" extensibility="appendable"><member name="u" id="0" type="nonBasic" nonBasicTypeName="UX"/></struct>
+      <struct name="SD" extensibility="appendable"><member name="u" id="0" type="nonBasic" nonBasicTypeName="UD"/></struct>
+      <struct name="SL" extensibility="appendable"><member name="u" id="0" type="nonBasic" nonBasicTypeName="UL"/></struct>
+      <struct name="SDX" extensibility="appendable"><member name="u" id="0" type="nonBasic" nonBasicTypeName="UDX"/></struct>
+      <!-- The same with an enum discriminator -->
+      <enum name="E3" extensibility="appendable">
+        <enumerator name="A" value="0"/><enumerator name="B" value="1"/><enumerator name="C" value="2"/>
+      </enum>
+      <union name="UE2" extensibility="appendable">
+        <discriminator type="nonBasic" nonBasicTypeName="E3"/>
+        <case><caseDiscriminator value="A"/><member name="x" id="1" type="int32"/></case>
+        <case><caseDiscriminator value="B"/><member name="y" id="2" type="int32"/></case>
+      </union>
+      <union name="UE3" extensibility="appendable">
+        <discriminator type="nonBasic" nonBasicTypeName="E3"/>
+        <case><caseDiscriminator value="A"/><member name="x" id="1" type="int32"/></case>
+        <case><caseDiscriminator value="B"/><member name="y" id="2" type="int32"/></case>
+        <case><caseDiscriminator value="C"/><member name="z" id="3" type="int32"/></case>
+      </union>
+      <union name="UE2D" extensibility="appendable">
+        <discriminator type="nonBasic" nonBasicTypeName="E3"/>
+        <case><caseDiscriminator value="A"/><member name="x" id="1" type="int32"/></case>
+        <case><caseDiscriminator value="B"/><member name="y" id="2" type="int32"/></case>
+        <case><caseDiscriminator value="default"/><member name="z" id="3" type="int32"/></case>
+      </union>
+      <struct name="SE2" extensibility="appendable"><member name="u" id="0" type="nonBasic" nonBasicTypeName="UE2"/></struct>
+      <struct name="SE3" extensibility="appendable"><member name="u" id="0" type="nonBasic" nonBasicTypeName="UE3"/></struct>
+      <struct name="SE2D" extensibility="appendable"><member name="u" id="0" type="nonBasic" nonBasicTypeName="UE2D"/></struct>
+      <!-- And with a boolean discriminator, whose labels are 1 and 0 -->
+      <union name="UB2" extensibility="appendable">
+        <discriminator type="boolean"/>
+        <case><caseDiscriminator value="1"/><member name="x" id="1" type="int32"/></case>
+        <case><caseDiscriminator value="0"/><member name="y" id="2" type="int32"/></case>
+      </union>
+      <union name="UB1" extensibility="appendable">
+        <discriminator type="boolean"/>
+        <case><caseDiscriminator value="1"/><member name="x" id="1" type="int32"/></case>
+      </union>
+      <union name="UBD" extensibility="appendable">
+        <discriminator type="boolean"/>
+        <case><caseDiscriminator value="1"/><member name="x" id="1" type="int32"/></case>
+        <case><caseDiscriminator value="default"/><member name="z" id="2" type="int32"/></case>
+      </union>
+      <struct name="SB2" extensibility="appendable"><member name="u" id="0" type="nonBasic" nonBasicTypeName="UB2"/></struct>
+      <struct name="SB1" extensibility="appendable"><member name="u" id="0" type="nonBasic" nonBasicTypeName="UB1"/></struct>
+      <struct name="SBD" extensibility="appendable"><member name="u" id="0" type="nonBasic" nonBasicTypeName="UBD"/></struct>
+      <!-- Mutable unions without and with an extra case -->
+      <union name="MUN" extensibility="mutable">
+        <discriminator type="int32"/>
+        <case><caseDiscriminator value="1"/><member name="x" id="1" type="int32"/></case>
+        <case><caseDiscriminator value="2"/><member name="y" id="2" type="int32"/></case>
+      </union>
+      <union name="MUX" extensibility="mutable">
+        <discriminator type="int32"/>
+        <case><caseDiscriminator value="1"/><member name="x" id="1" type="int32"/></case>
+        <case><caseDiscriminator value="2"/><member name="y" id="2" type="int32"/></case>
+        <case><caseDiscriminator value="3"/><member name="z" id="3" type="int32"/></case>
+      </union>
+      <struct name="MSN" extensibility="mutable"><member name="u" id="1" type="nonBasic" nonBasicTypeName="MUN"/></struct>
+      <struct name="MSX" extensibility="mutable"><member name="u" id="1" type="nonBasic" nonBasicTypeName="MUX"/></struct>
     </module>
   </types>
 </dds>
