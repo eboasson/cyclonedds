@@ -26,6 +26,9 @@
 #include "dds/ddsi/ddsi_entity.h"
 #include "dds/ddsi/ddsi_entity_index.h"
 #include "dds/ddsi/ddsi_endpoint.h"
+#include "dds/ddsi/ddsi_proxy_endpoint.h"
+#include "dds/ddsi/ddsi_qosmatch.h"
+#include "dds/ddsi/ddsi_xqos.h"
 #include "dds/ddsi/ddsi_serdata.h"
 #include "ddsi__typelib.h"
 #include "ddsi__typewrap.h"
@@ -2249,6 +2252,88 @@ static void count_scc_identifier_root (void *arg, const dds_log_data_t *data)
     ddsrt_atomic_inc32 ((ddsrt_atomic_uint32_t *) arg);
 }
 
+/* Whether the built-in topic of ENDPOINTS has an endpoint with GUID */
+static bool builtin_topic_has_endpoint (dds_entity_t participant, dds_entity_t endpoints, const ddsi_guid_t *guid)
+{
+  ddsi_guid_t nguid = ddsi_hton_guid (*guid);
+  dds_guid_t key;
+  memcpy (&key, &nguid, sizeof (key));
+  const dds_entity_t rd = dds_create_reader (participant, endpoints, NULL, NULL);
+  CU_ASSERT_GT_FATAL (rd, 0);
+  bool found = false;
+  const dds_time_t tend = dds_time () + DDS_SECS (5);
+  while (!found && dds_time () < tend)
+  {
+    void *raw = NULL;
+    dds_sample_info_t info;
+    int32_t n;
+    while (!found && (n = dds_take (rd, &raw, &info, 1, 1)) == 1)
+    {
+      const dds_builtintopic_endpoint_t *ep = raw;
+      if (info.valid_data && memcmp (&ep->key, &key, sizeof (key)) == 0)
+        found = true;
+      dds_return_loan (rd, &raw, n);
+    }
+    if (!found)
+      dds_sleepfor (DDS_MSECS (10));
+  }
+  dds_delete (rd);
+  return found;
+}
+
+static const struct ddsi_type_pair *proxy_endpoint_type_pair_locked (struct ddsi_domaingv *gv, bool writer, const ddsi_guid_t *guid)
+{
+  const struct ddsi_proxy_endpoint_common *c;
+  if (writer)
+  {
+    const struct ddsi_proxy_writer *pwr = ddsi_entidx_lookup_proxy_writer_guid (gv->entity_index, guid);
+    CU_ASSERT_NEQ_FATAL (pwr, NULL);
+    c = &pwr->c;
+  }
+  else
+  {
+    const struct ddsi_proxy_reader *prd = ddsi_entidx_lookup_proxy_reader_guid (gv->entity_index, guid);
+    CU_ASSERT_NEQ_FATAL (prd, NULL);
+    c = &prd->c;
+  }
+  return c->type_pair;
+}
+
+/* The type information doesn't identify a type: also with equal type names,
+   matching fails on the type consistency policy */
+static void check_failed_type_pair_does_not_match (struct ddsi_domaingv *gv, const struct ddsi_type_pair *failed)
+{
+  dds_qos_t rdqos, wrqos;
+  ddsi_xqos_init_empty (&rdqos);
+  ddsi_xqos_init_empty (&wrqos);
+  ddsi_xqos_mergein_missing (&rdqos, &ddsi_default_qos_reader, ~(uint64_t)0);
+  ddsi_xqos_mergein_missing (&wrqos, &ddsi_default_qos_writer, ~(uint64_t)0);
+  dds_qos_t *qs[] = { &rdqos, &wrqos };
+  for (size_t n = 0; n < 2; n++)
+  {
+    qs[n]->present |= DDSI_QP_TOPIC_NAME | DDSI_QP_TYPE_NAME;
+    qs[n]->topic_name = ddsrt_strdup ("T");
+    qs[n]->type_name = ddsrt_strdup ("dummy");
+  }
+  dds_qset_data_representation (&rdqos, 1, (dds_data_representation_id_t[]) { DDS_DATA_REPRESENTATION_XCDR2 });
+  dds_qset_data_representation (&wrqos, 1, (dds_data_representation_id_t[]) { DDS_DATA_REPRESENTATION_XCDR2 });
+  const struct ddsi_type_pair none = { .minimal = NULL, .complete = NULL, .failure = DDSI_TYPE_PAIR_OK };
+  for (int writer = 0; writer < 2; writer++)
+  {
+    dds_qos_policy_id_t reason = DDS_INVALID_QOS_POLICY_ID;
+    bool rd_lookup = false, wr_lookup = false;
+    CU_ASSERT (!ddsi_qos_match_p (gv, &rdqos, &wrqos, &reason, writer ? &none : failed, writer ? failed : &none,
+                                  DDSI_STRONG_ASSIGNABILITY_RELAXED, &rd_lookup, &wr_lookup));
+    CU_ASSERT_EQ (reason, DDS_TYPE_CONSISTENCY_ENFORCEMENT_QOS_POLICY_ID);
+    CU_ASSERT (!rd_lookup && !wr_lookup);
+  }
+  /* Without type information on both sides, the type names decide */
+  dds_qos_policy_id_t reason = DDS_INVALID_QOS_POLICY_ID;
+  CU_ASSERT (ddsi_qos_match_p (gv, &rdqos, &wrqos, &reason, &none, &none, DDSI_STRONG_ASSIGNABILITY_RELAXED, NULL, NULL));
+  ddsi_xqos_fini (&rdqos);
+  ddsi_xqos_fini (&wrqos);
+}
+
 CU_Test (ddsc_typelookup, scc_identifier_root_refused, .init = typelookup_init, .fini = typelookup_fini)
 {
   struct recursive_scc_dynamic_type dtype;
@@ -2256,6 +2341,13 @@ CU_Test (ddsc_typelookup, scc_identifier_root_refused, .init = typelookup_init, 
   DDS_XTypes_TypeInformation *ti = recursive_typeinfo_with_scc_identifier (&dtype, true);
   char topic_name[100];
   dds_entity_t wr = create_recursive_scc_writer (&dtype, topic_name, sizeof (topic_name));
+  dds_entity_t topic = dds_get_topic (wr);
+  CU_ASSERT_GT_FATAL (topic, 0);
+  dds_qos_t *rdqos = dds_create_qos ();
+  dds_qset_data_representation (rdqos, 1, (dds_data_representation_id_t[]) { DDS_DATA_REPRESENTATION_XCDR2 });
+  dds_entity_t rd = dds_create_reader (g_participant1, topic, rdqos, NULL);
+  CU_ASSERT_GT_FATAL (rd, 0);
+  dds_delete_qos (rdqos);
   struct ddsi_domaingv *gv = get_domaingv (g_participant1);
 
   ddsrt_atomic_uint32_t nwarnings = DDSRT_ATOMIC_UINT32_INIT (0);
@@ -2276,15 +2368,46 @@ CU_Test (ddsc_typelookup, scc_identifier_root_refused, .init = typelookup_init, 
   CU_ASSERT_EQ (ddsi_type_add (get_domaingv (g_participant2), &minimal, &complete, (const ddsi_typeinfo_t *) ti, (const ddsi_typemap_t *) tmap), DDS_RETCODE_BAD_PARAMETER);
   CU_ASSERT_EQ (ddsrt_atomic_ld32 (&nwarnings), 1);
 
-  /* So is a remote reader announcing it */
-  struct ddsi_guid pp_guid, rd_guid;
-  gen_test_guid (gv, &pp_guid, DDSI_ENTITYID_PARTICIPANT);
-  gen_test_guid (gv, &rd_guid, DDSI_ENTITYID_KIND_READER_NO_KEY);
-  test_proxy_rd_create (gv, topic_name, ti, DDS_RETCODE_BAD_PARAMETER, &pp_guid, &rd_guid);
+  /* A remote reader or writer announcing it exists, is visible in the
+     built-in topics and doesn't match, with the type consistency policy as
+     the incompatible policy, at both ends */
+  const struct test_proxy_pp_info ppinfo = { .vendor = DDSI_VENDORID_ECLIPSE, .has_version_info = false };
+  for (int writer = 0; writer < 2; writer++)
+  {
+    struct ddsi_guid pp_guid, ep_guid;
+    gen_test_guid (gv, &pp_guid, DDSI_ENTITYID_PARTICIPANT);
+    gen_test_guid (gv, &ep_guid, writer ? DDSI_ENTITYID_KIND_WRITER_NO_KEY : DDSI_ENTITYID_KIND_READER_NO_KEY);
+    test_proxy_ep_create (gv, topic_name, ti, writer, &ppinfo, DDS_RETCODE_OK, &pp_guid, &ep_guid);
+    CU_ASSERT_EQ (ddsrt_atomic_ld32 (&nwarnings), 2 + (uint32_t) writer);
+
+    ddsi_thread_state_awake (ddsi_lookup_thread_state (), gv);
+    const struct ddsi_type_pair *type_pair = proxy_endpoint_type_pair_locked (gv, writer, &ep_guid);
+    CU_ASSERT_FATAL (type_pair != NULL);
+    CU_ASSERT_EQ (type_pair->failure, DDSI_TYPE_PAIR_ROOT_SCC_IDENTIFIER);
+    CU_ASSERT (type_pair->minimal == NULL && type_pair->complete == NULL);
+    check_failed_type_pair_does_not_match (gv, type_pair);
+    ddsi_thread_state_asleep (ddsi_lookup_thread_state ());
+
+    CU_ASSERT (builtin_topic_has_endpoint (g_participant1, writer ? DDS_BUILTIN_TOPIC_DCPSPUBLICATION : DDS_BUILTIN_TOPIC_DCPSSUBSCRIPTION, &ep_guid));
+    if (writer)
+    {
+      dds_requested_incompatible_qos_status_t st;
+      CU_ASSERT_EQ_FATAL (dds_get_requested_incompatible_qos_status (rd, &st), DDS_RETCODE_OK);
+      CU_ASSERT_EQ (st.total_count, 1);
+      CU_ASSERT_EQ (st.last_policy_id, DDS_TYPE_CONSISTENCY_ENFORCEMENT_QOS_POLICY_ID);
+      CU_ASSERT_EQ (dds_get_matched_publications (rd, NULL, 0), 1); // the local writer
+    }
+    else
+    {
+      dds_offered_incompatible_qos_status_t st;
+      CU_ASSERT_EQ_FATAL (dds_get_offered_incompatible_qos_status (wr, &st), DDS_RETCODE_OK);
+      CU_ASSERT_EQ (st.total_count, 1);
+      CU_ASSERT_EQ (st.last_policy_id, DDS_TYPE_CONSISTENCY_ENFORCEMENT_QOS_POLICY_ID);
+      CU_ASSERT_EQ (dds_get_matched_subscriptions (wr, NULL, 0), 1); // the local reader
+    }
+    test_proxy_ep_fini (gv, writer, &pp_guid, &ep_guid);
+  }
   dds_set_log_sink (NULL, NULL);
-  CU_ASSERT_EQ (ddsrt_atomic_ld32 (&nwarnings), 2);
-  CU_ASSERT_EQ (dds_get_matched_subscriptions (wr, NULL, 0), 0);
-  test_proxy_rd_fini (gv, &pp_guid, &rd_guid);
 
   /* A single TypeObject can't represent a component */
   dds_typeobj_t *obj = NULL;

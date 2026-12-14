@@ -221,6 +221,13 @@ bool ddsi_qos_match_mask_p (
   }
 
 #ifdef DDS_HAS_TYPELIB
+  if ((rd_type_pair && rd_type_pair->failure != DDSI_TYPE_PAIR_OK) || (wr_type_pair && wr_type_pair->failure != DDSI_TYPE_PAIR_OK))
+  {
+    // The type information of one of them doesn't identify a type: that won't
+    // change and falling back to the type names would hide the problem
+    *reason = DDS_TYPE_CONSISTENCY_ENFORCEMENT_QOS_POLICY_ID;
+    return false;
+  }
   if (!type_pair_has_id (rd_type_pair) || !type_pair_has_id (wr_type_pair))
   {
     // Type info missing on either or both: automatic failure if "force type validation"

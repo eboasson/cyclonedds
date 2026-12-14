@@ -49,11 +49,18 @@ typedef struct ddsi_status_cb_data
 
 typedef void (*ddsi_status_cb_t) (void *entity, const ddsi_status_cb_data_t *data);
 
+/** @brief Why the type of an endpoint can't be used for matching */
+enum ddsi_type_pair_failure {
+  DDSI_TYPE_PAIR_OK, /**< the types can be used */
+  DDSI_TYPE_PAIR_ROOT_SCC_IDENTIFIER /**< the topic type is an SCCIdentifier, which identifies no type */
+};
+
 typedef struct ddsi_type_pair
 #ifdef DDS_HAS_TYPELIB
 {
-  struct ddsi_type *minimal;
-  struct ddsi_type *complete;
+  struct ddsi_type *minimal; /**< null if failure is set */
+  struct ddsi_type *complete; /**< null if failure is set */
+  enum ddsi_type_pair_failure failure; /**< reported as a type consistency failure, permanently */
 }
 #endif
 ddsi_type_pair_t;

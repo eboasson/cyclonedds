@@ -356,6 +356,7 @@ static struct ddsi_topic_definition * new_topic_definition (struct ddsi_domaingv
     tpd = NULL;
     goto err;
   }
+  tpd->type_pair->failure = DDSI_TYPE_PAIR_OK;
   if (type_pair != NULL)
   {
     ddsi_type_ref (gv, &tpd->type_pair->minimal, type_pair->minimal);

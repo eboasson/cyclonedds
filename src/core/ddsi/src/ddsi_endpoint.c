@@ -481,6 +481,7 @@ static void endpoint_common_init (struct ddsi_entity_common *e, struct ddsi_endp
 
 #ifdef DDS_HAS_TYPELIB
   c->type_pair = ddsrt_malloc (sizeof (*c->type_pair));
+  c->type_pair->failure = DDSI_TYPE_PAIR_OK;
 
   /* Referencing the top-level type shouldn't fail at this point. The sertype that is passed,
      and which is used to get the type_info and type_map from, is from the topic (or derived

@@ -102,6 +102,20 @@ void ddsi_type_ref_dep_locked (struct ddsi_domaingv *gv, const struct ddsi_type 
 /** @component type_system */
 dds_return_t ddsi_type_ref_id_locked (struct ddsi_domaingv *gv, struct ddsi_type **type, const ddsi_typeid_t *type_id);
 
+/**
+ * @brief Whether the topic type in type information is an SCCIdentifier
+ * @component type_system
+ *
+ * An SCCIdentifier (scc_index 0) identifies a component of recursive types, not
+ * a type (XTypes 1.3 7.3.4.9.3). Logs a warning if it is one.
+ *
+ * @param[in] gv domain
+ * @param[in] type_info type information
+ * @param[in] proxy_guid the endpoint for the warning
+ * @returns true if the minimal or the complete topic type is an SCCIdentifier
+ */
+bool ddsi_typeinfo_root_is_scc_identifier (struct ddsi_domaingv *gv, const ddsi_typeinfo_t *type_info, const ddsi_guid_t *proxy_guid);
+
 /** @component type_system */
 dds_return_t ddsi_type_ref_proxy (struct ddsi_domaingv *gv, struct ddsi_type **type, const ddsi_typeinfo_t *type_info, ddsi_typeid_kind_t kind, const ddsi_guid_t *proxy_guid);
 

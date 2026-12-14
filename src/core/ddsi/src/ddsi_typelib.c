@@ -2385,6 +2385,23 @@ static void warn_scc_identifier_root (struct ddsi_domaingv *gv, const struct DDS
                typelib_trace_make_typeid_str (&idstr, type_id));
 }
 
+bool ddsi_typeinfo_root_is_scc_identifier (struct ddsi_domaingv *gv, const ddsi_typeinfo_t *type_info, const ddsi_guid_t *proxy_guid)
+{
+  const struct DDS_XTypes_TypeIdentifier *roots[] = {
+    &type_info->x.minimal.typeid_with_size.type_id,
+    &type_info->x.complete.typeid_with_size.type_id
+  };
+  for (size_t n = 0; n < sizeof (roots) / sizeof (roots[0]); n++)
+  {
+    if (typeid_is_scc_identifier (roots[n]))
+    {
+      warn_scc_identifier_root (gv, roots[n], proxy_guid);
+      return true;
+    }
+  }
+  return false;
+}
+
 static bool valid_top_level_type (const struct ddsi_type *type)
 {
   if (type->state == DDSI_TYPE_INVALID)

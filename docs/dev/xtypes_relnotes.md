@@ -259,8 +259,14 @@ a `getTypes` request for it with the TypeObjects of all members, keyed by
 their own identifiers. A component is in a reply completely or not at all;
 a component that is not completely known is left out of the reply, and the
 other types requested are still answered. Pairs keyed by an SCCIdentifier in
-a reply or a type map are ignored. An endpoint whose topic type is an
-SCCIdentifier is ignored with a warning, as it does not identify a type.
+a reply or a type map are ignored.
+
+A topic type that is an SCCIdentifier does not identify a type. Local type
+information with such a topic type is refused. A remote endpoint with one is
+logged with a warning and appears in the built-in topics, but it never
+matches: it and the local endpoints report an incompatible QoS with policy
+`DDS_TYPE_CONSISTENCY_ENFORCEMENT_QOS_POLICY_ID`, also if the type names are
+equal. Remote topics with such a type are still ignored, with the warning.
 
 ## Wire representation
 
