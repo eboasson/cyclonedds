@@ -6507,7 +6507,7 @@ The design was mapped by a workflow on 2026-12-14 and checked by a second one, i
   - KEYHASH serialization still takes the optimized key list under `KEY_USE_REGULAR` (`keys.part.h:96-107`). That reaches `write_arrBO` and works.
   - Nesting shifts op indices, so MID-table entries (XCDR1 optional member headers, key order) and the PLM and KOF offsets after a nested member change.
 
-**A1: verifier hardening (recommended, G6).**
+**A1: verifier hardening (decided, G6).**
 - In `aggregate_elements_tryconstruct_valid` (`:1493-1499`), reject `SUBTYPE_TC` bits when the subtype is `ARR`.
   - The check keys on the subtype, so it also covers `SEQ|SUBTYPE_ARR` and `BSQ|SUBTYPE_ARR`. idlc emits those today, but never with `SUBTYPE_TC` (`set_try_construct` returns for an array alias, `libidlc__descriptor.c:568-`), and the typebuilder's `get_type_flags` has no `ARR` case (`ddsi_typebuilder.c:1320-1361`). No deployed descriptor is rejected.
   - Do not extend it to other subtypes: the typebuilder puts `SUBTYPE_TC` on `ARR|SUBTYPE_BSQ` (`ddsi_typebuilder.c:1474`).
@@ -6515,7 +6515,7 @@ The design was mapped by a workflow on 2026-12-14 and checked by a second one, i
   - Without the inner flag, `dds_cdrstream_desc_init` accepts the descriptor, and the key silently shrinks to the outer DHEADER (4 bytes, `FIXED_KEY*` flags). `enter_adr` then sets `outside_key`, so a failure inside the key is contained instead of discarded, which can merge instances (probe `k.c`).
   - Limit this check to `ARR|SUBTYPE_ARR`. Existing idlc output has keyed `ARR|SUBTYPE_SEQ` without an inner key flag (the `nested_collection_key` gap below), and those descriptors must keep loading.
 
-**A2: XCDR1 memcpy for arrays of primitive arrays (recommended, G4).**
+**A2: XCDR1 memcpy for arrays of primitive arrays (decided, G4).**
 - Flattened `aoa_i` is memcpy-able today, and in XCDR2 only because its encoding is wrong. `dds_stream_check_optimize1` (`:1334`) reaches `default: return 0` (`:1401`) for `SUBTYPE_ARR`.
 - For XCDR1 only, accept `ARR|SUBTYPE_ARR` when the element program is a single inner `ARR` of 1/2/4/8/16BY at offset 0 (recursively), followed by RTS, with `ops[4] == inner_alen * prim_size`. Then call `check_optimize_impl(xcdr1, ops, prim_size, outer*inner, …)`. Inner BLN is not accepted.
 - This follows the XCDR1-only ENU and BMK cases (`:1383`, `:1392`). XCDR2 keeps returning 0.
@@ -6558,7 +6558,7 @@ The design was mapped by a workflow on 2026-12-14 and checked by a second one, i
   - Legacy mode keeps the innermost-alias logic.
 - **Unchanged:** TypeObjects and TypeInfo (`print_type_meta_ser` does not use the descriptor), the C types, `m_size` and `m_align`. **Changed:** ops, `nops`, and the KOF and `m_keys[].m_offset` values after a nested member.
 
-**idlc option `-f legacy-flat-typedef-arrays` (an idlc option is decided; name and placement recommended, G1).**
+**idlc option `-f legacy-flat-typedef-arrays` (decided, G1).**
 - A C-generator option in `libidlc__generator.c:192-204`, next to `cdrstream-desc` (G1). It changes only the ops, which belong to the backend. CMake: `idlc_generate(... FEATURES legacy-flat-typedef-arrays)`, which `Generate.cmake:116-121` maps to `-f`.
   - The precedent `-f legacy-union-member-ids` (`idlc.c:588-591`) is a core option. It is a `bool` field in `pstate->config` (`processor.h:83`), not an `IDL_FLAG_*` bit, because it changes the TypeObject.
   - Plumbing: a field in `struct generator.config`; `generate_descriptor_impl_opts(…, const struct descriptor_opts *)`, with `generate_descriptor_impl` kept as a wrapper with defaults, so the existing tests (`libidlc/tests/test_common.c:45`, `descriptor.c:213`) do not change; `generate_descriptor` (`:3779-3797`) passes the config.
@@ -6639,9 +6639,9 @@ Separately, a union in an array of unions loses its DHEADER in C++ (by reading).
 
 #### 5. Decision points
 
-Reading A and the idlc option are decided (§1). These are recommendations, open until you confirm them:
+All decided on 2026-12-14: reading A and the idlc option with the decision itself (§1), and the recommendations below when you accepted them all:
 
-| Id | Recommendation |
+| Id | Decision |
 |---|---|
 | G1 | `-f legacy-flat-typedef-arrays`, a C-generator option; `-l cxx` and `-l py` reject it until they implement it. |
 | G2 | The libidl visitor signal `IDL_VISIT_ARRAY_ELEMENT`. |
@@ -6738,6 +6738,7 @@ Commit 5 adds: "`idlc -f legacy-flat-typedef-arrays` (CMake: `FEATURES legacy-fl
 
 #### 8. Risks and open points
 
+- Where idlc and the typebuilder disagree, take the typebuilder as the reference: it is the better built of the two (your remark, 2026-12-14). That applies to the JEQ4 word 3 below and to `nested_collection_key` above, and to any mismatch `topic_desc` turns up while WP-A 4 is written.
 - Mixed systems with ≤11.1 that use XCDR2 for these types fail silently. The option and the release note are the only mitigation; there is no detection.
-- `@external` union cases of array type: JEQ4 word 3 differs between idlc and the typebuilder for several forms (§2). Harmless today; unify it if a test needs those forms.
+- `@external` union cases of array type: JEQ4 word 3 differs between idlc and the typebuilder for several forms (§2). Harmless today; if a test needs those forms, change idlc to emit what the typebuilder emits.
 - Not checked at other vendors: Fast DDS and OpenDDS; sequences of typedef'd arrays, typedef'd arrays as union cases, and typedefs of typedefs (all follow from the same rules).
