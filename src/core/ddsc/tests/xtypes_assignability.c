@@ -1483,3 +1483,140 @@ CU_Test (ddsc_xtypes_assignability, union_case_redefinition, .init = xtypes_assi
   dds_delete_qos (ignore_names);
 }
 #undef D
+
+static bool wait_for_status_count (dds_entity_t entity, uint32_t status, int32_t expected, dds_duration_t timeout)
+{
+  const dds_time_t tend = dds_time () + timeout;
+  int32_t count = 0;
+  do {
+    if (status == DDS_REQUESTED_INCOMPATIBLE_QOS_STATUS) {
+      dds_requested_incompatible_qos_status_t st;
+      CU_ASSERT_EQ_FATAL (dds_get_requested_incompatible_qos_status (entity, &st), DDS_RETCODE_OK);
+      count = (int32_t) st.total_count;
+      if (count > 0)
+        CU_ASSERT_EQ (st.last_policy_id, DDS_TYPE_CONSISTENCY_ENFORCEMENT_QOS_POLICY_ID);
+    } else if (status == DDS_OFFERED_INCOMPATIBLE_QOS_STATUS) {
+      dds_offered_incompatible_qos_status_t st;
+      CU_ASSERT_EQ_FATAL (dds_get_offered_incompatible_qos_status (entity, &st), DDS_RETCODE_OK);
+      count = (int32_t) st.total_count;
+      if (count > 0)
+        CU_ASSERT_EQ (st.last_policy_id, DDS_TYPE_CONSISTENCY_ENFORCEMENT_QOS_POLICY_ID);
+    } else if (status == DDS_SUBSCRIPTION_MATCHED_STATUS) {
+      dds_subscription_matched_status_t st;
+      CU_ASSERT_EQ_FATAL (dds_get_subscription_matched_status (entity, &st), DDS_RETCODE_OK);
+      count = (int32_t) st.current_count;
+    } else {
+      dds_publication_matched_status_t st;
+      CU_ASSERT_EQ_FATAL (dds_get_publication_matched_status (entity, &st), DDS_RETCODE_OK);
+      count = (int32_t) st.current_count;
+    }
+    if (count == expected)
+      return true;
+    dds_sleepfor (DDS_MSECS (10));
+  } while (dds_time () < tend);
+  printf ("status %"PRIx32": count %"PRId32", expected %"PRId32"\n", status, count, expected);
+  return false;
+}
+
+/* A reader can select the XTypes 1.3 rules for union members. Example
+   7.2.5.5.9.2: label 2 selects y/20 in the reader and weight/30 in the
+   writer, which 1.3 accepts. The setting is local: in the same domain
+   instance, the reader's setting decides for both sides, but a writer in
+   another one does not know it and does not match. */
+CU_Test (ddsc_xtypes_assignability, union_xtypes_1_3_option, .init = xtypes_assignability_init, .fini = xtypes_assignability_fini)
+{
+  char topic_name[100];
+  dds_qos_t *rd_qos = dds_create_qos ();
+  dds_qset_reliability (rd_qos, DDS_RELIABILITY_RELIABLE, DDS_SECS (10));
+  dds_qset_data_representation (rd_qos, 1, (dds_data_representation_id_t[]) { DDS_DATA_REPRESENTATION_XCDR2 });
+  dds_qos_t *wr_qos = dds_create_qos ();
+  dds_copy_qos (wr_qos, rd_qos);
+
+  for (int with_option = 0; with_option <= 1; with_option++)
+  {
+    tprintf ("same domain instance, %s the option\n", with_option ? "with" : "without");
+    create_unique_topic_name ("ddsc_xtypes_assignability", topic_name, sizeof (topic_name));
+    dds_qset_xtypes_1_3_union_assignability (rd_qos, with_option);
+    const dds_entity_t tp_wr = dds_create_topic (g_participant1, &XSpaceUnionLabels_U12_desc, topic_name, NULL, NULL);
+    CU_ASSERT_GT_FATAL (tp_wr, 0);
+    const dds_entity_t tp_rd = dds_create_topic (g_participant1, &XSpaceUnionLabels_U11_desc, topic_name, NULL, NULL);
+    CU_ASSERT_GT_FATAL (tp_rd, 0);
+    const dds_entity_t writer = dds_create_writer (g_participant1, tp_wr, wr_qos, NULL);
+    CU_ASSERT_GT_FATAL (writer, 0);
+    const dds_entity_t reader = dds_create_reader (g_participant1, tp_rd, rd_qos, NULL);
+    CU_ASSERT_GT_FATAL (reader, 0);
+    bool value;
+    CU_ASSERT (dds_qget_xtypes_1_3_union_assignability (rd_qos, &value) && value == with_option);
+    if (with_option)
+    {
+      CU_ASSERT (wait_for_status_count (writer, DDS_PUBLICATION_MATCHED_STATUS, 1, DDS_SECS (5)));
+      CU_ASSERT (wait_for_status_count (reader, DDS_SUBSCRIPTION_MATCHED_STATUS, 1, DDS_SECS (5)));
+      /* What the writer writes as weight, the reader reads as y */
+      const XSpaceUnionLabels_U12 wr_sample = { ._d = 2, ._u.weight = INT64_C (1234567890123) };
+      CU_ASSERT_EQ_FATAL (dds_write (writer, &wr_sample), DDS_RETCODE_OK);
+      CU_ASSERT_EQ_FATAL (dds_set_status_mask (reader, DDS_DATA_AVAILABLE_STATUS), DDS_RETCODE_OK);
+      CU_ASSERT_FATAL (reader_wait_for_status (g_participant1, reader, DDS_SECS (5)));
+      XSpaceUnionLabels_U11 rd_sample;
+      void *raw = &rd_sample;
+      dds_sample_info_t info;
+      CU_ASSERT_EQ_FATAL (dds_take (reader, &raw, &info, 1, 1), 1);
+      CU_ASSERT_EQ (rd_sample._d, 2);
+      CU_ASSERT_EQ (rd_sample._u.y, wr_sample._u.weight);
+    }
+    else
+    {
+      CU_ASSERT (wait_for_status_count (reader, DDS_REQUESTED_INCOMPATIBLE_QOS_STATUS, 1, DDS_SECS (5)));
+      CU_ASSERT (wait_for_status_count (writer, DDS_OFFERED_INCOMPATIBLE_QOS_STATUS, 1, DDS_SECS (5)));
+      CU_ASSERT (wait_for_status_count (writer, DDS_PUBLICATION_MATCHED_STATUS, 0, 0));
+    }
+    dds_delete (reader);
+    dds_delete (writer);
+  }
+
+  /* With the reader in another domain instance, the reader matches the writer,
+     but the writer evaluates the XTypes 1.4 rules and does not match */
+  tprintf ("other domain instance, with the option\n");
+  create_unique_topic_name ("ddsc_xtypes_assignability", topic_name, sizeof (topic_name));
+  dds_qset_xtypes_1_3_union_assignability (rd_qos, true);
+  const dds_entity_t tp_wr = dds_create_topic (g_participant1, &XSpaceUnionLabels_U12_desc, topic_name, NULL, NULL);
+  CU_ASSERT_GT_FATAL (tp_wr, 0);
+  const dds_entity_t tp_rd = dds_create_topic (g_participant2, &XSpaceUnionLabels_U11_desc, topic_name, NULL, NULL);
+  CU_ASSERT_GT_FATAL (tp_rd, 0);
+  const dds_entity_t writer = dds_create_writer (g_participant1, tp_wr, wr_qos, NULL);
+  CU_ASSERT_GT_FATAL (writer, 0);
+  const dds_entity_t reader = dds_create_reader (g_participant2, tp_rd, rd_qos, NULL);
+  CU_ASSERT_GT_FATAL (reader, 0);
+  CU_ASSERT (wait_for_status_count (reader, DDS_SUBSCRIPTION_MATCHED_STATUS, 1, DDS_SECS (5)));
+  CU_ASSERT (wait_for_status_count (writer, DDS_OFFERED_INCOMPATIBLE_QOS_STATUS, 1, DDS_SECS (5)));
+  CU_ASSERT (wait_for_status_count (writer, DDS_PUBLICATION_MATCHED_STATUS, 0, 0));
+
+  /* The writer's domain instance knows the reader without the setting */
+  dds_guid_t rd_guid;
+  CU_ASSERT_EQ_FATAL (dds_get_guid (reader, &rd_guid), DDS_RETCODE_OK);
+  const dds_entity_t subscriptions = dds_create_reader (g_participant1, DDS_BUILTIN_TOPIC_DCPSSUBSCRIPTION, NULL, NULL);
+  CU_ASSERT_GT_FATAL (subscriptions, 0);
+  bool found = false;
+  const dds_time_t tend = dds_time () + DDS_SECS (5);
+  while (!found && dds_time () < tend)
+  {
+    void *raw = NULL;
+    dds_sample_info_t info;
+    int32_t n;
+    while (!found && (n = dds_take (subscriptions, &raw, &info, 1, 1)) == 1)
+    {
+      const dds_builtintopic_endpoint_t *ep = raw;
+      if (info.valid_data && memcmp (&ep->key, &rd_guid, sizeof (rd_guid)) == 0)
+      {
+        found = true;
+        CU_ASSERT (!dds_qget_xtypes_1_3_union_assignability (ep->qos, NULL));
+      }
+      dds_return_loan (subscriptions, &raw, n);
+    }
+    if (!found)
+      dds_sleepfor (DDS_MSECS (10));
+  }
+  CU_ASSERT (found);
+
+  dds_delete_qos (rd_qos);
+  dds_delete_qos (wr_qos);
+}

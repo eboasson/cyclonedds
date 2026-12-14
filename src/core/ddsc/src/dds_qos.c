@@ -464,7 +464,16 @@ void dds_qset_type_consistency (dds_qos_t *qos, dds_type_consistency_kind_t kind
   qos->type_consistency.ignore_member_names = ignore_member_names;
   qos->type_consistency.prevent_type_widening = prevent_type_widening;
   qos->type_consistency.force_type_validation = force_type_validation;
+  qos->type_consistency.use_xtypes_1_3_union_assignability = false;
   qos->present |= DDSI_QP_TYPE_CONSISTENCY_ENFORCEMENT;
+}
+
+void dds_qset_xtypes_1_3_union_assignability (dds_qos_t *qos, bool value)
+{
+  if (qos == NULL)
+    return;
+  qos->xtypes_1_3_union_assignability.value = value;
+  qos->present |= DDSI_QP_CYCLONE_XTYPES_1_3_UNION_ASSIGNABILITY;
 }
 
 void dds_qset_data_representation (dds_qos_t *qos, uint32_t n, const dds_data_representation_id_t *values)
@@ -870,6 +879,15 @@ bool dds_qget_type_consistency (const dds_qos_t *qos, dds_type_consistency_kind_
     *prevent_type_widening = qos->type_consistency.prevent_type_widening;
   if (force_type_validation)
     *force_type_validation = qos->type_consistency.force_type_validation;
+  return true;
+}
+
+bool dds_qget_xtypes_1_3_union_assignability (const dds_qos_t *qos, bool *value)
+{
+  if (qos == NULL || !(qos->present & DDSI_QP_CYCLONE_XTYPES_1_3_UNION_ASSIGNABILITY))
+    return false;
+  if (value)
+    *value = qos->xtypes_1_3_union_assignability.value;
   return true;
 }
 

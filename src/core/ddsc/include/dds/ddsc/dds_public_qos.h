@@ -602,6 +602,44 @@ dds_qset_type_consistency (
 /**
  * @ingroup qos_setters
  * @component qos_obj
+ * @brief Select the XTypes 1.3 rules for matching union members in a reader
+ *
+ * By default, Cyclone DDS follows XTypes 1.4 Beta 1 in deciding which members
+ * of a reader's and a writer's union correspond. With automatic member ids,
+ * this allows reordering the cases of final and appendable unions and
+ * inserting cases into appendable unions, and it requires a label to select
+ * members with the same name and id in both. XTypes 1.3, and Cyclone DDS 11.1
+ * and older, instead require members with the same name to have the same id
+ * and vice versa, also for final and appendable unions. Setting this option
+ * makes a reader use those rules.
+ *
+ * XTypes 1.4 Beta 1 names this option of the type consistency enforcement
+ * policy, but does not define how it is sent. Cyclone DDS therefore does not
+ * send it: it affects only the decisions of the reader's node. A remote node
+ * running a version of Cyclone DDS that has this option evaluates the 1.4
+ * rules for its writers, so that for a pair on which the two versions differ,
+ * the endpoints match on the reader's side only and do not communicate. In
+ * the same domain instance, both sides use the reader's setting. The option
+ * thus only helps against writers that themselves use the 1.3 rules, such as
+ * older versions of Cyclone DDS, which makes it an aid for migrating a
+ * system.
+ *
+ * The 1.3 rules accept unions in which the labels of two members have been
+ * swapped, so that a value written as one member is read as the other.
+ *
+ * The option has no effect with DDS_TYPE_CONSISTENCY_DISALLOW_TYPE_COERCION.
+ *
+ * @param[in,out] qos - Pointer to a dds_qos_t structure that will store the setting
+ * @param[in] value - Whether to use the XTypes 1.3 rules (default: false)
+ */
+DDS_EXPORT void
+dds_qset_xtypes_1_3_union_assignability (
+  dds_qos_t *qos,
+  bool value);
+
+/**
+ * @ingroup qos_setters
+ * @component qos_obj
  * @brief Set the data representation of a qos structure
  *
  * @param[in,out] qos    - Pointer to a dds_qos_t structure that will store the policy
@@ -1153,6 +1191,23 @@ dds_qget_type_consistency (
   bool *ignore_member_names,
   bool *prevent_type_widening,
   bool *force_type_validation);
+
+/**
+ * @ingroup qos_getters
+ * @component qos_obj
+ * @brief Get whether a reader uses the XTypes 1.3 rules for matching union members
+ *
+ * See dds_qset_xtypes_1_3_union_assignability.
+ *
+ * @param[in] qos - Pointer to a dds_qos_t structure storing the setting
+ * @param[in,out] value - Pointer that will store the setting (optional)
+ *
+ * @returns - false iff any of the arguments is invalid or the setting is not present in the qos object
+ */
+DDS_EXPORT bool
+dds_qget_xtypes_1_3_union_assignability (
+  const dds_qos_t *qos,
+  bool *value);
 
 /**
  * @ingroup qos_getters

@@ -557,6 +557,7 @@ static dds_return_t deser_type_consistency (void * restrict dst, struct flagset 
     x->prevent_type_widening = (bool) dd->buf[srcoff + 3];
     x->force_type_validation = (bool) dd->buf[srcoff + 4];
   }
+  x->use_xtypes_1_3_union_assignability = false;
   ddsi_apply_type_consistency_kind (x);
   *flagset->present |= flag;
   return 0;
@@ -2103,6 +2104,9 @@ static const struct piddesc piddesc_eclipse[] = {
   { DDSI_PID_PAD, PDF_QOS, DDSI_QP_PSMX, "CYCLONE_PSMX",
     offsetof(struct ddsi_plist, qos.psmx), membersize(struct ddsi_plist, qos.psmx),
     {.desc = { XQ, XS, XSTOP } }, 0 },
+  { DDSI_PID_PAD, PDF_QOS, DDSI_QP_CYCLONE_XTYPES_1_3_UNION_ASSIGNABILITY, "CYCLONE_XTYPES_1_3_UNION_ASSIGNABILITY",
+    offsetof (struct ddsi_plist, qos.xtypes_1_3_union_assignability), membersize (struct ddsi_plist, qos.xtypes_1_3_union_assignability),
+    { .desc = { Xb, XSTOP } }, 0 },
 #ifdef DDS_HAS_TOPIC_DISCOVERY
   PP  (CYCLONE_TOPIC_GUID,               topic_guid, XG),
 #endif
@@ -3458,7 +3462,7 @@ void ddsi_xqos_init_empty (dds_qos_t *dest)
    but an omitted policy in discovery means coercion is disallowed. Share the
    remaining defaults so local and discovery QoS differ only in this policy. */
 #define DEFAULT_QOS_READER(tce_kind) { \
-  .present = DDSI_QP_PRESENTATION | DDSI_QP_DURABILITY | DDSI_QP_DEADLINE | DDSI_QP_LATENCY_BUDGET | DDSI_QP_LIVELINESS | DDSI_QP_DESTINATION_ORDER | DDSI_QP_HISTORY | DDSI_QP_RESOURCE_LIMITS | DDSI_QP_OWNERSHIP | DDSI_QP_CYCLONE_IGNORELOCAL | DDSI_QP_TOPIC_DATA | DDSI_QP_GROUP_DATA | DDSI_QP_USER_DATA | DDSI_QP_PARTITION | DDSI_QP_RELIABILITY | DDSI_QP_TIME_BASED_FILTER | DDSI_QP_ADLINK_READER_DATA_LIFECYCLE | DDSI_QP_ADLINK_READER_LIFESPAN | DDSI_QP_TYPE_CONSISTENCY_ENFORCEMENT | DDSI_QP_DATA_REPRESENTATION, \
+  .present = DDSI_QP_PRESENTATION | DDSI_QP_DURABILITY | DDSI_QP_DEADLINE | DDSI_QP_LATENCY_BUDGET | DDSI_QP_LIVELINESS | DDSI_QP_DESTINATION_ORDER | DDSI_QP_HISTORY | DDSI_QP_RESOURCE_LIMITS | DDSI_QP_OWNERSHIP | DDSI_QP_CYCLONE_IGNORELOCAL | DDSI_QP_TOPIC_DATA | DDSI_QP_GROUP_DATA | DDSI_QP_USER_DATA | DDSI_QP_PARTITION | DDSI_QP_RELIABILITY | DDSI_QP_TIME_BASED_FILTER | DDSI_QP_ADLINK_READER_DATA_LIFECYCLE | DDSI_QP_ADLINK_READER_LIFESPAN | DDSI_QP_TYPE_CONSISTENCY_ENFORCEMENT | DDSI_QP_DATA_REPRESENTATION | DDSI_QP_CYCLONE_XTYPES_1_3_UNION_ASSIGNABILITY, \
   .aliased = DDSI_QP_DATA_REPRESENTATION, \
   .presentation.access_scope = DDS_PRESENTATION_INSTANCE, \
   .presentation.coherent_access = 0, \
@@ -3497,8 +3501,10 @@ void ddsi_xqos_init_empty (dds_qos_t *dest)
   .type_consistency.ignore_member_names = false, \
   .type_consistency.prevent_type_widening = ((tce_kind) == DDS_TYPE_CONSISTENCY_DISALLOW_TYPE_COERCION), \
   .type_consistency.force_type_validation = false, \
+  .type_consistency.use_xtypes_1_3_union_assignability = false, \
   .data_representation.value.n = 1, \
-  .data_representation.value.ids = (dds_data_representation_id_t []) { DDS_DATA_REPRESENTATION_XCDR1 } \
+  .data_representation.value.ids = (dds_data_representation_id_t []) { DDS_DATA_REPRESENTATION_XCDR1 }, \
+  .xtypes_1_3_union_assignability.value = 0 \
 }
 
 const dds_qos_t ddsi_default_qos_reader =

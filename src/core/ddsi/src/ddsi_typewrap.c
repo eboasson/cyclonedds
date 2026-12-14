@@ -4578,18 +4578,22 @@ static bool xt_union_member_id_is_index (const struct xt_union_labels *ul, uint3
    name in both (unless member names are ignored) and the same id (unless
    one of them equals its member index), and members that have the same id
    but not as their index must have assignable types. This is the only
-   place where the names and ids of union members are compared. */
+   place where the names and ids of union members are compared.
+
+   A reader can select the 1.3 rules with use_xtypes_1_3_union_assignability,
+   an option that 1.4 Beta 1 names without describing it. */
 ddsrt_nonnull_all
 static bool xt_union_members_correspond (struct ddsi_domaingv *gv, struct xt_assignability_context *context, const struct xt_union_assignability_ctx *uctx, const dds_type_consistency_enforcement_qospolicy_t *tce)
 {
   const struct xt_type *t1 = uctx->t1, *t2 = uctx->t2;
   const struct xt_union_labels *l1 = &uctx->l1, *l2 = &uctx->l2;
   const uint32_t i1_max = t1->_u.union_type.members.length, i2_max = t2->_u.union_type.members.length;
-  const bool is_mutable = xt_get_extensibility (t1) == DDS_XTypes_IS_MUTABLE;
+  const bool by_1_3 = tce->use_xtypes_1_3_union_assignability;
+  const bool is_mutable = by_1_3 || xt_get_extensibility (t1) == DDS_XTypes_IS_MUTABLE;
 
-  /* Mutable: any members in T1 and T2 that have the same name also have the same ID and any members with the
-     same ID also have the same name. Appendable or final: members with the same name have the same ID, or
-     both IDs are their member index. */
+  /* Mutable, and any union under the 1.3 rules: any members in T1 and T2 that have the same name also have the
+     same ID and any members with the same ID also have the same name. Appendable or final: members with the
+     same name have the same ID, or both IDs are their member index. */
   if (!tce->ignore_member_names)
   {
     for (uint32_t i1 = 0; i1 < i1_max; i1++)
@@ -4610,6 +4614,8 @@ static bool xt_union_members_correspond (struct ddsi_domaingv *gv, struct xt_ass
       }
     }
   }
+  if (by_1_3)
+    return true;
 
   /* For each non-default label in T2 that selects a non-default member m1 in T1: m1 and m2 have the same name,
      unless member names are ignored, and the same ID unless the ID of either equals its member index. An

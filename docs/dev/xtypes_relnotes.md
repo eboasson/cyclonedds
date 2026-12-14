@@ -179,6 +179,14 @@ members with the same id have different labels.
 | Appendable or mutable, a member keeps its name and explicit id but moves to another label where the type is not assignable; with ignore_member_names, whatever the names | Accepts | Rejects |
 | With ignore_member_names, a label selects members with different ids, neither of them their index | Accepts (11.1: not for final unions) | Rejects |
 
+A reader can select the 1.3 rules with
+`dds_qset_xtypes_1_3_union_assignability`, after the
+`use_xtypes_1_3_union_assignability` option that 1.4 Beta 1 names but does
+not describe. As 1.4 Beta 1 does not define its place on the wire either,
+Cyclone keeps it local to the reader: a writer on another node does not
+know it and uses its own rules, so the setting only helps against writers
+that use the 1.3 rules themselves, such as earlier versions of Cyclone.
+
 ## Type discovery
 
 TypeLookup neither requests nor answers `getTypeDependencies`. With an

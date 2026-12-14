@@ -39,7 +39,7 @@ static const char sysdef_all_constructs[] =
 "        <time_based_filter><minimum_separation><sec>13</sec><nanosec>14</nanosec></minimum_separation></time_based_filter>"
 "        <user_data><value>QUJD</value></user_data>"
 "        <data_representation><id><element>XCDR1</element><element>XCDR2</element><element>XML</element></id></data_representation>"
-"        <type_consistency><kind>ALLOW_TYPE_COERCION</kind><ignore_sequence_bounds>true</ignore_sequence_bounds><ignore_string_bounds>1</ignore_string_bounds><ignore_member_names>false</ignore_member_names><prevent_type_widening>0</prevent_type_widening><force_type_validation>true</force_type_validation></type_consistency>"
+"        <type_consistency><kind>ALLOW_TYPE_COERCION</kind><ignore_sequence_bounds>true</ignore_sequence_bounds><ignore_string_bounds>1</ignore_string_bounds><ignore_member_names>false</ignore_member_names><prevent_type_widening>0</prevent_type_widening><force_type_validation>true</force_type_validation><use_xtypes_1_3_union_assignability>true</use_xtypes_1_3_union_assignability></type_consistency>"
 "      </datareader_qos>"
 "      <datawriter_qos name=\"WriterDefaults\">"
 "        <durability_service><service_cleanup_delay><sec>1</sec><nanosec>0</nanosec></service_cleanup_delay><history_kind>KEEP_ALL_HISTORY_QOS</history_kind><max_samples>5</max_samples><max_instances>LENGTH_UNLIMITED</max_instances><max_samples_per_instance>6</max_samples_per_instance></durability_service>"
@@ -220,7 +220,7 @@ CU_Test (ddsc_sysdef_parser, all_constructs_values)
     DDSI_QP_LATENCY_BUDGET | DDSI_QP_LIVELINESS | DDSI_QP_OWNERSHIP |
     DDSI_QP_ADLINK_READER_DATA_LIFECYCLE | DDSI_QP_RELIABILITY | DDSI_QP_RESOURCE_LIMITS |
     DDSI_QP_TIME_BASED_FILTER | DDSI_QP_USER_DATA | DDSI_QP_DATA_REPRESENTATION |
-    DDSI_QP_TYPE_CONSISTENCY_ENFORCEMENT);
+    DDSI_QP_TYPE_CONSISTENCY_ENFORCEMENT | DDSI_QP_CYCLONE_XTYPES_1_3_UNION_ASSIGNABILITY);
   CU_ASSERT_EQ (reader->qos->deadline.deadline, DDS_SECS (1) + 2);
   CU_ASSERT_EQ (reader->qos->destination_order.kind, DDS_DESTINATIONORDER_BY_SOURCE_TIMESTAMP);
   CU_ASSERT_EQ (reader->qos->durability.kind, DDS_DURABILITY_TRANSIENT_LOCAL);
@@ -246,6 +246,7 @@ CU_Test (ddsc_sysdef_parser, all_constructs_values)
   CU_ASSERT (!(reader->qos->type_consistency.ignore_member_names));
   CU_ASSERT (!(reader->qos->type_consistency.prevent_type_widening));
   CU_ASSERT (reader->qos->type_consistency.force_type_validation);
+  CU_ASSERT (reader->qos->xtypes_1_3_union_assignability.value);
 
   const struct dds_sysdef_qos *writer = find_qos (base_profile, DDS_SYSDEF_WRITER_QOS, "WriterDefaults");
   CU_ASSERT_EQ (writer->qos->durability_service.service_cleanup_delay, DDS_SECS (1));

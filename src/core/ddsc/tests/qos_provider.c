@@ -397,6 +397,8 @@ CU_Theory((char *configuration, char *key, dds_qos_kind_t kind, dds_return_t cod
   "<prevent_type_widening>"#v"</prevent_type_widening>"
 #define QOS_TYPECONSISTENCY_FORCE_TYPE_VALIDATION(v) \
   "<force_type_validation>"#v"</force_type_validation>"
+#define QOS_TYPECONSISTENCY_USE_XTYPES_1_3_UNION_ASSIGNABILITY(v) \
+  "<use_xtypes_1_3_union_assignability>"#v"</use_xtypes_1_3_union_assignability>"
 #define QOS_TYPECONSISTENCY_KIND(tkk) \
   "<kind>"#tkk"</kind>"
 #define QOS_POLICY_TYPECONSISTENCY_FMT \
@@ -576,6 +578,14 @@ static inline dds_return_t qos_to_conf(dds_qos_t *qos, const sysdef_qos_conf_t *
       CHECK_RET_OK(ret);
       ddsrt_free (tmp);
     }
+    // a separate entry in the QoS object, but part of the element in XML, which
+    // also defines it if absent
+    if ((qos->present & DDSI_QP_CYCLONE_XTYPES_1_3_UNION_ASSIGNABILITY) && qos->xtypes_1_3_union_assignability.value) {
+      char *tmp = tk_enf_rest;
+      ret = ddsrt_asprintf(&tk_enf_rest, "%s%s", tk_enf_rest, QOS_TYPECONSISTENCY_USE_XTYPES_1_3_UNION_ASSIGNABILITY(true));
+      CHECK_RET_OK(ret);
+      ddsrt_free (tmp);
+    }
 
     char *tk;
     ret = ddsrt_asprintf(&tk, QOS_POLICY_TYPECONSISTENCY_FMT, tk_enf_rest);
@@ -586,7 +596,7 @@ static inline dds_return_t qos_to_conf(dds_qos_t *qos, const sysdef_qos_conf_t *
     ddsrt_free (tmp);
     ddsrt_free (tk);
     CHECK_RET_OK(ret);
-    *validate_mask |= DDSI_QP_TYPE_CONSISTENCY_ENFORCEMENT;
+    *validate_mask |= DDSI_QP_TYPE_CONSISTENCY_ENFORCEMENT | DDSI_QP_CYCLONE_XTYPES_1_3_UNION_ASSIGNABILITY;
   }
   if ((ignore_ent || (kind == DDS_TOPIC_QOS || kind == DDS_READER_QOS || kind == DDS_WRITER_QOS)) &&
       (ret >= 0) && (qos->present & DDSI_QP_DESTINATION_ORDER))
@@ -1305,8 +1315,8 @@ CU_Theory((dds_qos_kind_t kind, sysdef_qos_conf_t dur_conf), ddsc_qos_provider, 
 #define Q_WRITERLIFECYCLE(aui) .writer_data_lifecycle={.autodispose_unregistered_instances=aui},
 #define Q_DURABILITYSERVICE(dur,hk,hd,ms,mi,mspi) .durability_service={.service_cleanup_delay=dur,Q_HISTORY(hk,hd)Q_RESOURCELIMITS(ms,mi,mspi)},
 #define Q_DATAREPRESENTATION .data_representation={.value={.n=3,.ids=(dds_data_representation_id_t []){DDS_DATA_REPRESENTATION_XCDR1,DDS_DATA_REPRESENTATION_XCDR2,DDS_DATA_REPRESENTATION_XML}}},
-#define Q_TYPECONSISTENCY1 .type_consistency={.kind=DDS_TYPE_CONSISTENCY_DISALLOW_TYPE_COERCION}
-#define Q_TYPECONSISTENCY2 .type_consistency={.kind=DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION,.ignore_sequence_bounds=true,.ignore_string_bounds=false,.ignore_member_names=true,.prevent_type_widening=false,.force_type_validation=true}
+#define Q_TYPECONSISTENCY1 .type_consistency={.kind=DDS_TYPE_CONSISTENCY_DISALLOW_TYPE_COERCION},.xtypes_1_3_union_assignability={.value=0}
+#define Q_TYPECONSISTENCY2 .type_consistency={.kind=DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION,.ignore_sequence_bounds=true,.ignore_string_bounds=false,.ignore_member_names=true,.prevent_type_widening=false,.force_type_validation=true},.xtypes_1_3_union_assignability={.value=1}
 
 #define QOS_ALL_PRESENT .present = DDSI_QP_TOPIC_DATA | DDSI_QP_DURABILITY | \
       DDSI_QP_DEADLINE | DDSI_QP_LATENCY_BUDGET | \
@@ -1319,7 +1329,7 @@ CU_Theory((dds_qos_kind_t kind, sysdef_qos_conf_t dur_conf), ddsc_qos_provider, 
       DDSI_QP_TIME_BASED_FILTER | DDSI_QP_ADLINK_READER_DATA_LIFECYCLE | \
       DDSI_QP_OWNERSHIP_STRENGTH | DDSI_QP_ADLINK_WRITER_DATA_LIFECYCLE | \
       DDSI_QP_DURABILITY_SERVICE | DDSI_QP_DATA_REPRESENTATION | \
-      DDSI_QP_TYPE_CONSISTENCY_ENFORCEMENT,
+      DDSI_QP_TYPE_CONSISTENCY_ENFORCEMENT | DDSI_QP_CYCLONE_XTYPES_1_3_UNION_ASSIGNABILITY,
 
 #define QOS_ALL_BASE1 { \
     QOS_ALL_PRESENT \
@@ -1494,5 +1504,55 @@ CU_Test(ddsc_qos_provider, base64_short_input)
 
   CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
   CU_ASSERT_NEQ_FATAL (provider, NULL);
+  dds_delete_qos_provider(provider);
+}
+
+// The setting for the XTypes 1.3 union rules is part of the type
+// consistency policy in XML, but a separate setting in the QoS object. A
+// <type_consistency> element defines the whole policy, the setting included,
+// and a profile without one inherits both from its base.
+CU_Test(ddsc_qos_provider, xtypes_1_3_union_assignability)
+{
+  const char *configuration =
+    "<dds><qos_library name=\"L\">"
+    "<qos_profile name=\"On\"><datareader_qos><type_consistency>"
+    "<kind>ALLOW_TYPE_COERCION</kind><ignore_member_names>true</ignore_member_names>"
+    "<use_xtypes_1_3_union_assignability>true</use_xtypes_1_3_union_assignability>"
+    "</type_consistency></datareader_qos></qos_profile>"
+    "<qos_profile name=\"Off\"><datareader_qos><type_consistency>"
+    "<kind>ALLOW_TYPE_COERCION</kind>"
+    "<use_xtypes_1_3_union_assignability>false</use_xtypes_1_3_union_assignability>"
+    "</type_consistency></datareader_qos></qos_profile>"
+    "<qos_profile name=\"Absent\"><datareader_qos><type_consistency>"
+    "<kind>ALLOW_TYPE_COERCION</kind>"
+    "</type_consistency></datareader_qos></qos_profile>"
+    "<qos_profile name=\"Redefined\" base_name=\"L::On\"><datareader_qos><type_consistency>"
+    "<kind>ALLOW_TYPE_COERCION</kind>"
+    "</type_consistency></datareader_qos></qos_profile>"
+    "<qos_profile name=\"Inherited\" base_name=\"L::On\"><datareader_qos>"
+    "<reliability><kind>RELIABLE_RELIABILITY_QOS</kind></reliability>"
+    "</datareader_qos></qos_profile>"
+    "</qos_library></dds>";
+  dds_qos_provider_t *provider = NULL;
+  dds_return_t ret = dds_create_qos_provider(configuration, &provider);
+  CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+  static const struct { const char *profile; bool ignore_member_names, value; } expected[] = {
+    { "L::On", true, true },
+    { "L::Off", false, false },
+    { "L::Absent", false, false },
+    { "L::Redefined", false, false },
+    { "L::Inherited", true, true }
+  };
+  for (size_t i = 0; i < sizeof (expected) / sizeof (expected[0]); i++)
+  {
+    const dds_qos_t *qos;
+    bool value, ignore_member_names;
+    ret = dds_qos_provider_get_qos(provider, DDS_READER_QOS, expected[i].profile, &qos);
+    CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+    CU_ASSERT (dds_qget_type_consistency (qos, NULL, NULL, NULL, &ignore_member_names, NULL, NULL));
+    CU_ASSERT_EQ (ignore_member_names, expected[i].ignore_member_names);
+    CU_ASSERT (dds_qget_xtypes_1_3_union_assignability (qos, &value));
+    CU_ASSERT_EQ (value, expected[i].value);
+  }
   dds_delete_qos_provider(provider);
 }

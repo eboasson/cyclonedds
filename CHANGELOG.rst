@@ -293,6 +293,13 @@ Limitations on backwards compatibility:
   vendors that follow 1.3 decide as before, so with such a peer the
   endpoints may match on one side only; ``docs/dev/xtypes_relnotes.md``
   lists the pairs on which they differ.
+* Readers can select the XTypes 1.3 rules for the names and ids of union
+  members with ``dds_qset_xtypes_1_3_union_assignability``, or with
+  ``<use_xtypes_1_3_union_assignability>`` in the ``<type_consistency>``
+  element of a QoS profile, to match writers that use those rules, such as
+  those of earlier Cyclone versions. The setting is not sent to the writer,
+  so it does not help against writers that use the 1.4 rules, and it
+  accepts unions whose labels were swapped.
 
 Noteworthy bug fixes:
 

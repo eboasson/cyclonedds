@@ -3199,6 +3199,8 @@ static dds_type_consistency_enforcement_qospolicy_t type_consistency(uint32_t fl
   tce.ignore_member_names = (flags & 0x08u) != 0;
   tce.prevent_type_widening = (flags & 0x10u) != 0;
   tce.force_type_validation = (flags & 0x20u) != 0;
+  // bits 6 to 9 select the resolved kinds
+  tce.use_xtypes_1_3_union_assignability = (flags & 0x400u) != 0;
   return tce;
 }
 

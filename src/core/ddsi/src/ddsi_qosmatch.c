@@ -246,9 +246,12 @@ bool ddsi_qos_match_mask_p (
       .ignore_string_bounds = true,
       .ignore_member_names = false,
       .prevent_type_widening = false,
-      .force_type_validation = false
+      .force_type_validation = false,
+      .use_xtypes_1_3_union_assignability = false
     };
     (void) dds_qget_type_consistency (rd_qos, &tce.kind, &tce.ignore_sequence_bounds, &tce.ignore_string_bounds, &tce.ignore_member_names, &tce.prevent_type_widening, &tce.force_type_validation);
+    // Local setting of the reader, not sent in discovery and so absent (false) for a proxy reader
+    (void) dds_qget_xtypes_1_3_union_assignability (rd_qos, &tce.use_xtypes_1_3_union_assignability);
 
     if (tce.kind == DDS_TYPE_CONSISTENCY_DISALLOW_TYPE_COERCION)
     {
