@@ -2691,6 +2691,10 @@ Everything below lands in the update, and its changed match decisions go in the 
     - No evidence was collected about the TypeObjects that Fast DDS, OpenDDS or Connext emit for enums declared with out-of-order `@value`s, or for bitmasks with out-of-order `@position`s.
     - Any vendor that emits declaration order is affected only for such declarations. IDL auto-numbering yields ascending values and positions, so for ordinary declarations declaration order is already canonical.
     - The risk is real but narrow. It is the reason for the warning in D2.
+    - **Checked 2026-12-14** in the qubuntu24 VM, against a library built from the PR 3 commits (Cyclone test program from dds-xtypes as subscriber). The probe declares `enum E { B=1, A=0 }` and `bitmask M { P3@3, P0@0 }` (bit bound 16) in a final struct, from XML.
+      - **RTI Connext 7.7.0 sorts both.** Cyclone fetched its TypeObjects (minimal ids differ from Cyclone's), validated them under the order rule and matched. With bit bound 8, Connext's XML `<bitset>` came out as a byte member; with 16 it is a bitmask.
+      - **TwinOaks CoreDX 6.14.1 keeps declaration order for both.** Cyclone refuses its types (`enum literal value 0 after 1, not in increasing order`; with `AllowInvalidExtensibility` for CoreDX's bitmask extensibility flag, `bitmask flag position 0 after 3, …`) and does not match; CoreDX reports a match on its side. The control with both declared in order matches and delivers samples.
+      - So D3 has to be revisited: as it stands the update stops matching CoreDX for every enum or bitmask declared out of value or position order.
     - Interop test before the update is released: exchange `enum E { @value(1) B, @value(0) A }` and `bitmask M { @position(3) P3, @position(0) P0 }` in a struct with each vendor, and check discovery and matching. If a vendor emits declaration order, revisit D3.
   - **Migration:**
     1. Release note naming the affected Cyclone versions: dynamic API from 11.0.0, XML type libraries from 11.1.0.
@@ -2727,7 +2731,7 @@ Everything below lands in the update, and its changed match decisions go in the 
   - The message should name 7.3.4.5.
   - WP-U accepts unsorted union labels and only traces them, because every deployed idlc emits them (integration C14).
 
-**D3. Lenience knob for unsorted literals.**
+**D3. Lenience knob for unsorted literals.** *Reopened 2026-12-14: CoreDX emits declaration order (section 4).*
 - A config option in the style of `AllowInvalidExtensibility` would need an order-independent comparison: sorted copies allocated inside `xt_is_assignable_from_enum`, plus an out-of-memory path in a bool function. The served TypeObjects would stay non-canonical.
 - **Recommendation:** no knob for now. The ascending-order workaround fixes Cyclone peers at the source without an upgrade.
 - Revisit only if the interop test in section 4 shows a major vendor emitting declaration order.
