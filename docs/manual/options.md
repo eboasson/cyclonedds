@@ -20,7 +20,7 @@ The default value is: `any`
 
 
 ### //CycloneDDS/Domain/Compatibility
-Children: [AllowInvalidExtensibility](#cycloneddsdomaincompatibilityallowinvalidextensibility), [AllowInvalidTryConstruct](#cycloneddsdomaincompatibilityallowinvalidtryconstruct), [AllowMismatchingTypeId](#cycloneddsdomaincompatibilityallowmismatchingtypeid), [AllowRecursiveTypes](#cycloneddsdomaincompatibilityallowrecursivetypes), [AssumeRtiHasPmdEndpoints](#cycloneddsdomaincompatibilityassumertihaspmdendpoints), [ExplicitlyPublishQosSetToDefault](#cycloneddsdomaincompatibilityexplicitlypublishqossettodefault), [IgnoreTypeInformation](#cycloneddsdomaincompatibilityignoretypeinformation), [ManySocketsMode](#cycloneddsdomaincompatibilitymanysocketsmode), [ProtocolVersion](#cycloneddsdomaincompatibilityprotocolversion), [StandardsConformance](#cycloneddsdomaincompatibilitystandardsconformance)
+Children: [AllowInvalidExtensibility](#cycloneddsdomaincompatibilityallowinvalidextensibility), [AllowInvalidTryConstruct](#cycloneddsdomaincompatibilityallowinvalidtryconstruct), [AllowMismatchingTypeId](#cycloneddsdomaincompatibilityallowmismatchingtypeid), [AllowRecursiveTypes](#cycloneddsdomaincompatibilityallowrecursivetypes), [AllowUnsortedLiterals](#cycloneddsdomaincompatibilityallowunsortedliterals), [AssumeRtiHasPmdEndpoints](#cycloneddsdomaincompatibilityassumertihaspmdendpoints), [ExplicitlyPublishQosSetToDefault](#cycloneddsdomaincompatibilityexplicitlypublishqossettodefault), [IgnoreTypeInformation](#cycloneddsdomaincompatibilityignoretypeinformation), [ManySocketsMode](#cycloneddsdomaincompatibilitymanysocketsmode), [ProtocolVersion](#cycloneddsdomaincompatibilityprotocolversion), [StandardsConformance](#cycloneddsdomaincompatibilitystandardsconformance)
 
 The Compatibility element allows you to specify various settings related to compatibility with standards and with other DDSI implementations.
 
@@ -55,6 +55,16 @@ Boolean
 This option controls support for recursive XTypes. When disabled, TypeIdentifiers for strongly connected components and TypeObjects that contain recursive dependency cycles are rejected. This reduces the TypeLookup and type library attack surface at the cost of interoperability with applications that use recursive types.
 
 The default value is: `true`
+
+
+#### //CycloneDDS/Domain/Compatibility/AllowUnsortedLiterals
+Boolean
+
+The specification requires the literals of an enum type in increasing order of value and the flags of a bitmask type in increasing order of position. Setting this option makes the type library accept type objects that list them in another order. Cyclone DDS sorts them in its own representation of the type; the type object it received, and serves to others, does not change.
+
+This is for interoperability with implementations that list literals and flags in the order of declaration, such as TwinOaks CoreDX, and with types from the Dynamic Type API of Cyclone DDS from 11.0 and from XML type libraries from 11.1.
+
+The default value is: `false`
 
 
 #### //CycloneDDS/Domain/Compatibility/AssumeRtiHasPmdEndpoints
@@ -2182,9 +2192,9 @@ While none prevents any message from being written to a DDSI2 log file.
 The categorisation of tracing output is incomplete and hence most of the verbosity levels and categories are not of much use in the current release. This is an ongoing process and here we describe the target situation rather than the current situation. Currently, the most useful verbosity levels are config, fine and finest.
 
 The default value is: `none`
-<!--- generated from ddsi_config.h[a43cd8e6d8e92aad3c9ae6871dbe89eb4a006f98] -->
+<!--- generated from ddsi_config.h[acd14a3381e7bb3ff5019ccf1e7e5d224417d865] -->
 <!--- generated from ddsi_config.c[6fe191f4be50997fbf6608580efaae577ae51b06] -->
-<!--- generated from ddsi__cfgelems.h[b64d6624a4c6c8b6c96ab16ca8777d48c1ee4403] -->
+<!--- generated from ddsi__cfgelems.h[9d782e7fd8c47849a5f71bbc38aba896084f0f66] -->
 <!--- generated from cfgunits.h[05f093223fce107d24dd157ebaafa351dc9df752] -->
 <!--- generated from _confgen.h[6ce9b333d9f9482b592e5c3ee8363dcb8aa96978] -->
 <!--- generated from _confgen.c[f0cb14b75abca03c52b29273a2ef42ec1cf6f46d] -->

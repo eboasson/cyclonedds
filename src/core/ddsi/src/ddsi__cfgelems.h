@@ -1186,6 +1186,21 @@ static struct cfgelem compatibility_cfgelems[] = {
       "types with the extensibility flags all set to 0 and treats it as APPENDABLE "
       "instead.</p>"
     )),
+  BOOL("AllowUnsortedLiterals", NULL, 1, "false",
+    MEMBER(allow_unsorted_literals),
+    FUNCTIONS(0, uf_boolean, 0, pf_boolean),
+    DESCRIPTION(
+      "<p>The specification requires the literals of an enum type in "
+      "increasing order of value and the flags of a bitmask type in "
+      "increasing order of position. Setting this option makes the type "
+      "library accept type objects that list them in another order. Cyclone "
+      "DDS sorts them in its own representation of the type; the type object "
+      "it received, and serves to others, does not change.</p>\n"
+      "<p>This is for interoperability with implementations that list "
+      "literals and flags in the order of declaration, such as TwinOaks "
+      "CoreDX, and with types from the Dynamic Type API of Cyclone DDS from "
+      "11.0 and from XML type libraries from 11.1.</p>"
+    )),
   BOOL("AllowMismatchingTypeId", NULL, 1, "false",
     MEMBER(allow_mismatching_typeid),
     FUNCTIONS(0, uf_boolean, 0, pf_boolean),

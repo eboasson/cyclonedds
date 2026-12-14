@@ -21,14 +21,19 @@
 
 dds_entity_t typewrap_domain = 0, typewrap_participant = 0;
 
-void typewrap_init (void)
+void typewrap_init_with_config (const char *config_fragment)
 {
-  char *config = test_config_from_env (TYPEWRAP_CONFIG, 0);
+  char *config = test_config_from_env (config_fragment, 0);
   typewrap_domain = dds_create_domain (0, config);
   ddsrt_free (config);
   CU_ASSERT_GEQ_FATAL (typewrap_domain, 0);
   typewrap_participant = dds_create_participant (0, NULL, NULL);
   CU_ASSERT_GEQ_FATAL (typewrap_participant, 0);
+}
+
+void typewrap_init (void)
+{
+  typewrap_init_with_config (TYPEWRAP_CONFIG);
 }
 
 void typewrap_fini (void)

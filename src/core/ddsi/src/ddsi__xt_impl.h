@@ -197,6 +197,15 @@ struct xt_enum {
   DDS_XTypes_BitBound bit_bound;
   struct xt_enum_literal_seq literals;
   struct xt_type_detail detail;
+  /* Literals are always in increasing order of value. If the type object
+     the type was created from listed them in another order (accepted only
+     with Compatibility/AllowUnsortedLiterals), RECEIVED_ORDER[i] is the
+     index in LITERALS of its i-th literal, so that the type object can be
+     reproduced, and IMPLICIT_DEFAULT says that none of them had the default
+     flag and the flag was set on its first literal. RECEIVED_ORDER is NULL
+     otherwise. */
+  uint32_t *received_order;
+  bool implicit_default;
 };
 
 struct xt_bitflag {
@@ -213,6 +222,9 @@ struct xt_bitmask {
   DDS_XTypes_BitBound bit_bound;
   struct xt_bitflag_seq bitflags;
   struct xt_type_detail detail;
+  /* Flags are always in increasing order of position, RECEIVED_ORDER is as
+     for enums */
+  uint32_t *received_order;
 };
 
 struct xt_type

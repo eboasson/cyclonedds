@@ -45,26 +45,182 @@ struct union_member {
   int32_t label;
 };
 
-static void check_typeobject (
+/* Adds TYPEOBJ to the type library as a type object received for its type
+   identifier, and returns a reference to the type in TYPE */
+static dds_return_t add_typeobject (
     const struct DDS_XTypes_TypeObject *typeobj,
-    dds_return_t expected_ret)
+    struct ddsi_type **type)
 {
   ddsi_typeid_t typeid;
   dds_return_t ret = ddsi_typeobj_get_hash_id (typeobj, &typeid);
   CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
 
   struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
-  struct ddsi_type *type = NULL;
+  *type = NULL;
   ddsrt_mutex_lock (&gv->typelib_lock);
-  ret = ddsi_type_ref_id_locked (gv, &type, &typeid);
-  CU_ASSERT_EQ (ret, DDS_RETCODE_OK);
-  if (ret == DDS_RETCODE_OK)
-  {
-    ret = ddsi_type_add_typeobj (gv, type, typeobj);
-    CU_ASSERT_EQ (ret, expected_ret);
-    ddsi_type_unref_locked (gv, type);
-  }
+  ret = ddsi_type_ref_id_locked (gv, type, &typeid);
+  CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+  ret = ddsi_type_add_typeobj (gv, *type, typeobj);
   ddsrt_mutex_unlock (&gv->typelib_lock);
+  return ret;
+}
+
+static void unref_type (struct ddsi_type *type)
+{
+  struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  ddsi_type_unref_locked (gv, type);
+  ddsrt_mutex_unlock (&gv->typelib_lock);
+}
+
+static void check_typeobject (
+    const struct DDS_XTypes_TypeObject *typeobj,
+    dds_return_t expected_ret)
+{
+  struct ddsi_type *type;
+  dds_return_t ret = add_typeobject (typeobj, &type);
+  CU_ASSERT_EQ (ret, expected_ret);
+  unref_type (type);
+}
+
+#define MAX_TEST_LITERALS 5
+
+/* A complete or minimal enum or bitmask type object with its literals or
+   flags; the type object points into the buffer, so it cannot be copied */
+struct test_typeobject {
+  struct DDS_XTypes_TypeObject typeobj;
+  union {
+    struct DDS_XTypes_CompleteEnumeratedLiteral complete_literals[MAX_TEST_LITERALS];
+    struct DDS_XTypes_MinimalEnumeratedLiteral minimal_literals[MAX_TEST_LITERALS];
+    struct DDS_XTypes_CompleteBitflag complete_flags[MAX_TEST_LITERALS];
+    struct DDS_XTypes_MinimalBitflag minimal_flags[MAX_TEST_LITERALS];
+  } buf;
+};
+
+/* Initializes a final enum type object, a minimal one if NAME is NULL */
+static void init_enum_typeobject (
+    struct test_typeobject *t,
+    const char *name,
+    uint16_t bit_bound,
+    const struct enum_literal *literals,
+    uint32_t n_literals)
+{
+  CU_ASSERT_LEQ_FATAL (n_literals, MAX_TEST_LITERALS);
+  memset (t, 0, sizeof (*t));
+  if (name == NULL)
+  {
+    for (uint32_t n = 0; n < n_literals; n++)
+    {
+      t->buf.minimal_literals[n].common.value = literals[n].value;
+      t->buf.minimal_literals[n].common.flags = literals[n].flags;
+      ddsi_xt_get_namehash (t->buf.minimal_literals[n].detail.name_hash, literals[n].name);
+    }
+    t->typeobj = (struct DDS_XTypes_TypeObject) {
+      ._d = DDS_XTypes_EK_MINIMAL,
+      ._u.minimal = {
+        ._d = DDS_XTypes_TK_ENUM,
+        ._u.enumerated_type = {
+          .enum_flags = DDS_XTypes_IS_FINAL,
+          .header = { .common = { .bit_bound = bit_bound } },
+          .literal_seq = {
+            ._maximum = n_literals,
+            ._length = n_literals,
+            ._buffer = t->buf.minimal_literals,
+            ._release = false
+          }
+        }
+      }
+    };
+  }
+  else
+  {
+    for (uint32_t n = 0; n < n_literals; n++)
+    {
+      t->buf.complete_literals[n].common.value = literals[n].value;
+      t->buf.complete_literals[n].common.flags = literals[n].flags;
+      ddsrt_strlcpy (t->buf.complete_literals[n].detail.name, literals[n].name, sizeof (t->buf.complete_literals[n].detail.name));
+    }
+    t->typeobj = (struct DDS_XTypes_TypeObject) {
+      ._d = DDS_XTypes_EK_COMPLETE,
+      ._u.complete = {
+        ._d = DDS_XTypes_TK_ENUM,
+        ._u.enumerated_type = {
+          .enum_flags = DDS_XTypes_IS_FINAL,
+          .header = { .common = { .bit_bound = bit_bound } },
+          .literal_seq = {
+            ._maximum = n_literals,
+            ._length = n_literals,
+            ._buffer = t->buf.complete_literals,
+            ._release = false
+          }
+        }
+      }
+    };
+    ddsrt_strlcpy (t->typeobj._u.complete._u.enumerated_type.header.detail.type_name, name,
+        sizeof (t->typeobj._u.complete._u.enumerated_type.header.detail.type_name));
+  }
+}
+
+/* Initializes a final bitmask type object, a minimal one if NAME is NULL */
+static void init_bitmask_typeobject (
+    struct test_typeobject *t,
+    const char *name,
+    uint16_t bit_bound,
+    const struct bitflag *bitflags,
+    uint32_t n_bitflags)
+{
+  CU_ASSERT_LEQ_FATAL (n_bitflags, MAX_TEST_LITERALS);
+  memset (t, 0, sizeof (*t));
+  if (name == NULL)
+  {
+    for (uint32_t n = 0; n < n_bitflags; n++)
+    {
+      t->buf.minimal_flags[n].common.position = bitflags[n].position;
+      ddsi_xt_get_namehash (t->buf.minimal_flags[n].detail.name_hash, bitflags[n].name);
+    }
+    t->typeobj = (struct DDS_XTypes_TypeObject) {
+      ._d = DDS_XTypes_EK_MINIMAL,
+      ._u.minimal = {
+        ._d = DDS_XTypes_TK_BITMASK,
+        ._u.bitmask_type = {
+          .bitmask_flags = DDS_XTypes_IS_FINAL,
+          .header = { .common = { .bit_bound = bit_bound } },
+          .flag_seq = {
+            ._maximum = n_bitflags,
+            ._length = n_bitflags,
+            ._buffer = t->buf.minimal_flags,
+            ._release = false
+          }
+        }
+      }
+    };
+  }
+  else
+  {
+    for (uint32_t n = 0; n < n_bitflags; n++)
+    {
+      t->buf.complete_flags[n].common.position = bitflags[n].position;
+      ddsrt_strlcpy (t->buf.complete_flags[n].detail.name, bitflags[n].name, sizeof (t->buf.complete_flags[n].detail.name));
+    }
+    t->typeobj = (struct DDS_XTypes_TypeObject) {
+      ._d = DDS_XTypes_EK_COMPLETE,
+      ._u.complete = {
+        ._d = DDS_XTypes_TK_BITMASK,
+        ._u.bitmask_type = {
+          .bitmask_flags = DDS_XTypes_IS_FINAL,
+          .header = { .common = { .bit_bound = bit_bound } },
+          .flag_seq = {
+            ._maximum = n_bitflags,
+            ._length = n_bitflags,
+            ._buffer = t->buf.complete_flags,
+            ._release = false
+          }
+        }
+      }
+    };
+    ddsrt_strlcpy (t->typeobj._u.complete._u.bitmask_type.header.detail.type_name, name,
+        sizeof (t->typeobj._u.complete._u.bitmask_type.header.detail.type_name));
+  }
 }
 
 static void check_enum_typeobject (
@@ -74,35 +230,9 @@ static void check_enum_typeobject (
     uint32_t n_literals,
     dds_return_t expected_ret)
 {
-  struct DDS_XTypes_CompleteEnumeratedLiteral literal_buf[5] = {0};
-  CU_ASSERT_LEQ_FATAL (n_literals, sizeof (literal_buf) / sizeof (literal_buf[0]));
-  for (uint32_t n = 0; n < n_literals; n++)
-  {
-    literal_buf[n].common.value = literals[n].value;
-    literal_buf[n].common.flags = literals[n].flags;
-    ddsrt_strlcpy (literal_buf[n].detail.name, literals[n].name, sizeof (literal_buf[n].detail.name));
-  }
-
-  struct DDS_XTypes_TypeObject typeobj = {
-    ._d = DDS_XTypes_EK_COMPLETE,
-    ._u.complete = {
-      ._d = DDS_XTypes_TK_ENUM,
-      ._u.enumerated_type = {
-        .enum_flags = DDS_XTypes_IS_FINAL,
-        .header = { .common = { .bit_bound = bit_bound } },
-        .literal_seq = {
-          ._maximum = n_literals,
-          ._length = n_literals,
-          ._buffer = literal_buf,
-          ._release = false
-        }
-      }
-    }
-  };
-  ddsrt_strlcpy (typeobj._u.complete._u.enumerated_type.header.detail.type_name, name,
-      sizeof (typeobj._u.complete._u.enumerated_type.header.detail.type_name));
-
-  check_typeobject (&typeobj, expected_ret);
+  struct test_typeobject t;
+  init_enum_typeobject (&t, name, bit_bound, literals, n_literals);
+  check_typeobject (&t.typeobj, expected_ret);
 }
 
 static void check_bitmask_typeobject (
@@ -112,34 +242,9 @@ static void check_bitmask_typeobject (
     uint32_t n_bitflags,
     dds_return_t expected_ret)
 {
-  struct DDS_XTypes_CompleteBitflag bitflag_buf[5] = {0};
-  CU_ASSERT_LEQ_FATAL (n_bitflags, sizeof (bitflag_buf) / sizeof (bitflag_buf[0]));
-  for (uint32_t n = 0; n < n_bitflags; n++)
-  {
-    bitflag_buf[n].common.position = bitflags[n].position;
-    ddsrt_strlcpy (bitflag_buf[n].detail.name, bitflags[n].name, sizeof (bitflag_buf[n].detail.name));
-  }
-
-  struct DDS_XTypes_TypeObject typeobj = {
-    ._d = DDS_XTypes_EK_COMPLETE,
-    ._u.complete = {
-      ._d = DDS_XTypes_TK_BITMASK,
-      ._u.bitmask_type = {
-        .bitmask_flags = DDS_XTypes_IS_FINAL,
-        .header = { .common = { .bit_bound = bit_bound } },
-        .flag_seq = {
-          ._maximum = n_bitflags,
-          ._length = n_bitflags,
-          ._buffer = bitflag_buf,
-          ._release = false
-        }
-      }
-    }
-  };
-  ddsrt_strlcpy (typeobj._u.complete._u.bitmask_type.header.detail.type_name, name,
-      sizeof (typeobj._u.complete._u.bitmask_type.header.detail.type_name));
-
-  check_typeobject (&typeobj, expected_ret);
+  struct test_typeobject t;
+  init_bitmask_typeobject (&t, name, bit_bound, bitflags, n_bitflags);
+  check_typeobject (&t.typeobj, expected_ret);
 }
 
 static void check_enum_typeobject_minimal (
@@ -148,32 +253,7 @@ static void check_enum_typeobject_minimal (
     uint32_t n_literals,
     dds_return_t expected_ret)
 {
-  struct DDS_XTypes_MinimalEnumeratedLiteral literal_buf[5] = {0};
-  CU_ASSERT_LEQ_FATAL (n_literals, sizeof (literal_buf) / sizeof (literal_buf[0]));
-  for (uint32_t n = 0; n < n_literals; n++)
-  {
-    literal_buf[n].common.value = literals[n].value;
-    literal_buf[n].common.flags = literals[n].flags;
-    ddsi_xt_get_namehash (literal_buf[n].detail.name_hash, literals[n].name);
-  }
-
-  struct DDS_XTypes_TypeObject typeobj = {
-    ._d = DDS_XTypes_EK_MINIMAL,
-    ._u.minimal = {
-      ._d = DDS_XTypes_TK_ENUM,
-      ._u.enumerated_type = {
-        .enum_flags = DDS_XTypes_IS_FINAL,
-        .header = { .common = { .bit_bound = bit_bound } },
-        .literal_seq = {
-          ._maximum = n_literals,
-          ._length = n_literals,
-          ._buffer = literal_buf,
-          ._release = false
-        }
-      }
-    }
-  };
-  check_typeobject (&typeobj, expected_ret);
+  check_enum_typeobject (NULL, bit_bound, literals, n_literals, expected_ret);
 }
 
 static void check_bitmask_typeobject_minimal (
@@ -182,31 +262,7 @@ static void check_bitmask_typeobject_minimal (
     uint32_t n_bitflags,
     dds_return_t expected_ret)
 {
-  struct DDS_XTypes_MinimalBitflag bitflag_buf[5] = {0};
-  CU_ASSERT_LEQ_FATAL (n_bitflags, sizeof (bitflag_buf) / sizeof (bitflag_buf[0]));
-  for (uint32_t n = 0; n < n_bitflags; n++)
-  {
-    bitflag_buf[n].common.position = bitflags[n].position;
-    ddsi_xt_get_namehash (bitflag_buf[n].detail.name_hash, bitflags[n].name);
-  }
-
-  struct DDS_XTypes_TypeObject typeobj = {
-    ._d = DDS_XTypes_EK_MINIMAL,
-    ._u.minimal = {
-      ._d = DDS_XTypes_TK_BITMASK,
-      ._u.bitmask_type = {
-        .bitmask_flags = DDS_XTypes_IS_FINAL,
-        .header = { .common = { .bit_bound = bit_bound } },
-        .flag_seq = {
-          ._maximum = n_bitflags,
-          ._length = n_bitflags,
-          ._buffer = bitflag_buf,
-          ._release = false
-        }
-      }
-    }
-  };
-  check_typeobject (&typeobj, expected_ret);
+  check_bitmask_typeobject (NULL, bit_bound, bitflags, n_bitflags, expected_ret);
 }
 
 static void check_struct_typeobject (
@@ -889,6 +945,7 @@ struct order_warning_count {
   const char *type_name;
   ddsrt_atomic_uint32_t warnings;
   ddsrt_atomic_uint32_t warnings_naming_type;
+  ddsrt_atomic_uint32_t warnings_naming_option;
 };
 
 static void order_warning_logsink (void *varg, const dds_log_data_t *msg)
@@ -899,6 +956,8 @@ static void order_warning_logsink (void *varg, const dds_log_data_t *msg)
     ddsrt_atomic_inc32 (&arg->warnings);
     if (strstr (msg->message, arg->type_name))
       ddsrt_atomic_inc32 (&arg->warnings_naming_type);
+    if (strstr (msg->message, "Compatibility/AllowUnsortedLiterals"))
+      ddsrt_atomic_inc32 (&arg->warnings_naming_option);
   }
 }
 
@@ -906,12 +965,13 @@ CU_Test (ddsc_typewrap, unsorted_typeobject_warning, .init = typewrap_init, .fin
 {
   /* A type refused for the order of its literals or flags may come from a peer
      that used to match, so the refusal is logged as a warning that names the
-     type and the section of the specification */
+     type, the section of the specification and the option that accepts it */
   struct order_warning_count count = { .type_name = NULL };
 
   count.type_name = "UnsortedEnumWarning";
   ddsrt_atomic_st32 (&count.warnings, 0);
   ddsrt_atomic_st32 (&count.warnings_naming_type, 0);
+  ddsrt_atomic_st32 (&count.warnings_naming_option, 0);
   dds_set_log_sink (order_warning_logsink, &count);
   const struct enum_literal unsorted_literals[] = {
     { "UnsortedEnumWarningA", 1 },
@@ -922,10 +982,12 @@ CU_Test (ddsc_typewrap, unsorted_typeobject_warning, .init = typewrap_init, .fin
   dds_set_log_sink (NULL, NULL);
   CU_ASSERT_EQ (ddsrt_atomic_ld32 (&count.warnings), 1);
   CU_ASSERT_EQ (ddsrt_atomic_ld32 (&count.warnings_naming_type), 1);
+  CU_ASSERT_EQ (ddsrt_atomic_ld32 (&count.warnings_naming_option), 1);
 
   count.type_name = "UnsortedBitmaskWarning";
   ddsrt_atomic_st32 (&count.warnings, 0);
   ddsrt_atomic_st32 (&count.warnings_naming_type, 0);
+  ddsrt_atomic_st32 (&count.warnings_naming_option, 0);
   dds_set_log_sink (order_warning_logsink, &count);
   const struct bitflag unsorted_flags[] = {
     { "UnsortedBitmaskWarningA", 2 },
@@ -936,6 +998,712 @@ CU_Test (ddsc_typewrap, unsorted_typeobject_warning, .init = typewrap_init, .fin
   dds_set_log_sink (NULL, NULL);
   CU_ASSERT_EQ (ddsrt_atomic_ld32 (&count.warnings), 1);
   CU_ASSERT_EQ (ddsrt_atomic_ld32 (&count.warnings_naming_type), 1);
+  CU_ASSERT_EQ (ddsrt_atomic_ld32 (&count.warnings_naming_option), 1);
+}
+
+/* For a type object received with literals or flags out of order, the type
+   library keeps a copy sorted by value or position if AllowUnsortedLiterals
+   is set */
+#define ALLOW_UNSORTED_LITERALS "<Compatibility><AllowUnsortedLiterals>true</AllowUnsortedLiterals></Compatibility>"
+
+static void typewrap_allow_unsorted_init (void)
+{
+  typewrap_init_with_config (TYPEWRAP_CONFIG "," ALLOW_UNSORTED_LITERALS);
+}
+
+static void typewrap_allow_unsorted_trace_init (void)
+{
+  typewrap_init_with_config (TYPEWRAP_CONFIG "," ALLOW_UNSORTED_LITERALS
+      "<Tracing><Category>trace</Category><OutputFile>stdout</OutputFile></Tracing>");
+}
+
+CU_Test (ddsc_typewrap, unsorted_typeobject_allowed, .init = typewrap_allow_unsorted_init, .fini = typewrap_fini)
+{
+  const struct enum_literal unsorted[] = {
+    { "UnsortedA", 1 },
+    { "UnsortedB", 0 }
+  };
+  check_enum_typeobject ("Unsorted", 4, unsorted,
+      sizeof (unsorted) / sizeof (unsorted[0]), DDS_RETCODE_OK);
+  check_enum_typeobject_minimal (4, unsorted,
+      sizeof (unsorted) / sizeof (unsorted[0]), DDS_RETCODE_OK);
+
+  const struct enum_literal unsorted_negative[] = {
+    { "UnsortedNegativeX", 0 },
+    { "UnsortedNegativeY", -1 },
+    { "UnsortedNegativeZ", INT32_MIN }
+  };
+  check_enum_typeobject ("UnsortedNegative", 32, unsorted_negative,
+      sizeof (unsorted_negative) / sizeof (unsorted_negative[0]), DDS_RETCODE_OK);
+
+  const struct enum_literal unsorted_default[] = {
+    { "UnsortedDefaultA", 2, 0 },
+    { "UnsortedDefaultB", 0, DDS_XTypes_IS_DEFAULT },
+    { "UnsortedDefaultC", 1, 0 }
+  };
+  check_enum_typeobject ("UnsortedDefault", 4, unsorted_default,
+      sizeof (unsorted_default) / sizeof (unsorted_default[0]), DDS_RETCODE_OK);
+  check_enum_typeobject_minimal (4, unsorted_default,
+      sizeof (unsorted_default) / sizeof (unsorted_default[0]), DDS_RETCODE_OK);
+
+  const struct bitflag unsorted_flags[] = {
+    { "P2", 2 },
+    { "P0", 0 }
+  };
+  check_bitmask_typeobject ("UnsortedBitflags", 8, unsorted_flags,
+      sizeof (unsorted_flags) / sizeof (unsorted_flags[0]), DDS_RETCODE_OK);
+  check_bitmask_typeobject_minimal (8, unsorted_flags,
+      sizeof (unsorted_flags) / sizeof (unsorted_flags[0]), DDS_RETCODE_OK);
+
+  const struct bitflag unsorted_wide_flags[] = {
+    { "P63", 63 },
+    { "P31", 31 },
+    { "P0", 0 }
+  };
+  check_bitmask_typeobject ("UnsortedWideBitflags", 64, unsorted_wide_flags,
+      sizeof (unsorted_wide_flags) / sizeof (unsorted_wide_flags[0]), DDS_RETCODE_OK);
+
+  /* The other rules still apply after sorting */
+  const struct enum_literal unsorted_with_duplicate[] = {
+    { "UnsortedWithDuplicateA", 7 },
+    { "UnsortedWithDuplicateB", 0 },
+    { "UnsortedWithDuplicateC", 5 },
+    { "UnsortedWithDuplicateD", 0 }
+  };
+  check_enum_typeobject ("UnsortedWithDuplicate", 4, unsorted_with_duplicate,
+      sizeof (unsorted_with_duplicate) / sizeof (unsorted_with_duplicate[0]), DDS_RETCODE_BAD_PARAMETER);
+  check_enum_typeobject_minimal (4, unsorted_with_duplicate,
+      sizeof (unsorted_with_duplicate) / sizeof (unsorted_with_duplicate[0]), DDS_RETCODE_BAD_PARAMETER);
+
+  const struct enum_literal unsorted_with_duplicate_run[] = {
+    { "UnsortedWithDuplicateRunA", 6 },
+    { "UnsortedWithDuplicateRunB", 2 },
+    { "UnsortedWithDuplicateRunC", 2 },
+    { "UnsortedWithDuplicateRunD", 1 },
+    { "UnsortedWithDuplicateRunE", 2 }
+  };
+  check_enum_typeobject ("UnsortedWithDuplicateRun", 4, unsorted_with_duplicate_run,
+      sizeof (unsorted_with_duplicate_run) / sizeof (unsorted_with_duplicate_run[0]), DDS_RETCODE_BAD_PARAMETER);
+
+  const struct enum_literal unsorted_duplicate_name[] = {
+    { "UnsortedDuplicateNameA", 1 },
+    { "UnsortedDuplicateNameB", 0 },
+    { "UnsortedDuplicateNameA", 2 }
+  };
+  check_enum_typeobject ("UnsortedDuplicateName", 4, unsorted_duplicate_name,
+      sizeof (unsorted_duplicate_name) / sizeof (unsorted_duplicate_name[0]), DDS_RETCODE_BAD_PARAMETER);
+
+  const struct enum_literal unsorted_two_defaults[] = {
+    { "UnsortedTwoDefaultsA", 1, DDS_XTypes_IS_DEFAULT },
+    { "UnsortedTwoDefaultsB", 0, DDS_XTypes_IS_DEFAULT }
+  };
+  check_enum_typeobject ("UnsortedTwoDefaults", 4, unsorted_two_defaults,
+      sizeof (unsorted_two_defaults) / sizeof (unsorted_two_defaults[0]), DDS_RETCODE_BAD_PARAMETER);
+  check_enum_typeobject_minimal (4, unsorted_two_defaults,
+      sizeof (unsorted_two_defaults) / sizeof (unsorted_two_defaults[0]), DDS_RETCODE_BAD_PARAMETER);
+
+  const struct enum_literal unsorted_too_large[] = {
+    { "UnsortedTooLargeA", 2 },
+    { "UnsortedTooLargeB", 0 }
+  };
+  check_enum_typeobject ("UnsortedTooLarge", 2, unsorted_too_large,
+      sizeof (unsorted_too_large) / sizeof (unsorted_too_large[0]), DDS_RETCODE_BAD_PARAMETER);
+
+  const struct bitflag unsorted_flags_with_duplicate[] = {
+    { "UnsortedWithDuplicateA", 7 },
+    { "UnsortedWithDuplicateB", 2 },
+    { "UnsortedWithDuplicateC", 5 },
+    { "UnsortedWithDuplicateD", 2 }
+  };
+  check_bitmask_typeobject ("UnsortedWithDuplicateBitflag", 8, unsorted_flags_with_duplicate,
+      sizeof (unsorted_flags_with_duplicate) / sizeof (unsorted_flags_with_duplicate[0]), DDS_RETCODE_BAD_PARAMETER);
+  check_bitmask_typeobject_minimal (8, unsorted_flags_with_duplicate,
+      sizeof (unsorted_flags_with_duplicate) / sizeof (unsorted_flags_with_duplicate[0]), DDS_RETCODE_BAD_PARAMETER);
+
+  const struct bitflag unsorted_flags_duplicate_name[] = {
+    { "UnsortedDuplicateNameA", 3 },
+    { "UnsortedDuplicateNameB", 0 },
+    { "UnsortedDuplicateNameA", 1 }
+  };
+  check_bitmask_typeobject ("UnsortedDuplicateNameBitflag", 8, unsorted_flags_duplicate_name,
+      sizeof (unsorted_flags_duplicate_name) / sizeof (unsorted_flags_duplicate_name[0]), DDS_RETCODE_BAD_PARAMETER);
+
+  const struct bitflag unsorted_flags_too_large[] = {
+    { "UnsortedTooLargeA", 8 },
+    { "UnsortedTooLargeB", 0 }
+  };
+  check_bitmask_typeobject ("UnsortedTooLargeBitflag", 8, unsorted_flags_too_large,
+      sizeof (unsorted_flags_too_large) / sizeof (unsorted_flags_too_large[0]), DDS_RETCODE_BAD_PARAMETER);
+}
+
+static void check_sorted_enum (
+    const struct enum_literal *literals,
+    uint32_t n_literals,
+    const uint32_t *expected_order,
+    uint32_t expected_default)
+{
+  for (int minimal = 0; minimal <= 1; minimal++)
+  {
+    struct test_typeobject t;
+    init_enum_typeobject (&t, minimal ? NULL : "SortedEnum", 8, literals, n_literals);
+    struct ddsi_type *type;
+    CU_ASSERT_EQ_FATAL (add_typeobject (&t.typeobj, &type), DDS_RETCODE_OK);
+    const struct xt_enum *e = &type->xt._u.enum_type;
+    CU_ASSERT_EQ_FATAL (e->literals.length, n_literals);
+    for (uint32_t k = 0; k < n_literals; k++)
+    {
+      const struct enum_literal *l = &literals[expected_order[k]];
+      DDS_XTypes_NameHash name_hash;
+      ddsi_xt_get_namehash (name_hash, l->name);
+      CU_ASSERT_EQ (e->literals.seq[k].value, l->value);
+      CU_ASSERT_EQ (memcmp (e->literals.seq[k].detail.name_hash, name_hash, sizeof (name_hash)), 0);
+      /* The default stays the same, with or without the flag in the type object */
+      CU_ASSERT_EQ ((e->literals.seq[k].flags & DDS_XTypes_IS_DEFAULT) != 0, expected_order[k] == expected_default);
+    }
+    unref_type (type);
+  }
+}
+
+static void check_sorted_bitmask (
+    const struct bitflag *bitflags,
+    uint32_t n_bitflags,
+    const uint32_t *expected_order)
+{
+  for (int minimal = 0; minimal <= 1; minimal++)
+  {
+    struct test_typeobject t;
+    init_bitmask_typeobject (&t, minimal ? NULL : "SortedBitmask", 16, bitflags, n_bitflags);
+    struct ddsi_type *type;
+    CU_ASSERT_EQ_FATAL (add_typeobject (&t.typeobj, &type), DDS_RETCODE_OK);
+    const struct xt_bitmask *b = &type->xt._u.bitmask;
+    CU_ASSERT_EQ_FATAL (b->bitflags.length, n_bitflags);
+    for (uint32_t k = 0; k < n_bitflags; k++)
+    {
+      const struct bitflag *f = &bitflags[expected_order[k]];
+      DDS_XTypes_NameHash name_hash;
+      ddsi_xt_get_namehash (name_hash, f->name);
+      CU_ASSERT_EQ (b->bitflags.seq[k].position, f->position);
+      CU_ASSERT_EQ (memcmp (b->bitflags.seq[k].detail.name_hash, name_hash, sizeof (name_hash)), 0);
+    }
+    unref_type (type);
+  }
+}
+
+CU_Test (ddsc_typewrap, unsorted_typeobject_sorted_copy, .init = typewrap_allow_unsorted_init, .fini = typewrap_fini)
+{
+  /* Without a default flag, the default is the first literal in the type
+     object, so the flag goes with it */
+  const struct enum_literal no_default[] = {
+    { "A", 2, 0 },
+    { "B", 0, 0 },
+    { "C", -1, 0 },
+    { "D", 1, 0 }
+  };
+  check_sorted_enum (no_default, sizeof (no_default) / sizeof (no_default[0]), (const uint32_t[]) { 2, 1, 3, 0 }, 0);
+
+  const struct enum_literal with_default[] = {
+    { "A", 2, 0 },
+    { "B", 0, 0 },
+    { "C", -1, DDS_XTypes_IS_DEFAULT },
+    { "D", 1, 0 }
+  };
+  check_sorted_enum (with_default, sizeof (with_default) / sizeof (with_default[0]), (const uint32_t[]) { 2, 1, 3, 0 }, 2);
+
+  /* A type object in increasing order is used as it is, without adding the
+     flag to the first literal */
+  const struct enum_literal sorted[] = {
+    { "A", 0, 0 },
+    { "B", 1, 0 }
+  };
+  check_sorted_enum (sorted, sizeof (sorted) / sizeof (sorted[0]), (const uint32_t[]) { 0, 1 }, UINT32_MAX);
+
+  const struct bitflag flags[] = {
+    { "P5", 5 },
+    { "P0", 0 },
+    { "P15", 15 },
+    { "P3", 3 }
+  };
+  check_sorted_bitmask (flags, sizeof (flags) / sizeof (flags[0]), (const uint32_t[]) { 1, 3, 0, 2 });
+}
+
+static void check_typeobject_hash (const struct DDS_XTypes_TypeObject *typeobj, const struct DDS_XTypes_TypeIdentifier *expected)
+{
+  ddsi_typeid_t typeid;
+  CU_ASSERT_EQ_FATAL (ddsi_typeobj_get_hash_id (typeobj, &typeid), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (ddsi_typeid_compare_impl (&typeid.x, expected), 0);
+  ddsi_typeid_fini (&typeid);
+}
+
+/* Checks that the type object served for TYPE has its type identifier, and
+   that the identifiers derived from TYPE are the received ones */
+static void check_served_typeobject (struct ddsi_type *type, const struct DDS_XTypes_TypeIdentifier *expected_minimal_id)
+{
+  struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  ddsi_typeobj_t *to = ddsi_type_get_typeobj (gv, type);
+  ddsrt_mutex_unlock (&gv->typelib_lock);
+  CU_ASSERT_NEQ_FATAL (to, NULL);
+  check_typeobject_hash (&to->x, &type->xt.id.x);
+  ddsi_typeobj_fini (to);
+  ddsrt_free (to);
+
+  struct DDS_XTypes_TypeIdentifier ti;
+  ddsi_xt_get_typeid_impl (&type->xt, &ti, type->xt.kind);
+  CU_ASSERT_EQ (ddsi_typeid_compare_impl (&ti, &type->xt.id.x), 0);
+  ddsi_typeid_fini_impl (&ti);
+  if (expected_minimal_id)
+  {
+    ddsi_xt_get_typeid_impl (&type->xt, &ti, DDSI_TYPEID_KIND_MINIMAL);
+    CU_ASSERT_EQ (ddsi_typeid_compare_impl (&ti, expected_minimal_id), 0);
+    ddsi_typeid_fini_impl (&ti);
+  }
+}
+
+/* Initializes a final struct type object with members numbered from 0, a
+   minimal one if NAME is NULL */
+static void init_final_struct_typeobject (
+    struct DDS_XTypes_TypeObject *typeobj,
+    struct DDS_XTypes_CompleteStructMember *complete_members,
+    struct DDS_XTypes_MinimalStructMember *minimal_members,
+    const char *name,
+    const char **member_names,
+    const struct DDS_XTypes_TypeIdentifier *member_type_ids,
+    uint32_t n_members)
+{
+  memset (typeobj, 0, sizeof (*typeobj));
+  for (uint32_t n = 0; n < n_members; n++)
+  {
+    struct DDS_XTypes_CommonStructMember common = {
+      .member_id = n, .member_flags = DDS_XTypes_TRY_CONSTRUCT1, .member_type_id = member_type_ids[n]
+    };
+    if (name == NULL)
+    {
+      memset (&minimal_members[n], 0, sizeof (minimal_members[n]));
+      minimal_members[n].common = common;
+      ddsi_xt_get_namehash (minimal_members[n].detail.name_hash, member_names[n]);
+    }
+    else
+    {
+      memset (&complete_members[n], 0, sizeof (complete_members[n]));
+      complete_members[n].common = common;
+      ddsrt_strlcpy (complete_members[n].detail.name, member_names[n], sizeof (complete_members[n].detail.name));
+    }
+  }
+  if (name == NULL)
+  {
+    typeobj->_d = DDS_XTypes_EK_MINIMAL;
+    typeobj->_u.minimal._d = DDS_XTypes_TK_STRUCTURE;
+    typeobj->_u.minimal._u.struct_type.struct_flags = DDS_XTypes_IS_FINAL;
+    typeobj->_u.minimal._u.struct_type.member_seq = (DDS_XTypes_MinimalStructMemberSeq) {
+      ._maximum = n_members, ._length = n_members, ._buffer = minimal_members, ._release = false
+    };
+  }
+  else
+  {
+    typeobj->_d = DDS_XTypes_EK_COMPLETE;
+    typeobj->_u.complete._d = DDS_XTypes_TK_STRUCTURE;
+    typeobj->_u.complete._u.struct_type.struct_flags = DDS_XTypes_IS_FINAL;
+    typeobj->_u.complete._u.struct_type.member_seq = (DDS_XTypes_CompleteStructMemberSeq) {
+      ._maximum = n_members, ._length = n_members, ._buffer = complete_members, ._release = false
+    };
+    ddsrt_strlcpy (typeobj->_u.complete._u.struct_type.header.detail.type_name, name,
+        sizeof (typeobj->_u.complete._u.struct_type.header.detail.type_name));
+  }
+}
+
+CU_Test (ddsc_typewrap, unsorted_typeobject_served_unchanged, .init = typewrap_allow_unsorted_init, .fini = typewrap_fini)
+{
+  /* The type object that Cyclone serves for a received type, in a TypeLookup
+     reply for example, is the received one: the sorted copy must not change
+     it, nor the identifiers derived from it */
+  const struct enum_literal literals[] = {
+    { "ServedA", 1, 0 },
+    { "ServedB", 0, 0 },
+    { "ServedC", 2, 0 }
+  };
+  const uint32_t n_literals = sizeof (literals) / sizeof (literals[0]);
+  const struct bitflag flags[] = {
+    { "ServedP3", 3 },
+    { "ServedP0", 0 }
+  };
+  const uint32_t n_flags = sizeof (flags) / sizeof (flags[0]);
+
+  struct test_typeobject enum_m, enum_c, bitmask_m, bitmask_c;
+  init_enum_typeobject (&enum_m, NULL, 8, literals, n_literals);
+  init_enum_typeobject (&enum_c, "ServedEnum", 8, literals, n_literals);
+  init_bitmask_typeobject (&bitmask_m, NULL, 8, flags, n_flags);
+  init_bitmask_typeobject (&bitmask_c, "ServedBitmask", 8, flags, n_flags);
+
+  struct ddsi_type *types[6];
+  CU_ASSERT_EQ_FATAL (add_typeobject (&enum_m.typeobj, &types[0]), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (add_typeobject (&enum_c.typeobj, &types[1]), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (add_typeobject (&bitmask_m.typeobj, &types[2]), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (add_typeobject (&bitmask_c.typeobj, &types[3]), DDS_RETCODE_OK);
+  /* Sorting happened */
+  CU_ASSERT_EQ (types[1]->xt._u.enum_type.literals.seq[0].value, 0);
+  CU_ASSERT_EQ (types[3]->xt._u.bitmask.bitflags.seq[0].position, 0);
+
+  check_served_typeobject (types[0], NULL);
+  check_served_typeobject (types[1], &types[0]->xt.id.x);
+  check_served_typeobject (types[2], NULL);
+  check_served_typeobject (types[3], &types[2]->xt.id.x);
+
+  /* In a struct, the members refer to the received identifiers */
+  const char *member_names[] = { "e", "m" };
+  struct DDS_XTypes_TypeIdentifier member_ids_m[] = { types[0]->xt.id.x, types[2]->xt.id.x };
+  struct DDS_XTypes_TypeIdentifier member_ids_c[] = { types[1]->xt.id.x, types[3]->xt.id.x };
+  struct DDS_XTypes_MinimalStructMember minimal_members[2];
+  struct DDS_XTypes_CompleteStructMember complete_members[2];
+  struct DDS_XTypes_TypeObject struct_m, struct_c;
+  init_final_struct_typeobject (&struct_m, NULL, minimal_members, NULL, member_names, member_ids_m, 2);
+  init_final_struct_typeobject (&struct_c, complete_members, NULL, "ServedStruct", member_names, member_ids_c, 2);
+  CU_ASSERT_EQ_FATAL (add_typeobject (&struct_m, &types[4]), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (add_typeobject (&struct_c, &types[5]), DDS_RETCODE_OK);
+  check_served_typeobject (types[4], NULL);
+  check_served_typeobject (types[5], &types[4]->xt.id.x);
+
+  for (int n = 5; n >= 0; n--)
+    unref_type (types[n]);
+
+  /* A default flag in the type object stays where it is, also on the first
+     literal */
+  const struct enum_literal first_default[] = {
+    { "ServedFirstDefaultA", 1, DDS_XTypes_IS_DEFAULT },
+    { "ServedFirstDefaultB", 0, 0 },
+    { "ServedFirstDefaultC", 2, 0 }
+  };
+  const struct enum_literal later_default[] = {
+    { "ServedLaterDefaultA", 1, 0 },
+    { "ServedLaterDefaultB", 0, 0 },
+    { "ServedLaterDefaultC", 2, DDS_XTypes_IS_DEFAULT }
+  };
+  const struct enum_literal *defaults[] = { first_default, later_default };
+  for (int k = 0; k < 2; k++)
+  {
+    init_enum_typeobject (&enum_m, NULL, 8, defaults[k], 3);
+    init_enum_typeobject (&enum_c, k == 0 ? "ServedFirstDefault" : "ServedLaterDefault", 8, defaults[k], 3);
+    CU_ASSERT_EQ_FATAL (add_typeobject (&enum_m.typeobj, &types[0]), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (add_typeobject (&enum_c.typeobj, &types[1]), DDS_RETCODE_OK);
+    CU_ASSERT_EQ (types[1]->xt._u.enum_type.literals.seq[0].value, 0);
+    check_served_typeobject (types[0], NULL);
+    check_served_typeobject (types[1], &types[0]->xt.id.x);
+    unref_type (types[1]);
+    unref_type (types[0]);
+  }
+}
+
+CU_Test (ddsc_typewrap, unsorted_typeobject_assignability, .init = typewrap_allow_unsorted_init, .fini = typewrap_fini)
+{
+  /* A received type with literals out of order is assignable to and from the
+     same type with the literals in increasing order, as a local type has
+     them */
+  struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+  const dds_type_consistency_enforcement_qospolicy_t tce = { .kind = DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION };
+  struct ddsi_non_assignability_reason reason;
+
+  const struct enum_literal unsorted[] = {
+    { "A", 1, 0 },
+    { "B", 0, 0 },
+    { "C", 2, 0 }
+  };
+  const struct enum_literal sorted[] = {
+    { "B", 0, 0 },
+    { "A", 1, 0 },
+    { "C", 2, 0 }
+  };
+  const struct enum_literal renamed[] = {
+    { "A", 0, 0 },
+    { "B", 1, 0 },
+    { "C", 2, 0 }
+  };
+  const struct bitflag unsorted_flags[] = {
+    { "P3", 3 },
+    { "P0", 0 }
+  };
+  const struct bitflag sorted_flags[] = {
+    { "P0", 0 },
+    { "P3", 3 }
+  };
+  for (int minimal = 0; minimal <= 1; minimal++)
+  {
+    struct test_typeobject t;
+    struct ddsi_type *t_unsorted, *t_sorted, *t_renamed, *b_unsorted, *b_sorted;
+    init_enum_typeobject (&t, minimal ? NULL : "E", 8, unsorted, 3);
+    CU_ASSERT_EQ_FATAL (add_typeobject (&t.typeobj, &t_unsorted), DDS_RETCODE_OK);
+    init_enum_typeobject (&t, minimal ? NULL : "E", 8, sorted, 3);
+    CU_ASSERT_EQ_FATAL (add_typeobject (&t.typeobj, &t_sorted), DDS_RETCODE_OK);
+    init_enum_typeobject (&t, minimal ? NULL : "E", 8, renamed, 3);
+    CU_ASSERT_EQ_FATAL (add_typeobject (&t.typeobj, &t_renamed), DDS_RETCODE_OK);
+    init_bitmask_typeobject (&t, minimal ? NULL : "M", 8, unsorted_flags, 2);
+    CU_ASSERT_EQ_FATAL (add_typeobject (&t.typeobj, &b_unsorted), DDS_RETCODE_OK);
+    init_bitmask_typeobject (&t, minimal ? NULL : "M", 8, sorted_flags, 2);
+    CU_ASSERT_EQ_FATAL (add_typeobject (&t.typeobj, &b_sorted), DDS_RETCODE_OK);
+
+    /* Different type objects, so different identifiers */
+    CU_ASSERT_NEQ (ddsi_typeid_compare (&t_unsorted->xt.id, &t_sorted->xt.id), 0);
+    CU_ASSERT_NEQ (ddsi_typeid_compare (&b_unsorted->xt.id, &b_sorted->xt.id), 0);
+
+    CU_ASSERT (ddsi_xt_is_assignable_from (gv, &t_sorted->xt, &t_unsorted->xt, &tce, &reason, 0));
+    CU_ASSERT (ddsi_xt_is_assignable_from (gv, &t_unsorted->xt, &t_sorted->xt, &tce, &reason, 0));
+    CU_ASSERT (ddsi_xt_is_assignable_from (gv, &b_sorted->xt, &b_unsorted->xt, &tce, &reason, 0));
+    CU_ASSERT (ddsi_xt_is_assignable_from (gv, &b_unsorted->xt, &b_sorted->xt, &tce, &reason, 0));
+    /* The names of the literals still matter */
+    CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &t_renamed->xt, &t_unsorted->xt, &tce, &reason, 0));
+    CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &t_unsorted->xt, &t_renamed->xt, &tce, &reason, 0));
+
+    unref_type (b_sorted);
+    unref_type (b_unsorted);
+    unref_type (t_renamed);
+    unref_type (t_sorted);
+    unref_type (t_unsorted);
+  }
+}
+
+/* Initializes a final union type object with a discriminator of type
+   DISC_TYPE_ID and members of type long with one label each, a minimal one
+   if NAME is NULL. The discriminator has the flags the Dynamic Type API
+   gives it. */
+static void init_final_union_typeobject (
+    struct DDS_XTypes_TypeObject *typeobj,
+    struct DDS_XTypes_CompleteUnionMember *complete_members,
+    struct DDS_XTypes_MinimalUnionMember *minimal_members,
+    int32_t *labels,
+    const char *name,
+    const struct DDS_XTypes_TypeIdentifier *disc_type_id,
+    const struct union_member *members,
+    uint32_t n_members)
+{
+  memset (typeobj, 0, sizeof (*typeobj));
+  for (uint32_t n = 0; n < n_members; n++)
+  {
+    labels[n] = members[n].label;
+    struct DDS_XTypes_CommonUnionMember common = {
+      .member_id = members[n].id, .member_flags = DDS_XTypes_TRY_CONSTRUCT1,
+      .type_id = { ._d = DDS_XTypes_TK_INT32 },
+      .label_seq = { ._maximum = 1, ._length = 1, ._buffer = &labels[n], ._release = false }
+    };
+    if (name == NULL)
+    {
+      memset (&minimal_members[n], 0, sizeof (minimal_members[n]));
+      minimal_members[n].common = common;
+      ddsi_xt_get_namehash (minimal_members[n].detail.name_hash, members[n].name);
+    }
+    else
+    {
+      memset (&complete_members[n], 0, sizeof (complete_members[n]));
+      complete_members[n].common = common;
+      ddsrt_strlcpy (complete_members[n].detail.name, members[n].name, sizeof (complete_members[n].detail.name));
+    }
+  }
+  const struct DDS_XTypes_CommonDiscriminatorMember disc = {
+    .member_flags = DDS_XTypes_TRY_CONSTRUCT1 | DDS_XTypes_IS_MUST_UNDERSTAND, .type_id = *disc_type_id
+  };
+  if (name == NULL)
+  {
+    typeobj->_d = DDS_XTypes_EK_MINIMAL;
+    typeobj->_u.minimal._d = DDS_XTypes_TK_UNION;
+    typeobj->_u.minimal._u.union_type.union_flags = DDS_XTypes_IS_FINAL;
+    typeobj->_u.minimal._u.union_type.discriminator.common = disc;
+    typeobj->_u.minimal._u.union_type.member_seq = (DDS_XTypes_MinimalUnionMemberSeq) {
+      ._maximum = n_members, ._length = n_members, ._buffer = minimal_members, ._release = false
+    };
+  }
+  else
+  {
+    typeobj->_d = DDS_XTypes_EK_COMPLETE;
+    typeobj->_u.complete._d = DDS_XTypes_TK_UNION;
+    typeobj->_u.complete._u.union_type.union_flags = DDS_XTypes_IS_FINAL;
+    typeobj->_u.complete._u.union_type.discriminator.common = disc;
+    typeobj->_u.complete._u.union_type.member_seq = (DDS_XTypes_CompleteUnionMemberSeq) {
+      ._maximum = n_members, ._length = n_members, ._buffer = complete_members, ._release = false
+    };
+    ddsrt_strlcpy (typeobj->_u.complete._u.union_type.header.detail.type_name, name,
+        sizeof (typeobj->_u.complete._u.union_type.header.detail.type_name));
+  }
+}
+
+enum nested_type { NESTED_E, NESTED_M, NESTED_U, NESTED_I, NESTED_S, NESTED_COUNT };
+
+static const struct union_member nested_union_members[] = {
+  { "a", 1, 1 },
+  { "b", 2, 0 }
+};
+
+/* Adds, as received type objects, enum E with LITERALS, bitmask M with
+   FLAGS, final union U switch (E) { case 1: long a; case 0: long b; }, final
+   struct I { M m; } and final struct S { U u; I i; E e; }, minimal ones if
+   MINIMAL. The final union and structs are not delimited, so for
+   assignability, those of the reader and the writer must be equivalent. */
+static void add_nested_typeobjects (bool minimal, const struct enum_literal *literals, uint32_t n_literals,
+    const struct bitflag *flags, uint32_t n_flags, struct ddsi_type *types[NESTED_COUNT])
+{
+  struct test_typeobject t;
+  init_enum_typeobject (&t, minimal ? NULL : "E", 32, literals, n_literals);
+  CU_ASSERT_EQ_FATAL (add_typeobject (&t.typeobj, &types[NESTED_E]), DDS_RETCODE_OK);
+  init_bitmask_typeobject (&t, minimal ? NULL : "M", 32, flags, n_flags);
+  CU_ASSERT_EQ_FATAL (add_typeobject (&t.typeobj, &types[NESTED_M]), DDS_RETCODE_OK);
+
+  struct DDS_XTypes_TypeObject typeobj;
+  int32_t labels[2];
+  struct DDS_XTypes_CompleteUnionMember complete_umembers[2];
+  struct DDS_XTypes_MinimalUnionMember minimal_umembers[2];
+  init_final_union_typeobject (&typeobj, complete_umembers, minimal_umembers, labels, minimal ? NULL : "U",
+      &types[NESTED_E]->xt.id.x, nested_union_members, 2);
+  CU_ASSERT_EQ_FATAL (add_typeobject (&typeobj, &types[NESTED_U]), DDS_RETCODE_OK);
+
+  struct DDS_XTypes_CompleteStructMember complete_members[3];
+  struct DDS_XTypes_MinimalStructMember minimal_members[3];
+  const char *i_names[] = { "m" };
+  const struct DDS_XTypes_TypeIdentifier i_ids[] = { types[NESTED_M]->xt.id.x };
+  init_final_struct_typeobject (&typeobj, complete_members, minimal_members, minimal ? NULL : "I", i_names, i_ids, 1);
+  CU_ASSERT_EQ_FATAL (add_typeobject (&typeobj, &types[NESTED_I]), DDS_RETCODE_OK);
+  const char *s_names[] = { "u", "i", "e" };
+  const struct DDS_XTypes_TypeIdentifier s_ids[] = { types[NESTED_U]->xt.id.x, types[NESTED_I]->xt.id.x, types[NESTED_E]->xt.id.x };
+  init_final_struct_typeobject (&typeobj, complete_members, minimal_members, minimal ? NULL : "S", s_names, s_ids, 3);
+  CU_ASSERT_EQ_FATAL (add_typeobject (&typeobj, &types[NESTED_S]), DDS_RETCODE_OK);
+}
+
+static void unref_nested_types (struct ddsi_type *types[NESTED_COUNT])
+{
+  for (int n = NESTED_COUNT - 1; n >= 0; n--)
+    unref_type (types[n]);
+}
+
+CU_Test (ddsc_typewrap, unsorted_typeobject_nested_assignability, .init = typewrap_allow_unsorted_init, .fini = typewrap_fini)
+{
+  /* A final type that uses a received enum or bitmask with literals out of
+     order is assignable only if it is equivalent to the type of the other
+     side. It must then be equivalent to the same type with the literals in
+     increasing order, as a local type has it. */
+  struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+  const dds_type_consistency_enforcement_qospolicy_t tce = { .kind = DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION };
+  struct ddsi_non_assignability_reason reason;
+
+  /* The local type, with the same contents, members and member ids as the
+     received ones. The Dynamic Type API sorts the literals, and flags the
+     first one added as the default. */
+  dds_dynamic_type_t de = dds_dynamic_type_create (typewrap_participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_ENUMERATION, .name = "E" });
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_enum_literal (&de, "A", DDS_DYNAMIC_ENUM_LITERAL_VALUE (1), false), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_enum_literal (&de, "B", DDS_DYNAMIC_ENUM_LITERAL_VALUE (0), false), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_enum_literal (&de, "C", DDS_DYNAMIC_ENUM_LITERAL_VALUE (2), false), DDS_RETCODE_OK);
+  dds_dynamic_type_t dm = dds_dynamic_type_create (typewrap_participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_BITMASK, .name = "M" });
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_bitmask_field (&dm, "P3", 3), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_bitmask_field (&dm, "P0", 0), DDS_RETCODE_OK);
+  dds_dynamic_type_t du = dds_dynamic_type_create (typewrap_participant, (dds_dynamic_type_descriptor_t) {
+    .kind = DDS_DYNAMIC_UNION, .name = "U", .discriminator_type = DDS_DYNAMIC_TYPE_SPEC (dds_dynamic_type_ref (&de))
+  });
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&du, DDS_DYNAMIC_TYPE_EXT_FINAL), DDS_RETCODE_OK);
+  for (uint32_t n = 0; n < 2; n++)
+  {
+    int32_t label = nested_union_members[n].label;
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&du, DDS_DYNAMIC_UNION_MEMBER_ID_PRIM (DDS_DYNAMIC_INT32,
+        nested_union_members[n].name, nested_union_members[n].id, 1, &label)), DDS_RETCODE_OK);
+  }
+  dds_dynamic_type_t di = dds_dynamic_type_create (typewrap_participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "I" });
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&di, DDS_DYNAMIC_TYPE_EXT_FINAL), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&di, DDS_DYNAMIC_MEMBER_ID (dm, "m", 0)), DDS_RETCODE_OK);
+  dds_dynamic_type_t ds = dds_dynamic_type_create (typewrap_participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "S" });
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&ds, DDS_DYNAMIC_TYPE_EXT_FINAL), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&ds, DDS_DYNAMIC_MEMBER_ID (du, "u", 0)), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&ds, DDS_DYNAMIC_MEMBER_ID (di, "i", 1)), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&ds, DDS_DYNAMIC_MEMBER_ID (de, "e", 2)), DDS_RETCODE_OK);
+  dds_typeinfo_t *type_info;
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_register (&ds, &type_info), DDS_RETCODE_OK);
+
+  const struct enum_literal unsorted[] = { { "A", 1, 0 }, { "B", 0, 0 }, { "C", 2, 0 } };
+  const struct enum_literal sorted[] = { { "B", 0, 0 }, { "A", 1, DDS_XTypes_IS_DEFAULT }, { "C", 2, 0 } };
+  const struct enum_literal sorted_other_default[] = { { "B", 0, 0 }, { "A", 1, 0 }, { "C", 2, 0 } };
+  const struct bitflag unsorted_flags[] = { { "P3", 3 }, { "P0", 0 } };
+  const struct bitflag sorted_flags[] = { { "P0", 0 }, { "P3", 3 } };
+  for (int minimal = 0; minimal <= 1; minimal++)
+  {
+    struct ddsi_type *local = ddsi_type_lookup (gv, minimal ? ddsi_typeinfo_minimal_typeid (type_info) : ddsi_typeinfo_complete_typeid (type_info));
+    CU_ASSERT_NEQ_FATAL (local, NULL);
+
+    /* The received type objects in increasing order are those of the local
+       type, so the local type is the sorted equivalent */
+    struct ddsi_type *sorted_types[NESTED_COUNT];
+    add_nested_typeobjects (minimal, sorted, 3, sorted_flags, 2, sorted_types);
+    CU_ASSERT_EQ (ddsi_typeid_compare (&sorted_types[NESTED_S]->xt.id, &local->xt.id), 0);
+    unref_nested_types (sorted_types);
+
+    struct ddsi_type *unsorted_enum[NESTED_COUNT], *unsorted_bitmask[NESTED_COUNT], *other_default[NESTED_COUNT];
+    add_nested_typeobjects (minimal, unsorted, 3, sorted_flags, 2, unsorted_enum);
+    add_nested_typeobjects (minimal, sorted, 3, unsorted_flags, 2, unsorted_bitmask);
+    add_nested_typeobjects (minimal, sorted_other_default, 3, sorted_flags, 2, other_default);
+    CU_ASSERT_NEQ (ddsi_typeid_compare (&unsorted_enum[NESTED_S]->xt.id, &local->xt.id), 0);
+    CU_ASSERT_NEQ (ddsi_typeid_compare (&unsorted_bitmask[NESTED_S]->xt.id, &local->xt.id), 0);
+
+    CU_ASSERT (ddsi_xt_is_assignable_from (gv, &local->xt, &unsorted_enum[NESTED_S]->xt, &tce, &reason, 0));
+    CU_ASSERT (ddsi_xt_is_assignable_from (gv, &unsorted_enum[NESTED_S]->xt, &local->xt, &tce, &reason, 0));
+    CU_ASSERT (ddsi_xt_is_assignable_from (gv, &local->xt, &unsorted_bitmask[NESTED_S]->xt, &tce, &reason, 0));
+    CU_ASSERT (ddsi_xt_is_assignable_from (gv, &unsorted_bitmask[NESTED_S]->xt, &local->xt, &tce, &reason, 0));
+    CU_ASSERT (ddsi_xt_is_assignable_from (gv, &unsorted_enum[NESTED_S]->xt, &unsorted_bitmask[NESTED_S]->xt, &tce, &reason, 0));
+    /* The default literal of an enum is part of the type: with B as the
+       default, the union and struct are not equivalent */
+    CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &other_default[NESTED_S]->xt, &unsorted_enum[NESTED_S]->xt, &tce, &reason, 0));
+    CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &unsorted_enum[NESTED_S]->xt, &other_default[NESTED_S]->xt, &tce, &reason, 0));
+
+    /* Assignability does not change the identifiers derived from the
+       received types */
+    check_served_typeobject (unsorted_enum[NESTED_S], NULL);
+    check_served_typeobject (unsorted_bitmask[NESTED_S], NULL);
+
+    unref_nested_types (other_default);
+    unref_nested_types (unsorted_bitmask);
+    unref_nested_types (unsorted_enum);
+  }
+  dds_free_typeinfo (type_info);
+  /* S owns the other types */
+  dds_dynamic_type_unref (&ds);
+}
+
+struct unsorted_log_count {
+  ddsrt_atomic_uint32_t warnings;
+  ddsrt_atomic_uint32_t sorted_traces;
+};
+
+static void unsorted_logsink (void *varg, const dds_log_data_t *msg)
+{
+  struct unsorted_log_count *arg = varg;
+  if ((msg->priority & DDS_LC_WARNING) && strstr (msg->message, "7.3.4.5"))
+    ddsrt_atomic_inc32 (&arg->warnings);
+  else if (strstr (msg->message, "7.3.4.5") && strstr (msg->message, "sorted") && strstr (msg->message, "UnsortedTrace"))
+    ddsrt_atomic_inc32 (&arg->sorted_traces);
+}
+
+CU_Test (ddsc_typewrap, unsorted_typeobject_trace, .init = typewrap_allow_unsorted_trace_init, .fini = typewrap_fini)
+{
+  /* With AllowUnsortedLiterals, the order is not a warning, but sorting is
+     traced, once for each type */
+  struct unsorted_log_count count;
+  ddsrt_atomic_st32 (&count.warnings, 0);
+  ddsrt_atomic_st32 (&count.sorted_traces, 0);
+  dds_set_log_sink (unsorted_logsink, &count);
+  dds_set_trace_sink (unsorted_logsink, &count);
+  const struct enum_literal literals[] = {
+    { "UnsortedTraceA", 1 },
+    { "UnsortedTraceB", 0 }
+  };
+  const struct bitflag flags[] = {
+    { "UnsortedTraceA", 2 },
+    { "UnsortedTraceB", 0 }
+  };
+  struct test_typeobject enum_t, bitmask_t;
+  init_enum_typeobject (&enum_t, "UnsortedTraceEnum", 4, literals, 2);
+  init_bitmask_typeobject (&bitmask_t, "UnsortedTraceBitmask", 8, flags, 2);
+  struct ddsi_type *types[4];
+  for (int n = 0; n < 2; n++)
+  {
+    CU_ASSERT_EQ (add_typeobject (&enum_t.typeobj, &types[2 * n]), DDS_RETCODE_OK);
+    CU_ASSERT_EQ (add_typeobject (&bitmask_t.typeobj, &types[2 * n + 1]), DDS_RETCODE_OK);
+  }
+  for (int n = 0; n < 4; n++)
+    unref_type (types[n]);
+  dds_set_log_sink (NULL, NULL);
+  dds_set_trace_sink (NULL, NULL);
+  CU_ASSERT_EQ (ddsrt_atomic_ld32 (&count.warnings), 0);
+  CU_ASSERT_EQ (ddsrt_atomic_ld32 (&count.sorted_traces), 2);
 }
 
 CU_Test (ddsc_typewrap, empty_bitmask_assignability, .init = typewrap_init, .fini = typewrap_fini)

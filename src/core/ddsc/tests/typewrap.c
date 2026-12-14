@@ -72,12 +72,7 @@ static void restore_allocator (void)
 
 static void typewrap_no_recursive_init (void)
 {
-  char *config = test_config_from_env (TYPEWRAP_CONFIG ",<Compatibility><AllowRecursiveTypes>false</AllowRecursiveTypes></Compatibility>", 0);
-  typewrap_domain = dds_create_domain (0, config);
-  ddsrt_free (config);
-  CU_ASSERT_GEQ_FATAL (typewrap_domain, 0);
-  typewrap_participant = dds_create_participant (0, NULL, NULL);
-  CU_ASSERT_GEQ_FATAL (typewrap_participant, 0);
+  typewrap_init_with_config (TYPEWRAP_CONFIG ",<Compatibility><AllowRecursiveTypes>false</AllowRecursiveTypes></Compatibility>");
 }
 
 static void init_struct_dependency_typeobject (

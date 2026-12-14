@@ -221,12 +221,18 @@ Limitations on backwards compatibility:
 * Types from discovery are now invalid, and so do not match, if the literals
   of an enum are not in increasing order of value, or the flags of a bitmask
   not in increasing order of position, as XTypes 1.3 section 7.3.4.5
-  requires. A warning in the log names the type. Cyclone DDS from 11.0.0 for
-  the Dynamic Type API and from 11.1.0 for XML type libraries sends such types
-  if the literals or flags were added out of order, so endpoints of those
-  types in older versions no longer match. Adding them in increasing order, or
-  ordering the XML elements that way, avoids this without upgrading. Type
-  matching assumes this order and could give the wrong result for such types.
+  requires. Type matching assumes this order and could give the wrong result
+  for such types. A warning in the log names the type. Cyclone DDS from
+  11.0.0 for the Dynamic Type API and from 11.1.0 for XML type libraries
+  sends such types if the literals or flags were added out of order, and
+  TwinOaks CoreDX lists them in the order of declaration, which matters for
+  enums declared with ``@value`` and bitmasks declared with ``@position`` out
+  of order. Endpoints of those types no longer match. For older versions of
+  Cyclone DDS, adding them in increasing order, or ordering the XML elements
+  that way, avoids this without upgrading. Setting
+  ``Compatibility/AllowUnsortedLiterals`` makes Cyclone accept such types: it
+  then sorts the literals and flags in its own copy of the type, keeping the
+  default literal, and still serves the type object as it was received.
 * Types from discovery are now invalid, and so do not match, if more than one
   literal of an enum is marked as the default. Type matching used the first of
   these and a reader the last, as the value for data that the reader cannot

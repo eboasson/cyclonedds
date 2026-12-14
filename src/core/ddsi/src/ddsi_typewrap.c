@@ -195,6 +195,12 @@ struct xt_typeid_gen_context {
   /* An assignability check can use minimal identifiers already present on
      its operands, including identifiers for types without a definition. */
   bool reuse_minimal_ids;
+  /* Set for an assignability check if AllowUnsortedLiterals is set, NULL
+     otherwise. Enums and bitmasks that were sorted on import are then emitted
+     in sorted order, and a type that depends on one does not reuse a stored
+     minimal identifier: the identifiers are those of the sorted equivalent,
+     as a local type has it. Caches xt_depends_on_sorted_copy. */
+  struct ddsrt_ehh *sorted_copy_memo;
   /* Next Tarjan discovery index. */
   uint32_t next_index;
 };
@@ -204,6 +210,8 @@ struct xt_assignability_ids {
   const struct xt_type *root;
   struct xt_typeid_gen_context gen;
   bool available;
+  /* Shared by the reader and writer side, see xt_typeid_gen_context */
+  struct ddsrt_ehh *sorted_copy_memo;
 };
 
 struct xt_assignability_context {
@@ -1487,7 +1495,7 @@ static dds_return_t xt_valid_enum_values (struct ddsi_domaingv *gv, const struct
       else
       {
         /* A minimal type object has no name */
-        GVWARNING ("type " PTYPEIDFMT "%s%s: enum literal value %"PRId32" after %"PRId32", not in increasing order (XTypes 1.3 7.3.4.5)\n",
+        GVWARNING ("type " PTYPEIDFMT "%s%s: enum literal value %"PRId32" after %"PRId32", not in increasing order (XTypes 1.3 7.3.4.5); Compatibility/AllowUnsortedLiterals accepts it\n",
             PTYPEID (t->id.x), t->_u.enum_type.detail.type_name[0] ? " " : "", t->_u.enum_type.detail.type_name, value, t->_u.enum_type.literals.seq[n - 1].value);
       }
       ret = DDS_RETCODE_BAD_PARAMETER;
@@ -1553,7 +1561,7 @@ static dds_return_t xt_valid_bitmask_positions (struct ddsi_domaingv *gv, const 
       else
       {
         /* A minimal type object has no name */
-        GVWARNING ("type " PTYPEIDFMT "%s%s: bitmask flag position %"PRIu16" after %"PRIu16", not in increasing order (XTypes 1.3 7.3.4.5)\n",
+        GVWARNING ("type " PTYPEIDFMT "%s%s: bitmask flag position %"PRIu16" after %"PRIu16", not in increasing order (XTypes 1.3 7.3.4.5); Compatibility/AllowUnsortedLiterals accepts it\n",
             PTYPEID (t->id.x), t->_u.bitmask.detail.type_name[0] ? " " : "", t->_u.bitmask.detail.type_name, position, t->_u.bitmask.bitflags.seq[n - 1].position);
       }
       ret = DDS_RETCODE_BAD_PARAMETER;
@@ -2082,6 +2090,102 @@ static dds_return_t xt_validate_decoded_type (struct ddsi_domaingv *gv, const st
   return ddsi_xt_validate_for_resolution (gv, type, !xt_definition_in_progress (type));
 }
 
+struct xt_sort_key {
+  int64_t key;
+  uint32_t index;
+};
+
+static int xt_sort_key_cmp (const void *va, const void *vb)
+{
+  const struct xt_sort_key *a = va, *b = vb;
+  if (a->key != b->key)
+    return (a->key < b->key) ? -1 : 1;
+  return (a->index < b->index) ? -1 : (a->index > b->index);
+}
+
+/* Sorts the CNT KEYS, with INDEX the position in the type object, and
+   returns for each position in the type object the index in sorted order */
+static uint32_t *xt_sort_received_order (struct xt_sort_key *keys, uint32_t cnt)
+{
+  qsort (keys, cnt, sizeof (*keys), xt_sort_key_cmp);
+  uint32_t *received_order = ddsrt_malloc (cnt * sizeof (*received_order));
+  for (uint32_t k = 0; k < cnt; k++)
+    received_order[keys[k].index] = k;
+  return received_order;
+}
+
+/* XTypes 1.3 7.3.4.5 requires the literals of an enum in increasing order of
+   value. If AllowUnsortedLiterals is set, sort those of a type object that
+   lists them in another order, remembering that order for reproducing the
+   type object, so its identifier stays the same. Sorting puts equal values
+   next to each other, where validation refuses them. */
+static void xt_enum_sort_literals (struct ddsi_domaingv *gv, struct xt_type *xt)
+{
+  struct xt_enum * const e = &xt->_u.enum_type;
+  const uint32_t cnt = e->literals.length;
+  e->received_order = NULL;
+  e->implicit_default = false;
+  if (!gv->config.allow_unsorted_literals)
+    return;
+  uint32_t n;
+  for (n = 1; n < cnt && e->literals.seq[n].value >= e->literals.seq[n - 1].value; n++)
+    ;
+  if (n >= cnt)
+    return;
+
+  /* Without a literal flagged as default, the default is the first one in
+     the type object. Flag it, so that sorting does not change the default */
+  bool has_default = false;
+  for (n = 0; n < cnt && !has_default; n++)
+    has_default = (e->literals.seq[n].flags & DDS_XTypes_IS_DEFAULT);
+  if (!has_default)
+  {
+    e->literals.seq[0].flags |= DDS_XTypes_IS_DEFAULT;
+    e->implicit_default = true;
+  }
+
+  struct xt_sort_key *keys = ddsrt_malloc (cnt * sizeof (*keys));
+  for (n = 0; n < cnt; n++)
+    keys[n] = (struct xt_sort_key) { .key = e->literals.seq[n].value, .index = n };
+  e->received_order = xt_sort_received_order (keys, cnt);
+  struct xt_enum_literal *seq = ddsrt_malloc (cnt * sizeof (*seq));
+  for (n = 0; n < cnt; n++)
+    seq[n] = e->literals.seq[keys[n].index];
+  ddsrt_free (e->literals.seq);
+  e->literals.seq = seq;
+  ddsrt_free (keys);
+  GVTRACE ("type " PTYPEIDFMT "%s%s: enum literals not in increasing order of value (XTypes 1.3 7.3.4.5), sorted because of AllowUnsortedLiterals\n",
+      PTYPEID (xt->id.x), e->detail.type_name[0] ? " " : "", e->detail.type_name);
+}
+
+/* As xt_enum_sort_literals, for the flags of a bitmask by position */
+static void xt_bitmask_sort_flags (struct ddsi_domaingv *gv, struct xt_type *xt)
+{
+  struct xt_bitmask * const b = &xt->_u.bitmask;
+  const uint32_t cnt = b->bitflags.length;
+  b->received_order = NULL;
+  if (!gv->config.allow_unsorted_literals)
+    return;
+  uint32_t n;
+  for (n = 1; n < cnt && b->bitflags.seq[n].position >= b->bitflags.seq[n - 1].position; n++)
+    ;
+  if (n >= cnt)
+    return;
+
+  struct xt_sort_key *keys = ddsrt_malloc (cnt * sizeof (*keys));
+  for (n = 0; n < cnt; n++)
+    keys[n] = (struct xt_sort_key) { .key = b->bitflags.seq[n].position, .index = n };
+  b->received_order = xt_sort_received_order (keys, cnt);
+  struct xt_bitflag *seq = ddsrt_malloc (cnt * sizeof (*seq));
+  for (n = 0; n < cnt; n++)
+    seq[n] = b->bitflags.seq[keys[n].index];
+  ddsrt_free (b->bitflags.seq);
+  b->bitflags.seq = seq;
+  ddsrt_free (keys);
+  GVTRACE ("type " PTYPEIDFMT "%s%s: bitmask flags not in increasing order of position (XTypes 1.3 7.3.4.5), sorted because of AllowUnsortedLiterals\n",
+      PTYPEID (xt->id.x), b->detail.type_name[0] ? " " : "", b->detail.type_name);
+}
+
 static dds_return_t add_minimal_typeobj (struct ddsi_domaingv *gv, struct xt_type *xt, const struct DDS_XTypes_TypeObject *to)
 {
   const struct DDS_XTypes_MinimalTypeObject *mto = &to->_u.minimal;
@@ -2223,6 +2327,7 @@ static dds_return_t add_minimal_typeobj (struct ddsi_domaingv *gv, struct xt_typ
         memcpy (xt->_u.enum_type.literals.seq[n].detail.name_hash, mto->_u.enumerated_type.literal_seq._buffer[n].detail.name_hash,
           sizeof (xt->_u.enum_type.literals.seq[n].detail.name_hash));
       }
+      xt_enum_sort_literals (gv, xt);
       break;
     case DDS_XTypes_TK_BITMASK:
       xt->_u.bitmask.flags = mto->_u.bitmask_type.bitmask_flags;
@@ -2236,6 +2341,7 @@ static dds_return_t add_minimal_typeobj (struct ddsi_domaingv *gv, struct xt_typ
         memcpy (xt->_u.bitmask.bitflags.seq[n].detail.name_hash, mto->_u.bitmask_type.flag_seq._buffer[n].detail.name_hash,
           sizeof (xt->_u.bitmask.bitflags.seq[n].detail.name_hash));
       }
+      xt_bitmask_sort_flags (gv, xt);
       break;
     default:
       ret = DDS_RETCODE_UNSUPPORTED; /* not supported */
@@ -2409,6 +2515,7 @@ static dds_return_t add_complete_typeobj (struct ddsi_domaingv *gv, struct xt_ty
         xt->_u.enum_type.literals.seq[n].flags = cto->_u.enumerated_type.literal_seq._buffer[n].common.flags;
         set_member_detail (&xt->_u.enum_type.literals.seq[n].detail, &cto->_u.enumerated_type.literal_seq._buffer[n].detail);
       }
+      xt_enum_sort_literals (gv, xt);
       break;
     case DDS_XTypes_TK_BITMASK:
       xt->_u.bitmask.flags = cto->_u.bitmask_type.bitmask_flags;
@@ -2422,6 +2529,7 @@ static dds_return_t add_complete_typeobj (struct ddsi_domaingv *gv, struct xt_ty
         xt->_u.bitmask.bitflags.seq[n].flags = cto->_u.bitmask_type.flag_seq._buffer[n].common.flags;
         set_member_detail (&xt->_u.bitmask.bitflags.seq[n].detail, &cto->_u.bitmask_type.flag_seq._buffer[n].detail);
       }
+      xt_bitmask_sort_flags (gv, xt);
       break;
     default:
       ret = DDS_RETCODE_UNSUPPORTED; /* not supported */
@@ -2877,12 +2985,16 @@ void ddsi_xt_type_fini_owned (struct ddsi_domaingv *gv, const struct ddsi_type *
       for (uint32_t n = 0; n < xt->_u.enum_type.literals.length; n++)
         xt_applied_member_annotations_fini (&xt->_u.enum_type.literals.seq[n].detail.annotations);
       ddsrt_free (xt->_u.enum_type.literals.seq);
+      ddsrt_free (xt->_u.enum_type.received_order);
+      xt->_u.enum_type.received_order = NULL;
       xt_applied_type_annotations_fini (&xt->_u.enum_type.detail.annotations);
       break;
     case DDS_XTypes_TK_BITMASK:
       for (uint32_t n = 0; n < xt->_u.bitmask.bitflags.length; n++)
         xt_applied_member_annotations_fini (&xt->_u.bitmask.bitflags.seq[n].detail.annotations);
       ddsrt_free (xt->_u.bitmask.bitflags.seq);
+      ddsrt_free (xt->_u.bitmask.received_order);
+      xt->_u.bitmask.received_order = NULL;
       xt_applied_type_annotations_fini (&xt->_u.bitmask.detail.annotations);
       break;
     default:
@@ -3123,6 +3235,15 @@ static void xt_bitflag_seq_copy (struct xt_bitflag_seq *dst, const struct xt_bit
   }
 }
 
+static uint32_t *xt_received_order_dup (const uint32_t *src, uint32_t length)
+{
+  if (src == NULL)
+    return NULL;
+  uint32_t *dst = ddsrt_malloc (length * sizeof (*dst));
+  memcpy (dst, src, length * sizeof (*dst));
+  return dst;
+}
+
 ddsrt_nonnull_all
 void ddsi_xt_copy (struct ddsi_domaingv *gv, struct xt_type *dst, const struct xt_type *src)
 {
@@ -3191,12 +3312,15 @@ void ddsi_xt_copy (struct ddsi_domaingv *gv, struct xt_type *dst, const struct x
       dst->_u.enum_type.bit_bound = src->_u.enum_type.bit_bound;
       xt_enum_literal_seq_copy (&dst->_u.enum_type.literals, &src->_u.enum_type.literals);
       xt_type_detail_copy (&dst->_u.enum_type.detail, &src->_u.enum_type.detail);
+      dst->_u.enum_type.received_order = xt_received_order_dup (src->_u.enum_type.received_order, src->_u.enum_type.literals.length);
+      dst->_u.enum_type.implicit_default = src->_u.enum_type.implicit_default;
       break;
     case DDS_XTypes_TK_BITMASK:
       dst->_u.bitmask.flags = src->_u.bitmask.flags;
       dst->_u.bitmask.bit_bound = src->_u.bitmask.bit_bound;
       xt_bitflag_seq_copy (&dst->_u.bitmask.bitflags, &src->_u.bitmask.bitflags);
       xt_type_detail_copy (&dst->_u.bitmask.detail, &src->_u.bitmask.detail);
+      dst->_u.bitmask.received_order = xt_received_order_dup (src->_u.bitmask.received_order, src->_u.bitmask.bitflags.length);
       break;
   }
 }
@@ -3851,6 +3975,89 @@ static bool xt_has_minimal_id (const struct xt_type *xt);
 static const struct DDS_XTypes_TypeIdentifier *xt_assignability_minimal_id (struct xt_assignability_ids *ids, const struct xt_type *xt, struct DDS_XTypes_TypeIdentifier *scratch);
 static void xt_typeid_gen_context_fini (struct xt_typeid_gen_context *context);
 
+struct xt_sorted_copy_memo_entry {
+  const struct xt_type *type;
+  bool depends;
+};
+
+static uint32_t xt_sorted_copy_memo_hash (const void *ventry)
+{
+  const struct xt_sorted_copy_memo_entry *entry = ventry;
+  const uintptr_t x = (uintptr_t) entry->type;
+  return ddsrt_mh3 (&x, sizeof (x), 0);
+}
+
+static bool xt_sorted_copy_memo_equal (const void *ventry_a, const void *ventry_b)
+{
+  const struct xt_sorted_copy_memo_entry *a = ventry_a;
+  const struct xt_sorted_copy_memo_entry *b = ventry_b;
+  return a->type == b->type;
+}
+
+static bool xt_depends_on_sorted_copy_impl (struct ddsrt_ehh *visited, const struct xt_type *xt)
+{
+  if (!ddsrt_ehh_add (visited, &(struct xt_sorted_copy_memo_entry) { .type = xt }))
+    return false;
+  switch (xt->_d)
+  {
+    case DDS_XTypes_TK_ENUM:
+      return xt->_u.enum_type.received_order != NULL;
+    case DDS_XTypes_TK_BITMASK:
+      return xt->_u.bitmask.received_order != NULL;
+    case DDS_XTypes_TK_ALIAS:
+      return xt_depends_on_sorted_copy_impl (visited, &xt->_u.alias.related_type->xt);
+    case DDS_XTypes_TK_STRUCTURE:
+      if (xt->_u.structure.base_type != NULL && xt_depends_on_sorted_copy_impl (visited, &xt->_u.structure.base_type->xt))
+        return true;
+      for (uint32_t n = 0; n < xt->_u.structure.members.length; n++)
+        if (xt_depends_on_sorted_copy_impl (visited, &xt->_u.structure.members.seq[n].type->xt))
+          return true;
+      return false;
+    case DDS_XTypes_TK_UNION:
+      if (xt_depends_on_sorted_copy_impl (visited, &xt->_u.union_type.disc_type->xt))
+        return true;
+      for (uint32_t n = 0; n < xt->_u.union_type.members.length; n++)
+        if (xt_depends_on_sorted_copy_impl (visited, &xt->_u.union_type.members.seq[n].type->xt))
+          return true;
+      return false;
+    case DDS_XTypes_TK_SEQUENCE:
+      return xt_depends_on_sorted_copy_impl (visited, &xt->_u.seq.c.element_type->xt);
+    case DDS_XTypes_TK_ARRAY:
+      return xt_depends_on_sorted_copy_impl (visited, &xt->_u.array.c.element_type->xt);
+    case DDS_XTypes_TK_MAP:
+      return xt_depends_on_sorted_copy_impl (visited, &xt->_u.map.key_type->xt) ||
+        xt_depends_on_sorted_copy_impl (visited, &xt->_u.map.c.element_type->xt);
+    default:
+      return false;
+  }
+}
+
+/* Whether XT is or depends on an enum or bitmask that was sorted on import
+   (always false if MEMO is NULL). The minimal identifier of such a type
+   derived from the received type object differs from that of the sorted
+   equivalent. */
+static bool xt_depends_on_sorted_copy (struct ddsrt_ehh *memo, const struct xt_type *xt)
+{
+  if (memo == NULL)
+    return false;
+  const struct xt_sorted_copy_memo_entry templ = { .type = xt };
+  const struct xt_sorted_copy_memo_entry *entry = ddsrt_ehh_lookup (memo, &templ);
+  if (entry != NULL)
+    return entry->depends;
+  struct ddsrt_ehh *visited = ddsrt_ehh_new (sizeof (struct xt_sorted_copy_memo_entry), 1, xt_sorted_copy_memo_hash, xt_sorted_copy_memo_equal);
+  const bool depends = xt_depends_on_sorted_copy_impl (visited, xt);
+  ddsrt_ehh_free (visited);
+  ddsrt_ehh_add (memo, &(struct xt_sorted_copy_memo_entry) { .type = xt, .depends = depends });
+  return depends;
+}
+
+/* Whether a context for an assignability check uses the stored minimal
+   identifier of XT rather than deriving it */
+static bool xt_typeid_gen_reuse_minimal_id (const struct xt_typeid_gen_context *context, const struct xt_type *xt)
+{
+  return context->reuse_minimal_ids && xt_has_minimal_id (xt) && !xt_depends_on_sorted_copy (context->sorted_copy_memo, xt);
+}
+
 static bool xt_is_equivalent_minimal (struct xt_assignability_context *context, const struct xt_type *t1, const struct xt_type *t2)
 {
   /* Equal complete identifiers also imply minimal equivalence (XTypes 1.3, 7.3.4.7). */
@@ -3858,7 +4065,9 @@ static bool xt_is_equivalent_minimal (struct xt_assignability_context *context, 
     return true;
   if (t1->_d != t2->_d && t1->_d != DDS_XTypes_TK_NONE && t2->_d != DDS_XTypes_TK_NONE)
     return false;
-  if (xt_has_minimal_id (t1) && xt_has_minimal_id (t2))
+  if (xt_has_minimal_id (t1) && xt_has_minimal_id (t2) &&
+      !xt_depends_on_sorted_copy (context->rd_ids.sorted_copy_memo, t1) &&
+      !xt_depends_on_sorted_copy (context->wr_ids.sorted_copy_memo, t2))
     return false;
 
   struct DDS_XTypes_TypeIdentifier s1 = {0}, s2 = {0};
@@ -5301,9 +5510,12 @@ bool ddsi_xt_is_assignable_from (struct ddsi_domaingv *gv, const struct xt_type 
   reason->path_truncated = false;
   reason->path[0] = 0;
   reason->detail[0] = 0;
+  struct ddsrt_ehh *sorted_copy_memo = gv->config.allow_unsorted_literals ?
+    ddsrt_ehh_new (sizeof (struct xt_sorted_copy_memo_entry), 1, xt_sorted_copy_memo_hash, xt_sorted_copy_memo_equal) : NULL;
   struct xt_assignability_context context = {
     .visited = ddsrt_ehh_new (sizeof (struct xt_assignability_node), 1, xt_assignability_node_hash, xt_assignability_node_equal),
     .rd_ids.root = ddsi_xt_unalias (rd_xt), .wr_ids.root = ddsi_xt_unalias (wr_xt),
+    .rd_ids.sorted_copy_memo = sorted_copy_memo, .wr_ids.sorted_copy_memo = sorted_copy_memo,
     .rd_topic = ddsi_xt_unalias (rd_xt), .wr_topic = ddsi_xt_unalias (wr_xt),
     .reason = reason, .collect_reason_detail = (reason_flags & DDSI_NONASSIGN_REASON_DETAIL_PATH) != 0
   };
@@ -5321,6 +5533,8 @@ bool ddsi_xt_is_assignable_from (struct ddsi_domaingv *gv, const struct xt_type 
   ddsrt_ehh_free (context.visited);
   xt_typeid_gen_context_fini (&context.rd_ids.gen);
   xt_typeid_gen_context_fini (&context.wr_ids.gen);
+  if (sorted_copy_memo)
+    ddsrt_ehh_free (sorted_copy_memo);
   if (assignable)
     return true;
   if (reason->code == DDSI_NONASSIGN_ASSIGNABLE)
@@ -5341,8 +5555,10 @@ static bool xt_is_non_hash (const struct xt_type *xt)
 static bool xt_typeid_gen_is_non_hash (const struct xt_typeid_gen_context *context, const struct xt_type *xt)
 {
   /* A received collection may have a TypeObject because of an annotation,
-     even when its element flags alone would allow a plain identifier. */
-  if (context->reuse_minimal_ids && xt->kind == DDSI_TYPEID_KIND_COMPLETE && ddsi_typeid_is_hash (&xt->id))
+     even when its element flags alone would allow a plain identifier. One
+     with a minimal identifier gets here only if it depends on a sorted copy
+     of an enum or bitmask, otherwise its identifier is reused. */
+  if (context->reuse_minimal_ids && ddsi_typeid_is_hash (&xt->id))
     return false;
   return xt_is_non_hash (xt);
 }
@@ -5579,7 +5795,7 @@ static dds_return_t xt_typeid_gen_node_add_deps (struct xt_typeid_gen_context *c
 
 static dds_return_t xt_typeid_gen_add_dep (struct xt_typeid_gen_context *context, struct xt_typeid_gen_node *src, const struct xt_type *dep)
 {
-  if (context->reuse_minimal_ids && xt_has_minimal_id (dep))
+  if (xt_typeid_gen_reuse_minimal_id (context, dep))
     return DDS_RETCODE_OK;
   if (ddsi_xt_missing_definition (dep))
     return context->reuse_minimal_ids ? DDS_RETCODE_BAD_PARAMETER : DDS_RETCODE_OK;
@@ -5704,13 +5920,15 @@ static dds_return_t xt_typeid_gen_schedule_sccs (struct xt_typeid_gen_context *c
   return ret;
 }
 
-static dds_return_t xt_typeid_gen_context_init (struct xt_typeid_gen_context *context, const struct xt_type *root, ddsi_typeid_kind_t kind, bool reuse_minimal_ids)
+static dds_return_t xt_typeid_gen_context_init (struct xt_typeid_gen_context *context, const struct xt_type *root, ddsi_typeid_kind_t kind, bool reuse_minimal_ids, struct ddsrt_ehh *sorted_copy_memo)
 {
   dds_return_t ret = DDS_RETCODE_OK;
   memset (context, 0, sizeof (*context));
   context->kind = kind == DDSI_TYPEID_KIND_MINIMAL || kind == DDSI_TYPEID_KIND_PLAIN_COLLECTION_MINIMAL
     ? DDSI_TYPEID_KIND_MINIMAL : DDSI_TYPEID_KIND_COMPLETE;
   context->reuse_minimal_ids = reuse_minimal_ids;
+  assert (sorted_copy_memo == NULL || reuse_minimal_ids);
+  context->sorted_copy_memo = sorted_copy_memo;
   if ((context->nodes = ddsrt_hh_new (1, xt_typeid_gen_node_hash, xt_typeid_gen_node_equal)) == NULL)
     return DDS_RETCODE_OUT_OF_RESOURCES;
 
@@ -6267,7 +6485,7 @@ static void ddsi_xt_get_non_hash_id (struct xt_typeid_gen_context *context, cons
 ddsrt_nonnull_all
 static void xt_typeid_gen_emit_typeid (struct xt_typeid_gen_context *context, const struct xt_type *xt, struct DDS_XTypes_TypeIdentifier *ti, ddsi_typeid_kind_t kind)
 {
-  if (context->reuse_minimal_ids && xt_has_minimal_id (xt))
+  if (xt_typeid_gen_reuse_minimal_id (context, xt))
     ddsi_typeid_copy_to_impl (ti, &xt->id);
   else if (xt_typeid_gen_is_non_hash (context, xt))
   {
@@ -6304,11 +6522,11 @@ static void xt_typeid_gen_emit_typeid (struct xt_typeid_gen_context *context, co
    plain or fully descriptive identifier uses the caller's scratch space. */
 static const struct DDS_XTypes_TypeIdentifier *xt_assignability_minimal_id (struct xt_assignability_ids *ids, const struct xt_type *xt, struct DDS_XTypes_TypeIdentifier *scratch)
 {
-  if (xt_has_minimal_id (xt))
+  if (xt_has_minimal_id (xt) && !xt_depends_on_sorted_copy (ids->sorted_copy_memo, xt))
     return &xt->id.x;
   if (ids->root != NULL)
   {
-    ids->available = xt_typeid_gen_context_init (&ids->gen, ids->root, DDSI_TYPEID_KIND_MINIMAL, true) == DDS_RETCODE_OK &&
+    ids->available = xt_typeid_gen_context_init (&ids->gen, ids->root, DDSI_TYPEID_KIND_MINIMAL, true, ids->sorted_copy_memo) == DDS_RETCODE_OK &&
       xt_typeid_gen_finalize_sccs (&ids->gen) == DDS_RETCODE_OK;
     ids->root = NULL;
   }
@@ -6327,11 +6545,35 @@ ddsrt_nonnull_all
 void ddsi_xt_get_typeid_impl (const struct xt_type *xt, struct DDS_XTypes_TypeIdentifier *ti, ddsi_typeid_kind_t kind)
 {
   struct xt_typeid_gen_context context;
-  if (xt_typeid_gen_context_init (&context, xt, kind, false) == DDS_RETCODE_OK &&
+  if (xt_typeid_gen_context_init (&context, xt, kind, false, NULL) == DDS_RETCODE_OK &&
       xt_typeid_gen_finalize_sccs (&context) != DDS_RETCODE_OK)
     abort ();
   xt_typeid_gen_emit_typeid (&context, xt, ti, kind);
   xt_typeid_gen_context_fini (&context);
+}
+
+/* The literal of an enum at position N in the type object it was created
+   from, and its flags in that type object, or if SORTED, at position N in
+   the sorted copy with its flags there */
+static const struct xt_enum_literal *xt_enum_received_literal (const struct xt_enum *e, uint32_t n, bool sorted, DDS_XTypes_EnumeratedLiteralFlag *flags)
+{
+  if (e->received_order == NULL || sorted)
+  {
+    *flags = e->literals.seq[n].flags;
+    return &e->literals.seq[n];
+  }
+  const struct xt_enum_literal *l = &e->literals.seq[e->received_order[n]];
+  *flags = l->flags;
+  if (n == 0 && e->implicit_default)
+    *flags &= (DDS_XTypes_EnumeratedLiteralFlag) ~DDS_XTypes_IS_DEFAULT;
+  return l;
+}
+
+/* The flag of a bitmask at position N in the type object it was created
+   from, or if SORTED, in the sorted copy */
+static const struct xt_bitflag *xt_bitmask_received_flag (const struct xt_bitmask *b, uint32_t n, bool sorted)
+{
+  return &b->bitflags.seq[(b->received_order == NULL || sorted) ? n : b->received_order[n]];
 }
 
 ddsrt_nonnull_all
@@ -6453,9 +6695,9 @@ static void xt_typeid_gen_emit_typeobject (struct xt_typeid_gen_context *context
         menum->literal_seq._release = true;
         for (uint32_t n = 0; n < xt->_u.enum_type.literals.length; n++)
         {
-          menum->literal_seq._buffer[n].common.value = xt->_u.enum_type.literals.seq[n].value;
-          menum->literal_seq._buffer[n].common.flags = xt->_u.enum_type.literals.seq[n].flags;
-          get_minimal_member_detail (&menum->literal_seq._buffer[n].detail, &xt->_u.enum_type.literals.seq[n].detail);
+          const struct xt_enum_literal *l = xt_enum_received_literal (&xt->_u.enum_type, n, context->sorted_copy_memo != NULL, &menum->literal_seq._buffer[n].common.flags);
+          menum->literal_seq._buffer[n].common.value = l->value;
+          get_minimal_member_detail (&menum->literal_seq._buffer[n].detail, &l->detail);
         }
         break;
       }
@@ -6469,9 +6711,10 @@ static void xt_typeid_gen_emit_typeobject (struct xt_typeid_gen_context *context
         mbitmask->flag_seq._release = true;
         for (uint32_t n = 0; n < xt->_u.bitmask.bitflags.length; n++)
         {
-          mbitmask->flag_seq._buffer[n].common.position = xt->_u.bitmask.bitflags.seq[n].position;
-          mbitmask->flag_seq._buffer[n].common.flags = xt->_u.bitmask.bitflags.seq[n].flags;
-          get_minimal_member_detail (&mbitmask->flag_seq._buffer[n].detail, &xt->_u.bitmask.bitflags.seq[n].detail);
+          const struct xt_bitflag *f = xt_bitmask_received_flag (&xt->_u.bitmask, n, context->sorted_copy_memo != NULL);
+          mbitmask->flag_seq._buffer[n].common.position = f->position;
+          mbitmask->flag_seq._buffer[n].common.flags = f->flags;
+          get_minimal_member_detail (&mbitmask->flag_seq._buffer[n].detail, &f->detail);
         }
         break;
       }
@@ -6616,9 +6859,9 @@ static void xt_typeid_gen_emit_typeobject (struct xt_typeid_gen_context *context
         cenum->literal_seq._release = true;
         for (uint32_t n = 0; n < xt->_u.enum_type.literals.length; n++)
         {
-          cenum->literal_seq._buffer[n].common.value = xt->_u.enum_type.literals.seq[n].value;
-          cenum->literal_seq._buffer[n].common.flags = xt->_u.enum_type.literals.seq[n].flags;
-          get_member_detail (&cenum->literal_seq._buffer[n].detail, &xt->_u.enum_type.literals.seq[n].detail);
+          const struct xt_enum_literal *l = xt_enum_received_literal (&xt->_u.enum_type, n, context->sorted_copy_memo != NULL, &cenum->literal_seq._buffer[n].common.flags);
+          cenum->literal_seq._buffer[n].common.value = l->value;
+          get_member_detail (&cenum->literal_seq._buffer[n].detail, &l->detail);
         }
         break;
       }
@@ -6633,9 +6876,10 @@ static void xt_typeid_gen_emit_typeobject (struct xt_typeid_gen_context *context
         cbitmask->flag_seq._release = true;
         for (uint32_t n = 0; n < xt->_u.bitmask.bitflags.length; n++)
         {
-          cbitmask->flag_seq._buffer[n].common.position = xt->_u.bitmask.bitflags.seq[n].position;
-          cbitmask->flag_seq._buffer[n].common.flags = xt->_u.bitmask.bitflags.seq[n].flags;
-          get_member_detail (&cbitmask->flag_seq._buffer[n].detail, &xt->_u.bitmask.bitflags.seq[n].detail);
+          const struct xt_bitflag *f = xt_bitmask_received_flag (&xt->_u.bitmask, n, context->sorted_copy_memo != NULL);
+          cbitmask->flag_seq._buffer[n].common.position = f->position;
+          cbitmask->flag_seq._buffer[n].common.flags = f->flags;
+          get_member_detail (&cbitmask->flag_seq._buffer[n].detail, &f->detail);
         }
         break;
       }
@@ -6650,7 +6894,7 @@ ddsrt_nonnull_all
 void ddsi_xt_get_typeobject_kind_impl (const struct xt_type *xt, struct DDS_XTypes_TypeObject *to, ddsi_typeid_kind_t kind)
 {
   struct xt_typeid_gen_context context;
-  if (xt_typeid_gen_context_init (&context, xt, kind, false) == DDS_RETCODE_OK &&
+  if (xt_typeid_gen_context_init (&context, xt, kind, false, NULL) == DDS_RETCODE_OK &&
       xt_typeid_gen_finalize_sccs (&context) != DDS_RETCODE_OK)
     abort ();
   xt_typeid_gen_emit_typeobject (&context, xt, to, kind);

@@ -42,6 +42,13 @@ CycloneDDS configuration""" ] ]
           xsd:boolean
         }?
         & [ a:documentation [ xml:lang="en" """
+<p>The specification requires the literals of an enum type in increasing order of value and the flags of a bitmask type in increasing order of position. Setting this option makes the type library accept type objects that list them in another order. Cyclone DDS sorts them in its own representation of the type; the type object it received, and serves to others, does not change.</p>
+<p>This is for interoperability with implementations that list literals and flags in the order of declaration, such as TwinOaks CoreDX, and with types from the Dynamic Type API of Cyclone DDS from 11.0 and from XML type libraries from 11.1.</p>
+<p>The default value is: <code>false</code></p>""" ] ]
+        element AllowUnsortedLiterals {
+          xsd:boolean
+        }?
+        & [ a:documentation [ xml:lang="en" """
 <p>This option assumes ParticipantMessageData endpoints required by the liveliness protocol are present in RTI participants even when not properly advertised by the participant discovery protocol.</p>
 <p>The default value is: <code>false</code></p>""" ] ]
         element AssumeRtiHasPmdEndpoints {
@@ -1507,9 +1514,9 @@ MIIEpAIBAAKCAQEA3HIh...AOBaaqSV37XBUJg==<br>
   memsize = xsd:token { pattern = "0|(\d+(\.\d*)?([Ee][\-+]?\d+)?|\.\d+([Ee][\-+]?\d+)?) *([kMG]i?)?B" }
   maybe_memsize = xsd:token { pattern = "default|0|(\d+(\.\d*)?([Ee][\-+]?\d+)?|\.\d+([Ee][\-+]?\d+)?) *([kMG]i?)?B" }
 }
-# generated from ddsi_config.h[a43cd8e6d8e92aad3c9ae6871dbe89eb4a006f98]
+# generated from ddsi_config.h[acd14a3381e7bb3ff5019ccf1e7e5d224417d865]
 # generated from ddsi_config.c[6fe191f4be50997fbf6608580efaae577ae51b06]
-# generated from ddsi__cfgelems.h[b64d6624a4c6c8b6c96ab16ca8777d48c1ee4403]
+# generated from ddsi__cfgelems.h[9d782e7fd8c47849a5f71bbc38aba896084f0f66]
 # generated from cfgunits.h[05f093223fce107d24dd157ebaafa351dc9df752]
 # generated from _confgen.h[6ce9b333d9f9482b592e5c3ee8363dcb8aa96978]
 # generated from _confgen.c[f0cb14b75abca03c52b29273a2ef42ec1cf6f46d]

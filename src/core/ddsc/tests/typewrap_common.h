@@ -25,6 +25,8 @@
 
 extern dds_entity_t typewrap_domain, typewrap_participant;
 
+/* CONFIG_FRAGMENT is a configuration that includes TYPEWRAP_CONFIG */
+void typewrap_init_with_config (const char *config_fragment);
 void typewrap_init (void);
 void typewrap_fini (void);
 
