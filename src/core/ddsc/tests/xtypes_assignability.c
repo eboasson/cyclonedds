@@ -897,11 +897,7 @@ static void check_keyless_both_positions (const dds_topic_descriptor_t *rd_desc,
     CU_ASSERT_FATAL (info.valid_data);
     check (wr_samples[i], sample);
     ih[i] = info.instance_handle;
-    /* For a reader, dds_lookup_instance serializes the key with the sertype
-       of the topic rather than the one derived for XCDR1, and then finds
-       nothing */
-    if (repr == DDS_DATA_REPRESENTATION_XCDR2)
-      CU_ASSERT_EQ (dds_lookup_instance (reader, rd_keys[i]), ih[i]);
+    CU_ASSERT_EQ (dds_lookup_instance (reader, rd_keys[i]), ih[i]);
   }
   CU_ASSERT_NEQ (ih[0], ih[1]);
 

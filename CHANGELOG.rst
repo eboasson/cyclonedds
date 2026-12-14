@@ -472,6 +472,12 @@ Noteworthy bug fixes:
   other value selects. Older versions do not accept these pairs, so with an
   older peer the endpoints match on one side only. A rejection because of
   the option is reported as type widening, with the discriminator value.
+* ``dds_lookup_instance`` on a reader now finds the instance also if the
+  reader uses another data representation than the topic, for example XCDR1
+  for a type that defaults to XCDR2. It used to return ``DDS_HANDLE_NIL``.
+  In debug builds, ``dds_instance_get_key`` and
+  ``dds_unregister_instance_ih`` no longer abort on an assertion for a reader
+  or writer with such a data representation.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

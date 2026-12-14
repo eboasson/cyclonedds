@@ -230,12 +230,128 @@ CU_Test (ddsc_data_representation, xcdr1_xcdr2, .init = data_representation_init
     dds_instance_handle_t ih1 = write_read_sample (ws, wr1, rd, sample, tests[i].sample_equal);
     dds_instance_handle_t ih2 = write_read_sample (ws, wr2, rd, sample, tests[i].sample_equal);
     tests[i].sample_free (sample);
+    CU_ASSERT_NEQ_FATAL (ih1, DDS_HANDLE_NIL);
     CU_ASSERT_EQ_FATAL (ih1, ih2);
   }
 
   dds_delete_qos (qos_xcdr1);
   dds_delete_qos (qos_xcdr2);
   dds_delete_qos (qos_xcdr_both);
+}
+
+static void *sample_init_final (void)
+{
+  DataRepresentationTypes_TypeFinal *sample = ddsrt_malloc (sizeof (*sample));
+  sample->a = 1;
+  return sample;
+}
+static void *sample_init_mutable (void)
+{
+  DataRepresentationTypes_TypeMutable *sample = ddsrt_malloc (sizeof (*sample));
+  sample->a = 1;
+  return sample;
+}
+
+static void take_one (dds_entity_t ws, dds_entity_t rd, dds_sample_info_t *si)
+{
+  dds_attach_t triggered;
+  CU_ASSERT_EQ_FATAL (dds_waitset_wait (ws, &triggered, 1, DDS_SECS (5)), 1);
+  void *rds[1] = { NULL };
+  CU_ASSERT_EQ_FATAL (dds_take (rd, rds, si, 1, 1), 1);
+  dds_return_loan (rd, rds, 1);
+}
+
+/* The instance operations on a reader or writer must use the sertype derived
+   for the entity's data representation: the key-to-instance map only matches
+   serdata created with that sertype.  Each type is used with the
+   representation that the topic uses by default and with the other one. */
+CU_Test (ddsc_data_representation, instance_ops, .init = data_representation_init, .fini = data_representation_fini)
+{
+  static const struct {
+    const dds_topic_descriptor_t *desc;
+    sample_init_fn sample_init;
+    sample_free_fn sample_free;
+  } tests[] = {
+    { &DESC(Type1), sample_init_type1, sample_free_type1 }, // XCDR2 by default
+    { &DESC(Type2), sample_init_type2, sample_free_type2 }, // XCDR1 by default
+    { &DESC(TypeFinal), sample_init_final, ddsrt_free }, // keyless, XCDR1 by default
+    { &DESC(TypeMutable), sample_init_mutable, ddsrt_free } // keyless, XCDR2 by default
+  };
+  static const dds_data_representation_id_t reprs[] = { XCDR1, XCDR2 };
+
+  for (uint32_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    for (uint32_t j = 0; j < sizeof (reprs) / sizeof (reprs[0]); j++)
+    {
+      tprintf ("instance_ops: %s xcdr%d\n", tests[i].desc->m_typename, reprs[j] == XCDR1 ? 1 : 2);
+      char topicname[100];
+      create_unique_topic_name ("ddsc_data_representation", topicname, sizeof topicname);
+      dds_entity_t tp = dds_create_topic (dp1, tests[i].desc, topicname, NULL, NULL);
+      CU_ASSERT_GT_FATAL (tp, 0);
+      dds_qos_t *qos = dds_create_qos ();
+      dds_qset_history (qos, DDS_HISTORY_KEEP_ALL, DDS_LENGTH_UNLIMITED);
+      dds_qset_reliability (qos, DDS_RELIABILITY_RELIABLE, DDS_INFINITY);
+      dds_qset_writer_data_lifecycle (qos, false);
+      dds_qset_data_representation (qos, 1, &reprs[j]);
+      dds_entity_t rd = dds_create_reader (dp1, tp, qos, NULL);
+      CU_ASSERT_GT_FATAL (rd, 0);
+      dds_entity_t wr = dds_create_writer (dp1, tp, qos, NULL);
+      CU_ASSERT_GT_FATAL (wr, 0);
+      dds_delete_qos (qos);
+      sync_reader_writer (dp1, rd, dp1, wr);
+      dds_entity_t rdcond = dds_create_readcondition (rd, DDS_ANY_STATE);
+      CU_ASSERT_GT_FATAL (rdcond, 0);
+      CU_ASSERT_EQ_FATAL (dds_set_status_mask (rd, DDS_DATA_AVAILABLE_STATUS), DDS_RETCODE_OK);
+      dds_entity_t ws = dds_create_waitset (dp1);
+      CU_ASSERT_GT_FATAL (ws, 0);
+      CU_ASSERT_EQ_FATAL (dds_waitset_attach (ws, rd, rd), DDS_RETCODE_OK);
+
+      void *sample = tests[i].sample_init ();
+      dds_instance_handle_t ih;
+      CU_ASSERT_EQ_FATAL (dds_register_instance (wr, &ih, sample), DDS_RETCODE_OK);
+      CU_ASSERT_NEQ_FATAL (ih, DDS_HANDLE_NIL);
+      CU_ASSERT_EQ (dds_lookup_instance (wr, sample), ih);
+
+      // reader and writer use the same representation, hence the same instance
+      dds_sample_info_t si;
+      CU_ASSERT_EQ_FATAL (dds_write (wr, sample), DDS_RETCODE_OK);
+      take_one (ws, rd, &si);
+      CU_ASSERT_FATAL (si.valid_data);
+      CU_ASSERT_EQ (si.instance_handle, ih);
+      CU_ASSERT_EQ (dds_lookup_instance (rd, sample), ih);
+
+      // the key returned for the handle identifies the same instance
+      const dds_entity_t ents[] = { wr, rd, rdcond };
+      for (uint32_t k = 0; k < sizeof (ents) / sizeof (ents[0]); k++)
+      {
+        void *key = dds_alloc (tests[i].desc->m_size);
+        CU_ASSERT_EQ (dds_instance_get_key (ents[k], ih, key), DDS_RETCODE_OK);
+        CU_ASSERT_EQ (dds_lookup_instance (ents[k] == rdcond ? rd : ents[k], key), ih);
+        dds_sample_free (key, tests[i].desc, DDS_FREE_ALL);
+      }
+
+      CU_ASSERT_EQ_FATAL (dds_dispose_ih (wr, ih), DDS_RETCODE_OK);
+      take_one (ws, rd, &si);
+      CU_ASSERT (!si.valid_data);
+      CU_ASSERT_EQ (si.instance_handle, ih);
+      CU_ASSERT_EQ (si.instance_state, DDS_NOT_ALIVE_DISPOSED_INSTANCE_STATE);
+
+      // write again so that unregistering it yields a state change
+      CU_ASSERT_EQ_FATAL (dds_write (wr, sample), DDS_RETCODE_OK);
+      take_one (ws, rd, &si);
+      CU_ASSERT_EQ_FATAL (dds_unregister_instance_ih (wr, ih), DDS_RETCODE_OK);
+      take_one (ws, rd, &si);
+      CU_ASSERT (!si.valid_data);
+      CU_ASSERT_EQ (si.instance_handle, ih);
+      CU_ASSERT_EQ (si.instance_state, DDS_NOT_ALIVE_NO_WRITERS_INSTANCE_STATE);
+
+      tests[i].sample_free (sample);
+      dds_delete (ws);
+      dds_delete (rd);
+      dds_delete (wr);
+      dds_delete (tp);
+    }
+  }
 }
 
 CU_Test(ddsc_data_representation, matching, .init = data_representation_init, .fini = data_representation_fini)

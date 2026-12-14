@@ -129,7 +129,7 @@ dds_return_t dds_unregister_instance_ih_ts (dds_entity_t writer, dds_instance_ha
     ret = DDS_RETCODE_PRECONDITION_NOT_MET;
   else
   {
-    struct ddsi_sertype *tp = wr->m_topic->m_stype;
+    const struct ddsi_sertype *tp = wr->m_wr->type;
     void *sample = ddsi_sertype_alloc_sample (tp);
     const bool converted = ddsi_serdata_untyped_to_sample (tp, tk->m_sample, sample, NULL, NULL);
     ddsi_tkmap_instance_unref (wr->m_entity.m_domain->gv.m_tkmap, tk);
@@ -223,8 +223,10 @@ dds_instance_handle_t dds_lookup_instance (dds_entity_t entity, const void *data
       sertype = ((dds_writer *) w_or_r)->m_wr->type;
       break;
     case DDS_KIND_READER:
-      // FIXME: used for serdata_from_sample, so maybe this should take the derived sertype for a specific data-representation?
-      sertype = ((dds_reader *) w_or_r)->m_topic->m_stype;
+      /* The instances in the key-to-instance map are keyed by serdata of the
+         sertype derived for the reader's data representation: a serdata of
+         another sertype never compares equal */
+      sertype = ((dds_reader *) w_or_r)->m_stype;
       break;
     default:
       dds_entity_unlock (w_or_r);
@@ -249,7 +251,7 @@ dds_instance_handle_t dds_lookup_instance (dds_entity_t entity, const void *data
 dds_return_t dds_instance_get_key (dds_entity_t entity, dds_instance_handle_t ih, void *data)
 {
   dds_return_t ret;
-  const dds_topic *topic;
+  const struct ddsi_sertype *sertype;
   struct ddsi_tkmap_instance *tk;
   dds_entity *e;
 
@@ -261,14 +263,14 @@ dds_return_t dds_instance_get_key (dds_entity_t entity, dds_instance_handle_t ih
   switch (dds_entity_kind (e))
   {
     case DDS_KIND_WRITER:
-      topic = ((dds_writer *) e)->m_topic;
+      sertype = ((dds_writer *) e)->m_wr->type;
       break;
     case DDS_KIND_READER:
-      topic = ((dds_reader *) e)->m_topic;
+      sertype = ((dds_reader *) e)->m_stype;
       break;
     case DDS_KIND_COND_READ:
     case DDS_KIND_COND_QUERY:
-      topic = ((dds_reader *) e->m_parent)->m_topic;
+      sertype = ((dds_reader *) e->m_parent)->m_stype;
       break;
     default:
       dds_entity_unlock (e);
@@ -281,10 +283,10 @@ dds_return_t dds_instance_get_key (dds_entity_t entity, dds_instance_handle_t ih
     ret = DDS_RETCODE_BAD_PARAMETER;
   else
   {
-    /* Use sertype from topic, as the zero_sample and untyped_to_sample functions
-       are identical for the derived sertype that is stored in the endpoint. */
-    ddsi_sertype_zero_sample (topic->m_stype, data);
-    if (!ddsi_serdata_untyped_to_sample (topic->m_stype, tk->m_sample, data, NULL, NULL))
+    /* The entity's instances are serdata of the sertype derived for its data
+       representation, which is what the conversion expects */
+    ddsi_sertype_zero_sample (sertype, data);
+    if (!ddsi_serdata_untyped_to_sample (sertype, tk->m_sample, data, NULL, NULL))
       ret = DDS_RETCODE_ERROR;
     else
       ret = DDS_RETCODE_OK;
