@@ -1,0 +1,24 @@
+<dds>
+  <types>
+    <module name="EnumBitmaskSet">
+      <bitset name="Flags" bitBound="16">
+        <flag name="F0" value="0"/>
+        <flag name="F3" value="3"/>
+      </bitset>
+      <struct name="S">
+        <member name="f" type="nonBasic" nonBasicTypeName="Flags"/>
+        <member name="guard" type="uint32"/>
+      </struct>
+    </module>
+    <module name="EnumBitmaskMask">
+      <bitmask name="Flags" bitBound="16">
+        <flag name="F0" position="0"/>
+        <flag name="F3" position="3"/>
+      </bitmask>
+      <struct name="S">
+        <member name="f" type="nonBasic" nonBasicTypeName="Flags"/>
+        <member name="guard" type="uint32"/>
+      </struct>
+    </module>
+  </types>
+</dds>

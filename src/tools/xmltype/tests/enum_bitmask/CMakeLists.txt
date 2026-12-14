@@ -12,6 +12,13 @@
 # The XML mapping allows a bitmask without flags. Zero is its only valid value.
 xmltype_case(bitmask_empty -e empty-sample.xml empty.xml EnumBitmask::Empty empty-sample.xml)
 
+# A bitmask can also be written as "bitset", as RTI Connext's XML does. It
+# gives the same type, so the two match and the value arrives unchanged.
+xmltype_case(bitset_alias_set_mask
+  -e bitset-sample.xml bitset.xml EnumBitmaskSet::S/EnumBitmaskMask::S bitset-sample.xml)
+xmltype_case(bitset_alias_mask_set
+  -e bitset-sample.xml bitset.xml EnumBitmaskMask::S/EnumBitmaskSet::S bitset-sample.xml)
+
 # A reader keeps the bits of a bitmask that both types name, and drops the
 # others, whatever its try-construct setting (XTypes 1.3 Table 18). A bitmask
 # writer with a flag that the reader lacks and a uint8 writer give the same.

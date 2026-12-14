@@ -253,6 +253,8 @@ Noteworthy bug fixes:
   library or the Dynamic Type API.
 * Bitmasks without flags are accepted in XML type libraries, in the Dynamic Type
   API and from discovery.
+* XML type libraries accept ``bitset`` as another name for ``bitmask``, as
+  RTI Connext's XML type definitions use it.
 * Remote endpoints are no longer ignored if their type information lists
   dependencies without giving their number (a count of -1).
 * ``Compatibility/IgnoreTypeInformation`` is a string (a list of vendor

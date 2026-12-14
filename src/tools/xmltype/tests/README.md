@@ -420,6 +420,11 @@ The [enumeration and bitmask cases](enum_bitmask/CMakeLists.txt) include a
 16-bit bitmask without any flags. The value zero and the guard that follows
 the bitmask were preserved in both XCDR1 and XCDR2.
 
+The [bitset cases](enum_bitmask/bitset.xml) declare the same bitmask once
+as `bitmask` and once as `bitset`, the element RTI Connext's XML uses for a
+bitmask. Both give the same type, so they match in both directions and the
+value reaches the reader unchanged.
+
 The [enumerator order cases](enum_bitmask/order.xml) declare the same final
 enum with its enumerators in descending and ascending order. The type lists
 them by value either way (XTypes 1.3 7.3.4.5), so the two types match in both

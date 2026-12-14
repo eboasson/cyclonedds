@@ -863,8 +863,12 @@ static dds_return_t collect_types (struct make_context *ctxt, const struct elem 
     return declare_type (ctxt, elem, ns, DDS_XTypes_TK_UNION, err);
   else if (strcmp (elem->name, "enum") == 0)
     return declare_type (ctxt, elem, ns, DDS_XTypes_TK_ENUM, err);
-  else if (strcmp (elem->name, "bitmask") == 0)
+  else if (strcmp (elem->name, "bitmask") == 0 || strcmp (elem->name, "bitset") == 0)
+  {
+    /* RTI Connext's XML writes a bitmask as "bitset". The XTypes XML schema
+       has no "bitset" element, so accepting it as a bitmask is unambiguous. */
     return declare_type (ctxt, elem, ns, DDS_XTypes_TK_BITMASK, err);
+  }
   else
     return dtl_set_error (err, elem, "unrecognized element %s\n", elem->name);
 }
