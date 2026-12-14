@@ -2043,3 +2043,98 @@ CU_Test(ddsc_serdata, key_serialization)
     dds_delete (DDS_CYCLONEDDS_HANDLE);
   } // iterate tests
 }
+
+static void check_keyhash (const struct ddsi_serdata *sd, bool force_md5, const unsigned char expected[16])
+{
+  ddsi_keyhash_t kh;
+  memset (kh.value, 0xff, sizeof (kh.value));
+  ddsi_serdata_get_keyhash (sd, &kh, force_md5);
+  CU_ASSERT_MEMEQ (kh.value, sizeof (kh.value), expected, 16);
+}
+
+CU_Test(ddsc_serdata, keyhash_keyless_and_keyed)
+{
+  static const unsigned char zero[16] = { 0 };
+  // MD5 of an empty key-holder
+  static const unsigned char md5_empty[16] = {
+    0xd4,0x1d,0x8c,0xd9,0x8f,0x00,0xb2,0x04,0xe9,0x80,0x09,0x98,0xec,0xf8,0x42,0x7e
+  };
+  // Key-holder of SerdataKeyOrder { a = 1, c = 3 }: big-endian PLAIN_CDR2
+  static const unsigned char order_key[16] = { 1,0,0,0, 0,0,0,0,0,0,0,3 };
+  unsigned char order_md5[16];
+  ddsrt_md5_state_t md5st;
+  ddsrt_md5_init (&md5st);
+  ddsrt_md5_append (&md5st, order_key, 12);
+  ddsrt_md5_finish (&md5st, order_md5);
+
+  const SerdataKeylessFinal kl_final = { .a = 1, .b = "keyless" };
+  const SerdataKeylessAppendable kl_appendable = { .a = 2, .b = "keyless" };
+  const SerdataKeylessMutable kl_mutable = { .a = 3, .b = "keyless" };
+  const SerdataKeyOrder order = { .a = 1, .b = 2, .c = 3 };
+  const CdrStreamKeySize_empty_key_final empty_key = { .metadata.payload = 4 };
+  const struct {
+    const dds_topic_descriptor_t *desc;
+    const void *sample;
+    bool has_key;
+    const unsigned char *keyhash;
+    const unsigned char *keyhash_md5;
+  } tests[] = {
+    // A keyless topic has an all-zero key hash, even if MD5 is forced
+    { &SerdataKeylessFinal_desc, &kl_final, false, zero, zero },
+    { &SerdataKeylessAppendable_desc, &kl_appendable, false, zero, zero },
+    { &SerdataKeylessMutable_desc, &kl_mutable, false, zero, zero },
+    // A key that serializes to no bytes is still a key: MD5 of nothing
+    { &CdrStreamKeySize_empty_key_final_desc, &empty_key, true, zero, md5_empty },
+    { &SerdataKeyOrder_desc, &order, true, order_key, order_md5 }
+  };
+  static const dds_data_representation_id_t data_repr[] = {
+    DDS_DATA_REPRESENTATION_XCDR1, DDS_DATA_REPRESENTATION_XCDR2
+  };
+
+  dds_entity_t pp = create_pp (0);
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    for (size_t dr = 0; dr < sizeof (data_repr) / sizeof (data_repr[0]); dr++)
+    {
+      tprintf ("%s XCDR%u\n", tests[i].desc->m_typename, (unsigned) dr + 1);
+      dds_qos_t *qos = dds_create_qos ();
+      dds_qset_data_representation (qos, 1, &data_repr[dr]);
+      char topic_name[100];
+      create_unique_topic_name ("ddsc_serdata", topic_name, sizeof (topic_name));
+      dds_entity_t tp = dds_create_topic (pp, tests[i].desc, topic_name, qos, NULL);
+      dds_delete_qos (qos);
+      CU_ASSERT_GT_FATAL (tp, 0);
+      const struct ddsi_sertype *type;
+      CU_ASSERT_EQ_FATAL (dds_get_entity_sertype (tp, &type), DDS_RETCODE_OK);
+      CU_ASSERT_EQ_FATAL (type->has_key != 0, tests[i].has_key);
+
+      // From a sample (as a writer does), as data and as key ...
+      struct ddsi_serdata *sds[4];
+      size_t n = 0;
+      CU_ASSERT_EQ_FATAL (ddsi_serdata_from_sample_err (&sds[n++], type, SDK_DATA, tests[i].sample), DDS_RETCODE_OK);
+      CU_ASSERT_EQ_FATAL (ddsi_serdata_from_sample_err (&sds[n++], type, SDK_KEY, tests[i].sample), DDS_RETCODE_OK);
+      // ... from the serialized data (as a reader does) ...
+      const uint32_t size = ddsi_serdata_size (sds[0]);
+      ddsrt_iovec_t ser;
+      struct ddsi_serdata *ref = ddsi_serdata_to_ser_ref (sds[0], 0, size, &ser);
+      CU_ASSERT_EQ_FATAL (ddsi_serdata_from_ser_iov_err (&sds[n++], type, SDK_DATA, 1, &ser, size), DDS_RETCODE_OK);
+      ddsi_serdata_to_ser_unref (ref, &ser);
+      // ... and, for a keyless topic, from whatever key hash a peer sent
+      if (!tests[i].has_key)
+      {
+        ddsi_keyhash_t received;
+        memset (received.value, 0xaa, sizeof (received.value));
+        CU_ASSERT_EQ_FATAL (ddsi_serdata_from_keyhash_err (&sds[n++], type, &received), DDS_RETCODE_OK);
+      }
+
+      for (size_t k = 0; k < n; k++)
+      {
+        check_keyhash (sds[k], false, tests[i].keyhash);
+        check_keyhash (sds[k], true, tests[i].keyhash_md5);
+        ddsi_serdata_unref (sds[k]);
+      }
+      CU_ASSERT_EQ (dds_delete (tp), DDS_RETCODE_OK);
+    }
+  }
+  CU_ASSERT_EQ (dds_delete (DDS_CYCLONEDDS_HANDLE), DDS_RETCODE_OK);
+}

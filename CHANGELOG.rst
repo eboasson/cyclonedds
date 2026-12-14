@@ -484,6 +484,12 @@ Noteworthy bug fixes:
   In debug builds, ``dds_instance_get_key`` and
   ``dds_unregister_instance_ih`` no longer abort on an assertion for a reader
   or writer with such a data representation.
+* The key hash of a sample of a keyless topic is now 16 zero bytes, also when
+  MD5 is forced, as in the C++ and Python bindings. It was the MD5 hash of an
+  empty key. On the wire this changes the inline ``PID_KEY_HASH`` of a keyless
+  topic, which Cyclone sends only to a remote Cyclone reader that asks for it
+  (only readers using a custom sertype that requests it). Cyclone ignores the
+  value it receives for a keyless topic.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

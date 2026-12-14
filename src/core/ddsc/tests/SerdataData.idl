@@ -364,3 +364,15 @@ enum en_seq {
 };
 
 
+@final struct SerdataKeylessFinal {
+    long a;
+    string b;
+};
+@appendable struct SerdataKeylessAppendable {
+    long a;
+    string b;
+};
+@mutable struct SerdataKeylessMutable {
+    long a;
+    string b;
+};

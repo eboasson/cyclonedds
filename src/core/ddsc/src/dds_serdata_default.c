@@ -906,6 +906,16 @@ static void serdata_default_get_keyhash (const struct ddsi_serdata *serdata_comm
   dds_ostreamBE_fini (&os, &dds_cdrstream_default_allocator);
 }
 
+static void serdata_default_get_keyhash_nokey (const struct ddsi_serdata *serdata_common, struct ddsi_keyhash *buf, bool force_md5)
+{
+  /* The key hash rules of XTypes cover only keyed topics.  All samples of a
+     keyless topic belong to a single instance, whose key hash is all zeros,
+     also when MD5 is forced, as in the C++ and Python bindings. */
+  (void) serdata_common;
+  (void) force_md5;
+  memset (buf->value, 0, sizeof (buf->value));
+}
+
 static bool loaned_sample_state_to_serdata_kind (dds_loaned_sample_state_t lss, enum ddsi_serdata_kind *kind)
 {
   switch (lss)
@@ -1108,7 +1118,7 @@ const struct ddsi_serdata_ops dds_serdata_ops_cdr_nokey = {
   .to_untyped = serdata_default_to_untyped,
   .untyped_to_sample = serdata_default_untyped_to_sample_cdr_nokey,
   .print = serdata_default_print_cdr,
-  .get_keyhash = serdata_default_get_keyhash,
+  .get_keyhash = serdata_default_get_keyhash_nokey,
   .from_loaned_sample = serdata_default_from_loaned_sample,
   .from_psmx = serdata_default_from_psmx
 };
@@ -1128,7 +1138,7 @@ const struct ddsi_serdata_ops dds_serdata_ops_xcdr2_nokey = {
   .to_untyped = serdata_default_to_untyped,
   .untyped_to_sample = serdata_default_untyped_to_sample_cdr_nokey,
   .print = serdata_default_print_cdr,
-  .get_keyhash = serdata_default_get_keyhash,
+  .get_keyhash = serdata_default_get_keyhash_nokey,
   .from_loaned_sample = serdata_default_from_loaned_sample,
   .from_psmx = serdata_default_from_psmx
 };
