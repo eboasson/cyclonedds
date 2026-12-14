@@ -545,6 +545,7 @@ int main (int argc, char **argv)
   dds_stream_read_sample (ptr, ptr2, ptr3, ptr4);
   dds_stream_free_sample (ptr, ptr2, ptr3);
   dds_stream_countops (ptr, 0, ptr2);
+  dds_stream_supported_data_representations (ptr);
   dds_stream_print_key (ptr, ptr2, ptr3, 0);
   dds_stream_print_sample (ptr, ptr2, ptr3, 0);
 

@@ -912,7 +912,7 @@ DDS_EXPORT size_t dds_stream_getsize_key (const char *sample, const struct dds_c
  * @param ops  marshalling metadata to inspect
  * @returns    bitmask of DDS_DATA_REPRESENTATION_FLAG_XCDR1/XCDR2
  */
-uint32_t dds_stream_supported_data_representations (const uint32_t *ops)
+DDS_EXPORT uint32_t dds_stream_supported_data_representations (const uint32_t *ops)
   ddsrt_nonnull_all;
 
 /**
