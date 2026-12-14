@@ -102,6 +102,30 @@ DDS_EXPORT void ddsi_typeid_fini (ddsi_typeid_t *type_id);
 /** @component xtypes_wrapper */
 void ddsi_typeobj_fini (ddsi_typeobj_t *typeobj);
 
+struct dds_ostreamLE;
+struct dds_cdrstream_allocator;
+
+/**
+ * @brief Serializes a sequence of TypeObjects in XCDR2, little-endian
+ * @component xtypes_wrapper
+ *
+ * The result has the DHEADER, the length and the elements of a TypeObjectSeq,
+ * without an encapsulation header. This is what XTypes 1.3 7.3.4.9.2 hashes
+ * for the identifier of a strongly connected component of recursive types,
+ * and its size is the serialized size of the SCCIdentifier's TypeObjects.
+ * It is independent of the endianness of the host.
+ *
+ * @param[out] os Stream, initialised by this function. The caller must
+ *   release it with `dds_ostreamLE_fini`, also if serialization fails.
+ * @param[in] allocator Allocator for the stream
+ * @param[in] type_objects Pointers to the TypeObjects, in sequence order
+ * @param[in] n_type_objects Number of TypeObjects
+ * @returns true on success, false if out of memory or if a TypeObject cannot
+ *   be serialized
+ */
+DDS_EXPORT bool ddsi_typeobj_seq_serializeLE (struct dds_ostreamLE *os, const struct dds_cdrstream_allocator *allocator, const struct DDS_XTypes_TypeObject * const *type_objects, uint32_t n_type_objects)
+  ddsrt_nonnull ((1, 2));
+
 /** @component xtypes_wrapper */
 int ddsi_typeid_compare_assignability_check (const ddsi_typeid_t *a, const ddsi_typeid_t *b);
 

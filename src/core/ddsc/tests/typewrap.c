@@ -15,9 +15,11 @@
 #include "CUnit/Theory.h"
 #include "dds/dds.h"
 #include "dds/ddsrt/heap.h"
+#include "dds/ddsrt/md5.h"
 #include "dds/ddsrt/string.h"
 #include "dds/ddsrt/threads.h"
 #include "dds/ddsi/ddsi_domaingv.h"
+#include "dds/cdr/dds_cdrstream.h"
 #include "ddsi__dynamic_type.h"
 #include "ddsi__typelib.h"
 #include "ddsi__typewrap.h"
@@ -25,6 +27,8 @@
 #include "test_util.h"
 #include "typewrap_common.h"
 #include "TypeBuilderTypes.h"
+#include "RecursiveVectors.h"
+#include "recursive_vectors.h"
 
 static bool fail_realloc_enabled = false;
 static size_t fail_realloc_size = 0;
@@ -1997,6 +2001,155 @@ CU_Test (ddsc_typewrap, scc_identifier_not_a_member, .init = typewrap_init, .fin
   CU_ASSERT_EQ (type, NULL);
   CU_ASSERT (ddsrt_avl_is_empty (&gv->typelib));
   ddsrt_mutex_unlock (&gv->typelib_lock);
+}
+
+/* Replaces the hash of component ID in references to its own members by
+   zeros, as the TypeObjects are when their hash is computed */
+static void zero_own_scc_hash (struct DDS_XTypes_TypeIdentifier *ti, const struct DDS_XTypes_StronglyConnectedComponentId *id)
+{
+  switch (ti->_d)
+  {
+    case DDS_XTypes_TI_STRONGLY_CONNECTED_COMPONENT:
+      if (ddsi_typeobject_hashid_equal_impl (&ti->_u.sc_component_id.sc_component_id, &id->sc_component_id))
+        memset (ti->_u.sc_component_id.sc_component_id._u.hash, 0, sizeof (ti->_u.sc_component_id.sc_component_id._u.hash));
+      break;
+    case DDS_XTypes_TI_PLAIN_SEQUENCE_SMALL:
+      zero_own_scc_hash (ti->_u.seq_sdefn.element_identifier, id);
+      break;
+    case DDS_XTypes_TI_PLAIN_SEQUENCE_LARGE:
+      zero_own_scc_hash (ti->_u.seq_ldefn.element_identifier, id);
+      break;
+    default:
+      break;
+  }
+}
+
+/* Gets the TypeObjects of the members of the SCC of TOPIC's type of kind
+   KIND in index order, as they are hashed. Only for components of structs,
+   which is all RecursiveVectors.idl has. */
+static uint32_t get_scc_hash_input (dds_entity_t topic, ddsi_typeid_kind_t kind, struct DDS_XTypes_StronglyConnectedComponentId *id, dds_typeobj_t *tos[], struct DDS_XTypes_TypeObject *objs)
+{
+  dds_typeinfo_t *type_info;
+  dds_return_t ret = dds_get_typeinfo (topic, &type_info);
+  CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+  const ddsi_typeid_t *root = (kind == DDSI_TYPEID_KIND_MINIMAL) ? ddsi_typeinfo_minimal_typeid (type_info) : ddsi_typeinfo_complete_typeid (type_info);
+  CU_ASSERT_EQ_FATAL (root->x._d, DDS_XTypes_TI_STRONGLY_CONNECTED_COMPONENT);
+  *id = root->x._u.sc_component_id;
+  const uint32_t n = (uint32_t) id->scc_length;
+  for (uint32_t i = 0; i < n; i++)
+  {
+    ddsi_typeid_t member = *root;
+    member.x._u.sc_component_id.scc_index = (int32_t) i + 1;
+    ret = dds_get_typeobj (topic, (dds_typeid_t *) &member, 0, &tos[i]);
+    CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+    objs[i] = ((struct ddsi_typeobj *) tos[i])->x;
+    if (kind == DDSI_TYPEID_KIND_MINIMAL)
+    {
+      struct DDS_XTypes_MinimalStructMemberSeq *ms = &objs[i]._u.minimal._u.struct_type.member_seq;
+      for (uint32_t m = 0; m < ms->_length; m++)
+        zero_own_scc_hash (&ms->_buffer[m].common.member_type_id, id);
+    }
+    else
+    {
+      struct DDS_XTypes_CompleteStructMemberSeq *ms = &objs[i]._u.complete._u.struct_type.member_seq;
+      for (uint32_t m = 0; m < ms->_length; m++)
+        zero_own_scc_hash (&ms->_buffer[m].common.member_type_id, id);
+    }
+  }
+  dds_free_typeinfo (type_info);
+  return n;
+}
+
+/* The identifiers of recursive types are as in XTypes 1.3 7.3.4.9.2, with
+   the DHEADER of the TypeObjectSeq in the hash. These are fixed values: if
+   idlc and the library would both change, the derived tests would not
+   notice. The library's hash function is checked on the TypeObjects too, so
+   that a failure shows which of the two is wrong. */
+CU_Test (ddsc_typewrap, scc_hash_rule12_vectors, .init = typewrap_init, .fini = typewrap_fini)
+{
+  static const struct { const dds_topic_descriptor_t *desc; const struct recursive_vector *v; } cases[] = {
+    { &M_TreeNode_desc, &recursive_vector_treenode },
+    { &M_A_desc, &recursive_vector_a }
+  };
+  for (size_t c = 0; c < sizeof (cases) / sizeof (cases[0]); c++)
+  {
+    dds_entity_t topic = dds_create_topic (typewrap_participant, cases[c].desc, cases[c].v->type_name, NULL, NULL);
+    CU_ASSERT_GT_FATAL (topic, 0);
+    for (int k = 0; k < 2; k++)
+    {
+      const ddsi_typeid_kind_t kind = k ? DDSI_TYPEID_KIND_COMPLETE : DDSI_TYPEID_KIND_MINIMAL;
+      const uint8_t *expected = k ? cases[c].v->complete : cases[c].v->minimal;
+      struct DDS_XTypes_StronglyConnectedComponentId id;
+      dds_typeobj_t *tos[2];
+      struct DDS_XTypes_TypeObject objs[2];
+      const uint32_t n = get_scc_hash_input (topic, kind, &id, tos, objs);
+      CU_ASSERT_EQ (id.sc_component_id._d, k ? DDS_XTypes_EK_COMPLETE : DDS_XTypes_EK_MINIMAL);
+      CU_ASSERT_EQ (id.scc_length, cases[c].v->scc_length);
+      CU_ASSERT_EQ (id.scc_index, cases[c].v->scc_index);
+      CU_ASSERT_EQ (memcmp (id.sc_component_id._u.hash, expected, 14), 0);
+
+      DDS_XTypes_EquivalenceHash hash;
+      CU_ASSERT_EQ_FATAL (ddsi_typeobj_get_scc_hash (hash, objs, n), DDS_RETCODE_OK);
+      CU_ASSERT_EQ (memcmp (hash, expected, 14), 0);
+      for (uint32_t i = 0; i < n; i++)
+        dds_free_typeobj (tos[i]);
+    }
+  }
+}
+
+/* The serialized TypeObjectSeq starts with the DHEADER, the size of the rest
+   of it, and then the length, both little-endian whatever the host is */
+CU_Test (ddsc_typewrap, scc_seq_serialize_layout, .init = typewrap_init, .fini = typewrap_fini)
+{
+  static const struct { const dds_topic_descriptor_t *desc; const struct recursive_vector *v; } cases[] = {
+    { &M_TreeNode_desc, &recursive_vector_treenode },
+    { &M_A_desc, &recursive_vector_a }
+  };
+  for (size_t c = 0; c < sizeof (cases) / sizeof (cases[0]); c++)
+  {
+    dds_entity_t topic = dds_create_topic (typewrap_participant, cases[c].desc, cases[c].v->type_name, NULL, NULL);
+    CU_ASSERT_GT_FATAL (topic, 0);
+    for (int k = 0; k < 2; k++)
+    {
+      const ddsi_typeid_kind_t kind = k ? DDSI_TYPEID_KIND_COMPLETE : DDSI_TYPEID_KIND_MINIMAL;
+      struct DDS_XTypes_StronglyConnectedComponentId id;
+      dds_typeobj_t *tos[2];
+      struct DDS_XTypes_TypeObject objs[2];
+      const uint32_t n = get_scc_hash_input (topic, kind, &id, tos, objs);
+      const struct DDS_XTypes_TypeObject *ptrs[2] = { &objs[0], &objs[1] };
+      dds_ostreamLE_t os;
+      CU_ASSERT_FATAL (ddsi_typeobj_seq_serializeLE (&os, &dds_cdrstream_default_allocator, ptrs, n));
+      const unsigned char *b = (const unsigned char *) os.x.m_buffer;
+      const uint32_t total = os.x.m_index;
+      CU_ASSERT_EQ (total, k ? cases[c].v->complete_seq_size : cases[c].v->minimal_seq_size);
+      const uint32_t dheader = (uint32_t) b[0] | ((uint32_t) b[1] << 8) | ((uint32_t) b[2] << 16) | ((uint32_t) b[3] << 24);
+      const uint32_t length = (uint32_t) b[4] | ((uint32_t) b[5] << 8) | ((uint32_t) b[6] << 16) | ((uint32_t) b[7] << 24);
+      CU_ASSERT_EQ (dheader, total - 4);
+      CU_ASSERT_EQ (length, n);
+
+      /* The hash is that of exactly these bytes */
+      DDS_XTypes_EquivalenceHash hash;
+      unsigned char md5[16];
+      ddsrt_md5_state_t st;
+      ddsrt_md5_init (&st);
+      ddsrt_md5_append (&st, b, total);
+      ddsrt_md5_finish (&st, md5);
+      CU_ASSERT_EQ_FATAL (ddsi_typeobj_get_scc_hash (hash, objs, n), DDS_RETCODE_OK);
+      CU_ASSERT_EQ (memcmp (hash, md5, 14), 0);
+
+      dds_ostreamLE_fini (&os, &dds_cdrstream_default_allocator);
+      for (uint32_t i = 0; i < n; i++)
+        dds_free_typeobj (tos[i]);
+    }
+  }
+
+  /* An empty sequence is just the two words */
+  dds_ostreamLE_t os;
+  CU_ASSERT_FATAL (ddsi_typeobj_seq_serializeLE (&os, &dds_cdrstream_default_allocator, NULL, 0));
+  static const unsigned char empty[] = { 4, 0, 0, 0, 0, 0, 0, 0 };
+  CU_ASSERT_EQ (os.x.m_index, sizeof (empty));
+  CU_ASSERT_EQ (memcmp (os.x.m_buffer, empty, sizeof (empty)), 0);
+  dds_ostreamLE_fini (&os, &dds_cdrstream_default_allocator);
 }
 
 CU_Test (ddsc_typewrap, scc_component_must_be_strongly_connected, .init = typewrap_init, .fini = typewrap_fini)

@@ -45,7 +45,7 @@ idlc_generate(TARGET Array100 FILES Array100.idl WARNINGS no-implicit-extensibil
 idlc_generate(TARGET DynamicData FILES DynamicData.idl WARNINGS no-implicit-extensibility)
 idlc_generate(TARGET SertypeData FILES SertypeData.idl)
 if(ENABLE_TYPELIB)
-  idlc_generate(TARGET XSpace FILES XSpace.idl XSpaceEnum.idl XSpaceEnumUnion.idl XSpaceMustUnderstand.idl XSpaceNestedKey.idl XSpaceTypeConsistencyEnforcement.idl XSpaceUnionLabels.idl XSpaceMinimalEquivalence.idl WARNINGS no-implicit-extensibility no-inherit-appendable)
+  idlc_generate(TARGET XSpace FILES XSpace.idl XSpaceEnum.idl XSpaceEnumUnion.idl XSpaceMustUnderstand.idl XSpaceNestedKey.idl XSpaceTypeConsistencyEnforcement.idl XSpaceUnionLabels.idl XSpaceMinimalEquivalence.idl RecursiveVectors.idl WARNINGS no-implicit-extensibility no-inherit-appendable)
   idlc_generate(TARGET XSpaceNoTypeInfo FILES XSpaceNoTypeInfo.idl NO_TYPE_INFO WARNINGS no-implicit-extensibility)
   idlc_generate(TARGET TypeBuilderTypes FILES TypeBuilderTypes.idl WARNINGS no-implicit-extensibility no-inherit-appendable)
   idlc_generate(TARGET TypeBuilderKeylist FILES TypeBuilderKeylist.idl FEATURES keylist)
@@ -179,6 +179,9 @@ if(ENABLE_TYPELIB)
     "typewrap_keys.c"
     "typewrap_unions.c"
     "typewrap_equivalence.c"
+    "legacy_scc_descriptors.c"
+    "legacy_scc_descriptors.h"
+    "recursive_vectors.h"
   )
 endif()
 

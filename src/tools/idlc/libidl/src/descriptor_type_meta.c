@@ -44,6 +44,10 @@ struct type_meta_scc {
   struct type_meta **nodes;
   uint32_t n_nodes;
   uint32_t order;
+  /* serialized sizes of the TypeObjectSeq of the component, as used for
+     the SCCIdentifier in TypeInformation */
+  uint32_t seq_size_minimal;
+  uint32_t seq_size_complete;
   bool recursive;
   bool scheduling;
   bool scheduled;
@@ -1933,26 +1937,25 @@ type_meta_set_scc_id (
 static idl_retcode_t
 get_scc_type_hash (
   DDS_XTypes_EquivalenceHash hash,
+  uint32_t *seq_size,
   const struct type_meta_scc *scc,
   DDS_XTypes_EquivalenceKind kind)
 {
-  dds_ostreamLE_t os;
-  dds_ostreamLE_init (&os, &idlc_cdrstream_default_allocator, sizeof (uint32_t), DDSI_RTPS_CDR_ENC_VERSION_2);
-  if (os.x.m_buffer == NULL)
+  const DDS_XTypes_TypeObject **tos = idl_malloc (scc->n_nodes * sizeof (*tos));
+  if (tos == NULL)
     return IDL_RETCODE_NO_MEMORY;
+  for (uint32_t n = 0; n < scc->n_nodes; n++)
+    tos[n] = kind == DDS_XTypes_EK_MINIMAL ? scc->nodes[n]->to_minimal : scc->nodes[n]->to_complete;
 
-  os.x.m_buffer[0] = (unsigned char) (scc->n_nodes & 0xff);
-  os.x.m_buffer[1] = (unsigned char) ((scc->n_nodes >> 8) & 0xff);
-  os.x.m_buffer[2] = (unsigned char) ((scc->n_nodes >> 16) & 0xff);
-  os.x.m_buffer[3] = (unsigned char) ((scc->n_nodes >> 24) & 0xff);
-  os.x.m_index = sizeof (uint32_t);
-
-  for (uint32_t n = 0; n < scc->n_nodes; n++) {
-    const DDS_XTypes_TypeObject *to = kind == DDS_XTypes_EK_MINIMAL ? scc->nodes[n]->to_minimal : scc->nodes[n]->to_complete;
-    if (!dds_stream_writeLE (&os, &idlc_cdrstream_default_allocator, (const char *) to, DDS_XTypes_TypeObject_desc.m_ops)) {
-      dds_ostreamLE_fini (&os, &idlc_cdrstream_default_allocator);
-      return IDL_RETCODE_BAD_PARAMETER;
-    }
+  /* Same serialization as the library uses, so that both compute the same
+     hash (XTypes 1.3 7.3.4.9.2 steps 4.d and 4.e) */
+  dds_ostreamLE_t os;
+  const bool ok = ddsi_typeobj_seq_serializeLE (&os, &idlc_cdrstream_default_allocator, tos, scc->n_nodes);
+  idl_free (tos);
+  if (!ok) {
+    const idl_retcode_t ret = (os.x.m_buffer == NULL) ? IDL_RETCODE_NO_MEMORY : IDL_RETCODE_BAD_PARAMETER;
+    dds_ostreamLE_fini (&os, &idlc_cdrstream_default_allocator);
+    return ret;
   }
 
   char buf[16];
@@ -1961,6 +1964,7 @@ get_scc_type_hash (
   idl_md5_append (&md5st, (idl_md5_byte_t *) os.x.m_buffer, os.x.m_index);
   idl_md5_finish (&md5st, (idl_md5_byte_t *) buf);
   memcpy (hash, buf, sizeof (DDS_XTypes_EquivalenceHash));
+  *seq_size = os.x.m_index;
   dds_ostreamLE_fini (&os, &idlc_cdrstream_default_allocator);
   return IDL_RETCODE_OK;
 }
@@ -2043,8 +2047,8 @@ type_meta_finalize_recursive_scc (
     if ((ret = build_type_meta (pstate, dtm, scc->nodes[n], scc)) != IDL_RETCODE_OK)
       return ret;
 
-  if ((ret = get_scc_type_hash (minimal_hash, scc, DDS_XTypes_EK_MINIMAL)) != IDL_RETCODE_OK ||
-      (ret = get_scc_type_hash (complete_hash, scc, DDS_XTypes_EK_COMPLETE)) != IDL_RETCODE_OK)
+  if ((ret = get_scc_type_hash (minimal_hash, &scc->seq_size_minimal, scc, DDS_XTypes_EK_MINIMAL)) != IDL_RETCODE_OK ||
+      (ret = get_scc_type_hash (complete_hash, &scc->seq_size_complete, scc, DDS_XTypes_EK_COMPLETE)) != IDL_RETCODE_OK)
     return ret;
 
   for (int32_t n = 0; n < scc_length; n++) {

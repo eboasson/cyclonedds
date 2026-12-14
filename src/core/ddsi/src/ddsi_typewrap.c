@@ -6596,27 +6596,56 @@ static bool xt_typeid_gen_finalize_runtime_scc (struct xt_typeid_gen_context *co
   return true;
 }
 
+static void put_uint32_le (unsigned char *dst, uint32_t v)
+{
+  dst[0] = (unsigned char) (v & 0xff);
+  dst[1] = (unsigned char) ((v >> 8) & 0xff);
+  dst[2] = (unsigned char) ((v >> 16) & 0xff);
+  dst[3] = (unsigned char) ((v >> 24) & 0xff);
+}
+
+bool ddsi_typeobj_seq_serializeLE (struct dds_ostreamLE *os, const struct dds_cdrstream_allocator *allocator, const struct DDS_XTypes_TypeObject * const *type_objects, uint32_t n_type_objects)
+{
+  /* DHEADER and length first; the elements are appendable unions, so the
+     sequence has a DHEADER in XCDR2. No element needs an alignment beyond 4,
+     so writing them from offset 8 of the buffer gives the layout of the
+     serialized sequence. */
+  const uint32_t hdrsize = 2 * sizeof (uint32_t);
+  dds_ostreamLE_init (os, allocator, hdrsize, DDSI_RTPS_CDR_ENC_VERSION_2);
+  if (os->x.m_buffer == NULL)
+    return false;
+  os->x.m_index = hdrsize;
+  for (uint32_t n = 0; n < n_type_objects; n++)
+  {
+    if (!dds_stream_writeLE (os, allocator, (const char *) type_objects[n], DDS_XTypes_TypeObject_desc.m_ops))
+      return false;
+  }
+  put_uint32_le (os->x.m_buffer, os->x.m_index - (uint32_t) sizeof (uint32_t));
+  put_uint32_le (os->x.m_buffer + sizeof (uint32_t), n_type_objects);
+  return true;
+}
+
 ddsrt_nonnull_all
 dds_return_t ddsi_typeobj_get_scc_hash (DDS_XTypes_EquivalenceHash hash, const struct DDS_XTypes_TypeObject *type_objects, uint32_t n_type_objects)
 {
-  dds_ostreamLE_t os;
-  dds_ostreamLE_init (&os, &dds_cdrstream_default_allocator, sizeof (uint32_t), DDSI_RTPS_CDR_ENC_VERSION_2);
-  if (os.x.m_buffer == NULL)
+  const struct DDS_XTypes_TypeObject **ptrs = ddsrt_malloc_s ((n_type_objects > 0 ? n_type_objects : 1) * sizeof (*ptrs));
+  if (ptrs == NULL)
     return DDS_RETCODE_OUT_OF_RESOURCES;
-  os.x.m_buffer[0] = (unsigned char) (n_type_objects & 0xff);
-  os.x.m_buffer[1] = (unsigned char) ((n_type_objects >> 8) & 0xff);
-  os.x.m_buffer[2] = (unsigned char) ((n_type_objects >> 16) & 0xff);
-  os.x.m_buffer[3] = (unsigned char) ((n_type_objects >> 24) & 0xff);
-  os.x.m_index = sizeof (uint32_t);
   for (uint32_t n = 0; n < n_type_objects; n++)
+    ptrs[n] = &type_objects[n];
+
+  dds_ostreamLE_t os;
+  const bool ok = ddsi_typeobj_seq_serializeLE (&os, &dds_cdrstream_default_allocator, ptrs, n_type_objects);
+  ddsrt_free (ptrs);
+  if (!ok)
   {
-    if (!dds_stream_writeLE (&os, &dds_cdrstream_default_allocator, (const char *) &type_objects[n], DDS_XTypes_TypeObject_desc.m_ops))
-    {
-      dds_ostreamLE_fini (&os, &dds_cdrstream_default_allocator);
-      return DDS_RETCODE_BAD_PARAMETER;
-    }
+    const dds_return_t ret = (os.x.m_buffer == NULL) ? DDS_RETCODE_OUT_OF_RESOURCES : DDS_RETCODE_BAD_PARAMETER;
+    dds_ostreamLE_fini (&os, &dds_cdrstream_default_allocator);
+    return ret;
   }
 
+  /* XTypes 1.3 7.3.4.9.2 steps 4.d and 4.e: the hash covers the serialized
+     sequence, including its DHEADER */
   char buf[16];
   ddsrt_md5_state_t md5st;
   ddsrt_md5_init (&md5st);

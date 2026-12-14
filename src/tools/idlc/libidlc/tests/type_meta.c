@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdbool.h>
+#include <string.h>
 
 #include "dds/ddsi/ddsi_protocol.h"
 #include "dds/ddsi/ddsi_xqos.h"
@@ -1425,5 +1426,92 @@ CU_Test(idlc_type_meta, type_obj_annotations)
 }
 
 
+
+/* Types with fixed identifiers, as in src/core/ddsc/tests/RecursiveVectors.idl */
+static const char *recursive_vectors_idl =
+  "module M {\n"
+  "  struct TreeNode;\n"
+  "  @final struct TreeNode { long data; sequence<TreeNode> children; };\n"
+  "  struct B;\n"
+  "  @final struct A { @key long id; sequence<B> bs; };\n"
+  "  @final struct B { sequence<A> as; long x; };\n"
+  "};\n"
+  "module M2 { @final struct Holder { long k; M::TreeNode t; }; };\n";
+
+/* Finds the struct NAME in module MODULE */
+static const idl_node_t *find_struct_node (const idl_pstate_t *pstate, const char *module, const char *name)
+{
+  for (const idl_node_t *m = pstate->root; m; m = idl_next (m))
+  {
+    if (idl_mask (m) != IDL_MODULE || !idl_identifier_is (m, module))
+      continue;
+    for (const idl_node_t *d = ((const idl_module_t *) m)->definitions; d; d = idl_next (d))
+      if (idl_mask (d) == IDL_STRUCT && idl_identifier_is (d, name))
+        return d;
+  }
+  CU_FAIL_FATAL ("struct not found");
+  return NULL;
+}
+
+static void check_scc_vector (const DDS_XTypes_TypeIdentifier *ti, DDS_XTypes_EquivalenceKind kind, int32_t length, int32_t index, const uint8_t hash[14])
+{
+  check_scc_type_id (ti, kind, length, index);
+  CU_ASSERT_EQ (memcmp (ti->_u.sc_component_id.sc_component_id._u.hash, hash, 14), 0);
+}
+
+/* The identifiers of recursive types are as in XTypes 1.3 7.3.4.9.2: the
+   MD5 hash of the TypeObjectSeq, including its DHEADER. These values are
+   fixed; the library has the same ones in the ddsc_typewrap tests. */
+CU_Test(idlc_type_meta, recursive_scc_hash_vectors)
+{
+  static const struct {
+    const char *module, *name;
+    int32_t length, index;
+    uint8_t minimal[14], complete[14];
+  } vectors[] = {
+    { "M", "TreeNode", 1, 1,
+      { 0xe3, 0x5c, 0xe6, 0x5b, 0x37, 0x26, 0x18, 0x65, 0x6c, 0x79, 0x9d, 0xdc, 0xe0, 0x08 },
+      { 0x93, 0xc2, 0x8e, 0xa7, 0x20, 0xc6, 0x3b, 0xc1, 0xe5, 0x7d, 0x85, 0x81, 0xea, 0xe4 } },
+    { "M", "A", 2, 1,
+      { 0x00, 0x47, 0x7e, 0x77, 0xd4, 0x0b, 0x93, 0x72, 0xe9, 0x6e, 0x87, 0xe5, 0xce, 0xb0 },
+      { 0x4b, 0x68, 0x6c, 0x98, 0xed, 0xfe, 0x1e, 0x6a, 0x15, 0xc3, 0xcc, 0x76, 0x2c, 0xa1 } },
+    { "M", "B", 2, 2,
+      { 0x00, 0x47, 0x7e, 0x77, 0xd4, 0x0b, 0x93, 0x72, 0xe9, 0x6e, 0x87, 0xe5, 0xce, 0xb0 },
+      { 0x4b, 0x68, 0x6c, 0x98, 0xed, 0xfe, 0x1e, 0x6a, 0x15, 0xc3, 0xcc, 0x76, 0x2c, 0xa1 } }
+  };
+  const uint32_t flags = IDL_FLAG_EXTENDED_DATA_TYPES | IDL_FLAG_ANONYMOUS_TYPES | IDL_FLAG_ANNOTATIONS;
+  idl_pstate_t *pstate = NULL;
+  idl_retcode_t ret = idl_create_pstate (flags, NULL, &pstate);
+  CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
+  ret = idl_parse_string (pstate, recursive_vectors_idl);
+  CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
+  for (size_t i = 0; i < sizeof (vectors) / sizeof (vectors[0]); i++)
+  {
+    struct descriptor_type_meta dtm;
+    ret = generate_descriptor_type_meta (pstate, find_struct_node (pstate, vectors[i].module, vectors[i].name), &dtm);
+    CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
+    char scoped_name[32];
+    (void) snprintf (scoped_name, sizeof (scoped_name), "%s::%s", vectors[i].module, vectors[i].name);
+    const struct type_meta *tm = find_type_meta (&dtm, scoped_name);
+    check_scc_vector (tm->ti_minimal, DDS_XTypes_EK_MINIMAL, vectors[i].length, vectors[i].index, vectors[i].minimal);
+    check_scc_vector (tm->ti_complete, DDS_XTypes_EK_COMPLETE, vectors[i].length, vectors[i].index, vectors[i].complete);
+    descriptor_type_meta_fini (&dtm);
+  }
+
+  /* A type containing a recursive type refers to it by that identifier */
+  struct descriptor_type_meta dtm;
+  ret = generate_descriptor_type_meta (pstate, find_struct_node (pstate, "M2", "Holder"), &dtm);
+  CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
+  const struct type_meta *tm = find_type_meta (&dtm, "M2::Holder");
+  CU_ASSERT_EQ_FATAL (tm->ti_minimal->_d, DDS_XTypes_EK_MINIMAL);
+  CU_ASSERT_EQ_FATAL (tm->to_minimal->_u.minimal._u.struct_type.member_seq._length, 2);
+  CU_ASSERT_EQ_FATAL (tm->to_complete->_u.complete._u.struct_type.member_seq._length, 2);
+  check_scc_vector (&tm->to_minimal->_u.minimal._u.struct_type.member_seq._buffer[1].common.member_type_id,
+                    DDS_XTypes_EK_MINIMAL, 1, 1, vectors[0].minimal);
+  check_scc_vector (&tm->to_complete->_u.complete._u.struct_type.member_seq._buffer[1].common.member_type_id,
+                    DDS_XTypes_EK_COMPLETE, 1, 1, vectors[0].complete);
+  descriptor_type_meta_fini (&dtm);
+  idl_delete_pstate (pstate);
+}
 
 #endif /* DDS_HAS_TYPELIB */

@@ -755,6 +755,7 @@ int main (int argc, char **argv)
   ddsi_typeid_get_equivalence_hash (ptr, ptr);
   ddsi_typeid_kind (ptr);
   ddsi_typeid_fini (ptr);
+  ddsi_typeobj_seq_serializeLE (ptr, ptr2, ptr3, 0);
 
   // ddsi_typelib.h
   ddsi_typeinfo_equal (ptr, ptr, 0);

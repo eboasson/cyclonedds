@@ -22,6 +22,8 @@
 #include "test_util.h"
 #include "Space.h"
 #include "DynamicTypeTypes.h"
+#include "RecursiveVectors.h"
+#include "recursive_vectors.h"
 
 /* Run in isolation so we can check the type library state in the test. */
 #define DDS_CONFIG "<Discovery><Tag>ddsc_dynamic_type_${CYCLONEDDS_PID}</Tag></Discovery>"
@@ -2488,6 +2490,76 @@ CU_Test (ddsc_dynamic_type, type_info_multi_scc, .init = dynamic_type_init, .fin
 
   assert_dynamic_type_matches_idlc (&dmulti_scc, &dmulti_scc_desc);
   dds_dynamic_type_unref (&dmulti_scc);
+}
+
+static dds_dynamic_type_t create_final_struct (const char *name)
+{
+  dds_dynamic_type_t dtype = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = name });
+  CU_ASSERT_EQ_FATAL (dtype.ret, DDS_RETCODE_OK);
+  dds_return_t ret = dds_dynamic_type_set_extensibility (&dtype, DDS_DYNAMIC_TYPE_EXT_FINAL);
+  CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+  return dtype;
+}
+
+static dds_dynamic_type_t create_sequence_of (dds_dynamic_type_t *element)
+{
+  dds_dynamic_type_t dseq = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) {
+    .kind = DDS_DYNAMIC_SEQUENCE,
+    .name = "dds_sequence_nonBasic",
+    .element_type = DDS_DYNAMIC_TYPE_SPEC (dds_dynamic_type_ref (element))
+  });
+  CU_ASSERT_EQ_FATAL (dseq.ret, DDS_RETCODE_OK);
+  return dseq;
+}
+
+static void assert_scc_vector (const ddsi_typeid_t *tid, const struct recursive_vector *v, const uint8_t *hash)
+{
+  CU_ASSERT_EQ_FATAL (tid->x._d, DDS_XTypes_TI_STRONGLY_CONNECTED_COMPONENT);
+  CU_ASSERT_EQ (tid->x._u.sc_component_id.scc_length, v->scc_length);
+  CU_ASSERT_EQ (tid->x._u.sc_component_id.scc_index, v->scc_index);
+  CU_ASSERT_EQ (memcmp (tid->x._u.sc_component_id.sc_component_id._u.hash, hash, 14), 0);
+}
+
+static void assert_dynamic_type_scc_vectors (dds_dynamic_type_t *dtype, const struct recursive_vector *v)
+{
+  dds_typeinfo_t *type_info;
+  dds_return_t ret = dds_dynamic_type_register (dtype, &type_info);
+  CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+  assert_scc_vector (ddsi_typeinfo_minimal_typeid (type_info), v, v->minimal);
+  assert_scc_vector (ddsi_typeinfo_complete_typeid (type_info), v, v->complete);
+  dds_free_typeinfo (type_info);
+}
+
+/* Recursive types made with the Dynamic Type API have the same identifiers
+   as those from idlc, and those are the fixed values of XTypes 1.3
+   7.3.4.9.2; the type information and type map are the same, too */
+CU_Test (ddsc_dynamic_type, recursive_scc_ids_match_idlc, .init = dynamic_type_init, .fini = dynamic_type_fini)
+{
+  dds_dynamic_type_t dtree = create_final_struct ("M::TreeNode");
+  dds_return_t ret = dds_dynamic_type_add_member (&dtree, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_INT32, "data"));
+  CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+  ret = dds_dynamic_type_add_member (&dtree, DDS_DYNAMIC_MEMBER (create_sequence_of (&dtree), "children"));
+  CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+  assert_dynamic_type_scc_vectors (&dtree, &recursive_vector_treenode);
+  assert_dynamic_type_matches_idlc (&dtree, &M_TreeNode_desc);
+  dds_dynamic_type_unref (&dtree);
+
+  dds_dynamic_type_t da = create_final_struct ("M::A");
+  dds_dynamic_type_t db = create_final_struct ("M::B");
+  ret = dds_dynamic_type_add_member (&da, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_INT32, "id"));
+  CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+  ret = dds_dynamic_member_set_key (&da, 0, true);
+  CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+  ret = dds_dynamic_type_add_member (&da, DDS_DYNAMIC_MEMBER (create_sequence_of (&db), "bs"));
+  CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+  ret = dds_dynamic_type_add_member (&db, DDS_DYNAMIC_MEMBER (create_sequence_of (&da), "as"));
+  CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+  ret = dds_dynamic_type_add_member (&db, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_INT32, "x"));
+  CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+  assert_dynamic_type_scc_vectors (&da, &recursive_vector_a);
+  assert_dynamic_type_matches_idlc (&da, &M_A_desc);
+  dds_dynamic_type_unref (&da);
+  dds_dynamic_type_unref (&db);
 }
 
 static dds_dynamic_type_t enum_holder_create (const char *holder_name, dds_dynamic_type_t denum)

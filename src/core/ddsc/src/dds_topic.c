@@ -535,7 +535,12 @@ dds_entity_t dds_create_topic_impl (
     if (rc != DDS_RETCODE_OK)
     {
       if (rc != DDS_RETCODE_OUT_OF_RESOURCES)
+      {
+        /* The type library only knows the type identifiers */
+        GVWARNING ("dds_create_topic: topic %s: type information of type %s is inconsistent or not supported\n",
+                   name, sertype_registered->type_name);
         rc = DDS_RETCODE_BAD_PARAMETER;
+      }
       goto err_topic;
     }
     compltype = tp->m_type_pair.complete;
