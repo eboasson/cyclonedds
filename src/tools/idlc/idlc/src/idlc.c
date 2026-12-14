@@ -588,7 +588,9 @@ static const idlc_option_t *compopts[] = {
     IDLC_FLAG, { .flag = &config.legacy_union_member_ids }, 'f', "legacy-union-member-ids", "",
     "Use legacy sequential union member id assignment, starting at 0 for "
     "final and appendable unions. Mutable unions always reserve 0 for the "
-    "discriminator." },
+    "discriminator. Reordering the cases of a final or appendable union, or "
+    "inserting a case other than at the end of an appendable union, is only "
+    "supported with the default numbering." },
   &(idlc_option_t){
     IDLC_FLAG, { .flag = &config.help }, 'h', "", "",
     "Display available options." },

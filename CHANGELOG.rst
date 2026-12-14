@@ -279,6 +279,20 @@ Limitations on backwards compatibility:
   no longer matches ``{case 7: default: a}``, which maps every value to
   ``a``, as ``{default: a}`` already did not. Older versions decide as
   before, so with an older peer the endpoints may match on one side only.
+* Union assignability follows XTypes 1.4 Beta 1 for the names and ids of
+  members, where 1.3 requires members with the same name to have the same
+  id and vice versa. With automatic member ids, reordering the cases of
+  final and appendable unions and inserting cases into appendable unions
+  is now allowed. A case label must select members with the same name in
+  both types, unless ``ignore_member_names`` is set, and explicit member
+  ids must agree. So renaming a case together with its id, swapping labels
+  between cases, or splitting a case with several labels no longer
+  matches, nor does a member that keeps its name and explicit id on
+  another label with a type that is not assignable. Ids generated with
+  ``-f legacy-union-member-ids`` count as explicit. Older versions and
+  vendors that follow 1.3 decide as before, so with such a peer the
+  endpoints may match on one side only; ``docs/dev/xtypes_relnotes.md``
+  lists the pairs on which they differ.
 
 Noteworthy bug fixes:
 

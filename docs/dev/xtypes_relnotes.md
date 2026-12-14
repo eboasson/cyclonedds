@@ -144,6 +144,41 @@ Members that act as a key are required by the key rules regardless of the
 must-understand flag.
 [DDS-XTypes 1.3, §7.2.4.4.8](https://www.omg.org/spec/DDS-XTypes/1.3/PDF#page=84)
 
+## Union members
+
+Cyclone follows XTypes 1.4 Beta 1 rather than 1.3 for the names and ids of
+union members. 1.3 requires members with the same name to have the same id
+and vice versa, for every extensibility. 1.4 Beta 1 keeps that for mutable
+unions only. In final and appendable unions, members with the same name
+may have different ids if both ids equal the member index (the position of
+the case, counting the discriminator as 0), as automatic ids do. So the
+cases of final and appendable unions can be reordered, and cases can be
+inserted into appendable unions; a final union still needs the same labels.
+In return, a label must select members with the same name, unless
+ignore_member_names is set, and with the same id, unless one of the ids
+equals its index; and members with the same id that is not their index
+must have assignable types. Labels of a default member are exempt from the
+per-label rule, as they do not change which member a value selects. The
+ids that `-f legacy-union-member-ids` assigns from 0 do not equal the
+index and so count as explicit; ids that follow an explicit `@id` continue
+from it and may equal their index.
+[DDS-XTypes 1.3, §7.2.4.4.8](https://www.omg.org/spec/DDS-XTypes/1.3/PDF#page=84)
+
+Cyclone DDS 11.1 and older, and vendors that follow 1.3, decide differently
+on the following pairs, so that with such a peer the endpoints match on one
+side only. Cyclone DDS 11.1 and older also reject every final pair in which
+members with the same id have different labels.
+
+| Pair of unions | 11.1 and older, or 1.3 | This version |
+| --- | --- | --- |
+| Final or appendable, cases reordered, automatic ids | Rejects | Accepts |
+| Appendable, a case inserted before others, automatic ids | Rejects | Accepts |
+| Appendable, a case replaced by one with another name and label but the same id | Rejects | Accepts, for an explicit id if the two types are assignable |
+| Appendable or mutable, a case renamed and given another id under the same label | Accepts | Rejects |
+| Appendable or mutable, labels swapped between cases, or a case with several labels split | Accepts | Rejects |
+| Appendable or mutable, a member keeps its name and explicit id but moves to another label where the type is not assignable; with ignore_member_names, whatever the names | Accepts | Rejects |
+| With ignore_member_names, a label selects members with different ids, neither of them their index | Accepts (11.1: not for final unions) | Rejects |
+
 ## Type discovery
 
 TypeLookup neither requests nor answers `getTypeDependencies`. With an

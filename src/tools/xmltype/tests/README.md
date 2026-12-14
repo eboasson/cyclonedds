@@ -227,6 +227,11 @@ selects a non-default member in both. A label shared only through the
 default member of one side, as in `{case 7: a; case 8: b}` against
 `{case 7: default: a}`, does not count.
 
+The same directory has the cases for the XTypes 1.4 Beta 1 rules for union
+members: reordered and inserted cases with ids equal to the member index
+match for final and appendable unions, a renamed case with a new id or
+swapped labels do not, and a reused id needs an assignable type.
+
 ## Key mapping
 
 Each writer instance must remain a distinct reader instance, so every

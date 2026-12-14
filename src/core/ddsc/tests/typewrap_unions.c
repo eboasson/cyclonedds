@@ -22,7 +22,8 @@
 /* Union rules in the assignability check, on unions built directly from a
    description of their cases */
 
-enum case_type { CT_LONG, CT_SHORT, CT_FLOAT, CT_INT64, CT_STRING, CT_STRING10, CT_STRING20, CT_NTYPES };
+/* CT_SELF is the union itself, for checks that recurse into it */
+enum case_type { CT_LONG, CT_SHORT, CT_FLOAT, CT_INT64, CT_STRING, CT_STRING10, CT_STRING20, CT_NTYPES, CT_SELF = CT_NTYPES };
 
 #define MAX_CASES 4
 #define MAX_LABELS 4
@@ -97,7 +98,7 @@ static void build_union (struct test_union *u, const struct union_spec *spec, DD
     memcpy (u->labels[i], c->labels, sizeof (u->labels[i]));
     u->members[i] = (struct xt_union_member) {
       .id = c->id, .flags = (DDS_XTypes_UnionMemberFlag) (DDS_XTypes_TRY_CONSTRUCT1 | (c->is_default ? DDS_XTypes_IS_DEFAULT : 0)),
-      .type = &case_types[c->type],
+      .type = (c->type == CT_SELF) ? &u->type : &case_types[c->type],
       .label_seq = { ._length = c->n_labels, ._maximum = c->n_labels, ._buffer = c->n_labels ? u->labels[i] : NULL }
     };
     ddsrt_strlcpy (u->members[i].detail.name, c->name, sizeof (u->members[i].detail.name));
@@ -151,11 +152,13 @@ CU_Test (ddsc_typewrap, union_unsorted_labels, .init = unions_init, .fini = type
   check_union_pair (gv, &u_unsorted, &u_sorted, &tce, DDSI_NONASSIGN_ASSIGNABLE);
 
   /* Label 1 selects a long in one and a float in the other, which a lookup
-     that relies on the order of the labels misses. */
+     that relies on the order of the labels misses. It also selects members
+     with different names. */
   const struct union_spec misread = { 2, { C1 ("b", 2, 2, CT_SHORT), C1 ("c", 3, 1, CT_FLOAT) } };
   struct test_union r, w;
   build_union (&r, &unsorted, DDS_XTypes_IS_APPENDABLE, &disc, 3);
   build_union (&w, &misread, DDS_XTypes_IS_APPENDABLE, &disc, 4);
+  check_union_pair (gv, &r, &w, &tce, DDSI_NONASSIGN_CASE_MEMBER_DIFFERS);
   check_union_pair (gv, &r, &w, &tce_ignore_names, DDSI_NONASSIGN_INCOMPATIBLE_TYPE);
 
   /* In the topic key, each writer label must select a reader case */
@@ -182,7 +185,8 @@ CU_Test (ddsc_typewrap, union_unsorted_labels, .init = unions_init, .fini = type
 
 /* Final unions match if their explicit labels of non-default members are
    the same, and both or neither have a default member. Which member a
-   label selects is left to the rules for members. Explicit labels of a
+   label selects is up to the rules for members: a split case passes only
+   if member names are ignored. Explicit labels of a
    default member do not count, also not when looking for a label that
    other unions have in common. */
 CU_Test (ddsc_typewrap, final_union_label_sets, .init = unions_init, .fini = typewrap_fini)
@@ -201,7 +205,7 @@ CU_Test (ddsc_typewrap, final_union_label_sets, .init = unions_init, .fini = typ
     { "a split case", DDS_XTypes_IS_FINAL,
       { 1, { C2 ("a", 1, 1, 2, CT_LONG) } },
       { 2, { C1 ("a", 1, 1, CT_LONG), C1 ("b", 2, 2, CT_LONG) } },
-      DDSI_NONASSIGN_UNKNOWN, DDSI_NONASSIGN_ASSIGNABLE },
+      DDSI_NONASSIGN_CASE_MEMBER_DIFFERS, DDSI_NONASSIGN_ASSIGNABLE },
     { "member ids 0 and 1 against 1 and 2", DDS_XTypes_IS_FINAL,
       { 2, { C1 ("a", 0, 1, CT_LONG), C1 ("b", 1, 2, CT_INT64) } },
       { 2, { C1 ("a", 1, 1, CT_LONG), C1 ("b", 2, 2, CT_INT64) } },
@@ -241,9 +245,7 @@ CU_Test (ddsc_typewrap, final_union_label_sets, .init = unions_init, .fini = typ
     struct test_union a, b;
     build_union (&a, &cases[i].a, cases[i].ext, &disc, 1);
     build_union (&b, &cases[i].b, cases[i].ext, &disc, 2);
-    /* Which member a label selects is the subject of the member rules */
-    if (cases[i].expected != DDSI_NONASSIGN_UNKNOWN)
-      check_union_pair (gv, &a, &b, &tce, cases[i].expected);
+    check_union_pair (gv, &a, &b, &tce, cases[i].expected);
     check_union_pair (gv, &a, &b, &tce_ignore_names, cases[i].expected_ignore_names);
   }
 }
@@ -285,4 +287,275 @@ CU_Test (ddsc_typewrap, final_default_only_union, .init = unions_init, .fini = t
   check_union_pair (gv, &ul, &us, &tce, DDSI_NONASSIGN_INCOMPATIBLE_TYPE);
   build_union (&ux, &s10_extra, DDS_XTypes_IS_FINAL, &disc, 5);
   check_union_pair (gv, &u10, &ux, &tce_ignore_bounds, DDSI_NONASSIGN_MISSING_CASE);
+}
+
+enum test_disc { TD_LONG, TD_BOOL, TD_ENUM };
+
+#define XOK DDSI_NONASSIGN_ASSIGNABLE
+#define XNH DDSI_NONASSIGN_NAME_HASH_DIFFERS
+#define XMI DDSI_NONASSIGN_MEMBER_ID_DIFFERS
+#define XCM DDSI_NONASSIGN_CASE_MEMBER_DIFFERS
+#define XIT DDSI_NONASSIGN_INCOMPATIBLE_TYPE
+#define XNA DDSI_NONASSIGN_UNKNOWN
+
+/* Expected results for final, appendable and mutable unions, XNA where the
+   pair is not tried for that extensibility */
+struct correspondence_case {
+  const char *descr;
+  enum test_disc disc;
+  struct union_spec a, b;
+  enum ddsi_non_assignability_code expected[3], expected_ignore_names[3];
+};
+
+/* XTypes 1.4 Beta 1 rules for the members of unions: names and ids of
+   members with the same name, ids of members that a label selects, types
+   of members with the same id (if not equal to the member index, that is
+   position + 1). The ids 1, 2, ... of a union without @id equal the
+   index, the ids 0, 1, ... of -f legacy-union-member-ids do not, but
+   after an explicit @id they continue from it and may. */
+static const struct correspondence_case correspondence_cases[] = {
+  { "example 7.2.5.5.9.1: cases reordered, automatic ids", TD_LONG,
+    { 2, { C1 ("x", 1, 1, CT_LONG), C1 ("y", 2, 2, CT_INT64) } },
+    { 2, { C1 ("y", 1, 2, CT_INT64), C1 ("x", 2, 1, CT_LONG) } },
+    { XOK, XOK, XNH }, { XOK, XOK, XOK } },
+  { "example 7.2.5.5.9.1: cases reordered, hashed ids", TD_LONG,
+    { 2, { C1 ("x", 100, 1, CT_LONG), C1 ("y", 200, 2, CT_INT64) } },
+    { 2, { C1 ("y", 200, 2, CT_INT64), C1 ("x", 100, 1, CT_LONG) } },
+    { XOK, XOK, XOK }, { XOK, XOK, XOK } },
+  { "example 7.2.5.5.9.2: y/20 against weight/30", TD_LONG,
+    { 2, { C1 ("x", 10, 1, CT_LONG), C1 ("y", 20, 2, CT_INT64) } },
+    { 2, { C1 ("x", 10, 1, CT_LONG), C1 ("weight", 30, 2, CT_INT64) } },
+    { XCM, XCM, XCM }, { XCM, XCM, XCM } },
+  { "example 7.2.5.5.9.2: y/20 against y/30", TD_LONG,
+    { 2, { C1 ("x", 10, 1, CT_LONG), C1 ("y", 20, 2, CT_INT64) } },
+    { 2, { C1 ("x", 10, 1, CT_LONG), C1 ("y", 30, 2, CT_INT64) } },
+    { XMI, XMI, XMI }, { XCM, XCM, XCM } },
+  { "renamed, same id: y/20 against w/20", TD_LONG,
+    { 2, { C1 ("x", 10, 1, CT_LONG), C1 ("y", 20, 2, CT_INT64) } },
+    { 2, { C1 ("x", 10, 1, CT_LONG), C1 ("w", 20, 2, CT_INT64) } },
+    { XCM, XCM, XNH }, { XOK, XOK, XOK } },
+  { "a case inserted in the middle, automatic ids", TD_LONG,
+    { 2, { C1 ("x", 1, 1, CT_LONG), C1 ("y", 2, 2, CT_INT64) } },
+    { 3, { C1 ("x", 1, 1, CT_LONG), C1 ("z", 2, 3, CT_LONG), C1 ("y", 3, 2, CT_INT64) } },
+    { XNA, XOK, XNH }, { XNA, XOK, XOK } },
+  { "the last case replaced, automatic ids", TD_LONG,
+    { 2, { C1 ("x", 1, 1, CT_LONG), C1 ("y", 2, 2, CT_LONG) } },
+    { 2, { C1 ("x", 1, 1, CT_LONG), C1 ("z", 2, 3, CT_STRING) } },
+    { XNA, XOK, XNH }, { XNA, XOK, XOK } },
+  { "the last case replaced, both id 20, same type", TD_LONG,
+    { 2, { C1 ("x", 10, 1, CT_LONG), C1 ("y", 20, 2, CT_LONG) } },
+    { 2, { C1 ("x", 10, 1, CT_LONG), C1 ("z", 20, 3, CT_LONG) } },
+    { XNA, XOK, XNH }, { XNA, XOK, XOK } },
+  { "the last case replaced, both id 20, other type", TD_LONG,
+    { 2, { C1 ("x", 10, 1, CT_LONG), C1 ("y", 20, 2, CT_LONG) } },
+    { 2, { C1 ("x", 10, 1, CT_LONG), C1 ("z", 20, 3, CT_STRING) } },
+    { XNA, XIT, XNH }, { XNA, XIT, XIT } },
+  { "y/20 moved to another label with another type", TD_LONG,
+    { 2, { C1 ("x", 10, 1, CT_LONG), C1 ("y", 20, 2, CT_LONG) } },
+    { 2, { C1 ("x", 10, 1, CT_LONG), C1 ("y", 20, 3, CT_STRING) } },
+    { XNA, XIT, XIT }, { XNA, XIT, XIT } },
+  { "labels swapped, same ids and types", TD_LONG,
+    { 2, { C1 ("x", 1, 1, CT_LONG), C1 ("y", 2, 2, CT_LONG) } },
+    { 2, { C1 ("x", 1, 2, CT_LONG), C1 ("y", 2, 1, CT_LONG) } },
+    { XCM, XCM, XCM }, { XOK, XOK, XOK } },
+  { "a two-label case split", TD_LONG,
+    { 1, { C2 ("a", 1, 1, 2, CT_LONG) } },
+    { 2, { C1 ("a", 1, 1, CT_LONG), C1 ("b", 2, 2, CT_LONG) } },
+    { XCM, XCM, XCM }, { XOK, XOK, XOK } },
+  { "a two-label case split, explicit ids", TD_LONG,
+    { 1, { C2 ("a", 10, 1, 2, CT_LONG) } },
+    { 2, { C1 ("a", 10, 1, CT_LONG), C1 ("b", 20, 2, CT_LONG) } },
+    { XCM, XCM, XCM }, { XCM, XCM, XCM } },
+  { "x/1 against x/10: same name needs both ids to be the index, same label one", TD_LONG,
+    { 1, { C1 ("x", 1, 1, CT_LONG) } },
+    { 1, { C1 ("x", 10, 1, CT_LONG) } },
+    { XMI, XMI, XMI }, { XOK, XOK, XOK } },
+  { "automatic ids against explicit ones, same names", TD_LONG,
+    { 2, { C1 ("x", 1, 1, CT_LONG), C1 ("y", 2, 2, CT_LONG) } },
+    { 2, { C1 ("x", 10, 1, CT_LONG), C1 ("y", 20, 2, CT_LONG) } },
+    { XMI, XMI, XMI }, { XOK, XOK, XOK } },
+  { "x/10 against y/20 under label 1", TD_LONG,
+    { 1, { C1 ("x", 10, 1, CT_LONG) } },
+    { 1, { C1 ("y", 20, 1, CT_LONG) } },
+    { XCM, XCM, XCM }, { XCM, XCM, XCM } },
+  { "example 7.2.5.5.9.3: U1 against U21", TD_LONG,
+    { 3, { C1 ("x", 10, 1, CT_LONG), C1 ("y", 20, 2, CT_INT64), CD ("extra", 21, CT_STRING) } },
+    { 3, { C1 ("x", 10, 1, CT_LONG), C1 ("y", 20, 2, CT_INT64), CD ("z", 21, CT_INT64) } },
+    { XIT, XIT, XNH }, { XIT, XIT, XIT } },
+  { "example 7.2.5.5.9.3: U1 against U22", TD_LONG,
+    { 3, { C1 ("x", 10, 1, CT_LONG), C1 ("y", 20, 2, CT_INT64), CD ("extra", 21, CT_STRING) } },
+    { 3, { C1 ("x", 10, 1, CT_LONG), C1 ("y", 20, 2, CT_INT64), C1 ("z", 50, 3, CT_INT64) } },
+    { XNA, XIT, XIT }, { XNA, XIT, XIT } },
+  { "example 7.2.5.5.9.3: U1 against U23", TD_LONG,
+    { 3, { C1 ("x", 10, 1, CT_LONG), C1 ("y", 20, 2, CT_INT64), CD ("extra", 21, CT_STRING) } },
+    { 2, { C1 ("x", 10, 1, CT_LONG), CD ("z", 50, CT_STRING) } },
+    { XNA, XIT, XIT }, { XNA, XIT, XIT } },
+  { "same id, one of them the index, other types", TD_LONG,
+    { 2, { C1 ("x", 1, 1, CT_LONG), C1 ("y", 2, 2, CT_LONG) } },
+    { 3, { C1 ("x", 1, 1, CT_LONG), C1 ("w", 5, 6, CT_LONG), C1 ("z", 2, 3, CT_STRING) } },
+    { XNA, XOK, XNH }, { XNA, XOK, XOK } },
+  { "a label selects a default member, same non-index id, same type", TD_LONG,
+    { 2, { C1 ("x", 10, 1, CT_LONG), CD ("y", 20, CT_LONG) } },
+    { 2, { C1 ("x", 10, 1, CT_LONG), C1 ("z", 20, 2, CT_LONG) } },
+    { XNA, XOK, XNH }, { XNA, XOK, XOK } },
+  { "a label selects a default member, same non-index id, other type", TD_LONG,
+    { 2, { C1 ("x", 10, 1, CT_LONG), CD ("y", 20, CT_STRING) } },
+    { 2, { C1 ("x", 10, 1, CT_LONG), C1 ("z", 20, 4, CT_LONG) } },
+    { XNA, XIT, XNH }, { XNA, XIT, XIT } },
+  { "same non-index id on a default member and a case, same type", TD_LONG,
+    { 3, { C1 ("x", 10, 1, CT_LONG), C1 ("z", 2, 4, CT_LONG), CD ("y", 20, CT_LONG) } },
+    { 2, { C1 ("x", 10, 1, CT_LONG), C1 ("z", 20, 4, CT_LONG) } },
+    { XNA, XMI, XMI }, { XNA, XOK, XOK } },
+  { "same non-index id on a default member and a case, other type", TD_LONG,
+    { 3, { C1 ("x", 10, 1, CT_LONG), C1 ("z", 2, 4, CT_LONG), CD ("y", 20, CT_STRING) } },
+    { 2, { C1 ("x", 10, 1, CT_LONG), C1 ("z", 20, 4, CT_LONG) } },
+    { XNA, XMI, XMI }, { XNA, XIT, XIT } },
+  { "label 7 on a default member selects a member with another name", TD_LONG,
+    { 2, { C1 ("a", 1, 7, CT_LONG), C1 ("c", 2, 8, CT_LONG) } },
+    { 2, { CD1 ("d", 5, 7, CT_LONG), C1 ("c", 2, 8, CT_LONG) } },
+    { XNA, XOK, XOK }, { XNA, XOK, XOK } },
+  { "the same without label 7", TD_LONG,
+    { 2, { C1 ("a", 1, 7, CT_LONG), C1 ("c", 2, 8, CT_LONG) } },
+    { 2, { CD ("d", 5, CT_LONG), C1 ("c", 2, 8, CT_LONG) } },
+    { XNA, XOK, XOK }, { XNA, XOK, XOK } },
+  { "0-based ids against 1-based, same order", TD_LONG,
+    { 2, { C1 ("a", 0, 1, CT_LONG), C1 ("b", 1, 2, CT_INT64) } },
+    { 2, { C1 ("a", 1, 1, CT_LONG), C1 ("b", 2, 2, CT_INT64) } },
+    { XMI, XMI, XNA }, { XOK, XOK, XNA } },
+  { "0-based ids on both sides, same order", TD_LONG,
+    { 2, { C1 ("a", 0, 1, CT_LONG), C1 ("b", 1, 2, CT_INT64) } },
+    { 2, { C1 ("a", 0, 1, CT_LONG), C1 ("b", 1, 2, CT_INT64) } },
+    { XOK, XOK, XNA }, { XOK, XOK, XNA } },
+  { "0-based ids on both sides, reordered", TD_LONG,
+    { 2, { C1 ("x", 0, 1, CT_LONG), C1 ("y", 1, 2, CT_INT64) } },
+    { 2, { C1 ("y", 0, 2, CT_INT64), C1 ("x", 1, 1, CT_LONG) } },
+    { XMI, XMI, XNA }, { XCM, XCM, XNA } },
+  { "0-based ids against 1-based, reordered", TD_LONG,
+    { 2, { C1 ("x", 0, 1, CT_LONG), C1 ("y", 1, 2, CT_INT64) } },
+    { 2, { C1 ("y", 1, 2, CT_INT64), C1 ("x", 2, 1, CT_LONG) } },
+    { XMI, XMI, XNA }, { XOK, XOK, XNA } },
+  { "0-based ids on both sides, a case inserted in the middle", TD_LONG,
+    { 2, { C1 ("x", 0, 1, CT_LONG), C1 ("y", 1, 2, CT_INT64) } },
+    { 3, { C1 ("x", 0, 1, CT_LONG), C1 ("z", 1, 3, CT_LONG), C1 ("y", 2, 2, CT_INT64) } },
+    { XNA, XMI, XNA }, { XNA, XCM, XNA } },
+  { "0-based ids on both sides, the last case replaced", TD_LONG,
+    { 2, { C1 ("x", 0, 1, CT_LONG), C1 ("y", 1, 2, CT_LONG) } },
+    { 2, { C1 ("x", 0, 1, CT_LONG), C1 ("z", 1, 3, CT_STRING) } },
+    { XNA, XIT, XNA }, { XNA, XIT, XNA } },
+  { "a 0-based id equal to the index of another member", TD_LONG,
+    { 2, { C1 ("a", 1, 1, CT_LONG), C1 ("b", 2, 2, CT_LONG) } },
+    { 2, { C1 ("a", 0, 1, CT_LONG), C1 ("b", 1, 2, CT_LONG) } },
+    { XMI, XMI, XNA }, { XOK, XOK, XNA } },
+  { "0-based ids continued after @id(2) against 1-based, same order", TD_LONG,
+    { 3, { C1 ("a", 0, 1, CT_LONG), C1 ("b", 2, 2, CT_INT64), C1 ("c", 3, 3, CT_SHORT) } },
+    { 3, { C1 ("a", 1, 1, CT_LONG), C1 ("b", 2, 2, CT_INT64), C1 ("c", 3, 3, CT_SHORT) } },
+    { XMI, XMI, XNA }, { XOK, XOK, XNA } },
+  { "0-based ids continued after @id(2) against 1-based, reordered", TD_LONG,
+    { 3, { C1 ("a", 0, 1, CT_LONG), C1 ("b", 2, 2, CT_INT64), C1 ("c", 3, 3, CT_SHORT) } },
+    { 3, { C1 ("b", 1, 2, CT_INT64), C1 ("a", 2, 1, CT_LONG), C1 ("c", 3, 3, CT_SHORT) } },
+    { XMI, XMI, XNA }, { XOK, XOK, XNA } },
+  { "boolean discriminator, labels swapped", TD_BOOL,
+    { 2, { C1 ("x", 1, 1, CT_LONG), C1 ("y", 2, 0, CT_LONG) } },
+    { 2, { C1 ("x", 1, 0, CT_LONG), C1 ("y", 2, 1, CT_LONG) } },
+    { XCM, XCM, XCM }, { XOK, XOK, XOK } },
+  { "boolean discriminator, cases reordered", TD_BOOL,
+    { 2, { C1 ("x", 1, 1, CT_LONG), C1 ("y", 2, 0, CT_LONG) } },
+    { 2, { C1 ("y", 1, 0, CT_LONG), C1 ("x", 2, 1, CT_LONG) } },
+    { XOK, XOK, XNH }, { XOK, XOK, XOK } },
+  { "enum discriminator, labels swapped", TD_ENUM,
+    { 2, { C1 ("x", 1, 0, CT_LONG), C1 ("y", 2, 5, CT_LONG) } },
+    { 2, { C1 ("x", 1, 5, CT_LONG), C1 ("y", 2, 0, CT_LONG) } },
+    { XCM, XCM, XCM }, { XOK, XOK, XOK } },
+  { "enum discriminator, explicit ids differ for a label", TD_ENUM,
+    { 2, { C1 ("x", 10, 0, CT_LONG), C1 ("y", 20, 5, CT_LONG) } },
+    { 2, { C1 ("x", 10, 0, CT_LONG), C1 ("y", 30, 5, CT_LONG) } },
+    { XMI, XMI, XMI }, { XCM, XCM, XCM } },
+  { "recursive union, the members with the same non-index id are the union itself", TD_LONG,
+    { 2, { C1 ("s", 10, 1, CT_SELF), C1 ("x", 20, 2, CT_LONG) } },
+    { 2, { C1 ("s", 10, 3, CT_SELF), C1 ("x", 20, 2, CT_LONG) } },
+    { XNA, XOK, XOK }, { XNA, XOK, XOK } }
+};
+
+CU_TheoryDataPoints (ddsc_typewrap, union_member_correspondence) = {
+  CU_DataPoints (const struct correspondence_case *,
+    &correspondence_cases[0], &correspondence_cases[1], &correspondence_cases[2], &correspondence_cases[3],
+    &correspondence_cases[4], &correspondence_cases[5], &correspondence_cases[6], &correspondence_cases[7],
+    &correspondence_cases[8], &correspondence_cases[9], &correspondence_cases[10], &correspondence_cases[11],
+    &correspondence_cases[12], &correspondence_cases[13], &correspondence_cases[14], &correspondence_cases[15],
+    &correspondence_cases[16], &correspondence_cases[17], &correspondence_cases[18], &correspondence_cases[19],
+    &correspondence_cases[20], &correspondence_cases[21], &correspondence_cases[22], &correspondence_cases[23],
+    &correspondence_cases[24], &correspondence_cases[25], &correspondence_cases[26], &correspondence_cases[27],
+    &correspondence_cases[28], &correspondence_cases[29], &correspondence_cases[30], &correspondence_cases[31],
+    &correspondence_cases[32], &correspondence_cases[33], &correspondence_cases[34], &correspondence_cases[35],
+    &correspondence_cases[36], &correspondence_cases[37], &correspondence_cases[38], &correspondence_cases[39])
+};
+
+CU_Theory ((const struct correspondence_case *tc), ddsc_typewrap, union_member_correspondence, .init = unions_init, .fini = typewrap_fini)
+{
+  struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+  const dds_type_consistency_enforcement_qospolicy_t tce = { .kind = DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION };
+  dds_type_consistency_enforcement_qospolicy_t tce_ignore_names = tce;
+  tce_ignore_names.ignore_member_names = true;
+  struct ddsi_type disc;
+  struct xt_enum_literal literals[3] = { { .value = 0 }, { .value = 5 }, { .value = 9 } };
+  switch (tc->disc)
+  {
+    case TD_LONG:
+      disc = (struct ddsi_type) { .refc = 1, .xt = { .kind = DDSI_TYPEID_KIND_FULLY_DESCRIPTIVE, ._d = DDS_XTypes_TK_INT32, .id.x._d = DDS_XTypes_TK_INT32 } };
+      break;
+    case TD_BOOL:
+      disc = (struct ddsi_type) { .refc = 1, .xt = { .kind = DDSI_TYPEID_KIND_FULLY_DESCRIPTIVE, ._d = DDS_XTypes_TK_BOOLEAN, .id.x._d = DDS_XTypes_TK_BOOLEAN } };
+      break;
+    case TD_ENUM:
+      for (uint32_t n = 0; n < 3; n++)
+      {
+        const char *names[] = { "A", "B", "C" };
+        ddsrt_strlcpy (literals[n].detail.name, names[n], sizeof (literals[n].detail.name));
+        ddsi_xt_get_namehash (literals[n].detail.name_hash, names[n]);
+      }
+      disc = (struct ddsi_type) { .refc = 1, .xt = { .kind = DDSI_TYPEID_KIND_COMPLETE, ._d = DDS_XTypes_TK_ENUM,
+        ._u.enum_type = { .flags = DDS_XTypes_IS_FINAL, .bit_bound = 32, .literals = { .length = 3, .seq = literals } } } };
+      init_test_hash_id (&disc.xt.id, 3);
+      break;
+  }
+  const DDS_XTypes_UnionTypeFlag ext[3] = { DDS_XTypes_IS_FINAL, DDS_XTypes_IS_APPENDABLE, DDS_XTypes_IS_MUTABLE };
+  tprintf ("union_member_correspondence: %s\n", tc->descr);
+  for (int i = 0; i < 3; i++)
+  {
+    if (tc->expected[i] == XNA)
+      continue;
+    tprintf ("  extensibility %s\n", (i == 0) ? "final" : (i == 1) ? "appendable" : "mutable");
+    struct test_union a, b;
+    build_union (&a, &tc->a, ext[i], &disc, 1);
+    build_union (&b, &tc->b, ext[i], &disc, 2);
+    check_union_pair (gv, &a, &b, &tce, tc->expected[i]);
+    check_union_pair (gv, &a, &b, &tce_ignore_names, tc->expected_ignore_names[i]);
+  }
+}
+
+#undef XOK
+#undef XNH
+#undef XMI
+#undef XCM
+#undef XIT
+#undef XNA
+
+/* The reason names the label and both members */
+CU_Test (ddsc_typewrap, union_case_member_differs_reason, .init = unions_init, .fini = typewrap_fini)
+{
+  struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+  struct ddsi_type disc = { .refc = 1, .xt = { .kind = DDSI_TYPEID_KIND_FULLY_DESCRIPTIVE, ._d = DDS_XTypes_TK_INT32, .id.x._d = DDS_XTypes_TK_INT32 } };
+  const dds_type_consistency_enforcement_qospolicy_t tce = { .kind = DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION };
+  const struct union_spec u11 = { 2, { C1 ("x", 10, 1, CT_LONG), C1 ("y", 20, 2, CT_INT64) } };
+  const struct union_spec u12 = { 2, { C1 ("x", 10, 1, CT_LONG), C1 ("weight", 30, 2, CT_INT64) } };
+  struct test_union r, w;
+  build_union (&r, &u11, DDS_XTypes_IS_APPENDABLE, &disc, 1);
+  build_union (&w, &u12, DDS_XTypes_IS_APPENDABLE, &disc, 2);
+  struct ddsi_non_assignability_reason reason;
+  CU_ASSERT_FATAL (!union_assignable (gv, &r, &w, &tce, &reason));
+  CU_ASSERT_EQ (reason.code, DDSI_NONASSIGN_CASE_MEMBER_DIFFERS);
+  printf ("%s: %s\n", reason.path, reason.detail);
+  CU_ASSERT_NEQ (strstr (reason.detail, "label 2 "), NULL);
+  CU_ASSERT_NEQ (strstr (reason.detail, "y[id=20]"), NULL);
+  CU_ASSERT_NEQ (strstr (reason.detail, "weight[id=30]"), NULL);
 }

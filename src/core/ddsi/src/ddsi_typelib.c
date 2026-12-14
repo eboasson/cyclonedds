@@ -3704,6 +3704,7 @@ static const char *ddsi_non_assignability_code_str (enum ddsi_non_assignability_
     case DDSI_NONASSIGN_BOUND: return "incompatible bound";
     case DDSI_NONASSIGN_LITERAL_VALUE_DIFFERS: return "value differs for same enum literal name";
     case DDSI_NONASSIGN_LITERAL_NAME_DIFFERS: return "name differs for same enum literal value";
+    case DDSI_NONASSIGN_CASE_MEMBER_DIFFERS: return "same label selects different members";
     case DDSI_NONASSIGN_UNKNOWN: return "unknown";
   }
   return "(invalid code)";

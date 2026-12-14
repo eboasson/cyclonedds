@@ -48,6 +48,7 @@
 #include "XSpaceMustUnderstand.h"
 #include "XSpaceNestedKey.h"
 #include "XSpaceTypeConsistencyEnforcement.h"
+#include "XSpaceUnionLabels.h"
 #include "XSpaceNoTypeInfo.h"
 #include "TypeBuilderTypes.h"
 
@@ -1403,3 +1404,82 @@ CU_Test (ddsc_xtypes_assignability, appendable_union_omitted_case_instance, .ini
   check_union_omitted_case_instance (&CdrStreamUnionCase_RdKey_desc);
   check_union_omitted_case_instance (&CdrStreamUnionCase_RdDefKey_desc);
 }
+
+/* The union examples of XTypes 1.4 Beta 1. All types here have the same
+   layout in C, a discriminator followed by a union of an int32_t x and an
+   int64_t y (or the renamed versions of y). */
+static int32_t union_labels_disc;
+
+static void sample_init_union_labels (void *ptr)
+{
+  XSpaceUnionLabels_F_U11 *sample = ptr;
+  sample->_d = union_labels_disc;
+  if (union_labels_disc == 1)
+    sample->_u.x = -17;
+  else
+    sample->_u.y = INT64_C (1234567890123);
+}
+
+static void sample_check_union_labels (void *wrptr, void *rdptr)
+{
+  const XSpaceUnionLabels_F_U11 *wr = wrptr, *rd = rdptr;
+  CU_ASSERT_EQ_FATAL (rd->_d, wr->_d);
+  if (wr->_d == 1)
+    CU_ASSERT_EQ (rd->_u.x, wr->_u.x);
+  else
+    CU_ASSERT_EQ (rd->_u.y, wr->_u.y);
+}
+
+static void union_labels_test (const dds_topic_descriptor_t *rd_desc, const dds_qos_t *rd_qos, const dds_topic_descriptor_t *wr_desc, bool assignable)
+{
+  tprintf ("reader %s, writer %s: %s\n", rd_desc->m_typename, wr_desc->m_typename, assignable ? "match" : "no match");
+  if (!assignable)
+  {
+    dds_delete (do_test (rd_desc, rd_qos, wr_desc, NULL, false, 0, false, 0));
+    return;
+  }
+  for (union_labels_disc = 1; union_labels_disc <= 2; union_labels_disc++)
+    dds_delete (do_test (rd_desc, rd_qos, wr_desc, NULL, true, sample_init_union_labels, true, sample_check_union_labels));
+}
+
+#define D(n) (&XSpaceUnionLabels_ ## n ## _desc)
+/* Example 7.2.5.5.9.1: reordering the cases of a final or appendable union
+   with automatic member ids keeps it assignable, for a mutable union it
+   takes hashed ids. */
+CU_Test (ddsc_xtypes_assignability, union_case_reorder, .init = xtypes_assignability_init, .fini = xtypes_assignability_fini)
+{
+  static const struct {
+    const dds_topic_descriptor_t *u11, *u12;
+    bool assignable;
+  } tests[] = {
+    { D(F_U11), D(F_U12), true },
+    { D(A_U11), D(A_U12), true },
+    { D(M_U11), D(M_U12), false },
+    { D(H_U11), D(H_U12), true }
+  };
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    union_labels_test (tests[i].u11, NULL, tests[i].u12, tests[i].assignable);
+    union_labels_test (tests[i].u12, NULL, tests[i].u11, tests[i].assignable);
+  }
+}
+
+/* Example 7.2.5.5.9.2: label 2 selects members with different names and ids,
+   or different ids. Only a renamed member that keeps its id is acceptable,
+   and then only if member names are ignored. */
+CU_Test (ddsc_xtypes_assignability, union_case_redefinition, .init = xtypes_assignability_init, .fini = xtypes_assignability_fini)
+{
+  dds_qos_t *ignore_names = dds_create_qos ();
+  dds_qset_type_consistency (ignore_names, DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION, false, false, true, false, false);
+  union_labels_test (D(U11), NULL, D(U12), false);
+  union_labels_test (D(U12), NULL, D(U11), false);
+  union_labels_test (D(U11), ignore_names, D(U12), false);
+  union_labels_test (D(U11), NULL, D(U12y), false);
+  union_labels_test (D(U11), ignore_names, D(U12y), false);
+  union_labels_test (D(U11), NULL, D(U13), false);
+  union_labels_test (D(U13), NULL, D(U11), false);
+  union_labels_test (D(U11), ignore_names, D(U13), true);
+  union_labels_test (D(U13), ignore_names, D(U11), true);
+  dds_delete_qos (ignore_names);
+}
+#undef D

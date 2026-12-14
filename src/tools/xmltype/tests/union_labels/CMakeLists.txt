@@ -18,7 +18,7 @@
 # mutable struct, where ordinary assignability applies; nested in a final
 # struct, they would need equal type identifiers.
 #
-# Run them with ctest --test-dir build -R '^xmltype_union_labels_'.
+# Run them with ctest --test-dir build -R '^xmltype_union_(labels|rules)_'.
 set(final -E DEFAULT_ONLY_EXT=final)
 
 # Splitting a case changes the member that label 2 selects, which only
@@ -56,3 +56,51 @@ xmltype_case(union_labels_default_one_sided_overlap_reverse ${final}
 # With label 8, the unions have a label in common.
 xmltype_case(union_labels_default_one_sided_shared ${final}
   -e one-sided-8.xml labels.xml UnionLabels::OneSidedW8S/UnionLabels::OneSidedRS one-sided-8.xml)
+# The same split without ignore_member_names: label 2 selects a and b.
+xmltype_case(union_labels_split_final_names ${final}
+  -q type-consistency labels.xml UnionLabels::SplitWS/UnionLabels::SplitRS)
+
+# The XTypes 1.4 Beta 1 rules for the members of unions. In final and
+# appendable unions, members with the same name may have different ids if
+# both ids equal the member index, as automatic ids do. A label must select
+# members with the same name and, unless one of them equals its index, the
+# same id. Members with the same id that is not the index must be
+# assignable.
+foreach(ext final appendable)
+  foreach(dir ReorderBS/UnionRules::ReorderAS ReorderAS/UnionRules::ReorderBS)
+    string(REGEX REPLACE "/.*" "" name "${dir}")
+    string(TOLOWER "${name}" name)
+    foreach(c x y)
+      xmltype_case(union_rules_reorder_${ext}_${name}_${c} -E RULES_EXT=${ext}
+        -e case-${c}.xml rules.xml UnionRules::${dir} case-${c}.xml)
+    endforeach()
+  endforeach()
+endforeach()
+xmltype_case(union_rules_reorder_mutable -E RULES_EXT=mutable
+  -q type-consistency rules.xml UnionRules::ReorderBS/UnionRules::ReorderAS)
+
+# The unions of the following cases are appendable whatever RULES_EXT
+# says, but rules.xml needs it for its other unions.
+set(any_ext -E RULES_EXT=final)
+foreach(dir InsertBS/UnionRules::InsertAS InsertAS/UnionRules::InsertBS)
+  string(REGEX REPLACE "/.*" "" name "${dir}")
+  string(TOLOWER "${name}" name)
+  foreach(c x y)
+    xmltype_case(union_rules_insert_case_${name}_${c} ${any_ext}
+      -e case-${c}.xml rules.xml UnionRules::${dir} case-${c}.xml)
+  endforeach()
+endforeach()
+
+# z of the writer and y of the reader share id 20 but not their label;
+# only label 1 is shared. The helper ignores string bounds.
+xmltype_case(union_rules_reuse_id ${any_ext}
+  -e case-x.xml rules.xml UnionRules::ReuseBS/UnionRules::ReuseAS case-x.xml)
+xmltype_case(union_rules_reuse_id_incompatible ${any_ext}
+  -q type-consistency rules.xml UnionRules::ReuseCS/UnionRules::ReuseAS)
+
+foreach(ext appendable mutable)
+  xmltype_case(union_rules_renamed_case_${ext} -E RULES_EXT=${ext}
+    -q type-consistency rules.xml UnionRules::RenamedBS/UnionRules::RenamedAS)
+  xmltype_case(union_rules_swapped_labels_${ext} -E RULES_EXT=${ext}
+    -q type-consistency rules.xml UnionRules::SwappedBS/UnionRules::SwappedAS)
+endforeach()

@@ -1,0 +1,30 @@
+// Copyright(c) 2026 ZettaScale Technology and others
+//
+// This program and the accompanying materials are made available under the
+// terms of the Eclipse Public License v. 2.0 which is available at
+// http://www.eclipse.org/legal/epl-2.0, or the Eclipse Distribution License
+// v. 1.0 which is available at
+// http://www.eclipse.org/org/documents/edl-v10.php.
+//
+// SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
+
+// The union examples of XTypes 1.4 Beta 1, 7.2.5.5.9.
+module XSpaceUnionLabels {
+  // Example 7.2.5.5.9.1: cases reordered. The automatic ids 1 and 2 equal
+  // the member index, which allows it for final and appendable unions.
+  @final union F_U11 switch (long) { case 1: long x; case 2: long long y; };
+  @final union F_U12 switch (long) { case 2: long long y; case 1: long x; };
+  @appendable union A_U11 switch (long) { case 1: long x; case 2: long long y; };
+  @appendable union A_U12 switch (long) { case 2: long long y; case 1: long x; };
+  @mutable union M_U11 switch (long) { case 1: long x; case 2: long long y; };
+  @mutable union M_U12 switch (long) { case 2: long long y; case 1: long x; };
+  @mutable @autoid(HASH) union H_U11 switch (long) { case 1: long x; case 2: long long y; };
+  @mutable @autoid(HASH) union H_U12 switch (long) { case 2: long long y; case 1: long x; };
+
+  // Example 7.2.5.5.9.2: label 2 selects a member with another name and id,
+  // or another id. U13 renames the member but keeps its id.
+  @appendable union U11 switch (long) { case 1: @id(10) long x; case 2: @id(20) long long y; };
+  @appendable union U12 switch (long) { case 1: @id(10) long x; case 2: @id(30) long long weight; };
+  @appendable union U12y switch (long) { case 1: @id(10) long x; case 2: @id(30) long long y; };
+  @appendable union U13 switch (long) { case 1: @id(10) long x; case 2: @id(20) long long w; };
+};

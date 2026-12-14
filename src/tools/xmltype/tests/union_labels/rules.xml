@@ -1,0 +1,187 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  The XTypes 1.4 Beta 1 rules for the members of unions: which members a
+  label selects, and the ids of members with the same name or id. Each union
+  is a member of a mutable struct with a trailing guard, where ordinary
+  assignability applies.
+-->
+<dds>
+  <types>
+    <module name="UnionRules">
+      <!-- Example 7.2.5.5.9.1: the cases reordered, ids equal to the member index -->
+      <union name="ReorderA" extensibility="${RULES_EXT:?set RULES_EXT}">
+        <discriminator type="int32"/>
+        <case>
+          <caseDiscriminator value="1"/>
+          <member name="x" id="1" type="int32"/>
+        </case>
+        <case>
+          <caseDiscriminator value="2"/>
+          <member name="y" id="2" type="int64"/>
+        </case>
+      </union>
+      <union name="ReorderB" extensibility="${RULES_EXT:?set RULES_EXT}">
+        <discriminator type="int32"/>
+        <case>
+          <caseDiscriminator value="2"/>
+          <member name="y" id="1" type="int64"/>
+        </case>
+        <case>
+          <caseDiscriminator value="1"/>
+          <member name="x" id="2" type="int32"/>
+        </case>
+      </union>
+      <!-- A case inserted in the middle, ids equal to the member index -->
+      <union name="InsertA" extensibility="appendable">
+        <discriminator type="int32"/>
+        <case>
+          <caseDiscriminator value="1"/>
+          <member name="x" id="1" type="int32"/>
+        </case>
+        <case>
+          <caseDiscriminator value="2"/>
+          <member name="y" id="2" type="int64"/>
+        </case>
+      </union>
+      <union name="InsertB" extensibility="appendable">
+        <discriminator type="int32"/>
+        <case>
+          <caseDiscriminator value="1"/>
+          <member name="x" id="1" type="int32"/>
+        </case>
+        <case>
+          <caseDiscriminator value="3"/>
+          <member name="z" id="2" type="int32"/>
+        </case>
+        <case>
+          <caseDiscriminator value="2"/>
+          <member name="y" id="3" type="int64"/>
+        </case>
+      </union>
+      <!-- Id 20 reused for another case, with an assignable type or not -->
+      <union name="ReuseA" extensibility="appendable">
+        <discriminator type="int32"/>
+        <case>
+          <caseDiscriminator value="1"/>
+          <member name="x" id="10" type="int32"/>
+        </case>
+        <case>
+          <caseDiscriminator value="2"/>
+          <member name="y" id="20" type="string" stringMaxLength="10"/>
+        </case>
+      </union>
+      <union name="ReuseB" extensibility="appendable">
+        <discriminator type="int32"/>
+        <case>
+          <caseDiscriminator value="1"/>
+          <member name="x" id="10" type="int32"/>
+        </case>
+        <case>
+          <caseDiscriminator value="3"/>
+          <member name="z" id="20" type="string" stringMaxLength="20"/>
+        </case>
+      </union>
+      <union name="ReuseC" extensibility="appendable">
+        <discriminator type="int32"/>
+        <case>
+          <caseDiscriminator value="1"/>
+          <member name="x" id="10" type="int32"/>
+        </case>
+        <case>
+          <caseDiscriminator value="3"/>
+          <member name="z" id="20" type="int32"/>
+        </case>
+      </union>
+      <!-- Example 7.2.5.5.9.2: label 2 selects members with other names and ids -->
+      <union name="RenamedA" extensibility="${RULES_EXT:?set RULES_EXT}">
+        <discriminator type="int32"/>
+        <case>
+          <caseDiscriminator value="1"/>
+          <member name="x" id="10" type="int32"/>
+        </case>
+        <case>
+          <caseDiscriminator value="2"/>
+          <member name="y" id="20" type="int64"/>
+        </case>
+      </union>
+      <union name="RenamedB" extensibility="${RULES_EXT:?set RULES_EXT}">
+        <discriminator type="int32"/>
+        <case>
+          <caseDiscriminator value="1"/>
+          <member name="x" id="10" type="int32"/>
+        </case>
+        <case>
+          <caseDiscriminator value="2"/>
+          <member name="weight" id="30" type="int64"/>
+        </case>
+      </union>
+      <!-- The labels of two cases swapped -->
+      <union name="SwappedA" extensibility="${RULES_EXT:?set RULES_EXT}">
+        <discriminator type="int32"/>
+        <case>
+          <caseDiscriminator value="1"/>
+          <member name="x" id="1" type="int32"/>
+        </case>
+        <case>
+          <caseDiscriminator value="2"/>
+          <member name="y" id="2" type="int32"/>
+        </case>
+      </union>
+      <union name="SwappedB" extensibility="${RULES_EXT:?set RULES_EXT}">
+        <discriminator type="int32"/>
+        <case>
+          <caseDiscriminator value="2"/>
+          <member name="x" id="1" type="int32"/>
+        </case>
+        <case>
+          <caseDiscriminator value="1"/>
+          <member name="y" id="2" type="int32"/>
+        </case>
+      </union>
+      <struct name="ReorderAS" extensibility="mutable">
+        <member name="u" id="1" type="nonBasic" nonBasicTypeName="ReorderA"/>
+        <member name="guard" id="2" type="uint32"/>
+      </struct>
+      <struct name="ReorderBS" extensibility="mutable">
+        <member name="u" id="1" type="nonBasic" nonBasicTypeName="ReorderB"/>
+        <member name="guard" id="2" type="uint32"/>
+      </struct>
+      <struct name="InsertAS" extensibility="mutable">
+        <member name="u" id="1" type="nonBasic" nonBasicTypeName="InsertA"/>
+        <member name="guard" id="2" type="uint32"/>
+      </struct>
+      <struct name="InsertBS" extensibility="mutable">
+        <member name="u" id="1" type="nonBasic" nonBasicTypeName="InsertB"/>
+        <member name="guard" id="2" type="uint32"/>
+      </struct>
+      <struct name="ReuseAS" extensibility="mutable">
+        <member name="u" id="1" type="nonBasic" nonBasicTypeName="ReuseA"/>
+        <member name="guard" id="2" type="uint32"/>
+      </struct>
+      <struct name="ReuseBS" extensibility="mutable">
+        <member name="u" id="1" type="nonBasic" nonBasicTypeName="ReuseB"/>
+        <member name="guard" id="2" type="uint32"/>
+      </struct>
+      <struct name="ReuseCS" extensibility="mutable">
+        <member name="u" id="1" type="nonBasic" nonBasicTypeName="ReuseC"/>
+        <member name="guard" id="2" type="uint32"/>
+      </struct>
+      <struct name="RenamedAS" extensibility="mutable">
+        <member name="u" id="1" type="nonBasic" nonBasicTypeName="RenamedA"/>
+        <member name="guard" id="2" type="uint32"/>
+      </struct>
+      <struct name="RenamedBS" extensibility="mutable">
+        <member name="u" id="1" type="nonBasic" nonBasicTypeName="RenamedB"/>
+        <member name="guard" id="2" type="uint32"/>
+      </struct>
+      <struct name="SwappedAS" extensibility="mutable">
+        <member name="u" id="1" type="nonBasic" nonBasicTypeName="SwappedA"/>
+        <member name="guard" id="2" type="uint32"/>
+      </struct>
+      <struct name="SwappedBS" extensibility="mutable">
+        <member name="u" id="1" type="nonBasic" nonBasicTypeName="SwappedB"/>
+        <member name="guard" id="2" type="uint32"/>
+      </struct>
+    </module>
+  </types>
+</dds>

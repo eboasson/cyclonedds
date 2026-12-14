@@ -3624,6 +3624,14 @@ static void xt_nonassign_format_detail (const struct xt_assignability_context *c
       xt_nonassign_append (&cursor, end,
                            "same literal value has different names");
       break;
+    case DDSI_NONASSIGN_CASE_MEMBER_DIFFERS:
+      if (leaf && leaf->label.valid)
+        xt_nonassign_append (&cursor, end,
+                             "label %"PRId64" selects members with different names or ids", leaf->label.value);
+      else
+        xt_nonassign_append (&cursor, end,
+                             "same label selects members with different names or ids");
+      break;
     default:
       break;
   }
@@ -4550,6 +4558,101 @@ static bool xt_union_member_pair_assignable (struct ddsi_domaingv *gv, struct xt
   return result;
 }
 
+/* Whether member I of union U has the member index for its id. The
+   discriminator is member 0, so the first case has index 1. Automatic
+   sequential ids always do, an id assigned with @id may do so by
+   accident, and the ids that -f legacy-union-member-ids assigns from 0 do
+   not (ids that follow an explicit @id continue from it and may). */
+ddsrt_nonnull_all
+static bool xt_union_member_id_is_index (const struct xt_union_labels *ul, uint32_t i)
+{
+  return ul->u->_u.union_type.members.seq[i].id == i + 1;
+}
+
+/* XTypes 1.4 Beta 1, Table 19: which members of two unions correspond.
+   XTypes 1.3 requires the same name if and only if the same id for all
+   unions. 1.4 keeps that for mutable unions only. In final and appendable
+   unions, members with the same name may have different ids if both ids
+   equal the member index, so that reordering cases with automatic ids
+   still matches. In return, a label must select members with the same
+   name in both (unless member names are ignored) and the same id (unless
+   one of them equals its member index), and members that have the same id
+   but not as their index must have assignable types. This is the only
+   place where the names and ids of union members are compared. */
+ddsrt_nonnull_all
+static bool xt_union_members_correspond (struct ddsi_domaingv *gv, struct xt_assignability_context *context, const struct xt_union_assignability_ctx *uctx, const dds_type_consistency_enforcement_qospolicy_t *tce)
+{
+  const struct xt_type *t1 = uctx->t1, *t2 = uctx->t2;
+  const struct xt_union_labels *l1 = &uctx->l1, *l2 = &uctx->l2;
+  const uint32_t i1_max = t1->_u.union_type.members.length, i2_max = t2->_u.union_type.members.length;
+  const bool is_mutable = xt_get_extensibility (t1) == DDS_XTypes_IS_MUTABLE;
+
+  /* Mutable: any members in T1 and T2 that have the same name also have the same ID and any members with the
+     same ID also have the same name. Appendable or final: members with the same name have the same ID, or
+     both IDs are their member index. */
+  if (!tce->ignore_member_names)
+  {
+    for (uint32_t i1 = 0; i1 < i1_max; i1++)
+    {
+      const struct xt_union_member *m1 = &t1->_u.union_type.members.seq[i1];
+      for (uint32_t k = i1; k < i2_max + i1; k++)
+      {
+        const uint32_t i2 = k % i2_max;
+        const struct xt_union_member *m2 = &t2->_u.union_type.members.seq[i2];
+        const bool same_id = m1->id == m2->id;
+        const bool same_name = xt_namehash_eq (&m1->detail.name_hash, &m2->detail.name_hash);
+        const bool mismatch = is_mutable
+          ? same_id != same_name
+          : same_name && !same_id && !(xt_union_member_id_is_index (l1, i1) && xt_union_member_id_is_index (l2, i2));
+        if (mismatch)
+          return xt_non_assignable_union_member (context, same_id ? DDSI_NONASSIGN_NAME_HASH_DIFFERS : DDSI_NONASSIGN_MEMBER_ID_DIFFERS,
+                                                 t1, t2, m1->id, m1, i1, m2, i2, xt_nonassign_no_label ());
+      }
+    }
+  }
+
+  /* For each non-default label in T2 that selects a non-default member m1 in T1: m1 and m2 have the same name,
+     unless member names are ignored, and the same ID unless the ID of either equals its member index. An
+     explicit label of a default member, on either side, selects that member also without the label, so it is
+     not a reason to reject the pair: only the types are checked for it. */
+  for (uint32_t k = 0; k < l2->n; k++)
+  {
+    const uint32_t i2 = l2->v[k].member;
+    if (i2 == l2->def)
+      continue;
+    const struct xt_union_member *m1 = xt_union_labels_explicit (l1, l2->v[k].value);
+    if (m1 == NULL)
+      continue;
+    const uint32_t i1 = xt_union_labels_member_index (l1, m1);
+    if (i1 == l1->def)
+      continue;
+    const struct xt_union_member *m2 = xt_union_labels_member (l2, i2);
+    if ((!tce->ignore_member_names && !xt_namehash_eq (&m1->detail.name_hash, &m2->detail.name_hash)) ||
+        (m1->id != m2->id && !xt_union_member_id_is_index (l1, i1) && !xt_union_member_id_is_index (l2, i2)))
+      return xt_non_assignable_union_member (context, DDSI_NONASSIGN_CASE_MEMBER_DIFFERS, t1, t2, m1->id, m1, i1, m2, i2, xt_nonassign_label (l2->v[k].value));
+  }
+
+  /* For any member m2 in T2 whose ID is not its member index, a member m1 in T1 with the same ID that is not
+     its member index either is assignable from m2. IDs are unique, so there is at most one. */
+  for (uint32_t i2 = 0; i2 < i2_max; i2++)
+  {
+    if (xt_union_member_id_is_index (l2, i2))
+      continue;
+    const struct xt_union_member *m2 = &t2->_u.union_type.members.seq[i2];
+    for (uint32_t i1 = 0; i1 < i1_max; i1++)
+    {
+      const struct xt_union_member *m1 = &t1->_u.union_type.members.seq[i1];
+      if (m1->id == m2->id && !xt_union_member_id_is_index (l1, i1))
+      {
+        if (!xt_union_member_pair_assignable (gv, context, uctx, m1, m2, xt_nonassign_no_label (), tce))
+          return false;
+        break;
+      }
+    }
+  }
+  return true;
+}
+
 ddsrt_nonnull_all
 static bool xt_is_assignable_from_union_cases (struct ddsi_domaingv *gv, struct xt_assignability_context *context, const struct xt_union_assignability_ctx *uctx, const dds_type_consistency_enforcement_qospolicy_t *tce)
 {
@@ -4574,27 +4677,10 @@ static bool xt_is_assignable_from_union_cases (struct ddsi_domaingv *gv, struct 
     }
   }
 
-  /* Rule: Any members in T1 and T2 that have the same name also have the same ID and any members
-     with the same ID also have the same name. Union members are ordered by their member index (the order
-     of declaration in IDL), not by their member ID. */
-  if (!tce->ignore_member_names)
-  {
-    const uint32_t i1_max = t1->_u.union_type.members.length, i2_max = t2->_u.union_type.members.length;
-    for (uint32_t i1 = 0; i1 < i1_max; i1++)
-    {
-      const struct xt_union_member *m1 = &t1->_u.union_type.members.seq[i1];
-      for (uint32_t i2 = i1; i2 < i2_max + i1; i2++)
-      {
-        const struct xt_union_member *m2 = &t2->_u.union_type.members.seq[i2 % i2_max];
-        if ((m1->id == m2->id) != xt_namehash_eq (&m1->detail.name_hash, &m2->detail.name_hash))
-        {
-          enum ddsi_non_assignability_code code;
-          code = (m1->id == m2->id) ? DDSI_NONASSIGN_NAME_HASH_DIFFERS : DDSI_NONASSIGN_MEMBER_ID_DIFFERS;
-          return xt_non_assignable_union_member (context, code, t1, t2, m1->id, m1, i1, m2, i2 % i2_max, xt_nonassign_no_label ());
-        }
-      }
-    }
-  }
+  /* Which members correspond: rules on their names, ids and the labels that select them. Union members are
+     ordered by their member index (the order of declaration in IDL), not by their member ID. */
+  if (!xt_union_members_correspond (gv, context, uctx, tce))
+    return false;
 
   /* Rule: If T1 and T2 both have default labels, the type associated with T1 default member is assignable from
      the type associated with T2 default member. */
