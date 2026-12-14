@@ -889,6 +889,8 @@ static dds_return_t typebuilder_add_type_metadata (struct typebuilder_data *tbd,
         values[n] = typebuilder_enum_value_image (type->xt._u.enum_type.bit_bound, value);
         if (value > max)
           max = value;
+        /* Without a default literal, the first one is the default: literals
+           are ordered by value, so that is the one with the lowest value */
         if (n == 0 || (type->xt._u.enum_type.literals.seq[n].flags & DDS_XTypes_IS_DEFAULT))
           default_value = value;
       }

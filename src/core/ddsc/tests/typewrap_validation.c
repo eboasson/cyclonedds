@@ -13,6 +13,7 @@
 
 #include "CUnit/Theory.h"
 #include "dds/dds.h"
+#include "dds/ddsrt/atomics.h"
 #include "dds/ddsrt/heap.h"
 #include "dds/ddsrt/string.h"
 #include "dds/ddsi/ddsi_domaingv.h"
@@ -136,6 +137,72 @@ static void check_bitmask_typeobject (
   ddsrt_strlcpy (typeobj._u.complete._u.bitmask_type.header.detail.type_name, name,
       sizeof (typeobj._u.complete._u.bitmask_type.header.detail.type_name));
 
+  check_typeobject (&typeobj, expected_ret);
+}
+
+static void check_enum_typeobject_minimal (
+    uint16_t bit_bound,
+    const struct enum_literal *literals,
+    uint32_t n_literals,
+    dds_return_t expected_ret)
+{
+  struct DDS_XTypes_MinimalEnumeratedLiteral literal_buf[5] = {0};
+  CU_ASSERT_LEQ_FATAL (n_literals, sizeof (literal_buf) / sizeof (literal_buf[0]));
+  for (uint32_t n = 0; n < n_literals; n++)
+  {
+    literal_buf[n].common.value = literals[n].value;
+    ddsi_xt_get_namehash (literal_buf[n].detail.name_hash, literals[n].name);
+  }
+
+  struct DDS_XTypes_TypeObject typeobj = {
+    ._d = DDS_XTypes_EK_MINIMAL,
+    ._u.minimal = {
+      ._d = DDS_XTypes_TK_ENUM,
+      ._u.enumerated_type = {
+        .enum_flags = DDS_XTypes_IS_FINAL,
+        .header = { .common = { .bit_bound = bit_bound } },
+        .literal_seq = {
+          ._maximum = n_literals,
+          ._length = n_literals,
+          ._buffer = literal_buf,
+          ._release = false
+        }
+      }
+    }
+  };
+  check_typeobject (&typeobj, expected_ret);
+}
+
+static void check_bitmask_typeobject_minimal (
+    uint16_t bit_bound,
+    const struct bitflag *bitflags,
+    uint32_t n_bitflags,
+    dds_return_t expected_ret)
+{
+  struct DDS_XTypes_MinimalBitflag bitflag_buf[5] = {0};
+  CU_ASSERT_LEQ_FATAL (n_bitflags, sizeof (bitflag_buf) / sizeof (bitflag_buf[0]));
+  for (uint32_t n = 0; n < n_bitflags; n++)
+  {
+    bitflag_buf[n].common.position = bitflags[n].position;
+    ddsi_xt_get_namehash (bitflag_buf[n].detail.name_hash, bitflags[n].name);
+  }
+
+  struct DDS_XTypes_TypeObject typeobj = {
+    ._d = DDS_XTypes_EK_MINIMAL,
+    ._u.minimal = {
+      ._d = DDS_XTypes_TK_BITMASK,
+      ._u.bitmask_type = {
+        .bitmask_flags = DDS_XTypes_IS_FINAL,
+        .header = { .common = { .bit_bound = bit_bound } },
+        .flag_seq = {
+          ._maximum = n_bitflags,
+          ._length = n_bitflags,
+          ._buffer = bitflag_buf,
+          ._release = false
+        }
+      }
+    }
+  };
   check_typeobject (&typeobj, expected_ret);
 }
 
@@ -514,43 +581,109 @@ CU_Test (ddsc_typewrap, invalid_enum_typeobject, .init = typewrap_init, .fini = 
   check_enum_typeobject ("DuplicateAdjacent", 4, duplicate_adjacent,
       sizeof (duplicate_adjacent) / sizeof (duplicate_adjacent[0]), DDS_RETCODE_BAD_PARAMETER);
 
-  const struct enum_literal duplicate_unsorted[] = {
-    { "DuplicateUnsortedA", 0 },
-    { "DuplicateUnsortedB", 3 },
-    { "DuplicateUnsortedC", 12 },
-    { "DuplicateUnsortedD", 3 }
+  /* Literals must be in increasing order of their values, which also excludes
+     duplicate values (XTypes 1.3 7.3.4.5) */
+  const struct enum_literal duplicate_middle[] = {
+    { "DuplicateMiddleA", 0 },
+    { "DuplicateMiddleB", 3 },
+    { "DuplicateMiddleC", 3 },
+    { "DuplicateMiddleD", 12 }
   };
-  check_enum_typeobject ("DuplicateUnsorted", 5, duplicate_unsorted,
-      sizeof (duplicate_unsorted) / sizeof (duplicate_unsorted[0]), DDS_RETCODE_BAD_PARAMETER);
+  check_enum_typeobject ("DuplicateMiddle", 5, duplicate_middle,
+      sizeof (duplicate_middle) / sizeof (duplicate_middle[0]), DDS_RETCODE_BAD_PARAMETER);
 
   const struct enum_literal duplicate_at_min[] = {
-    { "DuplicateAtMinA", 7 },
+    { "DuplicateAtMinA", 0 },
     { "DuplicateAtMinB", 0 },
     { "DuplicateAtMinC", 5 },
-    { "DuplicateAtMinD", 0 }
+    { "DuplicateAtMinD", 7 }
   };
-  check_enum_typeobject ("DuplicateAtMinAfterSort", 4, duplicate_at_min,
+  check_enum_typeobject ("DuplicateAtMin", 4, duplicate_at_min,
       sizeof (duplicate_at_min) / sizeof (duplicate_at_min[0]), DDS_RETCODE_BAD_PARAMETER);
 
   const struct enum_literal duplicate_at_max[] = {
     { "DuplicateAtMaxA", 0 },
-    { "DuplicateAtMaxB", 7 },
-    { "DuplicateAtMaxC", 1 },
+    { "DuplicateAtMaxB", 1 },
+    { "DuplicateAtMaxC", 7 },
     { "DuplicateAtMaxD", 7 }
   };
-  check_enum_typeobject ("DuplicateAtMaxAfterSort", 4, duplicate_at_max,
+  check_enum_typeobject ("DuplicateAtMax", 4, duplicate_at_max,
       sizeof (duplicate_at_max) / sizeof (duplicate_at_max[0]), DDS_RETCODE_BAD_PARAMETER);
 
   const struct enum_literal duplicate_run[] = {
-    { "DuplicateRunA", 6 },
+    { "DuplicateRunA", 1 },
     { "DuplicateRunB", 2 },
     { "DuplicateRunC", 2 },
-    { "DuplicateRunD", 1 },
-    { "DuplicateRunE", 2 }
+    { "DuplicateRunD", 2 },
+    { "DuplicateRunE", 6 }
   };
-  check_enum_typeobject ("DuplicateRunAfterSort", 4, duplicate_run,
+  check_enum_typeobject ("DuplicateRun", 4, duplicate_run,
       sizeof (duplicate_run) / sizeof (duplicate_run[0]), DDS_RETCODE_BAD_PARAMETER);
 
+  const struct enum_literal unsorted_unique[] = {
+    { "UnsortedUniqueA", 1 },
+    { "UnsortedUniqueB", 0 }
+  };
+  check_enum_typeobject ("UnsortedUnique", 4, unsorted_unique,
+      sizeof (unsorted_unique) / sizeof (unsorted_unique[0]), DDS_RETCODE_BAD_PARAMETER);
+  check_enum_typeobject_minimal (4, unsorted_unique,
+      sizeof (unsorted_unique) / sizeof (unsorted_unique[0]), DDS_RETCODE_BAD_PARAMETER);
+
+  /* The same literals in increasing order are valid */
+  const struct enum_literal sorted_unique[] = {
+    { "UnsortedUniqueB", 0 },
+    { "UnsortedUniqueA", 1 }
+  };
+  check_enum_typeobject ("SortedUnique", 4, sorted_unique,
+      sizeof (sorted_unique) / sizeof (sorted_unique[0]), DDS_RETCODE_OK);
+  check_enum_typeobject_minimal (4, sorted_unique,
+      sizeof (sorted_unique) / sizeof (sorted_unique[0]), DDS_RETCODE_OK);
+
+  const struct enum_literal unsorted_negative[] = {
+    { "UnsortedNegativeX", 0 },
+    { "UnsortedNegativeY", -1 }
+  };
+  check_enum_typeobject ("UnsortedNegative", 4, unsorted_negative,
+      sizeof (unsorted_negative) / sizeof (unsorted_negative[0]), DDS_RETCODE_BAD_PARAMETER);
+
+  const struct enum_literal unsorted_with_duplicate_middle[] = {
+    { "UnsortedWithDuplicateMiddleA", 0 },
+    { "UnsortedWithDuplicateMiddleB", 3 },
+    { "UnsortedWithDuplicateMiddleC", 12 },
+    { "UnsortedWithDuplicateMiddleD", 3 }
+  };
+  check_enum_typeobject ("UnsortedWithDuplicateMiddle", 5, unsorted_with_duplicate_middle,
+      sizeof (unsorted_with_duplicate_middle) / sizeof (unsorted_with_duplicate_middle[0]), DDS_RETCODE_BAD_PARAMETER);
+
+  const struct enum_literal unsorted_with_duplicate_at_min[] = {
+    { "UnsortedWithDuplicateAtMinA", 7 },
+    { "UnsortedWithDuplicateAtMinB", 0 },
+    { "UnsortedWithDuplicateAtMinC", 5 },
+    { "UnsortedWithDuplicateAtMinD", 0 }
+  };
+  check_enum_typeobject ("UnsortedWithDuplicateAtMin", 4, unsorted_with_duplicate_at_min,
+      sizeof (unsorted_with_duplicate_at_min) / sizeof (unsorted_with_duplicate_at_min[0]), DDS_RETCODE_BAD_PARAMETER);
+
+  const struct enum_literal unsorted_with_duplicate_at_max[] = {
+    { "UnsortedWithDuplicateAtMaxA", 0 },
+    { "UnsortedWithDuplicateAtMaxB", 7 },
+    { "UnsortedWithDuplicateAtMaxC", 1 },
+    { "UnsortedWithDuplicateAtMaxD", 7 }
+  };
+  check_enum_typeobject ("UnsortedWithDuplicateAtMax", 4, unsorted_with_duplicate_at_max,
+      sizeof (unsorted_with_duplicate_at_max) / sizeof (unsorted_with_duplicate_at_max[0]), DDS_RETCODE_BAD_PARAMETER);
+
+  const struct enum_literal unsorted_with_duplicate_run[] = {
+    { "UnsortedWithDuplicateRunA", 6 },
+    { "UnsortedWithDuplicateRunB", 2 },
+    { "UnsortedWithDuplicateRunC", 2 },
+    { "UnsortedWithDuplicateRunD", 1 },
+    { "UnsortedWithDuplicateRunE", 2 }
+  };
+  check_enum_typeobject ("UnsortedWithDuplicateRun", 4, unsorted_with_duplicate_run,
+      sizeof (unsorted_with_duplicate_run) / sizeof (unsorted_with_duplicate_run[0]), DDS_RETCODE_BAD_PARAMETER);
+
+  /* Duplicate names with values in increasing order */
   const struct enum_literal duplicate_name_adjacent[] = {
     { "DuplicateNameAdjacentA", 0 },
     { "DuplicateNameAdjacentA", 1 },
@@ -559,21 +692,21 @@ CU_Test (ddsc_typewrap, invalid_enum_typeobject, .init = typewrap_init, .fini = 
   check_enum_typeobject ("DuplicateNameAdjacent", 4, duplicate_name_adjacent,
       sizeof (duplicate_name_adjacent) / sizeof (duplicate_name_adjacent[0]), DDS_RETCODE_BAD_PARAMETER);
 
-  const struct enum_literal duplicate_name_unsorted[] = {
-    { "DuplicateNameUnsortedA", 3 },
-    { "DuplicateNameUnsortedB", 1 },
-    { "DuplicateNameUnsortedA", 2 },
-    { "DuplicateNameUnsortedD", 4 }
+  const struct enum_literal duplicate_name_non_adjacent[] = {
+    { "DuplicateNameNonAdjacentA", 1 },
+    { "DuplicateNameNonAdjacentB", 2 },
+    { "DuplicateNameNonAdjacentA", 3 },
+    { "DuplicateNameNonAdjacentD", 4 }
   };
-  check_enum_typeobject ("DuplicateNameUnsorted", 4, duplicate_name_unsorted,
-      sizeof (duplicate_name_unsorted) / sizeof (duplicate_name_unsorted[0]), DDS_RETCODE_BAD_PARAMETER);
+  check_enum_typeobject ("DuplicateNameNonAdjacent", 4, duplicate_name_non_adjacent,
+      sizeof (duplicate_name_non_adjacent) / sizeof (duplicate_name_non_adjacent[0]), DDS_RETCODE_BAD_PARAMETER);
 
   const struct enum_literal duplicate_name_run[] = {
-    { "DuplicateNameRunA", 5 },
-    { "DuplicateNameRunB", 3 },
     { "DuplicateNameRunB", 0 },
     { "DuplicateNameRunD", 2 },
-    { "DuplicateNameRunB", 4 }
+    { "DuplicateNameRunB", 3 },
+    { "DuplicateNameRunA", 4 },
+    { "DuplicateNameRunB", 5 }
   };
   check_enum_typeobject ("DuplicateNameRun", 4, duplicate_name_run,
       sizeof (duplicate_name_run) / sizeof (duplicate_name_run[0]), DDS_RETCODE_BAD_PARAMETER);
@@ -614,25 +747,64 @@ CU_Test (ddsc_typewrap, invalid_bitmask_typeobject, .init = typewrap_init, .fini
   check_bitmask_typeobject ("DuplicateAdjacentBitflag", 8, duplicate_adjacent,
       sizeof (duplicate_adjacent) / sizeof (duplicate_adjacent[0]), DDS_RETCODE_BAD_PARAMETER);
 
-  const struct bitflag duplicate_unsorted[] = {
-    { "DuplicateUnsortedA", 7 },
-    { "DuplicateUnsortedB", 2 },
-    { "DuplicateUnsortedC", 5 },
-    { "DuplicateUnsortedD", 2 }
+  /* Flags must be in increasing order of their positions, which also excludes
+     duplicate positions (XTypes 1.3 7.3.4.5) */
+  const struct bitflag duplicate_sorted[] = {
+    { "DuplicateSortedA", 0 },
+    { "DuplicateSortedB", 3 },
+    { "DuplicateSortedC", 3 },
+    { "DuplicateSortedD", 7 }
   };
-  check_bitmask_typeobject ("DuplicateUnsortedBitflag", 8, duplicate_unsorted,
-      sizeof (duplicate_unsorted) / sizeof (duplicate_unsorted[0]), DDS_RETCODE_BAD_PARAMETER);
+  check_bitmask_typeobject ("DuplicateSortedBitflag", 8, duplicate_sorted,
+      sizeof (duplicate_sorted) / sizeof (duplicate_sorted[0]), DDS_RETCODE_BAD_PARAMETER);
 
   const struct bitflag duplicate_run[] = {
-    { "DuplicateRunA", 6 },
+    { "DuplicateRunA", 1 },
     { "DuplicateRunB", 2 },
     { "DuplicateRunC", 2 },
-    { "DuplicateRunD", 5 },
-    { "DuplicateRunE", 2 }
+    { "DuplicateRunD", 2 },
+    { "DuplicateRunE", 6 }
   };
   check_bitmask_typeobject ("DuplicateRunBitflag", 8, duplicate_run,
       sizeof (duplicate_run) / sizeof (duplicate_run[0]), DDS_RETCODE_BAD_PARAMETER);
 
+  const struct bitflag unsorted[] = {
+    { "P2", 2 },
+    { "P0", 0 }
+  };
+  check_bitmask_typeobject ("UnsortedBitflags", 8, unsorted,
+      sizeof (unsorted) / sizeof (unsorted[0]), DDS_RETCODE_BAD_PARAMETER);
+  check_bitmask_typeobject_minimal (8, unsorted,
+      sizeof (unsorted) / sizeof (unsorted[0]), DDS_RETCODE_BAD_PARAMETER);
+
+  /* The same flags in increasing order are valid */
+  const struct bitflag sorted[] = {
+    { "P0", 0 },
+    { "P2", 2 }
+  };
+  check_bitmask_typeobject ("SortedBitflags", 8, sorted,
+      sizeof (sorted) / sizeof (sorted[0]), DDS_RETCODE_OK);
+  check_bitmask_typeobject_minimal (8, sorted,
+      sizeof (sorted) / sizeof (sorted[0]), DDS_RETCODE_OK);
+
+  const struct bitflag unsorted_unique[] = {
+    { "UnsortedUniqueA", 3 },
+    { "UnsortedUniqueB", 0 },
+    { "UnsortedUniqueC", 7 }
+  };
+  check_bitmask_typeobject ("UnsortedUniqueBitflag", 8, unsorted_unique,
+      sizeof (unsorted_unique) / sizeof (unsorted_unique[0]), DDS_RETCODE_BAD_PARAMETER);
+
+  const struct bitflag unsorted_with_duplicate[] = {
+    { "UnsortedWithDuplicateA", 7 },
+    { "UnsortedWithDuplicateB", 2 },
+    { "UnsortedWithDuplicateC", 5 },
+    { "UnsortedWithDuplicateD", 2 }
+  };
+  check_bitmask_typeobject ("UnsortedWithDuplicateBitflag", 8, unsorted_with_duplicate,
+      sizeof (unsorted_with_duplicate) / sizeof (unsorted_with_duplicate[0]), DDS_RETCODE_BAD_PARAMETER);
+
+  /* Duplicate names with positions in increasing order */
   const struct bitflag duplicate_name_adjacent[] = {
     { "DuplicateNameAdjacentA", 0 },
     { "DuplicateNameAdjacentA", 1 },
@@ -641,14 +813,13 @@ CU_Test (ddsc_typewrap, invalid_bitmask_typeobject, .init = typewrap_init, .fini
   check_bitmask_typeobject ("DuplicateNameAdjacentBitflag", 8, duplicate_name_adjacent,
       sizeof (duplicate_name_adjacent) / sizeof (duplicate_name_adjacent[0]), DDS_RETCODE_BAD_PARAMETER);
 
-  const struct bitflag duplicate_name_unsorted[] = {
-    { "DuplicateNameUnsortedA", 0 },
-    { "DuplicateNameUnsortedB", 2 },
-    { "DuplicateNameUnsortedA", 4 },
-    { "DuplicateNameUnsortedD", 6 }
+  const struct bitflag duplicate_name_non_adjacent[] = {
+    { "DuplicateNameNonAdjacentA", 1 },
+    { "DuplicateNameNonAdjacentB", 2 },
+    { "DuplicateNameNonAdjacentA", 3 }
   };
-  check_bitmask_typeobject ("DuplicateNameUnsortedBitflag", 8, duplicate_name_unsorted,
-      sizeof (duplicate_name_unsorted) / sizeof (duplicate_name_unsorted[0]), DDS_RETCODE_BAD_PARAMETER);
+  check_bitmask_typeobject ("DuplicateNameNonAdjacentBitflag", 8, duplicate_name_non_adjacent,
+      sizeof (duplicate_name_non_adjacent) / sizeof (duplicate_name_non_adjacent[0]), DDS_RETCODE_BAD_PARAMETER);
 
   const struct bitflag too_large_eight_bits[] = {
     { "EightBitsFirst", 0 },
@@ -681,6 +852,59 @@ CU_Test (ddsc_typewrap, invalid_bitmask_typeobject, .init = typewrap_init, .fini
   };
   check_bitmask_typeobject ("ValidSixtyFourBitBitmask", 64, valid_positions,
       sizeof (valid_positions) / sizeof (valid_positions[0]), DDS_RETCODE_OK);
+}
+
+struct order_warning_count {
+  const char *type_name;
+  ddsrt_atomic_uint32_t warnings;
+  ddsrt_atomic_uint32_t warnings_naming_type;
+};
+
+static void order_warning_logsink (void *varg, const dds_log_data_t *msg)
+{
+  struct order_warning_count *arg = varg;
+  if ((msg->priority & DDS_LC_WARNING) && strstr (msg->message, "7.3.4.5"))
+  {
+    ddsrt_atomic_inc32 (&arg->warnings);
+    if (strstr (msg->message, arg->type_name))
+      ddsrt_atomic_inc32 (&arg->warnings_naming_type);
+  }
+}
+
+CU_Test (ddsc_typewrap, unsorted_typeobject_warning, .init = typewrap_init, .fini = typewrap_fini)
+{
+  /* A type refused for the order of its literals or flags may come from a peer
+     that used to match, so the refusal is logged as a warning that names the
+     type and the section of the specification */
+  struct order_warning_count count = { .type_name = NULL };
+
+  count.type_name = "UnsortedEnumWarning";
+  ddsrt_atomic_st32 (&count.warnings, 0);
+  ddsrt_atomic_st32 (&count.warnings_naming_type, 0);
+  dds_set_log_sink (order_warning_logsink, &count);
+  const struct enum_literal unsorted_literals[] = {
+    { "UnsortedEnumWarningA", 1 },
+    { "UnsortedEnumWarningB", 0 }
+  };
+  check_enum_typeobject (count.type_name, 4, unsorted_literals,
+      sizeof (unsorted_literals) / sizeof (unsorted_literals[0]), DDS_RETCODE_BAD_PARAMETER);
+  dds_set_log_sink (NULL, NULL);
+  CU_ASSERT_EQ (ddsrt_atomic_ld32 (&count.warnings), 1);
+  CU_ASSERT_EQ (ddsrt_atomic_ld32 (&count.warnings_naming_type), 1);
+
+  count.type_name = "UnsortedBitmaskWarning";
+  ddsrt_atomic_st32 (&count.warnings, 0);
+  ddsrt_atomic_st32 (&count.warnings_naming_type, 0);
+  dds_set_log_sink (order_warning_logsink, &count);
+  const struct bitflag unsorted_flags[] = {
+    { "UnsortedBitmaskWarningA", 2 },
+    { "UnsortedBitmaskWarningB", 0 }
+  };
+  check_bitmask_typeobject (count.type_name, 8, unsorted_flags,
+      sizeof (unsorted_flags) / sizeof (unsorted_flags[0]), DDS_RETCODE_BAD_PARAMETER);
+  dds_set_log_sink (NULL, NULL);
+  CU_ASSERT_EQ (ddsrt_atomic_ld32 (&count.warnings), 1);
+  CU_ASSERT_EQ (ddsrt_atomic_ld32 (&count.warnings_naming_type), 1);
 }
 
 CU_Test (ddsc_typewrap, empty_bitmask_assignability, .init = typewrap_init, .fini = typewrap_fini)

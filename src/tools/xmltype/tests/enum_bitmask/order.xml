@@ -1,0 +1,36 @@
+<dds>
+  <types>
+    <module name="EnumBitmask">
+      <enum name="Rev" extensibility="final">
+        <enumerator name="B" value="1"/>
+        <enumerator name="A" value="0"/>
+      </enum>
+      <enum name="Fwd" extensibility="final">
+        <enumerator name="A" value="0"/>
+        <enumerator name="B" value="1"/>
+      </enum>
+      <enum name="RevApp" extensibility="appendable">
+        <enumerator name="Y" value="1"/>
+        <enumerator name="W" value="0"/>
+      </enum>
+      <enum name="FwdApp" extensibility="appendable">
+        <enumerator name="X" value="0"/>
+        <enumerator name="Y" value="1"/>
+      </enum>
+      <struct name="SRev" extensibility="appendable">
+        <member name="e" type="nonBasic" nonBasicTypeName="Rev"/>
+        <member name="guard" type="uint32"/>
+      </struct>
+      <struct name="SFwd" extensibility="appendable">
+        <member name="e" type="nonBasic" nonBasicTypeName="Fwd"/>
+        <member name="guard" type="uint32"/>
+      </struct>
+      <struct name="SRevApp" extensibility="appendable">
+        <member name="e" type="nonBasic" nonBasicTypeName="RevApp"/>
+      </struct>
+      <struct name="SFwdApp" extensibility="appendable">
+        <member name="e" type="nonBasic" nonBasicTypeName="FwdApp"/>
+      </struct>
+    </module>
+  </types>
+</dds>

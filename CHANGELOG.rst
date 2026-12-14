@@ -218,6 +218,15 @@ Limitations on backwards compatibility:
   11.1.0 for XML type libraries gives such types the old identifier. Adding
   literals and flags in increasing order gives the same identifier in all
   versions. The default literal does not change.
+* Types from discovery are now invalid, and so do not match, if the literals
+  of an enum are not in increasing order of value, or the flags of a bitmask
+  not in increasing order of position, as XTypes 1.3 section 7.3.4.5
+  requires. A warning in the log names the type. Cyclone DDS from 11.0.0 for
+  the Dynamic Type API and from 11.1.0 for XML type libraries sends such types
+  if the literals or flags were added out of order, so endpoints of those
+  types in older versions no longer match. Adding them in increasing order, or
+  ordering the XML elements that way, avoids this without upgrading. Type
+  matching assumes this order and could give the wrong result for such types.
 
 Noteworthy bug fixes:
 

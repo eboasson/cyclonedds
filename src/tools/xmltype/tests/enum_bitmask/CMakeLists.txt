@@ -26,3 +26,18 @@ endforeach()
 # pair instead.
 xmltype_case(bitmask_key_extra_flag
   -E TC=discard -q type-consistency bitmask.xml EnumBitmask::BmKW/EnumBitmask::BmKR)
+
+# Enumerators are listed by value in the type, whatever their order in XML
+# (XTypes 1.3 7.3.4.5). Final enums with the same literals in another order
+# therefore match, and appendable enums with another name for value 0 do not.
+foreach(pair SRev/EnumBitmask::SFwd SFwd/EnumBitmask::SRev)
+  string(REPLACE "/EnumBitmask::" "_" name ${pair})
+  foreach(lit a b)
+    xmltype_case(enum_order_${name}_${lit}
+      -e order-${lit}.xml order.xml EnumBitmask::${pair} order-${lit}.xml)
+  endforeach()
+endforeach()
+xmltype_case(enum_order_appendable_reader
+  -q type-consistency order.xml EnumBitmask::SRevApp/EnumBitmask::SFwdApp)
+xmltype_case(enum_order_appendable_writer
+  -q type-consistency order.xml EnumBitmask::SFwdApp/EnumBitmask::SRevApp)

@@ -1430,15 +1430,19 @@ failed_labels:
   return ret;
 }
 
-static int xt_enum_value_cmp (const void *va, const void *vb)
-{
-  const int32_t *m1 = va, *m2 = vb;
-  return (*m1 == *m2) ? 0 : (*m1 < *m2) ? -1 : 1;
-}
-
 static int xt_namehash_cmp (const void *va, const void *vb)
 {
   return memcmp (va, vb, sizeof (DDS_XTypes_NameHash));
+}
+
+/* Whether the CNT name hashes in NAME_HASHES are unique, sorts NAME_HASHES */
+static bool xt_namehashes_unique (DDS_XTypes_NameHash *name_hashes, uint32_t cnt)
+{
+  qsort (name_hashes, cnt, sizeof (*name_hashes), xt_namehash_cmp);
+  for (uint32_t n = 1; n < cnt; n++)
+    if (memcmp (name_hashes[n - 1], name_hashes[n], sizeof (name_hashes[n])) == 0)
+      return false;
+  return true;
 }
 
 static dds_return_t xt_valid_enum_values (struct ddsi_domaingv *gv, const struct xt_type *t)
@@ -1456,19 +1460,12 @@ static dds_return_t xt_valid_enum_values (struct ddsi_domaingv *gv, const struct
     goto failed;
   }
 
-  int32_t *values = ddsrt_malloc_s (cnt * sizeof (*values));
-  if (values == NULL)
-  {
-    GVTRACE ("out-of-memory while checking enum values\n");
-    ret = DDS_RETCODE_OUT_OF_RESOURCES;
-    goto failed;
-  }
   DDS_XTypes_NameHash *name_hashes = ddsrt_malloc_s (cnt * sizeof (*name_hashes));
   if (name_hashes == NULL)
   {
     GVTRACE ("out-of-memory while checking enum literal names\n");
     ret = DDS_RETCODE_OUT_OF_RESOURCES;
-    goto failed_values;
+    goto failed;
   }
 
   for (uint32_t n = 0; n < cnt; n++)
@@ -1478,41 +1475,35 @@ static dds_return_t xt_valid_enum_values (struct ddsi_domaingv *gv, const struct
     {
       GVTRACE ("enum value %"PRId32" cannot be represented by bit_bound %"PRIu16"\n", value, t->_u.enum_type.bit_bound);
       ret = DDS_RETCODE_BAD_PARAMETER;
-      goto failed_duplicate;
+      goto failed_names;
     }
-    values[n] = t->_u.enum_type.literals.seq[n].value;
+    /* Literals are ordered by increasing value (XTypes 1.3 7.3.4.5), which
+       also excludes duplicate values. The assignability check relies on it. */
+    if (n > 0 && value <= t->_u.enum_type.literals.seq[n - 1].value)
+    {
+      if (value == t->_u.enum_type.literals.seq[n - 1].value)
+        GVTRACE ("duplicate enum value %"PRId32"\n", value);
+      else
+      {
+        /* A minimal type object has no name */
+        GVWARNING ("type " PTYPEIDFMT "%s%s: enum literal value %"PRId32" after %"PRId32", not in increasing order (XTypes 1.3 7.3.4.5)\n",
+            PTYPEID (t->id.x), t->_u.enum_type.detail.type_name[0] ? " " : "", t->_u.enum_type.detail.type_name, value, t->_u.enum_type.literals.seq[n - 1].value);
+      }
+      ret = DDS_RETCODE_BAD_PARAMETER;
+      goto failed_names;
+    }
     memcpy (name_hashes[n], t->_u.enum_type.literals.seq[n].detail.name_hash, sizeof (name_hashes[n]));
   }
-  qsort (values, cnt, sizeof (*values), xt_enum_value_cmp);
-  qsort (name_hashes, cnt, sizeof (*name_hashes), xt_namehash_cmp);
-  for (uint32_t n = 0; n < cnt - 1; n++)
+  if (!xt_namehashes_unique (name_hashes, cnt))
   {
-    if (values[n] == values[n + 1])
-    {
-      GVTRACE ("duplicate enum value %"PRIi32"\n", values[n]);
-      ret = DDS_RETCODE_BAD_PARAMETER;
-      goto failed_duplicate;
-    }
-    if (memcmp (name_hashes[n], name_hashes[n + 1], sizeof (name_hashes[n])) == 0)
-    {
-      GVTRACE ("duplicate enum literal name hash\n");
-      ret = DDS_RETCODE_BAD_PARAMETER;
-      goto failed_duplicate;
-    }
+    GVTRACE ("duplicate enum literal name hash\n");
+    ret = DDS_RETCODE_BAD_PARAMETER;
   }
 
-failed_duplicate:
+failed_names:
   ddsrt_free (name_hashes);
-failed_values:
-  ddsrt_free (values);
 failed:
   return ret;
-}
-
-static int xt_bitmask_position_cmp (const void *va, const void *vb)
-{
-  const uint16_t *m1 = va, *m2 = vb;
-  return (*m1 == *m2) ? 0 : (*m1 < *m2) ? -1 : 1;
 }
 
 static dds_return_t xt_valid_bitmask_positions (struct ddsi_domaingv *gv, const struct xt_type *t)
@@ -1525,55 +1516,49 @@ static dds_return_t xt_valid_bitmask_positions (struct ddsi_domaingv *gv, const 
   if (cnt == 0)
     return DDS_RETCODE_OK;
 
-  uint16_t *positions = ddsrt_malloc_s (cnt * sizeof (*positions));
-  if (positions == NULL)
-  {
-    GVTRACE ("out-of-memory while checking bitmask positions\n");
-    ret = DDS_RETCODE_OUT_OF_RESOURCES;
-    goto failed;
-  }
   DDS_XTypes_NameHash *name_hashes = ddsrt_malloc_s (cnt * sizeof (*name_hashes));
   if (name_hashes == NULL)
   {
     GVTRACE ("out-of-memory while checking bitmask flag names\n");
     ret = DDS_RETCODE_OUT_OF_RESOURCES;
-    goto failed_positions;
+    goto failed;
   }
 
   for (uint32_t n = 0; n < cnt; n++)
   {
-    if (t->_u.bitmask.bitflags.seq[n].position >= t->_u.bitmask.bit_bound)
+    const uint16_t position = t->_u.bitmask.bitflags.seq[n].position;
+    if (position >= t->_u.bitmask.bit_bound)
     {
       GVTRACE ("bitmask position %"PRIu16" cannot be represented by bit_bound %"PRIu16"\n",
-          t->_u.bitmask.bitflags.seq[n].position, t->_u.bitmask.bit_bound);
+          position, t->_u.bitmask.bit_bound);
       ret = DDS_RETCODE_BAD_PARAMETER;
-      goto failed_duplicate;
+      goto failed_names;
     }
-    positions[n] = t->_u.bitmask.bitflags.seq[n].position;
+    /* Flags are ordered by increasing position (XTypes 1.3 7.3.4.5), which
+       also excludes duplicate positions */
+    if (n > 0 && position <= t->_u.bitmask.bitflags.seq[n - 1].position)
+    {
+      if (position == t->_u.bitmask.bitflags.seq[n - 1].position)
+        GVTRACE ("duplicate bitmask position %"PRIu16"\n", position);
+      else
+      {
+        /* A minimal type object has no name */
+        GVWARNING ("type " PTYPEIDFMT "%s%s: bitmask flag position %"PRIu16" after %"PRIu16", not in increasing order (XTypes 1.3 7.3.4.5)\n",
+            PTYPEID (t->id.x), t->_u.bitmask.detail.type_name[0] ? " " : "", t->_u.bitmask.detail.type_name, position, t->_u.bitmask.bitflags.seq[n - 1].position);
+      }
+      ret = DDS_RETCODE_BAD_PARAMETER;
+      goto failed_names;
+    }
     memcpy (name_hashes[n], t->_u.bitmask.bitflags.seq[n].detail.name_hash, sizeof (name_hashes[n]));
   }
-  qsort (positions, cnt, sizeof (*positions), xt_bitmask_position_cmp);
-  qsort (name_hashes, cnt, sizeof (*name_hashes), xt_namehash_cmp);
-  for (uint32_t n = 0; n < cnt - 1; n++)
+  if (!xt_namehashes_unique (name_hashes, cnt))
   {
-    if (positions[n] == positions[n + 1])
-    {
-      GVTRACE ("duplicate bitmask position %"PRIu16"\n", positions[n]);
-      ret = DDS_RETCODE_BAD_PARAMETER;
-      goto failed_duplicate;
-    }
-    if (memcmp (name_hashes[n], name_hashes[n + 1], sizeof (name_hashes[n])) == 0)
-    {
-      GVTRACE ("duplicate bitmask flag name hash\n");
-      ret = DDS_RETCODE_BAD_PARAMETER;
-      goto failed_duplicate;
-    }
+    GVTRACE ("duplicate bitmask flag name hash\n");
+    ret = DDS_RETCODE_BAD_PARAMETER;
   }
 
-failed_duplicate:
+failed_names:
   ddsrt_free (name_hashes);
-failed_positions:
-  ddsrt_free (positions);
 failed:
   return ret;
 }
@@ -4006,6 +3991,8 @@ static int32_t xt_enum_default_value (const struct xt_type *t)
   for (uint32_t i = 0; i < t->_u.enum_type.literals.length; i++)
     if (t->_u.enum_type.literals.seq[i].flags & DDS_XTypes_IS_DEFAULT)
       return t->_u.enum_type.literals.seq[i].value;
+  /* Without a default literal, use the one with the lowest value, which is the
+     first because validation guarantees the order */
   return t->_u.enum_type.literals.seq[0].value;
 }
 
@@ -4237,7 +4224,8 @@ static bool xt_is_assignable_from_enum (struct xt_assignability_context *context
      even though XTypes defines no such rule. */
   if (xt_enum_holder_size (t1->_u.enum_type.bit_bound) != xt_enum_holder_size (t2->_u.enum_type.bit_bound))
     return xt_non_assignable (context, DDSI_NONASSIGN_BOUND, t1, t2, 0);
-  /* Members are ordered by increasing value (XTypes 1.3 spec 7.3.4.5) */
+  /* Literals are ordered by increasing value (XTypes 1.3 7.3.4.5): validation
+     refuses other type objects and the Dynamic Type API sorts them */
   uint32_t i1 = 0, i2 = 0, i1_max = t1->_u.enum_type.literals.length, i2_max = t2->_u.enum_type.literals.length;
   while (i1 < i1_max && i2 < i2_max)
   {
