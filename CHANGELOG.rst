@@ -208,6 +208,16 @@ Limitations on backwards compatibility:
   that its type names. ``TRIM`` still trims the value of an optional member.
   The serialized data from ``dds_takecdr`` and ``dds_readcdr`` now keep the
   value as received.
+* The Dynamic Type API now lists the literals of an enum by increasing value
+  and the flags of a bitmask by increasing position when it completes the
+  type, as XTypes 1.3 section 7.3.4.5 requires. It used to keep the order in
+  which they were added, which also applies to XML type libraries. A type with
+  literals or flags added out of order therefore gets another type identifier,
+  as do the types that use it. It is now the identifier that ``idlc`` gives
+  the same type. Cyclone DDS from 11.0.0 for the Dynamic Type API and from
+  11.1.0 for XML type libraries gives such types the old identifier. Adding
+  literals and flags in increasing order gives the same identifier in all
+  versions. The default literal does not change.
 
 Noteworthy bug fixes:
 

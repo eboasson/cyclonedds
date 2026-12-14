@@ -287,6 +287,18 @@ err:
   return ret;
 }
 
+static int dynamic_type_enum_literal_cmp (const void *va, const void *vb)
+{
+  const struct xt_enum_literal *a = va, *b = vb;
+  return (a->value > b->value) - (a->value < b->value);
+}
+
+static int dynamic_type_bitflag_cmp (const void *va, const void *vb)
+{
+  const struct xt_bitflag *a = va, *b = vb;
+  return (a->position > b->position) - (a->position < b->position);
+}
+
 static dds_return_t dynamic_type_complete_type_specific (struct ddsi_type *type)
 {
   switch (type->xt._d)
@@ -294,13 +306,27 @@ static dds_return_t dynamic_type_complete_type_specific (struct ddsi_type *type)
     case DDS_XTypes_TK_ENUM: {
       if (type->xt._u.enum_type.literals.length == 0)
         return DDS_RETCODE_BAD_PARAMETER;
+      /* Without an explicit default, the first literal added is the default,
+         like the first enumerator declared in IDL */
       bool has_default = false;
       for (uint32_t l = 0; !has_default && l < type->xt._u.enum_type.literals.length; l++)
         has_default = type->xt._u.enum_type.literals.seq[l].flags & DDS_XTypes_IS_DEFAULT;
       if (!has_default)
         type->xt._u.enum_type.literals.seq[0].flags |= DDS_XTypes_IS_DEFAULT;
+      /* The literals of an enum type are ordered by increasing value (XTypes 1.3
+         7.3.4.5), independent of the order in which they were added. The values
+         are unique, so the instability of qsort doesn't matter, and the default
+         flag stays with its literal. */
+      qsort (type->xt._u.enum_type.literals.seq, type->xt._u.enum_type.literals.length,
+          sizeof (*type->xt._u.enum_type.literals.seq), dynamic_type_enum_literal_cmp);
       break;
     }
+    case DDS_XTypes_TK_BITMASK:
+      /* Likewise, the flags of a bitmask type are ordered by increasing position */
+      if (type->xt._u.bitmask.bitflags.length > 1)
+        qsort (type->xt._u.bitmask.bitflags.seq, type->xt._u.bitmask.bitflags.length,
+            sizeof (*type->xt._u.bitmask.bitflags.seq), dynamic_type_bitflag_cmp);
+      break;
     default:
       // no specific type completion required
       break;

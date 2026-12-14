@@ -73,3 +73,40 @@ struct dmulti_scc {
     dcycle1 a;
     dcycle2 b;
 };
+
+// The type objects list enumerators by value and bit flags by position. Dynamic
+// types that get them in another order must have the same type identifiers.
+enum EnumRev { @value(1) REV_B, @value(0) REV_A };
+
+@final
+struct EnumRevHolder {
+    EnumRev e;
+};
+
+enum EnumFwd { FWD_A, FWD_B };
+
+@final
+struct EnumFwdHolder {
+    EnumFwd e;
+};
+
+enum EnumNeg { @value(0) NEG_X, @value(-1) NEG_Y };
+
+@final
+struct EnumNegHolder {
+    EnumNeg e;
+};
+
+@bit_bound(8) bitmask BmRev { @position(3) P3, @position(0) P0, @position(1) P1 };
+
+@final
+struct BmRevHolder {
+    BmRev b;
+};
+
+@bit_bound(64) bitmask Bm64Rev { @position(63) B64_P63, @position(0) B64_P0, @position(32) B64_P32, @position(31) B64_P31 };
+
+@final
+struct Bm64RevHolder {
+    Bm64Rev b;
+};

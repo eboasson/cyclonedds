@@ -499,6 +499,9 @@ DDS_EXPORT dds_return_t dds_dynamic_type_add_member (dds_dynamic_type_t *type, d
  * @component dynamic_type_api
  *
  * This function is used to add a literal to a Dynamic Enum Type.
+ * The literals may be added in any order: when the type is completed, they are
+ * ordered by increasing value (XTypes 1.3 7.3.4.5). If no literal is added with
+ * is_default set, the first literal added is the default.
  *
  * @param[in,out] type The Dynamic enum type to add the member to.
  * @param[in] name The name of the literal to add.
@@ -522,6 +525,8 @@ DDS_EXPORT dds_return_t dds_dynamic_type_add_enum_literal (dds_dynamic_type_t *t
  * @component dynamic_type_api
  *
  * This function is used to add a field to a Dynamic bitmask Type.
+ * The fields may be added in any order: when the type is completed, they are
+ * ordered by increasing position (XTypes 1.3 7.3.4.5).
  *
  * @param[in,out] type The Dynamic bitmask type to add the field to.
  * @param[in] name The name of the field to add.

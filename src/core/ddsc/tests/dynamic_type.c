@@ -513,13 +513,16 @@ CU_Test (ddsc_dynamic_type, bitmask, .init = dynamic_type_init, .fini = dynamic_
   dds_dynamic_type_add_bitmask_field (&dbitmask, "b_10", 10);
   dds_dynamic_type_add_bitmask_field (&dbitmask, "b_5", 5);
 
+  /* Registering completes the type, which orders the flags by position */
   struct ddsi_type *type = get_ddsi_type (&dbitmask);
   CU_ASSERT_EQ_FATAL (type->xt._u.bitmask.bit_bound, 16);
   CU_ASSERT_EQ_FATAL (type->xt._u.bitmask.bitflags.length, 4);
   CU_ASSERT_EQ_FATAL (type->xt._u.bitmask.bitflags.seq[0].position, 0);
   CU_ASSERT_EQ_FATAL (type->xt._u.bitmask.bitflags.seq[1].position, 1);
-  CU_ASSERT_EQ_FATAL (type->xt._u.bitmask.bitflags.seq[2].position, 10);
-  CU_ASSERT_EQ_FATAL (type->xt._u.bitmask.bitflags.seq[3].position, 5);
+  CU_ASSERT_EQ_FATAL (type->xt._u.bitmask.bitflags.seq[2].position, 5);
+  CU_ASSERT_STREQ_FATAL (type->xt._u.bitmask.bitflags.seq[2].detail.name, "b_5");
+  CU_ASSERT_EQ_FATAL (type->xt._u.bitmask.bitflags.seq[3].position, 10);
+  CU_ASSERT_STREQ_FATAL (type->xt._u.bitmask.bitflags.seq[3].detail.name, "b_10");
 
   dds_dynamic_type_unref (&dbitmask);
 }
@@ -577,20 +580,26 @@ CU_Test (ddsc_dynamic_type, enum_type, .init = dynamic_type_init, .fini = dynami
   dds_dynamic_type_add_enum_literal (&denum, "e_min", DDS_DYNAMIC_ENUM_LITERAL_VALUE (INT32_MIN), false);
   dds_dynamic_type_add_enum_literal (&denum, "e_2", DDS_DYNAMIC_ENUM_LITERAL_VALUE (2), false);
 
+  /* Registering completes the type, which orders the literals by value; the
+     default flag stays with e_auto1 */
   struct ddsi_type *type = get_ddsi_type (&denum);
   CU_ASSERT_EQ_FATAL (type->xt._u.enum_type.bit_bound, 32);
   CU_ASSERT_EQ_FATAL (type->xt._u.enum_type.literals.length, 4);
 
-  CU_ASSERT_EQ_FATAL (type->xt._u.enum_type.literals.seq[0].value, 0);
+  CU_ASSERT_EQ_FATAL (type->xt._u.enum_type.literals.seq[0].value, INT32_MIN);
+  CU_ASSERT_STREQ_FATAL (type->xt._u.enum_type.literals.seq[0].detail.name, "e_min");
   CU_ASSERT_FATAL (!(type->xt._u.enum_type.literals.seq[0].flags & DDS_XTypes_IS_DEFAULT));
 
-  CU_ASSERT_EQ_FATAL (type->xt._u.enum_type.literals.seq[1].value, 1);
-  CU_ASSERT_NEQ_FATAL (type->xt._u.enum_type.literals.seq[1].flags & DDS_XTypes_IS_DEFAULT, 0);
+  CU_ASSERT_EQ_FATAL (type->xt._u.enum_type.literals.seq[1].value, 0);
+  CU_ASSERT_STREQ_FATAL (type->xt._u.enum_type.literals.seq[1].detail.name, "e_auto0");
+  CU_ASSERT_FATAL (!(type->xt._u.enum_type.literals.seq[1].flags & DDS_XTypes_IS_DEFAULT));
 
-  CU_ASSERT_EQ_FATAL (type->xt._u.enum_type.literals.seq[2].value, INT32_MIN);
-  CU_ASSERT_FATAL (!(type->xt._u.enum_type.literals.seq[2].flags & DDS_XTypes_IS_DEFAULT));
+  CU_ASSERT_EQ_FATAL (type->xt._u.enum_type.literals.seq[2].value, 1);
+  CU_ASSERT_STREQ_FATAL (type->xt._u.enum_type.literals.seq[2].detail.name, "e_auto1");
+  CU_ASSERT_NEQ_FATAL (type->xt._u.enum_type.literals.seq[2].flags & DDS_XTypes_IS_DEFAULT, 0);
 
   CU_ASSERT_EQ_FATAL (type->xt._u.enum_type.literals.seq[3].value, 2);
+  CU_ASSERT_STREQ_FATAL (type->xt._u.enum_type.literals.seq[3].detail.name, "e_2");
   CU_ASSERT_FATAL (!(type->xt._u.enum_type.literals.seq[3].flags & DDS_XTypes_IS_DEFAULT));
 
   dds_dynamic_type_unref (&denum);
@@ -2288,6 +2297,118 @@ CU_Test (ddsc_dynamic_type, type_info_multi_scc, .init = dynamic_type_init, .fin
 
   assert_dynamic_type_matches_idlc (&dmulti_scc, &dmulti_scc_desc);
   dds_dynamic_type_unref (&dmulti_scc);
+}
+
+static dds_dynamic_type_t enum_holder_create (const char *holder_name, dds_dynamic_type_t denum)
+{
+  dds_dynamic_type_t dstruct = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = holder_name });
+  CU_ASSERT_EQ_FATAL (dstruct.ret, DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&dstruct, DDS_DYNAMIC_TYPE_EXT_FINAL), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&dstruct, DDS_DYNAMIC_MEMBER (denum, "e")), DDS_RETCODE_OK);
+  return dstruct;
+}
+
+static const struct xt_type *registered_member_type (dds_dynamic_type_t *dstruct)
+{
+  const struct ddsi_type *type = get_ddsi_type (dstruct);
+  CU_ASSERT_EQ_FATAL (type->xt._d, DDS_XTypes_TK_STRUCTURE);
+  CU_ASSERT_EQ_FATAL (type->xt._u.structure.members.length, 1);
+  return &type->xt._u.structure.members.seq[0].type->xt;
+}
+
+CU_Test (ddsc_dynamic_type, enum_sorted_at_completion, .init = dynamic_type_init, .fini = dynamic_type_fini)
+{
+  /* Without an explicit default, the first literal added is the default, as
+     the first one declared is in IDL, also after ordering by value */
+  dds_dynamic_type_t denum = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_ENUMERATION, .name = "EnumRev" });
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_enum_literal (&denum, "REV_B", DDS_DYNAMIC_ENUM_LITERAL_VALUE (1), false), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_enum_literal (&denum, "REV_A", DDS_DYNAMIC_ENUM_LITERAL_VALUE (0), false), DDS_RETCODE_OK);
+  dds_dynamic_type_t dstruct = enum_holder_create ("EnumRevHolder", denum);
+  assert_dynamic_type_matches_idlc (&dstruct, &EnumRevHolder_desc);
+
+  const struct xt_type *e = registered_member_type (&dstruct);
+  CU_ASSERT_EQ_FATAL (e->_d, DDS_XTypes_TK_ENUM);
+  CU_ASSERT_EQ_FATAL (e->_u.enum_type.literals.length, 2);
+  CU_ASSERT_EQ (e->_u.enum_type.literals.seq[0].value, 0);
+  CU_ASSERT_STREQ (e->_u.enum_type.literals.seq[0].detail.name, "REV_A");
+  CU_ASSERT_EQ (e->_u.enum_type.literals.seq[0].flags & DDS_XTypes_IS_DEFAULT, 0);
+  CU_ASSERT_EQ (e->_u.enum_type.literals.seq[1].value, 1);
+  CU_ASSERT_STREQ (e->_u.enum_type.literals.seq[1].detail.name, "REV_B");
+  CU_ASSERT_NEQ (e->_u.enum_type.literals.seq[1].flags & DDS_XTypes_IS_DEFAULT, 0);
+  dds_dynamic_type_unref (&dstruct);
+}
+
+CU_Test (ddsc_dynamic_type, enum_sorted_explicit_default, .init = dynamic_type_init, .fini = dynamic_type_fini)
+{
+  dds_dynamic_type_t denum = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_ENUMERATION, .name = "EnumFwd" });
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_enum_literal (&denum, "FWD_B", DDS_DYNAMIC_ENUM_LITERAL_VALUE (1), false), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_enum_literal (&denum, "FWD_A", DDS_DYNAMIC_ENUM_LITERAL_VALUE (0), true), DDS_RETCODE_OK);
+  dds_dynamic_type_t dstruct = enum_holder_create ("EnumFwdHolder", denum);
+  assert_dynamic_type_matches_idlc (&dstruct, &EnumFwdHolder_desc);
+  dds_dynamic_type_unref (&dstruct);
+}
+
+CU_Test (ddsc_dynamic_type, enum_sorted_negative, .init = dynamic_type_init, .fini = dynamic_type_fini)
+{
+  dds_dynamic_type_t denum = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_ENUMERATION, .name = "EnumNeg" });
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_enum_literal (&denum, "NEG_X", DDS_DYNAMIC_ENUM_LITERAL_VALUE (0), false), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_enum_literal (&denum, "NEG_Y", DDS_DYNAMIC_ENUM_LITERAL_VALUE (-1), false), DDS_RETCODE_OK);
+  dds_dynamic_type_t dstruct = enum_holder_create ("EnumNegHolder", denum);
+  assert_dynamic_type_matches_idlc (&dstruct, &EnumNegHolder_desc);
+
+  const struct xt_type *e = registered_member_type (&dstruct);
+  CU_ASSERT_EQ_FATAL (e->_u.enum_type.literals.length, 2);
+  CU_ASSERT_EQ (e->_u.enum_type.literals.seq[0].value, -1);
+  CU_ASSERT_EQ (e->_u.enum_type.literals.seq[1].value, 0);
+  CU_ASSERT_NEQ (e->_u.enum_type.literals.seq[1].flags & DDS_XTypes_IS_DEFAULT, 0);
+  dds_dynamic_type_unref (&dstruct);
+}
+
+CU_Test (ddsc_dynamic_type, bitmask_sorted_at_completion, .init = dynamic_type_init, .fini = dynamic_type_fini)
+{
+  dds_dynamic_type_t dbitmask = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_BITMASK, .name = "BmRev" });
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_bit_bound (&dbitmask, 8), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_bitmask_field (&dbitmask, "P3", 3), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_bitmask_field (&dbitmask, "P0", 0), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_bitmask_field (&dbitmask, "P1", 1), DDS_RETCODE_OK);
+  dds_dynamic_type_t dstruct = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "BmRevHolder" });
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&dstruct, DDS_DYNAMIC_TYPE_EXT_FINAL), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&dstruct, DDS_DYNAMIC_MEMBER (dbitmask, "b")), DDS_RETCODE_OK);
+  assert_dynamic_type_matches_idlc (&dstruct, &BmRevHolder_desc);
+
+  const struct xt_type *b = registered_member_type (&dstruct);
+  CU_ASSERT_EQ_FATAL (b->_d, DDS_XTypes_TK_BITMASK);
+  CU_ASSERT_EQ_FATAL (b->_u.bitmask.bitflags.length, 3);
+  CU_ASSERT_EQ (b->_u.bitmask.bitflags.seq[0].position, 0);
+  CU_ASSERT_EQ (b->_u.bitmask.bitflags.seq[1].position, 1);
+  CU_ASSERT_EQ (b->_u.bitmask.bitflags.seq[2].position, 3);
+  dds_dynamic_type_unref (&dstruct);
+}
+
+CU_Test (ddsc_dynamic_type, bitmask64_sorted_at_completion, .init = dynamic_type_init, .fini = dynamic_type_fini)
+{
+  /* Flags at both ends of a 64-bit bitmask and on either side of bit 32 */
+  dds_dynamic_type_t dbitmask = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_BITMASK, .name = "Bm64Rev" });
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_bit_bound (&dbitmask, 64), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_bitmask_field (&dbitmask, "B64_P63", 63), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_bitmask_field (&dbitmask, "B64_P0", 0), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_bitmask_field (&dbitmask, "B64_P32", 32), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_bitmask_field (&dbitmask, "B64_P31", 31), DDS_RETCODE_OK);
+  dds_dynamic_type_t dstruct = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "Bm64RevHolder" });
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&dstruct, DDS_DYNAMIC_TYPE_EXT_FINAL), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&dstruct, DDS_DYNAMIC_MEMBER (dbitmask, "b")), DDS_RETCODE_OK);
+  assert_dynamic_type_matches_idlc (&dstruct, &Bm64RevHolder_desc);
+
+  const struct xt_type *b = registered_member_type (&dstruct);
+  CU_ASSERT_EQ_FATAL (b->_d, DDS_XTypes_TK_BITMASK);
+  CU_ASSERT_EQ_FATAL (b->_u.bitmask.bitflags.length, 4);
+  CU_ASSERT_EQ (b->_u.bitmask.bitflags.seq[0].position, 0);
+  CU_ASSERT_STREQ (b->_u.bitmask.bitflags.seq[0].detail.name, "B64_P0");
+  CU_ASSERT_EQ (b->_u.bitmask.bitflags.seq[1].position, 31);
+  CU_ASSERT_EQ (b->_u.bitmask.bitflags.seq[2].position, 32);
+  CU_ASSERT_EQ (b->_u.bitmask.bitflags.seq[3].position, 63);
+  CU_ASSERT_STREQ (b->_u.bitmask.bitflags.seq[3].detail.name, "B64_P63");
+  dds_dynamic_type_unref (&dstruct);
 }
 
 CU_Test (ddsc_dynamic_type, struct_member_key, .init = dynamic_type_init, .fini = dynamic_type_fini)
