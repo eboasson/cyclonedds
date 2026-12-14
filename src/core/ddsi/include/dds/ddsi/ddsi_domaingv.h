@@ -314,6 +314,9 @@ struct ddsi_domaingv {
   ddsrt_avl_tree_t typedeps_reverse;
   ddsrt_cond_etime_t typelib_resolved_cond; // etime: create_topic_descriptor timeout
   struct ddsi_type_match_updates *typelib_match_updates; // collects endpoints resolved while the caller holds typelib_lock
+  ddsrt_mutex_t typelib_warned_lock; // protects typelib_warned and typelib_warned_count
+  struct ddsrt_ehh *typelib_warned; // ids of invalid types already warned about, created on first use
+  uint32_t typelib_warned_count;
 #endif
 #ifdef DDS_HAS_TOPIC_DISCOVERY
   ddsrt_mutex_t topic_defs_lock;

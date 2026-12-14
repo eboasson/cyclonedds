@@ -1,0 +1,12 @@
+<dds>
+  <types>
+    <module name="Names">
+      <!-- The name of the discriminator is reserved for it -->
+      <union name="U" extensibility="appendable">
+        <discriminator type="int32"/>
+        <case><caseDiscriminator value="1"/><member name="discriminator" id="1" type="int32"/></case>
+      </union>
+      <struct name="S"><member name="u" id="0" type="nonBasic" nonBasicTypeName="U"/></struct>
+    </module>
+  </types>
+</dds>

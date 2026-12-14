@@ -2167,8 +2167,8 @@ CU_Test (ddsc_typewrap, member_id_range, .init = typewrap_init, .fini = typewrap
     check_final_union_typeobject ("MemberIdRangeUnion", DDS_XTypes_TK_INT32, union_members, 2, tests[i].ret);
 
     struct ddsi_type int32_type = { .refc = 1, .xt = { ._d = DDS_XTypes_TK_INT32 } }, base, derived;
-    struct xt_struct_member base_member = { .id = tests[i].id, .flags = DDS_XTypes_TRY_CONSTRUCT1, .type = &int32_type };
-    struct xt_struct_member derived_member = { .id = 1, .flags = DDS_XTypes_TRY_CONSTRUCT1, .type = &int32_type };
+    struct xt_struct_member base_member = { .id = tests[i].id, .flags = DDS_XTypes_TRY_CONSTRUCT1, .type = &int32_type, .detail.name = "a" };
+    struct xt_struct_member derived_member = { .id = 1, .flags = DDS_XTypes_TRY_CONSTRUCT1, .type = &int32_type, .detail.name = "b" };
     init_assignability_struct (&base, 1, DDS_XTypes_IS_FINAL, 1, &base_member);
     init_assignability_struct (&derived, 2, DDS_XTypes_IS_FINAL, 1, &derived_member);
     derived.xt._u.structure.base_type = &base;
@@ -2202,8 +2202,8 @@ CU_Theory ((bool allow_recursive_types), ddsc_typewrap, recursive_map_validation
   /* struct Node { long v; map<long, Node> kids; } */
   struct ddsi_type node, kids;
   struct xt_struct_member node_members[] = {
-    { .id = 1, .flags = DDS_XTypes_TRY_CONSTRUCT1, .type = &int32_type },
-    { .id = 2, .flags = DDS_XTypes_TRY_CONSTRUCT1, .type = &kids }
+    { .id = 1, .flags = DDS_XTypes_TRY_CONSTRUCT1, .type = &int32_type, .detail.name = "v" },
+    { .id = 2, .flags = DDS_XTypes_TRY_CONSTRUCT1, .type = &kids, .detail.name = "kids" }
   };
   init_assignability_struct (&node, 1, DDS_XTypes_IS_FINAL, 2, node_members);
   init_map (&kids, 2, &int32_type, &node);
@@ -2215,8 +2215,8 @@ CU_Theory ((bool allow_recursive_types), ddsc_typewrap, recursive_map_validation
   struct xt_struct_member s_member = { .id = 1, .flags = DDS_XTypes_TRY_CONSTRUCT1, .type = &u };
   int32_t labels[] = { 1, 2 };
   struct xt_union_member u_members[] = {
-    { .id = 1, .flags = DDS_XTypes_TRY_CONSTRUCT1, .type = &int32_type, .label_seq = { ._maximum = 1, ._length = 1, ._buffer = &labels[0] } },
-    { .id = 2, .flags = DDS_XTypes_TRY_CONSTRUCT1, .type = &s, .label_seq = { ._maximum = 1, ._length = 1, ._buffer = &labels[1] } }
+    { .id = 1, .flags = DDS_XTypes_TRY_CONSTRUCT1, .type = &int32_type, .label_seq = { ._maximum = 1, ._length = 1, ._buffer = &labels[0] }, .detail.name = "l" },
+    { .id = 2, .flags = DDS_XTypes_TRY_CONSTRUCT1, .type = &s, .label_seq = { ._maximum = 1, ._length = 1, ._buffer = &labels[1] }, .detail.name = "s" }
   };
   init_assignability_struct (&s, 3, DDS_XTypes_IS_FINAL, 1, &s_member);
   u = (struct ddsi_type) {
@@ -2232,8 +2232,8 @@ CU_Theory ((bool allow_recursive_types), ddsc_typewrap, recursive_map_validation
   /* A map elsewhere in the type does not make a cycle by value valid */
   struct ddsi_type by_value, plain_map;
   struct xt_struct_member by_value_members[] = {
-    { .id = 1, .flags = DDS_XTypes_TRY_CONSTRUCT1, .type = &plain_map },
-    { .id = 2, .flags = DDS_XTypes_TRY_CONSTRUCT1, .type = &by_value }
+    { .id = 1, .flags = DDS_XTypes_TRY_CONSTRUCT1, .type = &plain_map, .detail.name = "m" },
+    { .id = 2, .flags = DDS_XTypes_TRY_CONSTRUCT1, .type = &by_value, .detail.name = "v" }
   };
   init_assignability_struct (&by_value, 5, DDS_XTypes_IS_FINAL, 2, by_value_members);
   init_map (&plain_map, 6, &int32_type, &int32_type);
@@ -2250,8 +2250,8 @@ CU_Test (ddsc_typewrap, recursive_map_assignability, .init = typewrap_init, .fin
   struct xt_struct_member members[2][2];
   for (uint8_t i = 0; i < 2; i++)
   {
-    members[i][0] = (struct xt_struct_member) { .id = 1, .flags = DDS_XTypes_TRY_CONSTRUCT1, .type = &kids[i] };
-    members[i][1] = (struct xt_struct_member) { .id = 2, .flags = DDS_XTypes_TRY_CONSTRUCT1, .type = &int32_type };
+    members[i][0] = (struct xt_struct_member) { .id = 1, .flags = DDS_XTypes_TRY_CONSTRUCT1, .type = &kids[i], .detail.name = "kids" };
+    members[i][1] = (struct xt_struct_member) { .id = 2, .flags = DDS_XTypes_TRY_CONSTRUCT1, .type = &int32_type, .detail.name = "v" };
     members[i][1].detail.name_hash[0] = 1;
     init_assignability_struct (&node[i], (uint8_t) (1 + 2 * i), DDS_XTypes_IS_MUTABLE, 2, members[i]);
     init_map (&kids[i], (uint8_t) (2 + 2 * i), &int32_type, &node[i]);
@@ -2282,7 +2282,10 @@ CU_Test (ddsc_typewrap, validate_derived_extensibility, .init = typewrap_init, .
   struct ddsi_type root, middle, alias, leaf;
   struct xt_struct_member members[3];
   for (uint32_t i = 0; i < 3; i++)
+  {
     members[i] = (struct xt_struct_member) { .id = i, .flags = DDS_XTypes_TRY_CONSTRUCT1, .type = &int32_type };
+    (void) snprintf (members[i].detail.name, sizeof (members[i].detail.name), "m%"PRIu32, i);
+  }
   init_assignability_struct (&root, 1, 0, 1, &members[0]);
   init_assignability_struct (&middle, 2, 0, 1, &members[1]);
   init_assignability_struct (&leaf, 3, 0, 1, &members[2]);
@@ -2486,5 +2489,191 @@ CU_Test (ddsc_typewrap, validate_member_trim_lenient, .init = typewrap_init, .fi
     init_assignability_sequence (&seq, member_types[i], 0, false);
     seq.xt._u.seq.c.element_flags = DDS_XTypes_TRY_CONSTRUCT_TRIM;
     CU_ASSERT_EQ (ddsi_xt_validate (gv, &seq), DDS_RETCODE_OK);
+  }
+}
+
+struct member_name_warnings {
+  const char *expected;
+  uint32_t warnings;
+  uint32_t naming;
+};
+
+static void member_name_logsink (void *varg, const dds_log_data_t *msg)
+{
+  struct member_name_warnings *arg = varg;
+  if ((msg->priority & DDS_LC_WARNING) && strstr (msg->message, "member name"))
+  {
+    arg->warnings++;
+    if (arg->expected && strstr (msg->message, arg->expected))
+      arg->naming++;
+  }
+}
+
+/* Captures warnings about member names while validating, and checks that
+   there is one that contains EXPECTED, or none if EXPECTED is NULL */
+#define CHECK_MEMBER_NAME_WARNING(expected_, call_) do { \
+    struct member_name_warnings w_ = { .expected = (expected_) }; \
+    dds_set_log_sink (member_name_logsink, &w_); \
+    call_; \
+    dds_set_log_sink (NULL, NULL); \
+    CU_ASSERT_EQ (w_.warnings, (w_.expected != NULL) ? 1u : 0u); \
+    CU_ASSERT_EQ (w_.naming, (w_.expected != NULL) ? 1u : 0u); \
+  } while (0)
+
+/* Member names are unique in a struct and its base types, and in a union,
+   where "discriminator" is reserved (XTypes 1.3 7.2.2.4.4.3, 7.2.2.4.4.4.1
+   and 7.2.2.4.5). Only complete type objects have names. Older versions
+   accepted such types, so the refusal is a warning that names the member. */
+CU_Test (ddsc_typewrap, member_names, .init = typewrap_init, .fini = typewrap_fini)
+{
+  struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+
+  const struct struct_member duplicate[] = { { "dup_a", 1 }, { "dup_b", 2 }, { "dup_a", 3 } };
+  CHECK_MEMBER_NAME_WARNING ("DuplicateMemberName: member name dup_a",
+    check_struct_typeobject ("DuplicateMemberName", duplicate, 3, DDS_RETCODE_BAD_PARAMETER));
+  /* The type library does not keep a refused type, so adding it again
+     validates it again, but the warning is only given once per type id */
+  CHECK_MEMBER_NAME_WARNING (NULL,
+    check_struct_typeobject ("DuplicateMemberName", duplicate, 3, DDS_RETCODE_BAD_PARAMETER));
+  const struct struct_member distinct[] = { { "dup_a", 1 }, { "dup_b", 2 }, { "Dup_a", 3 } };
+  CHECK_MEMBER_NAME_WARNING (NULL,
+    check_struct_typeobject ("DistinctMemberName", distinct, 3, DDS_RETCODE_OK));
+
+  const struct union_member reserved[] = { { "a", 1, 1 }, { "discriminator", 2, 2 } };
+  CHECK_MEMBER_NAME_WARNING ("ReservedMemberName: member name discriminator",
+    check_final_union_typeobject ("ReservedMemberName", DDS_XTypes_TK_INT32, reserved, 2, DDS_RETCODE_BAD_PARAMETER));
+  const struct union_member not_reserved[] = { { "a", 1, 1 }, { "Discriminator", 2, 2 } };
+  CHECK_MEMBER_NAME_WARNING (NULL,
+    check_final_union_typeobject ("NotReservedMemberName", DDS_XTypes_TK_INT32, not_reserved, 2, DDS_RETCODE_OK));
+  const struct union_member union_duplicate[] = { { "a", 1, 1 }, { "a", 2, 2 } };
+  CHECK_MEMBER_NAME_WARNING ("DuplicateCaseName: member name a",
+    check_final_union_typeobject ("DuplicateCaseName", DDS_XTypes_TK_INT32, union_duplicate, 2, DDS_RETCODE_BAD_PARAMETER));
+  CHECK_MEMBER_NAME_WARNING (NULL,
+    check_final_union_typeobject ("DuplicateCaseName", DDS_XTypes_TK_INT32, union_duplicate, 2, DDS_RETCODE_BAD_PARAMETER));
+
+  /* struct SA { long x; }; struct SB : SA { long y; }; struct SC : SB { long x; }; */
+  struct ddsi_type int32_type = { .refc = 1, .xt = { ._d = DDS_XTypes_TK_INT32 } };
+  struct ddsi_type sa, sb, sc;
+  struct xt_struct_member ma = { .id = 1, .flags = DDS_XTypes_TRY_CONSTRUCT1, .type = &int32_type, .detail.name = "x" };
+  struct xt_struct_member mb = { .id = 2, .flags = DDS_XTypes_TRY_CONSTRUCT1, .type = &int32_type, .detail.name = "y" };
+  struct xt_struct_member mc = { .id = 3, .flags = DDS_XTypes_TRY_CONSTRUCT1, .type = &int32_type, .detail.name = "x" };
+  init_assignability_struct (&sa, 1, DDS_XTypes_IS_FINAL, 1, &ma);
+  init_assignability_struct (&sb, 2, DDS_XTypes_IS_FINAL, 1, &mb);
+  init_assignability_struct (&sc, 3, DDS_XTypes_IS_FINAL, 1, &mc);
+  sb.xt._u.structure.base_type = &sa;
+  sc.xt._u.structure.base_type = &sb;
+  ddsrt_strlcpy (sc.xt._u.structure.detail.type_name, "SC", sizeof (sc.xt._u.structure.detail.type_name));
+  CU_ASSERT_EQ (ddsi_xt_validate (gv, &sb), DDS_RETCODE_OK);
+  CHECK_MEMBER_NAME_WARNING ("SC: member name x",
+    CU_ASSERT_EQ (ddsi_xt_validate (gv, &sc), DDS_RETCODE_BAD_PARAMETER));
+  ddsrt_strlcpy (mc.detail.name, "z", sizeof (mc.detail.name));
+  CU_ASSERT_EQ (ddsi_xt_validate (gv, &sc), DDS_RETCODE_OK);
+
+  /* A key member need not be must-understand */
+  mc.flags |= DDS_XTypes_IS_KEY;
+  ma.flags |= DDS_XTypes_IS_KEY;
+  CU_ASSERT_EQ (ddsi_xt_validate (gv, &sc), DDS_RETCODE_OK);
+  mc.flags = ma.flags = DDS_XTypes_TRY_CONSTRUCT1;
+
+  /* A minimal type object has only name hashes, which may be the same for
+     different names, so the same type is valid as a minimal one. This is
+     what a remote endpoint of an older version supplies. */
+  ddsrt_strlcpy (mc.detail.name, "x", sizeof (mc.detail.name));
+  struct ddsi_type *minimal[] = { &sa, &sb, &sc };
+  for (size_t i = 0; i < sizeof (minimal) / sizeof (minimal[0]); i++)
+    minimal[i]->xt.kind = DDSI_TYPEID_KIND_MINIMAL;
+  ddsi_xt_get_namehash (ma.detail.name_hash, "x");
+  ddsi_xt_get_namehash (mb.detail.name_hash, "y");
+  ddsi_xt_get_namehash (mc.detail.name_hash, "x");
+  CHECK_MEMBER_NAME_WARNING (NULL,
+    CU_ASSERT_EQ (ddsi_xt_validate (gv, &sc), DDS_RETCODE_OK));
+
+  /* Against the same type with the member renamed, it is assignable if
+     member names are ignored */
+  struct ddsi_type sc_renamed;
+  struct xt_struct_member mc_renamed = mc;
+  ddsi_xt_get_namehash (mc_renamed.detail.name_hash, "z");
+  init_assignability_struct (&sc_renamed, 4, DDS_XTypes_IS_FINAL, 1, &mc_renamed);
+  sc_renamed.xt.kind = DDSI_TYPEID_KIND_MINIMAL;
+  sc_renamed.xt._u.structure.base_type = &sb;
+  CU_ASSERT_EQ (ddsi_xt_validate (gv, &sc_renamed), DDS_RETCODE_OK);
+  dds_type_consistency_enforcement_qospolicy_t tce = { .kind = DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION };
+  struct ddsi_non_assignability_reason reason;
+  /* The writer's x with id 3 has the name of x with id 1 */
+  CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &sc_renamed.xt, &sc.xt, &tce, &reason, 0));
+  CU_ASSERT_EQ (reason.code, DDSI_NONASSIGN_MEMBER_ID_DIFFERS);
+  tce.ignore_member_names = true;
+  CU_ASSERT (ddsi_xt_is_assignable_from (gv, &sc_renamed.xt, &sc.xt, &tce, &reason, 0));
+
+  /* Two different names may have the same hash in a minimal type object */
+  struct xt_struct_member same_hash[2] = {
+    { .id = 1, .flags = DDS_XTypes_TRY_CONSTRUCT1, .type = &int32_type },
+    { .id = 2, .flags = DDS_XTypes_TRY_CONSTRUCT1, .type = &int32_type }
+  };
+  ddsi_xt_get_namehash (same_hash[0].detail.name_hash, "x");
+  ddsi_xt_get_namehash (same_hash[1].detail.name_hash, "x");
+  struct ddsi_type st;
+  init_assignability_struct (&st, 5, DDS_XTypes_IS_FINAL, 2, same_hash);
+  st.xt.kind = DDSI_TYPEID_KIND_MINIMAL;
+  CU_ASSERT_EQ (ddsi_xt_validate (gv, &st), DDS_RETCODE_OK);
+}
+
+#undef CHECK_MEMBER_NAME_WARNING
+
+/* An older peer supplies only the minimal type objects of a type in which a
+   member has the name of a member of a base type of its base type, as
+   struct SA { long x; }; struct SB : SA { long y; }; struct SC : SB { long x; };
+   Minimal type objects have only name hashes, so the type resolves, and it
+   is assignable to the same type with the member renamed to z if member
+   names are ignored. */
+CU_Test (ddsc_typewrap, member_names_minimal_from_peer, .init = typewrap_init, .fini = typewrap_fini)
+{
+  enum { SA, SB, SC, SC_RENAMED, NTYPES };
+  const char *names[NTYPES] = { "x", "y", "x", "z" };
+  const DDS_XTypes_MemberId member_ids[NTYPES] = { 1, 2, 3, 3 };
+  const struct DDS_XTypes_TypeIdentifier int32_id = { ._d = DDS_XTypes_TK_INT32 };
+  struct DDS_XTypes_TypeObject objects[NTYPES];
+  struct DDS_XTypes_MinimalStructMember members[NTYPES];
+  ddsi_typeid_t ids[NTYPES];
+  for (int i = 0; i < NTYPES; i++)
+  {
+    init_final_struct_typeobject (&objects[i], NULL, &members[i], NULL, &names[i], &int32_id, 1);
+    members[i].common.member_id = member_ids[i];
+    if (i != SA)
+      objects[i]._u.minimal._u.struct_type.header.base_type = ids[(i == SB) ? SA : SB].x;
+    CU_ASSERT_EQ_FATAL (ddsi_typeobj_get_hash_id (&objects[i], &ids[i]), DDS_RETCODE_OK);
+  }
+
+  /* The peer's type information for SC, with its base types as dependencies */
+  struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+  struct ddsi_type *types[NTYPES];
+  struct DDS_XTypes_TypeIdentifierWithSize deps[] = { { .type_id = ids[SA].x }, { .type_id = ids[SB].x } };
+  ddsi_typeinfo_t info = { .x.minimal = {
+    .typeid_with_size.type_id = ids[SC].x, .dependent_typeid_count = 2,
+    .dependent_typeids = { ._maximum = 2, ._length = 2, ._buffer = deps }
+  } };
+  CU_ASSERT_EQ_FATAL (ddsi_type_ref_proxy (gv, &types[SC], &info, DDSI_TYPEID_KIND_MINIMAL, NULL), DDS_RETCODE_OK);
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  CU_ASSERT_EQ_FATAL (ddsi_type_ref_id_locked (gv, &types[SA], &ids[SA]), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (ddsi_type_ref_id_locked (gv, &types[SB], &ids[SB]), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (ddsi_type_ref_id_locked (gv, &types[SC_RENAMED], &ids[SC_RENAMED]), DDS_RETCODE_OK);
+  for (int i = 0; i < NTYPES; i++)
+    CU_ASSERT_EQ (ddsi_type_add_typeobj (gv, types[i], &objects[i]), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (types[SC]->state, DDSI_TYPE_RESOLVED);
+  CU_ASSERT_EQ (types[SC_RENAMED]->state, DDSI_TYPE_RESOLVED);
+  ddsrt_mutex_unlock (&gv->typelib_lock);
+
+  dds_type_consistency_enforcement_qospolicy_t tce = { .kind = DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION };
+  struct ddsi_non_assignability_reason reason;
+  /* The writer's x with id 3 has the name of x with id 1 */
+  CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &types[SC_RENAMED]->xt, &types[SC]->xt, &tce, &reason, 0));
+  CU_ASSERT_EQ (reason.code, DDSI_NONASSIGN_MEMBER_ID_DIFFERS);
+  tce.ignore_member_names = true;
+  CU_ASSERT (ddsi_xt_is_assignable_from (gv, &types[SC_RENAMED]->xt, &types[SC]->xt, &tce, &reason, 0));
+
+  for (int i = 0; i < NTYPES; i++)
+  {
+    ddsi_type_unref (gv, types[i]);
+    ddsi_typeid_fini (&ids[i]);
   }
 }

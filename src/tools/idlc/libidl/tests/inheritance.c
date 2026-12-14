@@ -94,7 +94,18 @@ CU_Test(idl_inheritance, members)
     {"struct base { char c, d; };\n"
      "struct derived : base { string d, e; };",     IDL_RETCODE_SEMANTIC_ERROR, IDL_FINAL, IDL_FINAL}, //member name clash
     {"struct base { @key char c, d; };\n"
-     "struct derived : base { @key char e, f; };",  IDL_RETCODE_SEMANTIC_ERROR, IDL_FINAL, IDL_FINAL} //extending key values is not allowed
+     "struct derived : base { @key char e, f; };",  IDL_RETCODE_SEMANTIC_ERROR, IDL_FINAL, IDL_FINAL}, //extending key values is not allowed
+    {"struct base { char x; };\n"
+     "struct derived : base { char y; };\n"
+     "struct c : derived { char z; };",             IDL_RETCODE_OK,             IDL_FINAL, IDL_FINAL}, //three levels sanity check
+    {"struct base { char x; };\n"
+     "struct derived : base { char y; };\n"
+     "struct c : derived { char x; };",             IDL_RETCODE_SEMANTIC_ERROR, IDL_FINAL, IDL_FINAL}, //member name clash with a grandparent
+    {"struct base { char x; };\n"
+     "struct derived : base { char X; };",          IDL_RETCODE_SEMANTIC_ERROR, IDL_FINAL, IDL_FINAL}, //identifiers collide regardless of case
+    {"struct base { char x; };\n"
+     "struct derived : base { char y; };\n"
+     "struct c : derived { char X; };",             IDL_RETCODE_SEMANTIC_ERROR, IDL_FINAL, IDL_FINAL} //also with a grandparent
   };
 
   for (size_t i = 0; i < sizeof(tests)/sizeof(tests[0]); i++) {

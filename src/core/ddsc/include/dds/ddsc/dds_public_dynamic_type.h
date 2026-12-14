@@ -487,7 +487,10 @@ DDS_EXPORT dds_return_t dds_dynamic_type_set_autoid (dds_dynamic_type_t *type, e
  * @retval DDS_RETCODE_OK
  *            The member is added successfully.
  * @retval DDS_RETCODE_BAD_PARAMETER
- *            One or more of the provided parameters are invalid.
+ *            One or more of the provided parameters are invalid, for example the name of
+ *            the member is already used in a structure or one of its base types or in a
+ *            union, or the name of a union member is "discriminator", which is reserved
+ *            for the discriminator.
  * @retval DDS_RETCODE_PRECONDITION_NOT_MET
  *            The provided type (non the member type) is not in the CONSTRUCTING state.
  */

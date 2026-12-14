@@ -50,6 +50,26 @@ CU_Test(idl_union, name_clash)
   idl_delete_pstate(pstate);
 }
 
+/* the name of the discriminator is reserved for it (XTypes 1.3 7.2.2.4.4.3),
+   names are case-sensitive in a type object */
+CU_Test(idl_union, reserved_discriminator_name)
+{
+  static const struct { const char *str; idl_retcode_t ret; } tests[] = {
+    { "union u switch(long) { case 1: long discriminator; };", IDL_RETCODE_SEMANTIC_ERROR },
+    { "union u switch(long) { case 1: long a; default: long discriminator; };", IDL_RETCODE_SEMANTIC_ERROR },
+    { "union u switch(long) { case 1: long Discriminator; };", IDL_RETCODE_OK }
+  };
+  for (size_t i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {
+    idl_pstate_t *pstate = NULL;
+    idl_retcode_t ret = idl_create_pstate(0u, NULL, &pstate);
+    CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
+    CU_ASSERT_NEQ_FATAL (pstate, NULL);
+    ret = idl_parse_string(pstate, tests[i].str);
+    CU_ASSERT_EQ (ret, tests[i].ret);
+    idl_delete_pstate(pstate);
+  }
+}
+
 CU_Test(idl_union, single_case)
 {
   idl_retcode_t ret;

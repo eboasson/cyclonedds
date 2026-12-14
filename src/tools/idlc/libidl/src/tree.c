@@ -1731,7 +1731,9 @@ idl_finalize_struct(
       }
     }
 
-    /*check for clashes between inherited and inheriting members*/
+    /*check for clashes between inherited and inheriting members, in the base
+      and all its ancestors (XTypes 1.3 7.2.2.4.5), ignoring case as for any
+      collision of IDL identifiers*/
     IDL_FOREACH(member, members) {
       if (member->key.value) {
         idl_error(state, idl_location(member),
@@ -1739,12 +1741,14 @@ idl_finalize_struct(
         return IDL_RETCODE_SEMANTIC_ERROR;
       }
       IDL_FOREACH(decl, member->declarators) {
-        IDL_FOREACH(member2, base->members) {
-          IDL_FOREACH(decl2, member2->declarators) {
-            if (0 == strcmp(decl->name->identifier,decl2->name->identifier)) {
-              idl_error(state, idl_location(decl),
-                "Member name %s clashes with declaration in inheritance", decl->name->identifier);
-              return IDL_RETCODE_SEMANTIC_ERROR;
+        for (const idl_struct_t *b = base; b; b = b->inherit_spec ? b->inherit_spec->base : NULL) {
+          IDL_FOREACH(member2, b->members) {
+            IDL_FOREACH(decl2, member2->declarators) {
+              if (0 == idl_strcasecmp(decl->name->identifier,decl2->name->identifier)) {
+                idl_error(state, idl_location(decl),
+                  "Member name %s clashes with declaration in inheritance", decl->name->identifier);
+                return IDL_RETCODE_SEMANTIC_ERROR;
+              }
             }
           }
         }
@@ -2385,6 +2389,13 @@ idl_finalize_union(
         }
         default_case = cl;
       }
+    }
+
+    /* the name of the discriminator is reserved (XTypes 1.3 7.2.2.4.4.3) */
+    if (strcmp(c->declarator->name->identifier, "discriminator") == 0) {
+      idl_error(pstate, idl_location(c->declarator),
+        "Member name discriminator is reserved for the discriminator of a union");
+      return IDL_RETCODE_SEMANTIC_ERROR;
     }
 
     /*check for incomplete member types*/

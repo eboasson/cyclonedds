@@ -277,6 +277,59 @@ CU_Test (ddsc_dynamic_type, inherited_sequential_member_id, .init = dynamic_type
   dds_dynamic_type_unref (&derived);
 }
 
+/* Member names are unique in a struct and its base types, and in a union,
+   where "discriminator" is reserved for the discriminator (XTypes 1.3
+   7.2.2.4.4.3, 7.2.2.4.4.4.1 and 7.2.2.4.5). Names are case-sensitive. */
+CU_Test (ddsc_dynamic_type, member_names, .init = dynamic_type_init, .fini = dynamic_type_fini)
+{
+  dds_dynamic_type_t dstruct = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "t" });
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&dstruct, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_UINT16, "a")), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (dds_dynamic_type_add_member (&dstruct, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_UINT16, "a")), DDS_RETCODE_BAD_PARAMETER);
+  dds_dynamic_type_unref (&dstruct);
+  dstruct = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "t" });
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&dstruct, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_UINT16, "a")), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (dds_dynamic_type_add_member (&dstruct, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_UINT16, "A")), DDS_RETCODE_OK);
+  dds_dynamic_type_unref (&dstruct);
+
+  /* A name of a base type, also of a base of the base through an alias */
+  dds_dynamic_type_t base = dds_dynamic_type_create (participant,
+    (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "Base" });
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&base, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_UINT32, "x")), DDS_RETCODE_OK);
+  /* A derived type takes over the reference to its base */
+  dds_dynamic_type_t base_ref = dds_dynamic_type_ref (&base);
+  dds_dynamic_type_t middle = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) {
+    .kind = DDS_DYNAMIC_STRUCTURE, .name = "Middle", .base_type = DDS_DYNAMIC_TYPE_SPEC (base_ref)
+  });
+  CU_ASSERT_EQ (dds_dynamic_type_add_member (&middle, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_UINT32, "x")), DDS_RETCODE_BAD_PARAMETER);
+  dds_dynamic_type_unref (&middle);
+  middle = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) {
+    .kind = DDS_DYNAMIC_STRUCTURE, .name = "Middle", .base_type = DDS_DYNAMIC_TYPE_SPEC (base)
+  });
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&middle, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_UINT32, "y")), DDS_RETCODE_OK);
+  dds_dynamic_type_t alias = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) {
+    .kind = DDS_DYNAMIC_ALIAS, .name = "Alias", .base_type = DDS_DYNAMIC_TYPE_SPEC (middle)
+  });
+  dds_dynamic_type_t derived = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) {
+    .kind = DDS_DYNAMIC_STRUCTURE, .name = "Derived", .base_type = DDS_DYNAMIC_TYPE_SPEC (alias)
+  });
+  CU_ASSERT_EQ (dds_dynamic_type_add_member (&derived, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_UINT32, "x")), DDS_RETCODE_BAD_PARAMETER);
+  dds_dynamic_type_unref (&derived);
+
+  dds_dynamic_type_descriptor_t udesc = {
+    .kind = DDS_DYNAMIC_UNION, .name = "u", .discriminator_type = DDS_DYNAMIC_TYPE_SPEC_PRIM (DDS_DYNAMIC_INT32)
+  };
+  dds_dynamic_type_t dunion = dds_dynamic_type_create (participant, udesc);
+  CU_ASSERT_EQ (dds_dynamic_type_add_member (&dunion, DDS_DYNAMIC_UNION_MEMBER_PRIM (DDS_DYNAMIC_INT32, "discriminator", 1, ((int32_t[]) { 1 }))), DDS_RETCODE_BAD_PARAMETER);
+  dds_dynamic_type_unref (&dunion);
+  dunion = dds_dynamic_type_create (participant, udesc);
+  CU_ASSERT_EQ (dds_dynamic_type_add_member (&dunion, DDS_DYNAMIC_UNION_MEMBER_DEFAULT_PRIM (DDS_DYNAMIC_INT32, "discriminator")), DDS_RETCODE_BAD_PARAMETER);
+  dds_dynamic_type_unref (&dunion);
+  dunion = dds_dynamic_type_create (participant, udesc);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&dunion, DDS_DYNAMIC_UNION_MEMBER_PRIM (DDS_DYNAMIC_INT32, "Discriminator", 1, ((int32_t[]) { 1 }))), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (dds_dynamic_type_add_member (&dunion, DDS_DYNAMIC_UNION_MEMBER_PRIM (DDS_DYNAMIC_INT32, "Discriminator", 1, ((int32_t[]) { 2 }))), DDS_RETCODE_BAD_PARAMETER);
+  dds_dynamic_type_unref (&dunion);
+}
+
 CU_Test (ddsc_dynamic_type, extensibility_invalid, .init = dynamic_type_init, .fini = dynamic_type_fini)
 {
   dds_return_t ret;

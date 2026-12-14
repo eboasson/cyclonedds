@@ -969,12 +969,14 @@ CU_Test (ddsc_typewrap, alias_base_validation, .init = typewrap_init, .fini = ty
   struct xt_struct_member base_member = {
     .id = 1,
     .flags = DDS_XTypes_TRY_CONSTRUCT1,
-    .type = &int32_type
+    .type = &int32_type,
+    .detail.name = "a"
   };
   struct xt_struct_member derived_member = {
     .id = 2,
     .flags = DDS_XTypes_TRY_CONSTRUCT1,
-    .type = &int32_type
+    .type = &int32_type,
+    .detail.name = "b"
   };
 
   init_test_hash_id (&base.xt.id, 7);
@@ -2899,8 +2901,8 @@ CU_Test (ddsc_typewrap, union_default_domain, .init = typewrap_init, .fini = typ
   for (uint32_t i = 0; i < 256; i++)
     labels[i] = INT8_MIN + (int32_t) i;
   struct xt_union_member members[] = {
-    { .id = 1, .flags = DDS_XTypes_TRY_CONSTRUCT1, .type = &integer, .label_seq = { ._length = 256, ._buffer = labels } },
-    { .id = 2, .flags = DDS_XTypes_TRY_CONSTRUCT1 | DDS_XTypes_IS_DEFAULT, .type = &integer }
+    { .id = 1, .flags = DDS_XTypes_TRY_CONSTRUCT1, .type = &integer, .label_seq = { ._length = 256, ._buffer = labels }, .detail.name = "a" },
+    { .id = 2, .flags = DDS_XTypes_TRY_CONSTRUCT1 | DDS_XTypes_IS_DEFAULT, .type = &integer, .detail.name = "d" }
   };
   struct ddsi_type un = { .xt = { .kind = DDSI_TYPEID_KIND_COMPLETE, ._d = DDS_XTypes_TK_UNION, ._u.union_type = {
     .flags = DDS_XTypes_IS_FINAL, .disc_type = &disc, .disc_flags = DDS_XTypes_TRY_CONSTRUCT1,

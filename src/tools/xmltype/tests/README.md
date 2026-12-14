@@ -521,6 +521,14 @@ member, whereas a writer case that the reader lacks matches, and the
 reader drops that sample. The cases cover `int32`, enum and boolean
 discriminators. Appendable unions use XCDR2 only.
 
+## Member names
+
+The [member name cases](member_names/CMakeLists.txt) check that loading a
+type library fails for a struct with a member named like a member of the
+base type of its base type, and for a union with a case named
+`discriminator`. Member names must be unique in a struct and its base
+types, and the name of the discriminator is reserved.
+
 ## Tool behavior
 
 The [wide-discriminator union cases](unions/CMakeLists.txt) check that

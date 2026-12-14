@@ -859,6 +859,30 @@ static uint32_t next_struct_member_id (const struct ddsi_type *type, uint32_t in
   return next;
 }
 
+/* Whether a member of struct TYPE or of one of its base types has name NAME;
+   the caller holds the type library lock */
+static bool struct_member_name_in_use (const struct ddsi_type *type, const char *name)
+{
+  while (type)
+  {
+    if (type->state == DDSI_TYPE_REPLACED)
+      type = type->replacement;
+    else if (type->xt._d == DDS_XTypes_TK_ALIAS)
+      type = type->xt._u.alias.related_type;
+    else if (type->xt._d == DDS_XTypes_TK_STRUCTURE)
+    {
+      const struct xt_struct_member_seq *members = &type->xt._u.structure.members;
+      for (uint32_t n = 0; n < members->length; n++)
+        if (strcmp (members->seq[n].detail.name, name) == 0)
+          return true;
+      type = type->xt._u.structure.base_type;
+    }
+    else
+      return false;
+  }
+  return false;
+}
+
 dds_return_t ddsi_dynamic_type_add_struct_member (struct ddsi_type *type, struct ddsi_type **member_type, struct ddsi_dynamic_type_struct_member_param params)
 {
   assert (type->state == DDSI_TYPE_CONSTRUCTING);
@@ -886,6 +910,16 @@ dds_return_t ddsi_dynamic_type_add_struct_member (struct ddsi_type *type, struct
   for (uint32_t n = 0; n < type->xt._u.structure.members.length; n++)
     if (type->xt._u.structure.members.seq[n].id == member_id)
       return DDS_RETCODE_BAD_PARAMETER;
+
+  /* Member names are unique in the struct and its base types (XTypes 1.3
+     7.2.2.4.5), compared as stored in the type */
+  DDS_XTypes_MemberName name;
+  (void) ddsrt_strlcpy (name, params.name, sizeof (name));
+  ddsrt_mutex_lock (&type->gv->typelib_lock);
+  const bool name_in_use = struct_member_name_in_use (type, name);
+  ddsrt_mutex_unlock (&type->gv->typelib_lock);
+  if (name_in_use)
+    return DDS_RETCODE_BAD_PARAMETER;
 
   struct xt_struct_member *tmp = ddsrt_realloc (type->xt._u.structure.members.seq,
       (type->xt._u.structure.members.length + 1) * sizeof (*type->xt._u.structure.members.seq));
@@ -979,10 +1013,18 @@ dds_return_t ddsi_dynamic_type_add_union_member (struct ddsi_type *type, struct 
     }
   }
 
-  // Detect duplicate labels, duplicate member ids and multiple default members
+  // The name of the discriminator is reserved for it (XTypes 1.3 7.2.2.4.4.3)
+  DDS_XTypes_MemberName name;
+  (void) ddsrt_strlcpy (name, params.name, sizeof (name));
+  if (strcmp (name, "discriminator") == 0)
+    return DDS_RETCODE_BAD_PARAMETER;
+
+  // Detect duplicate labels, duplicate member ids and names and multiple default members
   for (uint32_t n = 0; n < type->xt._u.union_type.members.length; n++)
   {
     if (type->xt._u.union_type.members.seq[n].id == member_id)
+      return DDS_RETCODE_BAD_PARAMETER;
+    if (strcmp (type->xt._u.union_type.members.seq[n].detail.name, name) == 0)
       return DDS_RETCODE_BAD_PARAMETER;
     if (params.is_default && (type->xt._u.union_type.members.seq[n].flags & DDS_XTypes_IS_DEFAULT))
       return DDS_RETCODE_BAD_PARAMETER;
@@ -1025,7 +1067,7 @@ dds_return_t ddsi_dynamic_type_add_union_member (struct ddsi_type *type, struct 
   memset (m, 0, sizeof (*m));
   m->type = *member_type;
   m->id = member_id;
-  (void) ddsrt_strlcpy (m->detail.name, params.name, sizeof (m->detail.name));
+  (void) ddsrt_strlcpy (m->detail.name, name, sizeof (m->detail.name));
   ddsi_xt_get_namehash (m->detail.name_hash, m->detail.name);
   m->flags = DDS_XTypes_TRY_CONSTRUCT_DISCARD;
   if (params.is_default)

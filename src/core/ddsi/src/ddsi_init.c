@@ -1487,6 +1487,9 @@ int ddsi_init (struct ddsi_domaingv *gv, struct ddsi_psmx_instance_locators *psm
   ddsrt_avl_init (&ddsi_typedeps_treedef, &gv->typedeps);
   ddsrt_avl_init (&ddsi_typedeps_reverse_treedef, &gv->typedeps_reverse);
   gv->typelib_match_updates = NULL;
+  ddsrt_mutex_init (&gv->typelib_warned_lock);
+  gv->typelib_warned = NULL;
+  gv->typelib_warned_count = 0;
 #endif
   ddsrt_mutex_init (&gv->new_topic_lock);
   ddsrt_cond_etime_init (&gv->new_topic_cond);
@@ -1821,6 +1824,9 @@ err_unicast_sockets:
   ddsrt_avl_free (&ddsi_typedeps_reverse_treedef, &gv->typedeps_reverse, 0);
   ddsrt_mutex_destroy (&gv->typelib_lock);
   ddsrt_cond_etime_destroy (&gv->typelib_resolved_cond);
+  if (gv->typelib_warned)
+    ddsrt_ehh_free (gv->typelib_warned);
+  ddsrt_mutex_destroy (&gv->typelib_warned_lock);
 #endif
 #ifdef DDS_HAS_SECURITY
   ddsi_xqos_fini (&gv->builtin_stateless_xqos_wr);
@@ -2165,6 +2171,9 @@ void ddsi_fini (struct ddsi_domaingv *gv)
   ddsrt_avl_free (&ddsi_typedeps_treedef, &gv->typedeps, 0);
   ddsrt_avl_free (&ddsi_typedeps_reverse_treedef, &gv->typedeps_reverse, 0);
   ddsrt_mutex_destroy (&gv->typelib_lock);
+  if (gv->typelib_warned)
+    ddsrt_ehh_free (gv->typelib_warned);
+  ddsrt_mutex_destroy (&gv->typelib_warned_lock);
 #endif /* DDS_HAS_TYPELIB */
 #ifndef NDEBUG
   {

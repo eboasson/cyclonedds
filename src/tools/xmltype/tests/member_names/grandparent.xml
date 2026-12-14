@@ -1,0 +1,10 @@
+<dds>
+  <types>
+    <module name="Names">
+      <struct name="B"><member name="x" id="0" type="int32"/></struct>
+      <struct name="M" baseType="B"><member name="y" id="1" type="int32"/></struct>
+      <!-- x is a member of the base of the base -->
+      <struct name="D" baseType="M"><member name="x" id="2" type="int32"/></struct>
+    </module>
+  </types>
+</dds>

@@ -1243,6 +1243,59 @@ static uint64_t xt_union_label_bitmask_allowed_mask (const struct xt_type *disc_
   return mask;
 }
 
+struct xt_warned_type {
+  DDS_XTypes_EquivalenceKind kind;
+  DDS_XTypes_EquivalenceHash hash;
+};
+
+static uint32_t xt_warned_type_hash (const void *va)
+{
+  const struct xt_warned_type *a = va;
+  return ddsrt_mh3 (a->hash, sizeof (a->hash), a->kind);
+}
+
+static bool xt_warned_type_equal (const void *va, const void *vb)
+{
+  const struct xt_warned_type *a = va, *b = vb;
+  return a->kind == b->kind && memcmp (a->hash, b->hash, sizeof (a->hash)) == 0;
+}
+
+/* A bound on the memory a stream of distinct invalid types can take. Types
+   beyond it are warned about every time, as all types used to be. */
+#define XT_WARNED_TYPES_MAX 1024u
+
+/* Whether to warn about the invalid type T rather than only trace it. A
+   refused type is not kept in the type library, so creating a topic again,
+   or receiving the type again, validates it again, and only the first
+   refusal for a type identifier is a warning. A type without an identifier
+   (a dynamic type that is being built) is always warned about. */
+static bool xt_warn_invalid_type (struct ddsi_domaingv *gv, const struct xt_type *t)
+{
+  if (t->id.x._d != DDS_XTypes_EK_MINIMAL && t->id.x._d != DDS_XTypes_EK_COMPLETE)
+    return true;
+  struct xt_warned_type key = { .kind = t->id.x._d };
+  memcpy (key.hash, t->id.x._u.equivalence_hash, sizeof (key.hash));
+  bool warn = true;
+  ddsrt_mutex_lock (&gv->typelib_warned_lock);
+  if (gv->typelib_warned == NULL)
+    gv->typelib_warned = ddsrt_ehh_new (sizeof (key), 1, xt_warned_type_hash, xt_warned_type_equal);
+  if (ddsrt_ehh_lookup (gv->typelib_warned, &key) != NULL)
+    warn = false;
+  else if (gv->typelib_warned_count < XT_WARNED_TYPES_MAX && ddsrt_ehh_add (gv->typelib_warned, &key))
+    gv->typelib_warned_count++;
+  ddsrt_mutex_unlock (&gv->typelib_warned_lock);
+  return warn;
+}
+
+/* A warning naming the type T and the rule that it breaks, for a type that
+   older versions accepted, once per type identifier */
+#define XT_WARN_INVALID_TYPE(t, ...) do { \
+    if (xt_warn_invalid_type (gv, (t))) \
+      GVWARNING (__VA_ARGS__); \
+    else \
+      GVTRACE (__VA_ARGS__); \
+  } while (0)
+
 static bool xt_valid_member_id (struct ddsi_domaingv *gv, DDS_XTypes_MemberId id)
 {
   if (id <= XT_MEMBERID_MAX)
@@ -1269,10 +1322,31 @@ static dds_return_t xt_valid_struct_inheritance (struct ddsi_domaingv *gv, const
   return DDS_RETCODE_OK;
 }
 
-static dds_return_t xt_valid_struct_member_ids (struct ddsi_domaingv *gv, const struct xt_type *t)
+static int xt_member_name_cmp (const void *va, const void *vb)
+{
+  const char * const *a = va, * const *b = vb;
+  return strcmp (*a, *b);
+}
+
+/* The first of the CNT names in NAMES that occurs more than once, or NULL;
+   sorts NAMES */
+static const char *xt_duplicate_member_name (const char **names, uint32_t cnt)
+{
+  qsort (names, cnt, sizeof (*names), xt_member_name_cmp);
+  for (uint32_t n = 1; n < cnt; n++)
+    if (strcmp (names[n - 1], names[n]) == 0)
+      return names[n];
+  return NULL;
+}
+
+/* Member ids and, in a complete type object, member names are unique in a
+   struct and its base types (XTypes 1.3 7.2.2.4.5). A minimal type object
+   only has name hashes, and two names may legitimately have the same hash. */
+static dds_return_t xt_valid_struct_members (struct ddsi_domaingv *gv, const struct xt_type *t)
 {
   assert (ddsi_xt_has_definition (t) && t->_d == DDS_XTypes_TK_STRUCTURE);
   dds_return_t ret = DDS_RETCODE_OK;
+  const bool complete = (t->kind == DDSI_TYPEID_KIND_COMPLETE);
 
   uint32_t cnt = 0;
   for (const struct xt_type *t1 = t; t1; )
@@ -1288,11 +1362,12 @@ static dds_return_t xt_valid_struct_member_ids (struct ddsi_domaingv *gv, const 
   }
 
   DDS_XTypes_MemberId *ids = ddsrt_malloc_s (cnt * sizeof (*ids));
-  if (ids == NULL)
+  const char **names = complete ? ddsrt_malloc_s (cnt * sizeof (*names)) : NULL;
+  if (ids == NULL || (complete && names == NULL))
   {
-    GVTRACE ("out-of-memory while checking struct member ids\n");
+    GVTRACE ("out-of-memory while checking struct members\n");
     ret = DDS_RETCODE_OUT_OF_RESOURCES;
-    goto failed;
+    goto failed_duplicate;
   }
 
   uint32_t cnt1 = cnt;
@@ -1306,6 +1381,8 @@ static dds_return_t xt_valid_struct_member_ids (struct ddsi_domaingv *gv, const 
         goto failed_duplicate;
       }
       ids[--cnt1] = t1->_u.structure.members.seq[n].id;
+      if (complete)
+        names[cnt1] = t1->_u.structure.members.seq[n].detail.name;
     }
     if ((ret = xt_resolve_valid_struct_base_type (gv, t1, &t1)) != DDS_RETCODE_OK)
       goto failed_duplicate;
@@ -1320,15 +1397,28 @@ static dds_return_t xt_valid_struct_member_ids (struct ddsi_domaingv *gv, const 
       goto failed_duplicate;
     }
   }
+  const char *name;
+  if (complete && (name = xt_duplicate_member_name (names, cnt)) != NULL)
+  {
+    /* A type that older versions accepted, so it gets a warning rather than
+       only a trace */
+    XT_WARN_INVALID_TYPE (t, "type " PTYPEIDFMT " %s: member name %s occurs more than once in the struct and its base types (XTypes 1.3 7.2.2.4.5)\n",
+        PTYPEID (t->id.x), t->_u.structure.detail.type_name, name);
+    ret = DDS_RETCODE_BAD_PARAMETER;
+  }
 
 failed_duplicate:
+  ddsrt_free (names);
   ddsrt_free (ids);
-failed:
 empty:
   return ret;
 }
 
-static dds_return_t xt_valid_union_member_ids (struct ddsi_domaingv *gv, const struct xt_type *t)
+/* Member ids and, in a complete type object, member names are unique in a
+   union, and no member is named "discriminator" (XTypes 1.3 7.2.2.4.4.3).
+   The comparison is case-sensitive, as names in a type object are not IDL
+   identifiers. */
+static dds_return_t xt_valid_union_members (struct ddsi_domaingv *gv, const struct xt_type *t)
 {
   assert (ddsi_xt_has_definition (t) && t->_d == DDS_XTypes_TK_UNION);
   dds_return_t ret = DDS_RETCODE_OK;
@@ -1374,6 +1464,35 @@ static dds_return_t xt_valid_union_member_ids (struct ddsi_domaingv *gv, const s
       ret = DDS_RETCODE_BAD_PARAMETER;
       goto failed_duplicate;
     }
+  }
+
+  if (t->kind == DDSI_TYPEID_KIND_COMPLETE)
+  {
+    const char **names = ddsrt_malloc_s (cnt * sizeof (*names));
+    if (names == NULL)
+    {
+      GVTRACE ("out-of-memory while checking union member names\n");
+      ret = DDS_RETCODE_OUT_OF_RESOURCES;
+      goto failed_duplicate;
+    }
+    for (uint32_t n = 0; n < cnt; n++)
+      names[n] = t->_u.union_type.members.seq[n].detail.name;
+    const char *name;
+    /* A type that older versions accepted, so it gets a warning rather than
+       only a trace */
+    if ((name = xt_duplicate_member_name (names, cnt)) != NULL)
+    {
+      XT_WARN_INVALID_TYPE (t, "type " PTYPEIDFMT " %s: member name %s occurs more than once in the union (XTypes 1.3 7.2.2.4.4.4.1)\n",
+          PTYPEID (t->id.x), t->_u.union_type.detail.type_name, name);
+      ret = DDS_RETCODE_BAD_PARAMETER;
+    }
+    else if (bsearch (&(const char *) { "discriminator" }, names, cnt, sizeof (*names), xt_member_name_cmp))
+    {
+      XT_WARN_INVALID_TYPE (t, "type " PTYPEIDFMT " %s: member name discriminator is reserved for the discriminator of a union (XTypes 1.3 7.2.2.4.4.3)\n",
+          PTYPEID (t->id.x), t->_u.union_type.detail.type_name);
+      ret = DDS_RETCODE_BAD_PARAMETER;
+    }
+    ddsrt_free (names);
   }
 
 failed_duplicate:
@@ -1993,7 +2112,7 @@ static dds_return_t xt_validate_impl (struct ddsi_domaingv *gv, struct xt_valida
           || (ret = xt_valid_struct_member_flags_raw (gv, t))
           || (t->_u.structure.base_type && (ret = xt_validate_impl (gv, context, &t->_u.structure.base_type->xt, in_key, XT_VALIDATE_EDGE_AGGREGATE, false, depth + 1)))
           || (ret = xt_valid_struct_inheritance (gv, t))
-          || (ret = xt_valid_struct_member_ids (gv, t)))
+          || (ret = xt_valid_struct_members (gv, t)))
         return ret;
 
       bool implicit_keys = in_key;
@@ -2043,7 +2162,7 @@ static dds_return_t xt_validate_impl (struct ddsi_domaingv *gv, struct xt_valida
         return ret;
       const struct xt_type *disc_type = xt_validation_dependency (t->_u.union_type.disc_type);
       if ((ret = xt_valid_union_disc_type (gv, disc_type))
-          || (ret = xt_valid_union_member_ids (gv, t))
+          || (ret = xt_valid_union_members (gv, t))
           || (ret = xt_valid_union_case_labels (gv, t, disc_type))
           || (ret = xt_valid_type_flags (gv, t->_u.union_type.flags, t->_d))
           || (ret = xt_valid_member_flags (gv, t->_u.union_type.disc_flags, MEMBER_FLAG_UNION_DISC, in_key || disc_is_key)))
