@@ -532,9 +532,10 @@ CU_Theory ((bool recursive, bool equivalent, bool minimal_reader, bool minimal_w
 
   if (!recursive && !equivalent)
   {
-    /* With a key discriminator, KeyHolder drops every union case. The
-       resulting unions are minimally equivalent even though the originals
-       have distinct string bounds. */
+    /* With a key discriminator, only the discriminator of the union is
+       part of the topic key, so the key path compares only the
+       discriminators. The cases have distinct string bounds, which the
+       ordinary rules accept. */
     struct ddsi_type keyed[2];
     struct xt_struct_member field[2];
     for (uint8_t i = 0; i < 2; i++)
@@ -608,8 +609,8 @@ CU_Test (ddsc_typewrap, shared_key_member_assignability, .init = counting_typewr
   CU_ASSERT (shared && separate);
   CU_ASSERT_LT (n_shared, n_separate);
 
-  /* The same nested pair passes KeyErased with bounds ignored. The key
-     path must still enforce the bound on its string key. */
+  /* The same nested pair passes the ordinary rules with bounds ignored. The
+     key path must still enforce the bound on its string key. */
   strings[1].xt.id.x._u.string_sdefn.bound = 16;
   strings[1].xt._u.str8.bound = 16;
   refresh_minimal_struct_id (&nested[1]);

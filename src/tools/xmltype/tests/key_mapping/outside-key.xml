@@ -33,6 +33,293 @@
           <member name="e" id="1" type="nonBasic" nonBasicTypeName="OptionalB"/>
         </case>
       </union>
+      <!-- Inner structs with a and b, and the key members the name lists
+           (N: none). EAO has no b. RE and WE select the reader's and the
+           writer's in the positions below, EX their extensibility. -->
+      <struct name="EA" extensibility="${EX:-mutable}">
+        <member name="a" id="1" type="int32" key="true"/>
+        <member name="b" id="2" type="int32"/>
+      </struct>
+      <struct name="EAB" extensibility="${EX:-mutable}">
+        <member name="a" id="1" type="int32" key="true"/>
+        <member name="b" id="2" type="int32" key="true"/>
+      </struct>
+      <struct name="EB" extensibility="${EX:-mutable}">
+        <member name="a" id="1" type="int32"/>
+        <member name="b" id="2" type="int32" key="true"/>
+      </struct>
+      <struct name="EN" extensibility="${EX:-mutable}">
+        <member name="a" id="1" type="int32"/>
+        <member name="b" id="2" type="int32"/>
+      </struct>
+      <struct name="EAO" extensibility="${EX:-mutable}">
+        <member name="a" id="1" type="int32" key="true"/>
+      </struct>
+      <struct name="EAOB" extensibility="${EX:-mutable}">
+        <member name="a" id="1" type="int32" key="true"/>
+        <member name="b" id="2" type="int32" key="true" mustUnderstand="${MU:-false}"/>
+      </struct>
+      <!-- {@key @must_understand a}: the same as EAO by the spec, as a key
+           member must be understood anyway. -->
+      <struct name="EAOM" extensibility="${EX:-mutable}">
+        <member name="a" id="1" type="int32" key="true" mustUnderstand="true"/>
+      </struct>
+
+      <!-- The positions: a sequence element, a union topic, a case of a union
+           member and a member of a struct with extensibility OX. In none of
+           them is the inner struct part of the topic key. -->
+      <struct name="SeqR" extensibility="mutable">
+        <member name="id" id="1" type="int32" key="true"/>
+        <member name="s" id="2" type="nonBasic" nonBasicTypeName="${RE:-EA}" sequenceMaxLength="-1"/>
+        <member name="g" id="3" type="uint32"/>
+      </struct>
+      <struct name="SeqW" extensibility="mutable">
+        <member name="id" id="1" type="int32" key="true"/>
+        <member name="s" id="2" type="nonBasic" nonBasicTypeName="${WE:-EA}" sequenceMaxLength="-1"/>
+        <member name="g" id="3" type="uint32"/>
+      </struct>
+      <union name="ChoiceR" extensibility="mutable">
+        <discriminator type="int32"/>
+        <case>
+          <caseDiscriminator value="1"/>
+          <member name="e" id="1" type="nonBasic" nonBasicTypeName="${RE:-EA}"/>
+        </case>
+      </union>
+      <union name="ChoiceW" extensibility="mutable">
+        <discriminator type="int32"/>
+        <case>
+          <caseDiscriminator value="1"/>
+          <member name="e" id="1" type="nonBasic" nonBasicTypeName="${WE:-EA}"/>
+        </case>
+      </union>
+      <struct name="CaseR" extensibility="mutable">
+        <member name="id" id="1" type="int32" key="true"/>
+        <member name="u" id="2" type="nonBasic" nonBasicTypeName="ChoiceR"/>
+        <member name="g" id="3" type="uint32"/>
+      </struct>
+      <struct name="CaseW" extensibility="mutable">
+        <member name="id" id="1" type="int32" key="true"/>
+        <member name="u" id="2" type="nonBasic" nonBasicTypeName="ChoiceW"/>
+        <member name="g" id="3" type="uint32"/>
+      </struct>
+      <struct name="MemberR" extensibility="${OX:-mutable}">
+        <member name="id" id="1" type="int32" key="true"/>
+        <member name="e" id="2" type="nonBasic" nonBasicTypeName="${RE:-EA}"/>
+        <member name="g" id="3" type="uint32"/>
+      </struct>
+      <struct name="MemberW" extensibility="${OX:-mutable}">
+        <member name="id" id="1" type="int32" key="true"/>
+        <member name="e" id="2" type="nonBasic" nonBasicTypeName="${WE:-EA}"/>
+        <member name="g" id="3" type="uint32"/>
+      </struct>
+
+      <!-- A keyless struct used as a key member and as an ordinary member.
+           Every member of Point is part of the key in k, and none in v. -->
+      <struct name="Point" extensibility="mutable">
+        <member name="x" id="1" type="int32"/>
+        <member name="y" id="2" type="int32"/>
+      </struct>
+      <struct name="PointX" extensibility="mutable">
+        <member name="x" id="1" type="int32"/>
+      </struct>
+      <struct name="PointXYZ" extensibility="mutable">
+        <member name="x" id="1" type="int32"/>
+        <member name="y" id="2" type="int32"/>
+        <member name="z" id="3" type="int32"/>
+      </struct>
+      <struct name="PointKeyR" extensibility="mutable">
+        <member name="k" id="1" type="nonBasic" nonBasicTypeName="Point" key="true"/>
+        <member name="v" id="2" type="nonBasic" nonBasicTypeName="Point"/>
+        <member name="g" id="3" type="uint32"/>
+      </struct>
+      <struct name="PointKeyW" extensibility="mutable">
+        <member name="k" id="1" type="nonBasic" nonBasicTypeName="Point" key="true"/>
+        <member name="v" id="2" type="nonBasic" nonBasicTypeName="${WV:-Point}"/>
+        <member name="g" id="3" type="uint32"/>
+      </struct>
+
+      <!-- Inherited keys: the writer's base has keys a and b, the reader's
+           only a, and in the AO forms it has no b at all. The flattened
+           forms have the same members. -->
+      <struct name="BaseA" extensibility="mutable">
+        <member name="a" id="1" type="int32" key="true"/>
+        <member name="b" id="2" type="int32"/>
+      </struct>
+      <struct name="DerA" baseType="BaseA" extensibility="mutable">
+        <member name="c" id="3" type="int32"/>
+      </struct>
+      <struct name="BaseAB" extensibility="mutable">
+        <member name="a" id="1" type="int32" key="true"/>
+        <member name="b" id="2" type="int32" key="true"/>
+      </struct>
+      <struct name="DerAB" baseType="BaseAB" extensibility="mutable">
+        <member name="c" id="3" type="int32"/>
+      </struct>
+      <struct name="FlatA" extensibility="mutable">
+        <member name="a" id="1" type="int32" key="true"/>
+        <member name="b" id="2" type="int32"/>
+        <member name="c" id="3" type="int32"/>
+      </struct>
+      <struct name="FlatAB" extensibility="mutable">
+        <member name="a" id="1" type="int32" key="true"/>
+        <member name="b" id="2" type="int32" key="true"/>
+        <member name="c" id="3" type="int32"/>
+      </struct>
+      <struct name="BaseAO" extensibility="mutable">
+        <member name="a" id="1" type="int32" key="true"/>
+      </struct>
+      <struct name="DerAO" baseType="BaseAO" extensibility="mutable">
+        <member name="c" id="3" type="int32"/>
+      </struct>
+      <struct name="FlatAO" extensibility="mutable">
+        <member name="a" id="1" type="int32" key="true"/>
+        <member name="c" id="3" type="int32"/>
+      </struct>
+
+      <!-- Keyless structs with a keyless base. The writer's base has a member
+           extra that the reader lacks. As a key member, every member of such
+           a struct is in the key, those of its base included. -->
+      <struct name="PlainBaseR" extensibility="mutable">
+        <member name="p" id="1" type="int32"/>
+      </struct>
+      <struct name="PlainDerR" baseType="PlainBaseR" extensibility="mutable">
+        <member name="q" id="2" type="int32"/>
+      </struct>
+      <struct name="PlainBaseW" extensibility="mutable">
+        <member name="p" id="1" type="int32"/>
+        <member name="extra" id="3" type="int32"/>
+      </struct>
+      <struct name="PlainDerW" baseType="PlainBaseW" extensibility="mutable">
+        <member name="q" id="2" type="int32"/>
+      </struct>
+      <struct name="PlainFlatR" extensibility="mutable">
+        <member name="p" id="1" type="int32"/>
+        <member name="q" id="2" type="int32"/>
+      </struct>
+      <struct name="PlainFlatW" extensibility="mutable">
+        <member name="p" id="1" type="int32"/>
+        <member name="extra" id="3" type="int32"/>
+        <member name="q" id="2" type="int32"/>
+      </struct>
+      <struct name="KeyedByR" extensibility="mutable">
+        <member name="k" id="1" type="nonBasic" nonBasicTypeName="${RB:-PlainDerR}" key="true"/>
+        <member name="v" id="2" type="int32"/>
+      </struct>
+      <struct name="KeyedByW" extensibility="mutable">
+        <member name="k" id="1" type="nonBasic" nonBasicTypeName="${WB:-PlainDerW}" key="true"/>
+        <member name="v" id="2" type="int32"/>
+      </struct>
+
+      <!-- Unions with a key discriminator, as key members of structs used as
+           sequence elements. The writer's enum has fewer literals in Kind2,
+           and the writer has a case more in KindUnion3C. -->
+      <enum name="Kind2" extensibility="appendable">
+        <enumerator name="A" value="0"/>
+        <enumerator name="B" value="1"/>
+      </enum>
+      <enum name="Kind3" extensibility="appendable">
+        <enumerator name="A" value="0"/>
+        <enumerator name="B" value="1"/>
+        <enumerator name="C" value="2"/>
+      </enum>
+      <union name="KindUnion2" extensibility="${UX:-appendable}">
+        <discriminator type="nonBasic" nonBasicTypeName="Kind2" key="true"/>
+        <case><caseDiscriminator value="A"/><member name="a" id="1" type="int32"/></case>
+        <case><caseDiscriminator value="B"/><member name="b" id="2" type="int32"/></case>
+      </union>
+      <union name="KindUnion3" extensibility="${UX:-appendable}">
+        <discriminator type="nonBasic" nonBasicTypeName="Kind3" key="true"/>
+        <case><caseDiscriminator value="A"/><member name="a" id="1" type="int32"/></case>
+        <case><caseDiscriminator value="B"/><member name="b" id="2" type="int32"/></case>
+      </union>
+      <union name="KindUnion3C" extensibility="${UX:-appendable}">
+        <discriminator type="nonBasic" nonBasicTypeName="Kind3" key="true"/>
+        <case><caseDiscriminator value="A"/><member name="a" id="1" type="int32"/></case>
+        <case><caseDiscriminator value="B"/><member name="b" id="2" type="int32"/></case>
+        <case><caseDiscriminator value="C"/><member name="c" id="3" type="int32"/></case>
+      </union>
+      <struct name="KindKey2" extensibility="mutable">
+        <member name="k" id="1" type="nonBasic" nonBasicTypeName="KindUnion2" key="true"/>
+      </struct>
+      <struct name="KindKey3" extensibility="mutable">
+        <member name="k" id="1" type="nonBasic" nonBasicTypeName="KindUnion3" key="true"/>
+      </struct>
+      <struct name="KindKey3C" extensibility="mutable">
+        <member name="k" id="1" type="nonBasic" nonBasicTypeName="KindUnion3C" key="true"/>
+      </struct>
+      <struct name="KindKeys2" extensibility="mutable">
+        <member name="s" id="1" type="nonBasic" nonBasicTypeName="KindKey2" sequenceMaxLength="-1"/>
+      </struct>
+      <struct name="KindKeys3" extensibility="mutable">
+        <member name="s" id="1" type="nonBasic" nonBasicTypeName="KindKey3" sequenceMaxLength="-1"/>
+      </struct>
+      <struct name="KindKeys3C" extensibility="mutable">
+        <member name="s" id="1" type="nonBasic" nonBasicTypeName="KindKey3C" sequenceMaxLength="-1"/>
+      </struct>
+
+      <!-- Unions whose discriminator is a key if RK or WK is true, as
+           sequence elements. -->
+      <union name="DiscR" extensibility="mutable">
+        <discriminator type="int32" key="${RK:-false}"/>
+        <case><caseDiscriminator value="1"/><member name="a" id="1" type="int32"/></case>
+      </union>
+      <union name="DiscW" extensibility="mutable">
+        <discriminator type="int32" key="${WK:-false}"/>
+        <case><caseDiscriminator value="1"/><member name="a" id="1" type="int32"/></case>
+      </union>
+      <struct name="DiscSeqR" extensibility="mutable">
+        <member name="id" id="0" type="int32" key="true"/>
+        <member name="s" id="1" type="nonBasic" nonBasicTypeName="DiscR" sequenceMaxLength="-1"/>
+      </struct>
+      <struct name="DiscSeqW" extensibility="mutable">
+        <member name="id" id="0" type="int32" key="true"/>
+        <member name="s" id="1" type="nonBasic" nonBasicTypeName="DiscW" sequenceMaxLength="-1"/>
+      </struct>
+
+      <!-- A string key with a smaller bound at the reader, in a member of an
+           appendable struct. -->
+      <struct name="NameR" extensibility="mutable">
+        <member name="a" id="1" type="string" stringMaxLength="5" key="true"/>
+        <member name="b" id="2" type="int32"/>
+      </struct>
+      <struct name="NameW" extensibility="mutable">
+        <member name="a" id="1" type="string" stringMaxLength="10" key="true"/>
+        <member name="b" id="2" type="int32"/>
+      </struct>
+      <struct name="NamedR" extensibility="appendable">
+        <member name="id" id="1" type="int32" key="true"/>
+        <member name="d" id="2" type="nonBasic" nonBasicTypeName="NameR"/>
+      </struct>
+      <struct name="NamedW" extensibility="appendable">
+        <member name="id" id="1" type="int32" key="true"/>
+        <member name="d" id="2" type="nonBasic" nonBasicTypeName="NameW"/>
+      </struct>
+
+      <!-- Final types as key members: {@key a; b} has another key than
+           {a; b}, and so does a union with a key discriminator than one
+           without. -->
+      <struct name="FinalKeyA" extensibility="final">
+        <member name="a" id="1" type="int32" key="true"/>
+        <member name="b" id="2" type="int32"/>
+      </struct>
+      <struct name="FinalKeyless" extensibility="final">
+        <member name="a" id="1" type="int32"/>
+        <member name="b" id="2" type="int32"/>
+      </struct>
+      <union name="FinalChoice" extensibility="final">
+        <discriminator type="int32"/>
+        <case><caseDiscriminator value="1"/><member name="a" id="1" type="int32"/></case>
+      </union>
+      <union name="FinalChoiceKey" extensibility="final">
+        <discriminator type="int32" key="true"/>
+        <case><caseDiscriminator value="1"/><member name="a" id="1" type="int32"/></case>
+      </union>
+      <struct name="FinalKeyR" extensibility="mutable">
+        <member name="k" id="1" type="nonBasic" nonBasicTypeName="${RE:-EA}" key="true"/>
+      </struct>
+      <struct name="FinalKeyW" extensibility="mutable">
+        <member name="k" id="1" type="nonBasic" nonBasicTypeName="${WE:-EA}" key="true"/>
+      </struct>
     </module>
   </types>
 </dds>

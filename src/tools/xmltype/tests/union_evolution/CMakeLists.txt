@@ -28,11 +28,14 @@ xmltype_case(union_evolution_sequence_keyed_disc ${vars} ${keyed_disc}
   -e batch-projected.xml types.xml ${batch} batch.xml)
 
 # Making just the top-level writer discriminator a key prevents matching.
+# The writer's topic then has a key and the reader's has none, which the
+# entity kinds already refuse before the types are compared.
 xmltype_case(union_evolution_top_level_disc_key_differs ${vars} RD_LABEL=9 WR_DISC_KEY=true
   -q type-consistency types.xml UnionEvolution::WriterChoice/UnionEvolution::ReaderChoice)
 
-# An ordinary field of a mutable struct is compared after erasing the key
-# annotation from the union discriminator. Exercise both directions.
+# Outside the topic key, the key annotation of a union discriminator is
+# ignored, here in an ordinary field of a mutable struct. Exercise both
+# directions.
 xmltype_case(union_evolution_erased_writer_disc_key ${vars} RD_LABEL=9 WR_DISC_KEY=true
   -e extra.xml types.xml ${slot} extra.xml)
 xmltype_case(union_evolution_erased_reader_disc_key ${vars} RD_LABEL=9 RD_DISC_KEY=true

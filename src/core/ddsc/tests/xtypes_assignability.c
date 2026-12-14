@@ -685,8 +685,9 @@ CU_Test (ddsc_xtypes_assignability, declared_key_in_ordinary_member_from_typeobj
 
 CU_Test (ddsc_xtypes_assignability, declared_key_matching_controls, .init = xtypes_assignability_init, .fini = xtypes_assignability_fini)
 {
-  /* ShortX changes the topic key. Explicit non-optional MU on y.k survives
-     KeyErased and XTypes 1.3 Table 18 requires that member on both sides. */
+  /* ShortX changes the topic key. Explicit non-optional MU on y.k counts
+     outside the topic key, where y.k is not a key, and XTypes 1.3 Table 19
+     requires that member on both sides. */
   static const struct { const dds_topic_descriptor_t *a, *b; } pairs[] = {
     { &MutableInner_Full_desc, &MutableInner_ShortX_desc },
     { &MutableInner_MustUnderstandY_desc, &MutableInner_ShortY_desc },
@@ -768,6 +769,112 @@ CU_Test (ddsc_xtypes_assignability, key_in_union_topic_case, .init = xtypes_assi
 CU_Test (ddsc_xtypes_assignability, key_in_union_topic_case_from_typeobject, .init = xtypes_assignability_init, .fini = xtypes_assignability_fini)
 {
   check_key_in_union_topic_case (true);
+}
+
+/* A keyless struct is entirely key as a key member and ordinary data as an
+   ordinary member. Where only its ordinary use differs, the writer's
+   instances map one-to-one to the reader's, also for a dispose. */
+static const KeylessBothPositions_Full keyless_full[2] = {
+  { .k = { .x = 1, .y = 2 }, .v = { .x = 3, .y = 4 }, .guard = 0x73519bdfu },
+  { .k = { .x = 1, .y = 5 }, .v = { .x = 6, .y = 7 }, .guard = 0x73519bdfu }
+};
+static const KeylessBothPositions_ShortV keyless_short[2] = {
+  { .k = { .x = 1, .y = 2 }, .v = { .x = 3 }, .guard = 0x73519bdfu },
+  { .k = { .x = 1, .y = 5 }, .v = { .x = 6 }, .guard = 0x73519bdfu }
+};
+
+static void check_keyless_full (const void *writer, const void *reader)
+{
+  const KeylessBothPositions_ShortV *wr = writer;
+  const KeylessBothPositions_Full *rd = reader;
+  CU_ASSERT_EQ (rd->k.x, wr->k.x);
+  CU_ASSERT_EQ (rd->k.y, wr->k.y);
+  CU_ASSERT_EQ (rd->v.x, wr->v.x);
+  CU_ASSERT_EQ (rd->v.y, 0);
+  CU_ASSERT_EQ (rd->guard, wr->guard);
+}
+
+static void check_keyless_short (const void *writer, const void *reader)
+{
+  const KeylessBothPositions_Full *wr = writer;
+  const KeylessBothPositions_ShortV *rd = reader;
+  CU_ASSERT_EQ (rd->k.x, wr->k.x);
+  CU_ASSERT_EQ (rd->k.y, wr->k.y);
+  CU_ASSERT_EQ (rd->v.x, wr->v.x);
+  CU_ASSERT_EQ (rd->guard, wr->guard);
+}
+
+static void keyless_take_one (dds_entity_t reader, void *sample, dds_sample_info_t *info)
+{
+  CU_ASSERT_FATAL (reader_wait_for_status (g_participant2, reader, DDS_SECS (5)));
+  void *ptrs[1] = { sample };
+  CU_ASSERT_EQ_FATAL (dds_take (reader, ptrs, info, 1, 1), 1);
+}
+
+/* WR_SAMPLES are of type WR_DESC, RD_KEYS the same instances as samples of
+   type RD_DESC */
+static void check_keyless_both_positions (const dds_topic_descriptor_t *rd_desc, const dds_topic_descriptor_t *wr_desc,
+    const void *wr_samples[2], const void *rd_keys[2], void (*check) (const void *writer, const void *reader), dds_data_representation_id_t repr)
+{
+  tprintf ("keyless_struct_both_positions: rd %s wr %s xcdr%d\n", rd_desc->m_typename, wr_desc->m_typename, repr == DDS_DATA_REPRESENTATION_XCDR1 ? 1 : 2);
+  char topic_name[100];
+  create_unique_topic_name ("ddsc_xtypes_keyless_both_positions", topic_name, sizeof (topic_name));
+  const dds_entity_t topic_wr = dds_create_topic (g_participant1, wr_desc, topic_name, NULL, NULL);
+  CU_ASSERT_GT_FATAL (topic_wr, 0);
+  const dds_entity_t topic_rd = dds_create_topic (g_participant2, rd_desc, topic_name, NULL, NULL);
+  CU_ASSERT_GT_FATAL (topic_rd, 0);
+  dds_qos_t *qos = dds_create_qos ();
+  dds_qset_reliability (qos, DDS_RELIABILITY_RELIABLE, DDS_SECS (10));
+  dds_qset_history (qos, DDS_HISTORY_KEEP_ALL, 0);
+  dds_qset_data_representation (qos, 1, &repr);
+  dds_qset_type_consistency (qos, DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION, true, true, false, false, true);
+  const dds_entity_t writer = dds_create_writer (g_participant1, topic_wr, qos, NULL);
+  CU_ASSERT_GT_FATAL (writer, 0);
+  const dds_entity_t reader = dds_create_reader (g_participant2, topic_rd, qos, NULL);
+  CU_ASSERT_GT_FATAL (reader, 0);
+  dds_delete_qos (qos);
+  sync_reader_writer (g_participant2, reader, g_participant1, writer);
+  CU_ASSERT_EQ_FATAL (dds_set_status_mask (reader, DDS_DATA_AVAILABLE_STATUS), DDS_RETCODE_OK);
+
+  void *sample = dds_alloc (rd_desc->m_size);
+  dds_sample_info_t info;
+  dds_instance_handle_t ih[2];
+  for (int i = 0; i < 2; i++)
+  {
+    CU_ASSERT_EQ_FATAL (dds_write (writer, wr_samples[i]), DDS_RETCODE_OK);
+    keyless_take_one (reader, sample, &info);
+    CU_ASSERT_FATAL (info.valid_data);
+    check (wr_samples[i], sample);
+    ih[i] = info.instance_handle;
+    /* For a reader, dds_lookup_instance serializes the key with the sertype
+       of the topic rather than the one derived for XCDR1, and then finds
+       nothing */
+    if (repr == DDS_DATA_REPRESENTATION_XCDR2)
+      CU_ASSERT_EQ (dds_lookup_instance (reader, rd_keys[i]), ih[i]);
+  }
+  CU_ASSERT_NEQ (ih[0], ih[1]);
+
+  CU_ASSERT_EQ_FATAL (dds_dispose (writer, wr_samples[0]), DDS_RETCODE_OK);
+  keyless_take_one (reader, sample, &info);
+  CU_ASSERT (!info.valid_data);
+  CU_ASSERT_EQ (info.instance_state, DDS_NOT_ALIVE_DISPOSED_INSTANCE_STATE);
+  CU_ASSERT_EQ (info.instance_handle, ih[0]);
+
+  dds_sample_free (sample, rd_desc, DDS_FREE_ALL);
+  dds_delete (reader);
+  dds_delete (writer);
+}
+
+CU_Test (ddsc_xtypes_assignability, keyless_struct_both_positions, .init = xtypes_assignability_init, .fini = xtypes_assignability_fini)
+{
+  static const dds_data_representation_id_t repr[] = { DDS_DATA_REPRESENTATION_XCDR1, DDS_DATA_REPRESENTATION_XCDR2 };
+  const void *full[2] = { &keyless_full[0], &keyless_full[1] };
+  const void *short_v[2] = { &keyless_short[0], &keyless_short[1] };
+  for (size_t i = 0; i < sizeof (repr) / sizeof (repr[0]); i++)
+  {
+    check_keyless_both_positions (&KeylessBothPositions_Full_desc, &KeylessBothPositions_ShortV_desc, short_v, full, check_keyless_full, repr[i]);
+    check_keyless_both_positions (&KeylessBothPositions_ShortV_desc, &KeylessBothPositions_Full_desc, full, short_v, check_keyless_short, repr[i]);
+  }
 }
 
 static void init_shared_appendable_plain (void *ptr)

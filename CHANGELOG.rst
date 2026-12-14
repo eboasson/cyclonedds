@@ -320,6 +320,21 @@ Noteworthy bug fixes:
   key member with a different key, the pair still does not match, and the
   reason now names the member. Older versions do not accept these pairs, so
   with an older peer the endpoints match on one side only.
+* Type matching now ignores the key annotations of a struct or union that is
+  not part of the topic key, for example a sequence element, a union case, the
+  case of a union topic or an ordinary member, as their keys identify no
+  instance. A ``@key`` member of such a struct may now exist in one of the
+  types only: a reader gets its default value or ignores it, as it already did
+  for a member of a mutable struct. The key sets may differ also where
+  inherited, a string key bound only counts if the QoS does not ignore bounds,
+  and the discriminator of such a union may be a key in one of the types only.
+  Such pairs used to be rejected. Final types compared through their minimal
+  type identifiers are the exception, as in the previous item. An explicit
+  ``@must_understand`` still requires the member in both types. The key of the
+  topic type is checked as before. Older versions do not accept these pairs,
+  so with an older peer the endpoints match on one side only. Readers in the
+  C++ binding need a matching update, otherwise they drop the samples of a
+  writer that lacks such a member.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

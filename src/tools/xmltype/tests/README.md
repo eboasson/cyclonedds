@@ -164,9 +164,12 @@ the reader a compatible default arm retained the full value at label 9.
 Run the registered cases with `ctest --test-dir build -R '^xmltype_union_evolution_'`.
 
 With identical arm labels, IDs and types, changing only the discriminator's
-key annotation permits matching in an ordinary field of a mutable struct.
-The tests compare the delivered arm and guard in both directions. The
-top-level union control rejects the same annotation difference. See
+key annotation permits matching wherever the union is not the topic type.
+The tests use an ordinary field of a mutable struct and compare the
+delivered arm and guard in both directions. The top-level union control
+rejects the same annotation difference: there, the discriminator decides
+whether the topic has a key at all, so that one endpoint is keyed and the
+other is not. See
 [XTypes 1.3 §7.2.2.4.6, KeyErased](https://www.omg.org/spec/DDS-XTypes/1.3/PDF#page=65).
 
 For a union-valued struct key whose discriminator is not a key, the
@@ -216,12 +219,24 @@ the reader. String and sequence keys need a reader bound at least as
 large as the writer's, even when the QoS ignores bounds. Map keys are
 rejected. A member of the topic struct must be a key on both sides or on
 neither, and each pair of union arms in a key also follows the ordinary
-rules. Data outside the key keeps the ordinary rules. That includes
-structs with keys of their own that occur as sequence elements or union
-cases outside the topic key. XTypes applies its key rules to them, with
-the key of a derived struct taken from its base, except the rule that
-every writer enum literal must exist at the reader: there, as for any
-enum member, `@try_construct` handles a literal the reader lacks.
+rules.
+
+Data outside the key keeps the ordinary rules. That includes structs and
+unions with keys of their own that occur outside the topic key: as
+sequence elements, union cases, the cases of a union topic or ordinary
+members. Their key members identify nothing there, so no key rule applies
+to them, as if their key annotations were erased (XTypes 1.3 §7.2.2.4.6,
+KeyErased). Their key sets may differ, a key member may exist on one side
+only, a string key may have a smaller bound if the QoS ignores bounds, and
+a discriminator may be a key on one side only. As for any enum member,
+`@try_construct` handles a literal the reader lacks. Only an explicit
+must-understand makes such a member required. The
+[outside-key cases](key_mapping/outside-key.xml) check this in each
+position, with inherited key members and with key discriminators, and the
+same pairs as topic types as controls. A final struct in a sequence or as
+a member of an appendable or final struct has to have the same key and
+must-understand annotations, because such types are compared through
+their minimal identifiers, which include them.
 
 Each of the [key mapping pairs](key_mapping/CMakeLists.txt) has a
 narrow and a wide type. The narrow reader rejects the wide writer, and
@@ -248,9 +263,9 @@ The narrow readers in the `key_discriminator`, `sequence_bound` and
 `member_sequence_bound` pairs and the `case_extensibility` case were
 already rejected. The `swapped_key` cases reject topic structs keyed on
 different members. The remaining cases check what stays allowed. With a key discriminator,
-union arms may evolve in either direction. A nested struct whose base
-declares a key is keyed by that key alone, so its other members follow
-the ordinary rules. Several writer arms may reach the reader's default
+union arms may evolve in either direction. A nested struct outside the
+topic key follows the ordinary rules, whatever keys it or its base
+declares. Several writer arms may reach the reader's default
 arm, because the reader keeps the writer's discriminator.
 
 ## Mutable inheritance

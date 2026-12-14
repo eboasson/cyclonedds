@@ -108,6 +108,24 @@ The Dynamic Type API sets the element setting of an array type with
 extensions. A `tryConstruct` attribute on such a member applies to the
 array.
 
+## Keys outside the topic key
+
+Only the key of the topic type identifies instances. Cyclone applies the key
+rules of the assignability table (XTypes 1.3 Table 19) to the topic type and
+to everything in its key, at every depth, and makes sure that each writer
+key reaches the reader unchanged. A struct or union with key members of its
+own that is not part of the topic key, such as a sequence element, a union
+case, the case of a union topic or an ordinary member, is compared as if its
+key annotations were erased, the KeyErased view of 7.2.2.4.6, which 1.3
+applies only to the members of a struct. So the key sets of such a struct may
+differ, a key member may exist on one side only and then gets its default
+value or is dropped, and the discriminator of such a union may be a key on
+one side only. An explicit must-understand member still has to exist on both
+sides. Final types in a sequence or as members of an appendable
+or final struct have to agree on their key annotations all the same, as
+they are compared through their minimal type identifiers.
+[DDS-XTypes 1.3, §7.2.4.4.8](https://www.omg.org/spec/DDS-XTypes/1.3/PDF#page=84)
+
 ## Type discovery
 
 TypeLookup neither requests nor answers `getTypeDependencies`. With an

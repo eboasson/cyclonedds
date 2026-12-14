@@ -51,3 +51,13 @@ module AppendableUnionTopic {
   @appendable union Full switch (long) { case 1: E e; };
   @appendable union OptB switch (long) { case 1: EOptB e; };
 };
+
+// A keyless struct as a key member, where all its members are in the key,
+// and as an ordinary member. Only the ordinary use differs between the two
+// topic types.
+module KeylessBothPositions {
+  @nested @mutable struct Point { long x; long y; };
+  @nested @mutable struct PointX { long x; };
+  @mutable struct Full { @key Point k; Point v; uint32 guard; };
+  @mutable struct ShortV { @key Point k; PointX v; uint32 guard; };
+};
