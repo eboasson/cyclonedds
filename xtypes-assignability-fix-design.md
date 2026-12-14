@@ -761,6 +761,8 @@ Later: RES-9 (WP-R 9, after 8), TCE-2 (on WP-R's S6), REQUIRE_FULL_CONSUMPTION (
   - cdds-py gives 16 zero bytes (part of F16).
 
   7.6.8 is titled for keyed topics, yet its step 1 says to keep all members when there are no key members, which read literally hashes the whole sample. RTPS 9.6.3.8 has its own text on PID_KEY_HASH. Check both texts, what RTI Connext and CoreDX send for a keyless topic (in the VM), and whether Cyclone should send PID_KEY_HASH for keyless topics at all. Then align C, C++ and cdds-py on the answer. Until then C++ follows C.
+
+  **Decided by the user 2026-12-14: 16 zero bytes**, also with force_md5. Done in C (dc754e0d2, which also fixes a debug-build abort in `get_keyhash` on a keyless serdata made from a key hash) and C++ (cxx b17afb9 keeps the zeros it always gave; its `KeyHash.keyless_as_c` needs the C commit). cdds-py already gives zeros; keep them in the F16 fix.
 - Fixed on the way in stage 3: negative labels of 64-bit discriminators in the type builder (refused, consistent with idlc; 26a7a92f7); a mutable union with a USE_DEFAULT discriminator could not be a non-final member or a sequence element (250a40ec3); libidl read hexadecimal escapes with the digits a to f wrongly (9ac27c81c); idlc compared inherited member names case-sensitively (0dfe4d7ac).
 - Plan correction: idlc used to emit uint64 labels as negative labels only from 2^64-2^31 up, not from 2^63.
 
