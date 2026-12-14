@@ -20,7 +20,7 @@ The default value is: `any`
 
 
 ### //CycloneDDS/Domain/Compatibility
-Children: [AllowInvalidExtensibility](#cycloneddsdomaincompatibilityallowinvalidextensibility), [AllowInvalidTryConstruct](#cycloneddsdomaincompatibilityallowinvalidtryconstruct), [AllowMismatchingTypeId](#cycloneddsdomaincompatibilityallowmismatchingtypeid), [AllowRecursiveTypes](#cycloneddsdomaincompatibilityallowrecursivetypes), [AllowUnsortedLiterals](#cycloneddsdomaincompatibilityallowunsortedliterals), [AssumeRtiHasPmdEndpoints](#cycloneddsdomaincompatibilityassumertihaspmdendpoints), [ExplicitlyPublishQosSetToDefault](#cycloneddsdomaincompatibilityexplicitlypublishqossettodefault), [IgnoreTypeInformation](#cycloneddsdomaincompatibilityignoretypeinformation), [ManySocketsMode](#cycloneddsdomaincompatibilitymanysocketsmode), [ProtocolVersion](#cycloneddsdomaincompatibilityprotocolversion), [StandardsConformance](#cycloneddsdomaincompatibilitystandardsconformance)
+Children: [AllowInvalidExtensibility](#cycloneddsdomaincompatibilityallowinvalidextensibility), [AllowInvalidTryConstruct](#cycloneddsdomaincompatibilityallowinvalidtryconstruct), [AllowMismatchingTypeId](#cycloneddsdomaincompatibilityallowmismatchingtypeid), [AllowRecursiveTypes](#cycloneddsdomaincompatibilityallowrecursivetypes), [AllowUnsortedLiterals](#cycloneddsdomaincompatibilityallowunsortedliterals), [AssumeRtiHasPmdEndpoints](#cycloneddsdomaincompatibilityassumertihaspmdendpoints), [ExplicitlyPublishQosSetToDefault](#cycloneddsdomaincompatibilityexplicitlypublishqossettodefault), [IgnoreTypeInformation](#cycloneddsdomaincompatibilityignoretypeinformation), [ManySocketsMode](#cycloneddsdomaincompatibilitymanysocketsmode), [ProtocolVersion](#cycloneddsdomaincompatibilityprotocolversion), [StandardsConformance](#cycloneddsdomaincompatibilitystandardsconformance), [StrictAssignability](#cycloneddsdomaincompatibilitystrictassignability)
 
 The Compatibility element allows you to specify various settings related to compatibility with standards and with other DDSI implementations.
 
@@ -179,6 +179,16 @@ This element sets the level of standards conformance of this instance of the Cyc
  * lax: attempt to provide the smoothest possible interoperability, anticipating future revisions of elements in the standard in areas that other implementations do not adhere to, even though there is no good reason not to.
 
 The default value is: `lax`
+
+
+#### //CycloneDDS/Domain/Compatibility/StrictAssignability
+Boolean
+
+This option selects the strict interpretation of strong assignability in XTypes: where the writer's type is not delimited, for example a final struct used as a member of a final or appendable struct or as the element of a sequence, it must have the same minimal TypeIdentifier as the reader's type. By default, Cyclone DDS ignores differences in nestedness, automatic member id kind, type aliases, key and must-understand annotations (the topic key is checked separately) and the way union labels are written, and differences in member names if the reader ignores member names.
+
+Between two Cyclone DDS participants, the relaxed interpretation is used only if neither enables this option, so that both make the same decision. Cyclone DDS versions up to 11.1 always use the strict interpretation. Other implementations do not indicate which interpretation they use, and for those this option alone decides.
+
+The default value is: `false`
 
 
 ### //CycloneDDS/Domain/Discovery
@@ -2192,9 +2202,9 @@ While none prevents any message from being written to a DDSI2 log file.
 The categorisation of tracing output is incomplete and hence most of the verbosity levels and categories are not of much use in the current release. This is an ongoing process and here we describe the target situation rather than the current situation. Currently, the most useful verbosity levels are config, fine and finest.
 
 The default value is: `none`
-<!--- generated from ddsi_config.h[acd14a3381e7bb3ff5019ccf1e7e5d224417d865] -->
+<!--- generated from ddsi_config.h[d4362dcd5ec4e662e8328c18a25733ea850bae2c] -->
 <!--- generated from ddsi_config.c[6fe191f4be50997fbf6608580efaae577ae51b06] -->
-<!--- generated from ddsi__cfgelems.h[9d782e7fd8c47849a5f71bbc38aba896084f0f66] -->
+<!--- generated from ddsi__cfgelems.h[669ea37489ab96a55f9fb08bd51676478cda99d4] -->
 <!--- generated from cfgunits.h[05f093223fce107d24dd157ebaafa351dc9df752] -->
 <!--- generated from _confgen.h[6ce9b333d9f9482b592e5c3ee8363dcb8aa96978] -->
 <!--- generated from _confgen.c[f0cb14b75abca03c52b29273a2ef42ec1cf6f46d] -->

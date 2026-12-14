@@ -578,6 +578,8 @@ static void print_proxy_participant_flags (struct st *st, void *vp)
   struct ddsi_proxy_participant * const p = vp;
   if (p->redundant_networking)
     cpfstr (st, "redundant_networking");
+  if (p->relaxed_assignability)
+    cpfstr (st, "relaxed_assignability");
 }
 
 static void print_proxy_participant (struct st *st, void *vp)

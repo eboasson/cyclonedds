@@ -36,7 +36,7 @@ static void init_named_member (struct xt_struct_member *m, uint32_t id, const ch
 
 static bool keys_assignable (struct ddsi_domaingv *gv, struct ddsi_type *rd, struct ddsi_type *wr, struct ddsi_non_assignability_reason *reason)
 {
-  return ddsi_xt_is_assignable_from (gv, &rd->xt, &wr->xt, &keys_tce, reason, DDSI_NONASSIGN_REASON_DETAIL_PATH);
+  return ddsi_xt_is_assignable_from (gv, &rd->xt, &wr->xt, &keys_tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, reason, DDSI_NONASSIGN_REASON_DETAIL_PATH);
 }
 
 /* Checks whether reader type RD is assignable from writer type WR as a

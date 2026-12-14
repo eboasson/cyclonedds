@@ -3204,6 +3204,11 @@ static dds_type_consistency_enforcement_qospolicy_t type_consistency(uint32_t fl
   return tce;
 }
 
+static enum ddsi_strong_assignability strong_assignability(uint32_t flags)
+{
+  return (flags & 0x800u) != 0 ? DDSI_STRONG_ASSIGNABILITY_STRICT : DDSI_STRONG_ASSIGNABILITY_RELAXED;
+}
+
 static uint32_t assignability_resolved_kind(uint32_t selector)
 {
   switch (selector & 3u)
@@ -3226,7 +3231,7 @@ static void run_assignability(Runtime &runtime, TypeGraph &graph, uint32_t root,
 
   dds_type_consistency_enforcement_qospolicy_t tce = type_consistency(flags);
   ddsi_non_assignability_reason reason;
-  (void) ddsi_xt_is_assignable_from(rd_type->gv, &rd_type->xt, &wr_type->xt, &tce, &reason, 0);
+  (void) ddsi_xt_is_assignable_from(rd_type->gv, &rd_type->xt, &wr_type->xt, &tce, strong_assignability(flags), &reason, 0);
 
   ImportedTypePair rd_pair{};
   ImportedTypePair wr_pair{};
@@ -3239,7 +3244,8 @@ static void run_assignability(Runtime &runtime, TypeGraph &graph, uint32_t root,
       assignability_resolved_kind(flags >> 6),
       &wr_pair.pair,
       assignability_resolved_kind(flags >> 8),
-      &tce);
+      &tce,
+      strong_assignability(flags));
   }
   unref_imported_type_pair(runtime.gv(), wr_pair);
   unref_imported_type_pair(runtime.gv(), rd_pair);

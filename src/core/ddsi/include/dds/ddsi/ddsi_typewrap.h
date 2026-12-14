@@ -23,6 +23,16 @@
 extern "C" {
 #endif
 
+/** @brief Interpretation of strong assignability, which XTypes requires where
+ * the writer's type is not delimited
+ *
+ * Also defined without the type library, because interfaces declared in all
+ * builds take it as a parameter. */
+enum ddsi_strong_assignability {
+  DDSI_STRONG_ASSIGNABILITY_STRICT, /**< equal minimal TypeIdentifiers, as Cyclone 11.1 and older */
+  DDSI_STRONG_ASSIGNABILITY_RELAXED /**< equal minimal TypeIdentifiers, ignoring differences that do not affect assignability */
+};
+
 #ifdef DDS_HAS_TYPELIB
 
 #define DDS_XTypes_TRY_CONSTRUCT_INVALID 0

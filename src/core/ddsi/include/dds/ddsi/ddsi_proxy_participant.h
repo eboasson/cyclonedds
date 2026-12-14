@@ -52,6 +52,12 @@ struct ddsi_proxy_participant
   unsigned lease_expired: 1;
   unsigned deleting: 1;
   unsigned redundant_networking: 1; /* 1 iff requests receiving data on all advertised interfaces */
+  /* Whether a Cyclone participant uses the relaxed interpretation of strong
+     assignability. Set from its first SPDP message before the proxy
+     participant is published and not changed afterwards, so reading it needs
+     no lock. Not a bit-field next to the ones above, which are updated while
+     holding e.lock. */
+  bool relaxed_assignability;
 #ifdef DDS_HAS_SECURITY
   ddsi_security_info_t security_info;
   struct ddsi_proxy_participant_sec_attributes *sec_attr;

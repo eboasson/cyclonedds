@@ -1221,6 +1221,24 @@ static struct cfgelem compatibility_cfgelems[] = {
       "TypeLookup and type library attack surface at the cost of interoperability "
       "with applications that use recursive types.</p>"
     )),
+  BOOL("StrictAssignability", NULL, 1, "false",
+    MEMBER(strict_assignability),
+    FUNCTIONS(0, uf_boolean, 0, pf_boolean),
+    DESCRIPTION(
+      "<p>This option selects the strict interpretation of strong assignability "
+      "in XTypes: where the writer's type is not delimited, for example a final "
+      "struct used as a member of a final or appendable struct or as the element "
+      "of a sequence, it must have the same minimal TypeIdentifier as the reader's "
+      "type. By default, Cyclone DDS ignores differences in nestedness, automatic "
+      "member id kind, type aliases, key and must-understand annotations (the topic "
+      "key is checked separately) and the way union labels are written, and "
+      "differences in member names if the reader ignores member names.</p>\n"
+      "<p>Between two Cyclone DDS participants, the relaxed interpretation is used "
+      "only if neither enables this option, so that both make the same decision. "
+      "Cyclone DDS versions up to 11.1 always use the strict interpretation. Other "
+      "implementations do not indicate which interpretation they use, and for those "
+      "this option alone decides.</p>"
+    )),
   STRING("IgnoreTypeInformation", NULL, 1, "",
     MEMBER(ignore_type_information),
     FUNCTIONS(0, uf_vendorid_list, 0, pf_vendorid_list),

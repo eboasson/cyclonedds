@@ -458,6 +458,7 @@ struct ddsi_config
   int allow_unsorted_literals;
   int allow_mismatching_typeid;
   int allow_recursive_types;
+  int strict_assignability;
   uint32_t ignore_type_information; // bitmask, vendor id 1.N maps to 1<<(N-1)
 
   struct ddsi_portmapping ports;

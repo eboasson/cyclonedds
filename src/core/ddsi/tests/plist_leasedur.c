@@ -388,7 +388,9 @@ struct reader_discovery_case {
 
 static const struct reader_discovery_case legacy_reader = { DDSI_VENDORID_MINOR_ECLIPSE, -1, -1, false, true };
 
-static void ddsi_plist_leasedur_new_proxypp_impl (bool include_lease_duration, bool use_correct_prefix, const struct reader_discovery_case *tc)
+/* Processes an SPDP message from a fake remote participant as if it was
+   received over the network */
+static void inject_spdp (bool include_lease_duration, bool use_correct_prefix, const struct reader_discovery_case *tc, uint32_t seq)
 {
   struct ddsi_thread_state * const thrst = ddsi_lookup_thread_state ();
   const uint32_t rport = gv.loc_meta_uc.port;
@@ -409,7 +411,7 @@ static void ddsi_plist_leasedur_new_proxypp_impl (bool include_lease_duration, b
     0,16, // octets to inline QoS (no inline qos here, so: to payload)
     SER32BE (DDSI_ENTITYID_UNKNOWN),
     SER32BE (DDSI_ENTITYID_SPDP_BUILTIN_PARTICIPANT_WRITER),
-    SER32BE (0), SER32BE (1), // seq number 1
+    SER32BE (0), SER32BE (seq), // seq number
     0,2, // PL_CDR_BE
     0,0, // options = 0
     HDR (DDSI_PID_PARTICIPANT_GUID, 16),
@@ -436,10 +438,6 @@ static void ddsi_plist_leasedur_new_proxypp_impl (bool include_lease_duration, b
   pktinfo.src.port = xport;
   pktinfo.dst.kind = DDSI_LOCATOR_KIND_INVALID;
   pktinfo.if_index = 0;
-  const ddsi_guid_t proxypp_guid = {
-    .prefix = ddsi_ntoh_guid_prefix ((ddsi_guid_prefix_t){ .s = { TEST_GUIDPREFIX_BYTES (use_correct_prefix) } }),
-    .entityid = { .u = DDSI_ENTITYID_PARTICIPANT }
-  };
 
   // Process the packet we so carefully constructed above as if it was received
   // over the network.  Stack is deaf (and mute), so there is no risk that the
@@ -464,6 +462,16 @@ static void ddsi_plist_leasedur_new_proxypp_impl (bool include_lease_duration, b
   ddsi_rmsg_setsize (rmsg, (uint32_t) size);
   ddsi_handle_rtps_message (thrst, &gv, gv.data_conn_uc[0], NULL, rbufpool, rmsg, size, &pktinfo);
   ddsi_rmsg_commit (rmsg);
+}
+
+static void ddsi_plist_leasedur_new_proxypp_impl (bool include_lease_duration, bool use_correct_prefix, const struct reader_discovery_case *tc)
+{
+  struct ddsi_thread_state * const thrst = ddsi_lookup_thread_state ();
+  const ddsi_guid_t proxypp_guid = {
+    .prefix = ddsi_ntoh_guid_prefix ((ddsi_guid_prefix_t){ .s = { TEST_GUIDPREFIX_BYTES (use_correct_prefix) } }),
+    .entityid = { .u = DDSI_ENTITYID_PARTICIPANT }
+  };
+  inject_spdp (include_lease_duration, use_correct_prefix, tc, 1);
 
   // Discovery data processing is done by the dq.builtin thread, so we can't be
   // sure the SPDP message gets processed immediately.  Polling seems reasonable
@@ -533,6 +541,73 @@ static ddsi_guid_t create_local_participant (void)
   CU_ASSERT_GEQ_FATAL (ret, 0);
   ddsi_plist_fini (&plist);
   return ppguid;
+}
+
+/* Whether a remote participant uses relaxed strong assignability is taken
+   from the flags of its first SPDP message, only for Cyclone DDS */
+CU_Test (ddsi_plist, spdp_relaxed_assignability)
+{
+  const int tce = DDSI_CYCLONE_FL_DISCOVERY_TCE_DISALLOW;
+  const int relaxed = DDSI_CYCLONE_FL_RELAXED_ASSIGNABILITY;
+  /* The flags 0.10 sets */
+  const int v0_10 = DDSI_ADLINK_FL_PTBES_FIXED_0 | DDSI_ADLINK_FL_DDSI2_PARTICIPANT_FLAG | DDSI_ADLINK_FL_SUPPORTS_STATUSINFOX;
+  const struct {
+    uint8_t vendor_minor;
+    int version_flags; /* -1 omits the participant version information */
+    bool expect_relaxed;
+  } cases[] = {
+    { DDSI_VENDORID_MINOR_ECLIPSE, -1, false },
+    { DDSI_VENDORID_MINOR_ECLIPSE, 0, false },
+    { DDSI_VENDORID_MINOR_ECLIPSE, v0_10, false },
+    { DDSI_VENDORID_MINOR_ECLIPSE, tce, false },
+    { DDSI_VENDORID_MINOR_ECLIPSE, tce | relaxed, true },
+    { DDSI_VENDORID_MINOR_ECLIPSE, relaxed, true },
+    { DDSI_VENDORID_MINOR_EPROSIMA, -1, false },
+    { DDSI_VENDORID_MINOR_ADLINK_LITE, relaxed, false },
+    { DDSI_VENDORID_MINOR_ADLINK_OSPL, tce | relaxed, false }
+  };
+  const ddsi_guid_t proxypp_guid = {
+    .prefix = ddsi_ntoh_guid_prefix ((ddsi_guid_prefix_t){ .s = { TEST_GUIDPREFIX_BYTES (true) } }),
+    .entityid = { .u = DDSI_ENTITYID_PARTICIPANT }
+  };
+  for (size_t i = 0; i < sizeof (cases) / sizeof (cases[0]); i++)
+  {
+    /* Each case uses the same GUIDs and sequence numbers. */
+    setup_and_start ();
+    const struct reader_discovery_case tc = { cases[i].vendor_minor, cases[i].version_flags, -1, false, false };
+    ddsi_plist_leasedur_new_proxypp_impl (false, true, &tc);
+    struct ddsi_thread_state * const thrst = ddsi_lookup_thread_state ();
+    ddsi_thread_state_awake (thrst, &gv);
+    struct ddsi_proxy_participant *proxypp = ddsi_entidx_lookup_proxy_participant_guid (gv.entity_index, &proxypp_guid);
+    CU_ASSERT_NEQ_FATAL (proxypp, NULL);
+    CU_ASSERT_EQ (proxypp->relaxed_assignability, cases[i].expect_relaxed);
+    ddsi_thread_state_asleep (thrst);
+
+    /* A later message with the opposite setting changes nothing */
+    const struct reader_discovery_case tc2 = { cases[i].vendor_minor,
+      cases[i].version_flags < 0 ? relaxed : (cases[i].version_flags ^ relaxed), -1, false, false };
+    inject_spdp (false, true, &tc2, 2);
+    const dds_time_t tend = dds_time () + DDS_SECS (10);
+    bool updated = false;
+    ddsi_thread_state_awake (thrst, &gv);
+    while (!updated && dds_time () < tend)
+    {
+      ddsrt_mutex_lock (&proxypp->e.lock);
+      updated = (proxypp->seq == 2);
+      ddsrt_mutex_unlock (&proxypp->e.lock);
+      if (!updated)
+      {
+        ddsi_thread_state_asleep (thrst);
+        dds_sleepfor (DDS_MSECS (10));
+        ddsi_thread_state_awake (thrst, &gv);
+      }
+    }
+    CU_ASSERT (updated);
+    CU_ASSERT_EQ (ddsi_entidx_lookup_proxy_participant_guid (gv.entity_index, &proxypp_guid), proxypp);
+    CU_ASSERT_EQ (proxypp->relaxed_assignability, cases[i].expect_relaxed);
+    ddsi_thread_state_asleep (thrst);
+    stop_and_teardown ();
+  }
 }
 
 CU_Test (ddsi_plist, spdp_type_consistency_default, .init = setup_and_start, .fini = stop_and_teardown)

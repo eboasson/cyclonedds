@@ -1443,13 +1443,13 @@ CU_Test (ddsc_typewrap, unsorted_typeobject_assignability, .init = typewrap_allo
     CU_ASSERT_NEQ (ddsi_typeid_compare (&t_unsorted->xt.id, &t_sorted->xt.id), 0);
     CU_ASSERT_NEQ (ddsi_typeid_compare (&b_unsorted->xt.id, &b_sorted->xt.id), 0);
 
-    CU_ASSERT (ddsi_xt_is_assignable_from (gv, &t_sorted->xt, &t_unsorted->xt, &tce, &reason, 0));
-    CU_ASSERT (ddsi_xt_is_assignable_from (gv, &t_unsorted->xt, &t_sorted->xt, &tce, &reason, 0));
-    CU_ASSERT (ddsi_xt_is_assignable_from (gv, &b_sorted->xt, &b_unsorted->xt, &tce, &reason, 0));
-    CU_ASSERT (ddsi_xt_is_assignable_from (gv, &b_unsorted->xt, &b_sorted->xt, &tce, &reason, 0));
+    CU_ASSERT (ddsi_xt_is_assignable_from (gv, &t_sorted->xt, &t_unsorted->xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, 0));
+    CU_ASSERT (ddsi_xt_is_assignable_from (gv, &t_unsorted->xt, &t_sorted->xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, 0));
+    CU_ASSERT (ddsi_xt_is_assignable_from (gv, &b_sorted->xt, &b_unsorted->xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, 0));
+    CU_ASSERT (ddsi_xt_is_assignable_from (gv, &b_unsorted->xt, &b_sorted->xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, 0));
     /* The names of the literals still matter */
-    CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &t_renamed->xt, &t_unsorted->xt, &tce, &reason, 0));
-    CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &t_unsorted->xt, &t_renamed->xt, &tce, &reason, 0));
+    CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &t_renamed->xt, &t_unsorted->xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, 0));
+    CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &t_unsorted->xt, &t_renamed->xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, 0));
 
     unref_type (b_sorted);
     unref_type (b_unsorted);
@@ -1634,15 +1634,15 @@ CU_Test (ddsc_typewrap, unsorted_typeobject_nested_assignability, .init = typewr
     CU_ASSERT_NEQ (ddsi_typeid_compare (&unsorted_enum[NESTED_S]->xt.id, &local->xt.id), 0);
     CU_ASSERT_NEQ (ddsi_typeid_compare (&unsorted_bitmask[NESTED_S]->xt.id, &local->xt.id), 0);
 
-    CU_ASSERT (ddsi_xt_is_assignable_from (gv, &local->xt, &unsorted_enum[NESTED_S]->xt, &tce, &reason, 0));
-    CU_ASSERT (ddsi_xt_is_assignable_from (gv, &unsorted_enum[NESTED_S]->xt, &local->xt, &tce, &reason, 0));
-    CU_ASSERT (ddsi_xt_is_assignable_from (gv, &local->xt, &unsorted_bitmask[NESTED_S]->xt, &tce, &reason, 0));
-    CU_ASSERT (ddsi_xt_is_assignable_from (gv, &unsorted_bitmask[NESTED_S]->xt, &local->xt, &tce, &reason, 0));
-    CU_ASSERT (ddsi_xt_is_assignable_from (gv, &unsorted_enum[NESTED_S]->xt, &unsorted_bitmask[NESTED_S]->xt, &tce, &reason, 0));
+    CU_ASSERT (ddsi_xt_is_assignable_from (gv, &local->xt, &unsorted_enum[NESTED_S]->xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, 0));
+    CU_ASSERT (ddsi_xt_is_assignable_from (gv, &unsorted_enum[NESTED_S]->xt, &local->xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, 0));
+    CU_ASSERT (ddsi_xt_is_assignable_from (gv, &local->xt, &unsorted_bitmask[NESTED_S]->xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, 0));
+    CU_ASSERT (ddsi_xt_is_assignable_from (gv, &unsorted_bitmask[NESTED_S]->xt, &local->xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, 0));
+    CU_ASSERT (ddsi_xt_is_assignable_from (gv, &unsorted_enum[NESTED_S]->xt, &unsorted_bitmask[NESTED_S]->xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, 0));
     /* The default literal of an enum is part of the type: with B as the
        default, the union and struct are not equivalent */
-    CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &other_default[NESTED_S]->xt, &unsorted_enum[NESTED_S]->xt, &tce, &reason, 0));
-    CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &unsorted_enum[NESTED_S]->xt, &other_default[NESTED_S]->xt, &tce, &reason, 0));
+    CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &other_default[NESTED_S]->xt, &unsorted_enum[NESTED_S]->xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, 0));
+    CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &unsorted_enum[NESTED_S]->xt, &other_default[NESTED_S]->xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, 0));
 
     /* Assignability does not change the identifiers derived from the
        received types */
@@ -1721,8 +1721,8 @@ CU_Test (ddsc_typewrap, empty_bitmask_assignability, .init = typewrap_init, .fin
     CU_ASSERT_EQ (ddsi_xt_validate (gv, &bitmask[i]), DDS_RETCODE_OK);
   }
   struct ddsi_non_assignability_reason reason;
-  CU_ASSERT (ddsi_xt_is_assignable_from (gv, &bitmask[0].xt, &bitmask[1].xt, &tce, &reason, 0));
-  CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &bitmask[0].xt, &bitmask[2].xt, &tce, &reason, 0));
+  CU_ASSERT (ddsi_xt_is_assignable_from (gv, &bitmask[0].xt, &bitmask[1].xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, 0));
+  CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &bitmask[0].xt, &bitmask[2].xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, 0));
   CU_ASSERT_EQ (reason.code, DDSI_NONASSIGN_BOUND);
 }
 
@@ -2262,9 +2262,9 @@ CU_Test (ddsc_typewrap, recursive_map_assignability, .init = typewrap_init, .fin
   CU_ASSERT_EQ_FATAL (ddsi_xt_validate (gv, &node[1]), DDS_RETCODE_OK);
   const dds_type_consistency_enforcement_qospolicy_t tce = { .kind = DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION };
   struct ddsi_non_assignability_reason reason;
-  CU_ASSERT (ddsi_xt_is_assignable_from (gv, &node[0].xt, &node[1].xt, &tce, &reason, 0));
+  CU_ASSERT (ddsi_xt_is_assignable_from (gv, &node[0].xt, &node[1].xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, 0));
   members[1][1].type = &bool_type;
-  CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &node[0].xt, &node[1].xt, &tce, &reason, 0));
+  CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &node[0].xt, &node[1].xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, 0));
 }
 
 static void count_extensibility_warnings (void *varg, const dds_log_data_t *data)
@@ -2600,10 +2600,10 @@ CU_Test (ddsc_typewrap, member_names, .init = typewrap_init, .fini = typewrap_fi
   dds_type_consistency_enforcement_qospolicy_t tce = { .kind = DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION };
   struct ddsi_non_assignability_reason reason;
   /* The writer's x with id 3 has the name of x with id 1 */
-  CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &sc_renamed.xt, &sc.xt, &tce, &reason, 0));
+  CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &sc_renamed.xt, &sc.xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, 0));
   CU_ASSERT_EQ (reason.code, DDSI_NONASSIGN_MEMBER_ID_DIFFERS);
   tce.ignore_member_names = true;
-  CU_ASSERT (ddsi_xt_is_assignable_from (gv, &sc_renamed.xt, &sc.xt, &tce, &reason, 0));
+  CU_ASSERT (ddsi_xt_is_assignable_from (gv, &sc_renamed.xt, &sc.xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, 0));
 
   /* Two different names may have the same hash in a minimal type object */
   struct xt_struct_member same_hash[2] = {
@@ -2666,10 +2666,10 @@ CU_Test (ddsc_typewrap, member_names_minimal_from_peer, .init = typewrap_init, .
   dds_type_consistency_enforcement_qospolicy_t tce = { .kind = DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION };
   struct ddsi_non_assignability_reason reason;
   /* The writer's x with id 3 has the name of x with id 1 */
-  CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &types[SC_RENAMED]->xt, &types[SC]->xt, &tce, &reason, 0));
+  CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &types[SC_RENAMED]->xt, &types[SC]->xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, 0));
   CU_ASSERT_EQ (reason.code, DDSI_NONASSIGN_MEMBER_ID_DIFFERS);
   tce.ignore_member_names = true;
-  CU_ASSERT (ddsi_xt_is_assignable_from (gv, &types[SC_RENAMED]->xt, &types[SC]->xt, &tce, &reason, 0));
+  CU_ASSERT (ddsi_xt_is_assignable_from (gv, &types[SC_RENAMED]->xt, &types[SC]->xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, 0));
 
   for (int i = 0; i < NTYPES; i++)
   {

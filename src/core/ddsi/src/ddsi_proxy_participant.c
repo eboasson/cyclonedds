@@ -381,6 +381,12 @@ bool ddsi_new_proxy_participant (struct ddsi_proxy_participant **proxy_participa
     proxypp->redundant_networking = (plist->cyclone_redundant_networking != 0);
   else
     proxypp->redundant_networking = 0;
+  /* Other vendors use the same parameter with flags of their own. A later
+     SPDP message does not update it: a participant's setting does not change,
+     and a restarted participant has a new GUID. */
+  proxypp->relaxed_assignability = ddsi_vendor_is_eclipse (vendor) &&
+    (plist->present & PP_ADLINK_PARTICIPANT_VERSION_INFO) &&
+    (plist->adlink_participant_version_info.flags & DDSI_CYCLONE_FL_RELAXED_ASSIGNABILITY);
 
   ddsrt_fibheap_init (&ddsi_lease_fhdef_pp, &proxypp->leaseheap_auto);
   ddsrt_fibheap_init (&ddsi_lease_fhdef_pp, &proxypp->leaseheap_man);

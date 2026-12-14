@@ -92,6 +92,10 @@ struct ddsi_xmsg;
 /* Cyclone uses the DDS-XTypes DISALLOW default for an omitted reader TCE policy. */
 #define DDSI_CYCLONE_FL_DISCOVERY_TCE_DISALLOW    (1u << 6)
 
+/* Strong assignability ignores differences that do not affect assignability.
+   Without this flag, a Cyclone participant requires equal minimal TypeIdentifiers. */
+#define DDSI_CYCLONE_FL_RELAXED_ASSIGNABILITY     (1u << 7)
+
 #ifdef DDS_HAS_SECURITY
 
 #define DDSI_ENDPOINT_SECURITY_ATTRIBUTES_FLAG_IS_READ_PROTECTED                         (1u <<  0)

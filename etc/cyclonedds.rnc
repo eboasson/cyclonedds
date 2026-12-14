@@ -116,6 +116,13 @@ CycloneDDS configuration""" ] ]
         element StandardsConformance {
           ("lax"|"strict"|"pedantic")
         }?
+        & [ a:documentation [ xml:lang="en" """
+<p>This option selects the strict interpretation of strong assignability in XTypes: where the writer's type is not delimited, for example a final struct used as a member of a final or appendable struct or as the element of a sequence, it must have the same minimal TypeIdentifier as the reader's type. By default, Cyclone DDS ignores differences in nestedness, automatic member id kind, type aliases, key and must-understand annotations (the topic key is checked separately) and the way union labels are written, and differences in member names if the reader ignores member names.</p>
+<p>Between two Cyclone DDS participants, the relaxed interpretation is used only if neither enables this option, so that both make the same decision. Cyclone DDS versions up to 11.1 always use the strict interpretation. Other implementations do not indicate which interpretation they use, and for those this option alone decides.</p>
+<p>The default value is: <code>false</code></p>""" ] ]
+        element StrictAssignability {
+          xsd:boolean
+        }?
       }?
       & [ a:documentation [ xml:lang="en" """
 <p>The Discovery element allows you to specify various parameters related to the discovery of peers.</p>""" ] ]
@@ -1514,9 +1521,9 @@ MIIEpAIBAAKCAQEA3HIh...AOBaaqSV37XBUJg==<br>
   memsize = xsd:token { pattern = "0|(\d+(\.\d*)?([Ee][\-+]?\d+)?|\.\d+([Ee][\-+]?\d+)?) *([kMG]i?)?B" }
   maybe_memsize = xsd:token { pattern = "default|0|(\d+(\.\d*)?([Ee][\-+]?\d+)?|\.\d+([Ee][\-+]?\d+)?) *([kMG]i?)?B" }
 }
-# generated from ddsi_config.h[acd14a3381e7bb3ff5019ccf1e7e5d224417d865]
+# generated from ddsi_config.h[d4362dcd5ec4e662e8328c18a25733ea850bae2c]
 # generated from ddsi_config.c[6fe191f4be50997fbf6608580efaae577ae51b06]
-# generated from ddsi__cfgelems.h[9d782e7fd8c47849a5f71bbc38aba896084f0f66]
+# generated from ddsi__cfgelems.h[669ea37489ab96a55f9fb08bd51676478cda99d4]
 # generated from cfgunits.h[05f093223fce107d24dd157ebaafa351dc9df752]
 # generated from _confgen.h[6ce9b333d9f9482b592e5c3ee8363dcb8aa96978]
 # generated from _confgen.c[f0cb14b75abca03c52b29273a2ef42ec1cf6f46d]

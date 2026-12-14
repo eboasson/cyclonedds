@@ -114,7 +114,7 @@ static void build_union (struct test_union *u, const struct union_spec *spec, DD
 static bool union_assignable (struct ddsi_domaingv *gv, struct test_union *rd, struct test_union *wr, const dds_type_consistency_enforcement_qospolicy_t *tce, struct ddsi_non_assignability_reason *reason)
 {
   memset (reason, 0, sizeof (*reason));
-  return ddsi_xt_is_assignable_from (gv, &rd->type.xt, &wr->type.xt, tce, reason, DDSI_NONASSIGN_REASON_DETAIL_PATH);
+  return ddsi_xt_is_assignable_from (gv, &rd->type.xt, &wr->type.xt, tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, reason, DDSI_NONASSIGN_REASON_DETAIL_PATH);
 }
 
 /* Checks the result both ways, with EXPECTED the expected reason code
@@ -175,8 +175,8 @@ CU_Test (ddsc_typewrap, union_unsorted_labels, .init = unions_init, .fini = type
     init_assignability_struct (&top[i], (uint8_t) (7 + i), DDS_XTypes_IS_FINAL, 1, &key[i]);
   }
   struct ddsi_non_assignability_reason reason;
-  CU_ASSERT (ddsi_xt_is_assignable_from (gv, &top[0].xt, &top[1].xt, &tce, &reason, 0));
-  CU_ASSERT (ddsi_xt_is_assignable_from (gv, &top[1].xt, &top[0].xt, &tce, &reason, 0));
+  CU_ASSERT (ddsi_xt_is_assignable_from (gv, &top[0].xt, &top[1].xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, 0));
+  CU_ASSERT (ddsi_xt_is_assignable_from (gv, &top[1].xt, &top[0].xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, 0));
 
   /* Validation accepts unsorted labels, but not duplicates */
   CU_ASSERT_EQ (ddsi_xt_validate (gv, &u_unsorted.type), DDS_RETCODE_OK);
@@ -838,7 +838,7 @@ static void check_widening (struct ddsi_domaingv *gv, struct widening_union *rd,
 {
   struct ddsi_non_assignability_reason reason;
   memset (&reason, 0, sizeof (reason));
-  const bool ok = ddsi_xt_is_assignable_from (gv, &rd->type.xt, &wr->type.xt, tce, &reason, DDSI_NONASSIGN_REASON_DETAIL_PATH);
+  const bool ok = ddsi_xt_is_assignable_from (gv, &rd->type.xt, &wr->type.xt, tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, DDSI_NONASSIGN_REASON_DETAIL_PATH);
   if (ok || reason.code != DDSI_NONASSIGN_WIDENING)
     printf ("expected type widening, got %s (%d) %s %s\n", ok ? "assignable" : "not assignable", (int) reason.code, reason.path, reason.detail);
   CU_ASSERT_FATAL (!ok);
@@ -861,7 +861,7 @@ static void check_widening (struct ddsi_domaingv *gv, struct widening_union *rd,
 static bool widening_assignable (struct ddsi_domaingv *gv, struct widening_union *rd, struct widening_union *wr, const dds_type_consistency_enforcement_qospolicy_t *tce)
 {
   struct ddsi_non_assignability_reason reason;
-  const bool ok = ddsi_xt_is_assignable_from (gv, &rd->type.xt, &wr->type.xt, tce, &reason, DDSI_NONASSIGN_REASON_DETAIL_PATH);
+  const bool ok = ddsi_xt_is_assignable_from (gv, &rd->type.xt, &wr->type.xt, tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, DDSI_NONASSIGN_REASON_DETAIL_PATH);
   if (!ok)
     printf ("not assignable (%d) %s %s\n", (int) reason.code, reason.path, reason.detail);
   return ok;
@@ -894,7 +894,7 @@ CU_Test (ddsc_typewrap, union_prevent_widening_domains, .init = unions_init, .fi
   check_widening (gv, &r, &w, &tce, "-128");
   {
     struct ddsi_non_assignability_reason reason;
-    CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &r.type.xt, &w.type.xt, &tce, &reason, DDSI_NONASSIGN_REASON_DETAIL_PATH));
+    CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &r.type.xt, &w.type.xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, DDSI_NONASSIGN_REASON_DETAIL_PATH));
     CU_ASSERT_NEQ (strstr (reason.detail, "reader member d[id=2]"), NULL);
     CU_ASSERT_NEQ (strstr (reason.detail, "writer member <missing>"), NULL);
   }
@@ -941,7 +941,7 @@ CU_Test (ddsc_typewrap, union_prevent_widening_domains, .init = unions_init, .fi
     for (int ptw = 0; ptw <= 1; ptw++)
     {
       tce.prevent_type_widening = ptw;
-      CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &r.type.xt, &w.type.xt, &tce, &reason, 0));
+      CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &r.type.xt, &w.type.xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, 0));
       CU_ASSERT_EQ (reason.code, DDSI_NONASSIGN_NO_OVERLAP);
     }
   }

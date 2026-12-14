@@ -340,7 +340,7 @@ CU_Test (ddsc_typewrap, recursive_type_assignability, .init = typewrap_init, .fi
   struct ddsi_non_assignability_reason reason;
   CU_ASSERT_EQ_FATAL (ddsi_xt_validate (gv, &rd_struct), DDS_RETCODE_OK);
   CU_ASSERT_EQ_FATAL (ddsi_xt_validate (gv, &wr_struct), DDS_RETCODE_OK);
-  CU_ASSERT (ddsi_xt_is_assignable_from (gv, &rd_struct.xt, &wr_struct.xt, &tce, &reason, 0));
+  CU_ASSERT (ddsi_xt_is_assignable_from (gv, &rd_struct.xt, &wr_struct.xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, 0));
 
   struct ddsi_type rd_sequence_a = {0}, rd_sequence_b = {0}, wr_sequence_a = {0}, wr_sequence_b = {0};
   init_test_hash_id (&rd_sequence_a.xt.id, 14);
@@ -446,7 +446,7 @@ CU_Test (ddsc_typewrap, key_path_releases_member_annotations, .init = typewrap_i
     .ignore_member_names = true
   };
   struct ddsi_non_assignability_reason reason;
-  CU_ASSERT (ddsi_xt_is_assignable_from (gv, &rd_top.xt, &wr_top.xt, &tce, &reason, 0));
+  CU_ASSERT (ddsi_xt_is_assignable_from (gv, &rd_top.xt, &wr_top.xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, 0));
 }
 
 CU_TheoryDataPoints (ddsc_typewrap, strong_assignability_minimal_equivalence) = {
@@ -512,7 +512,7 @@ CU_Theory ((bool recursive, bool equivalent, bool minimal_reader, bool minimal_w
   struct ddsi_non_assignability_reason reason;
   /* Direct ordinary comparison reaches the same strong check through the
      'next' case of a recursive union. Being active cannot grant equivalence. */
-  CU_ASSERT_EQ (ddsi_xt_is_assignable_from (gv, &payload[0].xt, &payload[1].xt, &tce, &reason,
+  CU_ASSERT_EQ (ddsi_xt_is_assignable_from (gv, &payload[0].xt, &payload[1].xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason,
       DDSI_NONASSIGN_REASON_DETAIL_PATH), !recursive || equivalent);
   if (recursive && !equivalent)
   {
@@ -520,7 +520,7 @@ CU_Theory ((bool recursive, bool equivalent, bool minimal_reader, bool minimal_w
     CU_ASSERT (strstr (reason.path, "[] <= writer ") != NULL);
   }
 
-  CU_ASSERT_EQ (ddsi_xt_is_assignable_from (gv, &outer[0].xt, &outer[1].xt, &tce, &reason,
+  CU_ASSERT_EQ (ddsi_xt_is_assignable_from (gv, &outer[0].xt, &outer[1].xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason,
       DDSI_NONASSIGN_REASON_DETAIL_PATH), equivalent);
   CU_ASSERT_EQ (reason.code, equivalent ? DDSI_NONASSIGN_ASSIGNABLE : DDSI_NONASSIGN_WR_TYPE_NOT_DELIMITED);
   if (!equivalent)
@@ -546,7 +546,7 @@ CU_Theory ((bool recursive, bool equivalent, bool minimal_reader, bool minimal_w
       keyed[i].xt.kind = minimal[i] ? DDSI_TYPEID_KIND_MINIMAL : DDSI_TYPEID_KIND_COMPLETE;
       ddsi_xt_get_typeid_impl (&keyed[i].xt, &keyed[i].xt.id.x, keyed[i].xt.kind);
     }
-    CU_ASSERT (ddsi_xt_is_assignable_from (gv, &keyed[0].xt, &keyed[1].xt, &tce, &reason, 0));
+    CU_ASSERT (ddsi_xt_is_assignable_from (gv, &keyed[0].xt, &keyed[1].xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, 0));
   }
 }
 
@@ -599,12 +599,12 @@ CU_Test (ddsc_typewrap, shared_key_member_assignability, .init = counting_typewr
   /* All minimal IDs are stored. Replacing the second field's type with an
      identical copy changes only whether its type pair was visited before. */
   assignability_callocs = 0;
-  const bool shared = ddsi_xt_is_assignable_from (gv, &outer[0].xt, &outer[1].xt, &tce, &reason, 0);
+  const bool shared = ddsi_xt_is_assignable_from (gv, &outer[0].xt, &outer[1].xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, 0);
   const size_t n_shared = assignability_callocs;
   fields[0][1].type = &second[0];
   fields[1][1].type = &second[1];
   assignability_callocs = 0;
-  const bool separate = ddsi_xt_is_assignable_from (gv, &outer[0].xt, &outer[1].xt, &tce, &reason, 0);
+  const bool separate = ddsi_xt_is_assignable_from (gv, &outer[0].xt, &outer[1].xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, 0);
   const size_t n_separate = assignability_callocs;
   CU_ASSERT (shared && separate);
   CU_ASSERT_LT (n_shared, n_separate);
@@ -621,13 +621,13 @@ CU_Test (ddsc_typewrap, shared_key_member_assignability, .init = counting_typewr
     fields[i][0].flags = DDS_XTypes_TRY_CONSTRUCT1;
     refresh_minimal_struct_id (&outer[i]);
   }
-  CU_ASSERT (ddsi_xt_is_assignable_from (gv, &outer[0].xt, &outer[1].xt, &tce, &reason, 0));
+  CU_ASSERT (ddsi_xt_is_assignable_from (gv, &outer[0].xt, &outer[1].xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, 0));
   for (uint8_t i = 0; i < 2; i++)
   {
     fields[i][0].flags = DDS_XTypes_TRY_CONSTRUCT1 | DDS_XTypes_IS_KEY;
     refresh_minimal_struct_id (&outer[i]);
   }
-  CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &outer[0].xt, &outer[1].xt, &tce, &reason, 0));
+  CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &outer[0].xt, &outer[1].xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, 0));
   CU_ASSERT_EQ (reason.code, DDSI_NONASSIGN_KEY_INCOMPATIBLE);
 }
 
@@ -670,13 +670,13 @@ CU_Test (ddsc_typewrap, topic_key_with_complete_ids, .init = counting_typewrap_i
         refresh_minimal_struct_id (&bounded_type[i]);
       }
     }
-    CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &swapped_type[0].xt, &swapped_type[1].xt, &tce, &reason, 0));
+    CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &swapped_type[0].xt, &swapped_type[1].xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, 0));
     CU_ASSERT_EQ (reason.code, DDSI_NONASSIGN_KEY_DIFFERS);
-    CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &bounded_type[0].xt, &bounded_type[1].xt, &tce, &reason, 0));
+    CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &bounded_type[0].xt, &bounded_type[1].xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, 0));
     CU_ASSERT_EQ (reason.code, DDSI_NONASSIGN_KEY_INCOMPATIBLE);
     /* The reverse directions are fine for the bounded key only. */
-    CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &swapped_type[1].xt, &swapped_type[0].xt, &tce, &reason, 0));
-    CU_ASSERT (ddsi_xt_is_assignable_from (gv, &bounded_type[1].xt, &bounded_type[0].xt, &tce, &reason, 0));
+    CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &swapped_type[1].xt, &swapped_type[0].xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, 0));
+    CU_ASSERT (ddsi_xt_is_assignable_from (gv, &bounded_type[1].xt, &bounded_type[0].xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, 0));
   }
 }
 
@@ -808,7 +808,7 @@ CU_Test (ddsc_typewrap, non_assignability_reason_member_path, .init = typewrap_i
     .kind = DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION
   };
   struct ddsi_non_assignability_reason reason;
-  CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &rd_struct.xt, &wr_struct.xt, &tce, &reason, DDSI_NONASSIGN_REASON_DETAIL_PATH));
+  CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &rd_struct.xt, &wr_struct.xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, DDSI_NONASSIGN_REASON_DETAIL_PATH));
   CU_ASSERT_EQ (reason.code, DDSI_NONASSIGN_BOUND);
   CU_ASSERT (reason.detailed);
   CU_ASSERT (!reason.path_truncated);
@@ -847,7 +847,7 @@ CU_Test (ddsc_typewrap, struct_prevent_widening_optional, .init = typewrap_init,
   init_assignability_struct (&rd, 2, DDS_XTypes_IS_MUTABLE, 2, rm);
   dds_type_consistency_enforcement_qospolicy_t tce = { .kind = DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION, .prevent_type_widening = true };
   struct ddsi_non_assignability_reason reason;
-  CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &rd.xt, &wr.xt, &tce, &reason, DDSI_NONASSIGN_REASON_DETAIL_PATH));
+  CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &rd.xt, &wr.xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, DDSI_NONASSIGN_REASON_DETAIL_PATH));
   CU_ASSERT_EQ (reason.code, DDSI_NONASSIGN_WIDENING);
   printf ("%s: %s\n", reason.path, reason.detail);
   CU_ASSERT (strstr (reason.detail, "reader member would take a default the writer did not send") != NULL);
@@ -855,23 +855,23 @@ CU_Test (ddsc_typewrap, struct_prevent_widening_optional, .init = typewrap_init,
   CU_ASSERT (strstr (reason.detail, "writer member b[id=2]") != NULL);
   /* The other way around, the reader member is optional and the writer
      always sends a value */
-  CU_ASSERT (ddsi_xt_is_assignable_from (gv, &wr.xt, &rd.xt, &tce, &reason, 0));
+  CU_ASSERT (ddsi_xt_is_assignable_from (gv, &wr.xt, &rd.xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, 0));
   /* An optional member on both sides is never widening */
   rm[1].flags |= DDS_XTypes_IS_OPTIONAL;
-  CU_ASSERT (ddsi_xt_is_assignable_from (gv, &rd.xt, &wr.xt, &tce, &reason, 0));
+  CU_ASSERT (ddsi_xt_is_assignable_from (gv, &rd.xt, &wr.xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, 0));
   rm[1].flags &= (DDS_XTypes_StructMemberFlag) ~DDS_XTypes_IS_OPTIONAL;
 
   /* A reader member that the writer lacks gets the same reason code, with
      the writer member missing in the detail */
   wr.xt._u.structure.members.length = 1;
-  CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &rd.xt, &wr.xt, &tce, &reason, DDSI_NONASSIGN_REASON_DETAIL_PATH));
+  CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &rd.xt, &wr.xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, DDSI_NONASSIGN_REASON_DETAIL_PATH));
   CU_ASSERT_EQ (reason.code, DDSI_NONASSIGN_WIDENING);
   CU_ASSERT (strstr (reason.detail, "writer member <missing>") != NULL);
   wr.xt._u.structure.members.length = 2;
 
   /* No widening check without the flag */
   tce.prevent_type_widening = false;
-  CU_ASSERT (ddsi_xt_is_assignable_from (gv, &rd.xt, &wr.xt, &tce, &reason, 0));
+  CU_ASSERT (ddsi_xt_is_assignable_from (gv, &rd.xt, &wr.xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, 0));
 }
 
 struct test_enum_literal {
@@ -946,7 +946,7 @@ CU_Test (ddsc_typewrap, enum_literal_name_value_consistency, .init = typewrap_in
     CU_ASSERT_EQ_FATAL (ddsi_xt_validate (gv, &rd), DDS_RETCODE_OK);
     CU_ASSERT_EQ_FATAL (ddsi_xt_validate (gv, &wr), DDS_RETCODE_OK);
     struct ddsi_non_assignability_reason reason;
-    const bool assignable = ddsi_xt_is_assignable_from (gv, &rd.xt, &wr.xt, &tce, &reason, DDSI_NONASSIGN_REASON_DETAIL_PATH);
+    const bool assignable = ddsi_xt_is_assignable_from (gv, &rd.xt, &wr.xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, DDSI_NONASSIGN_REASON_DETAIL_PATH);
     tprintf ("test %zu: assignable %d\n", i, assignable);
     CU_ASSERT_EQ (assignable, tests[i].assignable);
     if (assignable || tests[i].assignable)
@@ -1060,9 +1060,9 @@ CU_Test (ddsc_typewrap, expand_base_extensibility_mismatch, .init = typewrap_ini
   {
     tprintf ("test %zu\n", i);
     derived.xt._u.structure.flags = plain.xt._u.structure.flags = DDS_XTypes_IS_MUTABLE;
-    CU_ASSERT (ddsi_xt_is_assignable_from (gv, &tests[i].rd->xt, &tests[i].wr->xt, &tce, &reason, 0));
+    CU_ASSERT (ddsi_xt_is_assignable_from (gv, &tests[i].rd->xt, &tests[i].wr->xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, 0));
     derived.xt._u.structure.flags = plain.xt._u.structure.flags = DDS_XTypes_IS_APPENDABLE;
-    CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &tests[i].rd->xt, &tests[i].wr->xt, &tce, &reason, 0));
+    CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &tests[i].rd->xt, &tests[i].wr->xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, 0));
     CU_ASSERT_EQ (reason.code, DDSI_NONASSIGN_DIFFERENT_EXTENSIBILITY);
   }
 }
@@ -2829,8 +2829,8 @@ CU_Test (ddsc_typewrap, strong_assignability_hash_identified_sequence, .init = t
   const dds_type_consistency_enforcement_qospolicy_t tce = { .kind = DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION,
     .ignore_sequence_bounds = true };
   struct ddsi_non_assignability_reason reason;
-  CU_ASSERT (ddsi_xt_is_assignable_from (gv, &outer[0].xt, &outer[1].xt, &tce, &reason, 0));
-  CU_ASSERT (ddsi_xt_is_assignable_from (gv, &outer[1].xt, &outer[0].xt, &tce, &reason, 0));
+  CU_ASSERT (ddsi_xt_is_assignable_from (gv, &outer[0].xt, &outer[1].xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, 0));
+  CU_ASSERT (ddsi_xt_is_assignable_from (gv, &outer[1].xt, &outer[0].xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, 0));
 }
 
 CU_TheoryDataPoints (ddsc_typewrap, union_default_discriminator_alias) = {

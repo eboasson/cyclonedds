@@ -165,6 +165,26 @@ static void reader_qos_mismatch (struct ddsi_reader * rd, dds_qos_policy_id_t re
   }
 }
 
+#ifdef DDS_HAS_TYPELIB
+/* The interpretation of strong assignability for a pair of a reader and a
+   writer, at most one of which is a proxy. Both sides of a pair of Cyclone
+   participants use the relaxed one only if both are relaxed, so they decide
+   the same. Cyclone participants that do not send the flag, including all
+   versions up to 11.1, are strict. Other vendors do not say, so for them the
+   local setting decides. */
+static enum ddsi_strong_assignability get_strong_assignability (const struct ddsi_domaingv *gv, const struct ddsi_entity_common *rd, const struct ddsi_entity_common *wr)
+{
+  if (gv->config.strict_assignability)
+    return DDSI_STRONG_ASSIGNABILITY_STRICT;
+  const struct ddsi_entity_common * const ep = ddsi_is_proxy_endpoint (rd) ? rd : ddsi_is_proxy_endpoint (wr) ? wr : NULL;
+  if (ep == NULL)
+    return DDSI_STRONG_ASSIGNABILITY_RELAXED;
+  const struct ddsi_proxy_participant *proxypp = ((const struct ddsi_generic_proxy_endpoint *) ep)->c.proxypp;
+  return (ddsi_vendor_is_eclipse (proxypp->vendor) && !proxypp->relaxed_assignability)
+    ? DDSI_STRONG_ASSIGNABILITY_STRICT : DDSI_STRONG_ASSIGNABILITY_RELAXED;
+}
+#endif
+
 static bool topickind_qos_match_p_lock (struct ddsi_domaingv *gv, struct ddsi_entity_common *rd, const dds_qos_t *rdqos, struct ddsi_entity_common *wr, const dds_qos_t *wrqos, dds_qos_policy_id_t *reason
 #ifdef DDS_HAS_TYPELIB
     , const struct ddsi_type_pair *rd_type_pair, const struct ddsi_type_pair *wr_type_pair
@@ -203,7 +223,7 @@ static bool topickind_qos_match_p_lock (struct ddsi_domaingv *gv, struct ddsi_en
   bool rd_type_lookup, wr_type_lookup;
   const ddsi_typeid_t *req_type_id = NULL;
   ddsi_guid_t *proxypp_guid = NULL;
-  bool ret = ddsi_qos_match_p (gv, rdqos, wrqos, reason, rd_type_pair, wr_type_pair, &rd_type_lookup, &wr_type_lookup);
+  bool ret = ddsi_qos_match_p (gv, rdqos, wrqos, reason, rd_type_pair, wr_type_pair, get_strong_assignability (gv, rd, wr), &rd_type_lookup, &wr_type_lookup);
   if (!ret)
   {
     /* In case qos_match_p returns false, one of rd_type_look and wr_type_lookup could
@@ -222,7 +242,7 @@ static bool topickind_qos_match_p_lock (struct ddsi_domaingv *gv, struct ddsi_en
     }
   }
 #elif DDS_HAS_TYPELIB
-  bool ret = ddsi_qos_match_p (gv, rdqos, wrqos, reason, rd_type_pair, wr_type_pair);
+  bool ret = ddsi_qos_match_p (gv, rdqos, wrqos, reason, rd_type_pair, wr_type_pair, get_strong_assignability (gv, rd, wr));
 #else
   bool ret = ddsi_qos_match_p (gv, rdqos, wrqos, reason);
 #endif

@@ -164,7 +164,7 @@ struct ddsi_non_assignability_reason {
   char detail[DDSI_NONASSIGN_REASON_DETAIL_BUFSZ];
 };
 
-bool ddsi_xt_is_assignable_from (struct ddsi_domaingv *gv, const struct xt_type *rd_xt, const struct xt_type *wr_xt, const dds_type_consistency_enforcement_qospolicy_t *tce, struct ddsi_non_assignability_reason *reason, uint32_t reason_flags)
+bool ddsi_xt_is_assignable_from (struct ddsi_domaingv *gv, const struct xt_type *rd_xt, const struct xt_type *wr_xt, const dds_type_consistency_enforcement_qospolicy_t *tce, enum ddsi_strong_assignability strong_assignability, struct ddsi_non_assignability_reason *reason, uint32_t reason_flags)
   ddsrt_nonnull_all;
 
 /** @component xtypes_wrapper */

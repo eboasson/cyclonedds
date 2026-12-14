@@ -31,6 +31,7 @@ struct ddsi_domaingv;
  * @param reason will be set to the policy id of one of the mismatching QoS, or to DDS_INVALID_QOS_POLICY_ID if there is no mismatch or if the mismatch is in topic or type name (those are not really QoS and don't have a policy id)
  * @param rd_type_pair minimal and complete ddsi type for the reader
  * @param wr_type_pair minimal and complete ddsi type for the writer
+ * @param strong_assignability interpretation of strong assignability for this pair
  * @param rd_typeid_req_lookup is set to true in case the matching cannot be completed because of missing type information. A type-lookup request is required to get the details of the type to do the qos matching (e.g. check assignability)
  * @param wr_typeid_req_lookup see rd_typeid_req_lookup
  *
@@ -45,6 +46,7 @@ bool ddsi_qos_match_mask_p (
 #ifdef DDS_HAS_TYPELIB
     , const struct ddsi_type_pair *rd_type_pair
     , const struct ddsi_type_pair *wr_type_pair
+    , enum ddsi_strong_assignability strong_assignability
 #endif
 #ifdef DDS_HAS_TYPE_DISCOVERY
     , bool *rd_typeid_req_lookup
@@ -61,6 +63,7 @@ bool ddsi_qos_match_p (
 #ifdef DDS_HAS_TYPELIB
     , const struct ddsi_type_pair *rd_type_pair
     , const struct ddsi_type_pair *wr_type_pair
+    , enum ddsi_strong_assignability strong_assignability
 #endif
 #ifdef DDS_HAS_TYPE_DISCOVERY
     , bool *rd_typeid_req_lookup

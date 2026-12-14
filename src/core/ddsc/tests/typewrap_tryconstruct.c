@@ -56,6 +56,6 @@ CU_Test (ddsc_typewrap, member_trim_assignable, .init = typewrap_init, .fini = t
   }
 
   struct ddsi_non_assignability_reason reason;
-  CU_ASSERT (ddsi_xt_is_assignable_from (gv, &s[0].xt, &s[1].xt, &tce, &reason, 0));
-  CU_ASSERT (ddsi_xt_is_assignable_from (gv, &s[1].xt, &s[0].xt, &tce, &reason, 0));
+  CU_ASSERT (ddsi_xt_is_assignable_from (gv, &s[0].xt, &s[1].xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, 0));
+  CU_ASSERT (ddsi_xt_is_assignable_from (gv, &s[1].xt, &s[0].xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, 0));
 }

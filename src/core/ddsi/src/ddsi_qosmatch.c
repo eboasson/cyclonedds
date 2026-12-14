@@ -137,6 +137,7 @@ bool ddsi_qos_match_mask_p (
 #ifdef DDS_HAS_TYPELIB
     , const struct ddsi_type_pair *rd_type_pair
     , const struct ddsi_type_pair *wr_type_pair
+    , enum ddsi_strong_assignability strong_assignability
 #endif
 #ifdef DDS_HAS_TYPE_DISCOVERY
     , bool *rd_typeid_req_lookup
@@ -268,7 +269,7 @@ bool ddsi_qos_match_mask_p (
           || !(wr_resolved = is_endpoint_type_resolved (gv, wr_qos->type_name, wr_type_pair, wr_typeid_req_lookup, "wr")))
         return false;
 
-      if (!ddsi_is_assignable_from (gv, rd_type_pair, rd_resolved, wr_type_pair, wr_resolved, &tce))
+      if (!ddsi_is_assignable_from (gv, rd_type_pair, rd_resolved, wr_type_pair, wr_resolved, &tce, strong_assignability))
       {
         *reason = DDS_TYPE_CONSISTENCY_ENFORCEMENT_QOS_POLICY_ID;
         return false;
@@ -295,6 +296,7 @@ bool ddsi_qos_match_p (
 #ifdef DDS_HAS_TYPELIB
     , const struct ddsi_type_pair *rd_type_pair
     , const struct ddsi_type_pair *wr_type_pair
+    , enum ddsi_strong_assignability strong_assignability
 #endif
 #ifdef DDS_HAS_TYPE_DISCOVERY
     , bool *rd_typeid_req_lookup
@@ -304,9 +306,9 @@ bool ddsi_qos_match_p (
 {
   dds_qos_policy_id_t dummy;
 #ifdef DDS_HAS_TYPE_DISCOVERY
-  return ddsi_qos_match_mask_p (gv, rd_qos, wr_qos, ~(uint64_t)0, reason ? reason : &dummy, rd_type_pair, wr_type_pair, rd_typeid_req_lookup, wr_typeid_req_lookup);
+  return ddsi_qos_match_mask_p (gv, rd_qos, wr_qos, ~(uint64_t)0, reason ? reason : &dummy, rd_type_pair, wr_type_pair, strong_assignability, rd_typeid_req_lookup, wr_typeid_req_lookup);
 #elif DDS_HAS_TYPELIB
-  return ddsi_qos_match_mask_p (gv, rd_qos, wr_qos, ~(uint64_t)0, reason ? reason : &dummy, rd_type_pair, wr_type_pair);
+  return ddsi_qos_match_mask_p (gv, rd_qos, wr_qos, ~(uint64_t)0, reason ? reason : &dummy, rd_type_pair, wr_type_pair, strong_assignability);
 #else
   return ddsi_qos_match_mask_p (gv, rd_qos, wr_qos, ~(uint64_t)0, reason ? reason : &dummy);
 #endif

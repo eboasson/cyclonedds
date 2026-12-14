@@ -249,6 +249,8 @@ struct xt_assignability_context {
   /* The unaliased topic types, whose key identifies instances. Unlike the
      roots in rd_ids/wr_ids, these do not change during the check. */
   const struct xt_type *rd_topic, *wr_topic;
+  /* Interpretation of strong assignability, the same for the whole check */
+  enum ddsi_strong_assignability strong_assignability;
   const struct xt_nonassign_path *path;
   struct ddsi_non_assignability_reason *reason;
   bool collect_reason_detail;
@@ -5890,7 +5892,7 @@ bool ddsi_typeid_contains_scc_impl (const struct DDS_XTypes_TypeIdentifier *type
   }
 }
 
-bool ddsi_xt_is_assignable_from (struct ddsi_domaingv *gv, const struct xt_type *rd_xt, const struct xt_type *wr_xt, const dds_type_consistency_enforcement_qospolicy_t *tce, struct ddsi_non_assignability_reason *reason, uint32_t reason_flags)
+bool ddsi_xt_is_assignable_from (struct ddsi_domaingv *gv, const struct xt_type *rd_xt, const struct xt_type *wr_xt, const dds_type_consistency_enforcement_qospolicy_t *tce, enum ddsi_strong_assignability strong_assignability, struct ddsi_non_assignability_reason *reason, uint32_t reason_flags)
 {
   reason->code = DDSI_NONASSIGN_ASSIGNABLE;
   reason->t1_id._d = DDS_XTypes_TK_NONE;
@@ -5909,6 +5911,7 @@ bool ddsi_xt_is_assignable_from (struct ddsi_domaingv *gv, const struct xt_type 
     .rd_ids.root = ddsi_xt_unalias (rd_xt), .wr_ids.root = ddsi_xt_unalias (wr_xt),
     .rd_ids.sorted_copy_memo = sorted_copy_memo, .wr_ids.sorted_copy_memo = sorted_copy_memo,
     .rd_topic = ddsi_xt_unalias (rd_xt), .wr_topic = ddsi_xt_unalias (wr_xt),
+    .strong_assignability = strong_assignability,
     .reason = reason, .collect_reason_detail = (reason_flags & DDSI_NONASSIGN_REASON_DETAIL_PATH) != 0
   };
   bool assignable = xt_is_assignable_from_impl (gv, &context, rd_xt, wr_xt, tce);
