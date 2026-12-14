@@ -308,6 +308,18 @@ Noteworthy bug fixes:
   array always had ``DISCARD``. This is a Cyclone extension of IDL; ``TRIM``
   is only accepted for elements that are strings or sequences, or typedef'd
   arrays of those. Existing IDL gets the same type information as before.
+* Type matching no longer requires a struct to have as many key members in
+  the reader's type as in the writer's. Where each key member exists in both
+  types, the pair now matches if the struct is not the topic type, for
+  example the element type of a sequence, and also if it is a key member of
+  an appendable or final topic type and both versions have the same key, as
+  ``{a; b}`` and ``{@key a; @key b}`` do. A final struct, the default in IDL,
+  still needs the same key annotations in both versions where it is compared
+  through its minimal type identifier: as a sequence element, or as a member
+  of an appendable or final struct. Where the struct is the topic type, or a
+  key member with a different key, the pair still does not match, and the
+  reason now names the member. Older versions do not accept these pairs, so
+  with an older peer the endpoints match on one side only.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

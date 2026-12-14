@@ -569,15 +569,6 @@ static void typewrap_allocator_fini (void)
   restore_allocator ();
 }
 
-static void refresh_minimal_struct_id (struct ddsi_type *type)
-{
-  struct DDS_XTypes_TypeIdentifier id = {0};
-  ddsi_xt_get_typeid_impl (&type->xt, &id, DDSI_TYPEID_KIND_MINIMAL);
-  CU_ASSERT_EQ_FATAL (id._d, DDS_XTypes_EK_MINIMAL);
-  type->xt.kind = DDSI_TYPEID_KIND_MINIMAL;
-  type->xt.id.x = id;
-}
-
 CU_Test (ddsc_typewrap, shared_key_member_assignability, .init = counting_typewrap_init, .fini = typewrap_allocator_fini)
 {
   struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);

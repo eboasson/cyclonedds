@@ -4965,16 +4965,16 @@ static bool xt_is_assignable_from_struct (struct ddsi_domaingv *gv, struct xt_as
      collection element or union case. */
   const bool topic_key = (t1 == context->rd_topic && t2 == context->wr_topic);
 
-  /* Pre-processing: check member type definitions and count the number of keys. */
-  uint32_t t1_nkeys = 0, t2_nkeys = 0;
+  /* Pre-processing: check member type definitions. The rule that key members
+     appear on both sides is checked per member, in the T1 and T2 loops below:
+     equal numbers of keys say nothing about which members they are, and
+     different numbers can be fine where a member appears on both sides. */
   for (uint32_t i1 = 0; i1 < i1_max; i1++)
   {
     const struct xt_struct_member *m1 = &te1->_u.structure.members.seq[i1];
     const struct xt_type *m1t = ddsi_xt_unalias (&m1->type->xt);
     if (!xt_is_assignable_check_has_definition (context, m1t, t1, m1->id))
       goto struct_failed;
-    if (m1->flags & DDS_XTypes_IS_KEY)
-      t1_nkeys++;
   }
   for (uint32_t i2 = 0; i2 < i2_max; i2++)
   {
@@ -4982,17 +4982,6 @@ static bool xt_is_assignable_from_struct (struct ddsi_domaingv *gv, struct xt_as
     const struct xt_type *m2t = ddsi_xt_unalias (&m2->type->xt);
     if (!xt_is_assignable_check_has_definition (context, m2t, t2, m2->id))
       goto struct_failed;
-    if (m2->flags & DDS_XTypes_IS_KEY)
-      t2_nkeys++;
-  }
-  /* Pre-process for rule: "Members marked as key in either T1 or T2 appear (i.e., have a
-     corresponding member of the same member ID) in both T1 and T2." If the number of keys
-     differs, this is trivially false. If the number of keys is the same, we only need to
-     check that we found a match for each key in T1. */
-  if (t1_nkeys != t2_nkeys)
-  {
-    xt_non_assignable (context, DDSI_NONASSIGN_KEY_DIFFERS, t1, t2, 0);
-    goto struct_failed;
   }
   /* Implement assignability rules */
   for (uint32_t i1 = 0; i1 < i1_max; i1++)
@@ -5114,18 +5103,18 @@ static bool xt_is_assignable_from_struct (struct ddsi_domaingv *gv, struct xt_as
       }
     } /* for members in T2 */
 
+    /* Rule (for T1 members): "Members marked as key in either T1 or T2 appear (i.e., have a corresponding member of the same member ID)
+        in both T1 and T2." A missing key member is reported as such, also if it is a must-understand member. */
+    if (m1_k && !match)
+    {
+      xt_non_assignable_struct_member (context, DDSI_NONASSIGN_KEY_DIFFERS, t1, t2, m1->id, m1, i1, NULL, 0);
+      goto struct_failed;
+    }
     /* Rule (for T1 members): "Members for which both optional is false and must_understand is true in either T1 or T2 appear (i.e., have a
         corresponding member of the same member ID) in both T1 and T2. */
     if (!m1_opt && m1_mu && !match)
     {
       xt_non_assignable_struct_member (context, DDSI_NONASSIGN_STRUCT_MUST_UNDERSTAND, t1, m1t, m1->id, m1, i1, NULL, 0);
-      goto struct_failed;
-    }
-    /* Rule (for T1 members): "Members marked as key in either T1 or T2 appear (i.e., have a corresponding member of the same member ID)
-        in both T1 and T2." */
-    if (m1_k && !match)
-    {
-      xt_non_assignable_struct_member (context, DDSI_NONASSIGN_KEY_DIFFERS, t1, t2, m1->id, m1, i1, NULL, 0);
       goto struct_failed;
     }
     /* Rules:
@@ -5173,15 +5162,17 @@ static bool xt_is_assignable_from_struct (struct ddsi_domaingv *gv, struct xt_as
   {
     struct xt_struct_member *m2 = &te2->_u.structure.members.seq[i2 % i2_max];
     bool match = false;
+    const bool m2_k = (m2->flags & DDS_XTypes_IS_KEY);
     if ((!(m2->flags & DDS_XTypes_IS_OPTIONAL) && (m2->flags & DDS_XTypes_IS_MUST_UNDERSTAND))
-        || (m2->flags & DDS_XTypes_IS_KEY)
+        || m2_k
         || xt_get_extensibility (te1) == DDS_XTypes_IS_FINAL)
     {
       for (uint32_t i1 = i2; !match && i1 < i1_max + i2; i1++)
         match = (te1->_u.structure.members.seq[i1 % i1_max].id == m2->id);
       if (!match)
       {
-        xt_non_assignable_struct_member (context, DDSI_NONASSIGN_STRUCT_MEMBER_MISMATCH, t1, t2, m2->id, NULL, 0, m2, i2);
+        const enum ddsi_non_assignability_code code = m2_k ? DDSI_NONASSIGN_KEY_DIFFERS : DDSI_NONASSIGN_STRUCT_MEMBER_MISMATCH;
+        xt_non_assignable_struct_member (context, code, t1, t2, m2->id, NULL, 0, m2, i2);
         goto struct_failed;
       }
     }

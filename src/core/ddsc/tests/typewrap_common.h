@@ -38,4 +38,8 @@ void init_assignability_struct (struct ddsi_type *type, uint8_t id, DDS_XTypes_S
     uint32_t n_members, struct xt_struct_member *members);
 void init_assignability_sequence (struct ddsi_type *seq, struct ddsi_type *element, uint8_t bound, bool minimal);
 
+/* Gives an aggregate set up for a direct call its minimal identifier, which
+   it computes from the identifiers of the member types */
+void refresh_minimal_struct_id (struct ddsi_type *type);
+
 #endif /* TEST_TYPEWRAP_COMMON_H */

@@ -74,3 +74,12 @@ void init_assignability_sequence (struct ddsi_type *seq, struct ddsi_type *eleme
         .header = { .equiv_kind = ek, .element_flags = DDS_XTypes_TRY_CONSTRUCT1 }, .element_identifier = &element->xt.id.x } } }
   };
 }
+
+void refresh_minimal_struct_id (struct ddsi_type *type)
+{
+  struct DDS_XTypes_TypeIdentifier id = {0};
+  ddsi_xt_get_typeid_impl (&type->xt, &id, DDSI_TYPEID_KIND_MINIMAL);
+  CU_ASSERT_EQ_FATAL (id._d, DDS_XTypes_EK_MINIMAL);
+  type->xt.kind = DDSI_TYPEID_KIND_MINIMAL;
+  type->xt.id.x = id;
+}
