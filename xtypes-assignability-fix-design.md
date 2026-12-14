@@ -287,6 +287,7 @@ EB: Oops. Good catch.
 | WP-R | Recursive types, SCC identifiers, TypeLookup | RES-1, RES-3, RES-5, RES-6, TCE-5 (RES-9 and TCE-2 outlined) |
 | WP-V | TypeObject validation and idlc type mapping | AGG-5, AGG-8, AGG-12, VAL-6, VAL-7, VAL-15, VAL-16, REP-13, REP-14, REP-15, REP-16 |
 | WP-D | Discovery parameters and options | TCE-13, RES-11 |
+| WP-A | XCDR2 nesting of arrays of typedef'd arrays, added 2026-12-14 | none from the report: found by the vendor check of §5.3 |
 
 ### 2.2 Every Cyclone defect from the report
 
@@ -642,7 +643,7 @@ This part covers the interactions between WP-U, WP-K, WP-E, WP-C, WP-P, WP-EQ, W
 - WP-R 2 → WP-R 6; WP-R 3 → WP-R 4; WP-R 3 → WP-R 7; WP-R 3 and 6 → WP-R 8. WP-R 7 must not be released without WP-R 6.
 - WP-V 3 → 4; WP-V 9 and 10a → 10b; WP-V 13 → 14. WP-V 18 → 19 → 20 → 21. 18 and 10b change the same condition in `xt_validate_impl` (keep both changes). WP-K 1, 2 and 4 → the D-against-B tests of WP-V 20, which pin the final rules. cxx 22 and cdds-py 24 → the release that contains WP-V 20. cxx 15 → WP-V 14; WP-V 13 → cxx 16. WP-V 11b is rebased over WP-U's union validation (WP-U 7).
 - WP-D 1 → 2 → 3.
-- cdds-py ships its side in the same release as the C side: WP-U 8 with WP-U 3 and 7; WP-EQ 9 with WP-EQ 8; cdds-py 17 with WP-V 13; cdds-py 24 no later than WP-V 20.
+- cdds-py ships its side in the same release as the C side: WP-U 8 with WP-U 3 and 7; WP-EQ 9 with WP-EQ 8; cdds-py 17 with WP-V 13; cdds-py 24 no later than WP-V 20; the cdds-py serializer fix for arrays of typedef'd arrays with WP-A 4.
 
 **3.2 One release**
 
@@ -670,6 +671,7 @@ All changes that affect matching or the wire land in one release, the update. St
 8. **Changed match decisions without changed ids.** The 1.4 union rules, the key rules, prevent_type_widening, ENUM-1 and the others in the match-decision rows of §4. The match is one-sided for the pairs concerned (X1). Strong assignability is the exception: it is strict towards ≤11.1, so both sides agree.
 9. **DISALLOW_TYPE_COERCION.** Any difference in Minimal ids (1 to 6) anywhere in the topic type prevents the match, not only in a strong position.
 10. **At home, without a peer:** types with duplicate or reserved member names (VAL-16), invalid TRIM in XML and dynamic types (UNION-4), types that the C binding cannot encode (REP-14), and derived structs with key members of their own (AGG-8) can no longer be used to create a topic. For derived keys, `Compatibility/AllowDerivedKeys` brings them back. A few of those types then have another key than before (WP-V §4).
+11. **Arrays of typedef'd arrays in XCDR2 (WP-A).** Regenerated C code and all dynamic types nest them, and ≤11.1, C++ and older Python flatten them. TypeIds do not change, so the endpoints match, and the reader drops the samples or delivers wrong values. XCDR1 sample bytes do not change. `-f legacy-flat-typedef-arrays` keeps the old encoding in generated C code. Code that is not regenerated also keeps it.
 
 One change loses efficiency, not data: an old writer does not recognise the new SSM flag and serves an updated reader without SSM where the SSM address comes from a network partition (TCE-13).
 
@@ -716,6 +718,8 @@ One ordered series. Commits within a PR are in landing order unless stated other
 
 PR 3 does not depend on the others. PR 4 needs PR 2 (WP-C 1 and 3, R-1), PR 5 needs PR 4, PR 6 needs WP-R 2 from PR 1, PR 7 needs PR 2 (WP-C 10) and PR 5, PR 8 needs PR 2 and cxx 15, and PR 9 needs PR 4.
 
+10. **PR "arrays of typedef'd arrays"**: WP-A 1 to 7, with the cdds-py serializer fix and the cxx generator fix. After PR 2 (WP-C 10), and before PR 7, so that WP-C 11's array TRIM tests see the final ops. WP-A 2 and 3 can land at any time.
+
 Later: RES-9 (WP-R 9, after 8), TCE-2 (on WP-R's S6), REQUIRE_FULL_CONSUMPTION (WP-P 4).
 
 Every step carries its own tests and keeps the tree buildable. The intentionally inert commits are WP-C's plumbing commits 4 and 6 (idempotence and debug-assert tests), WP-EQ 1 (tested through a hook), WP-EQ 2 (the mode is plumbed through, but erases nothing yet) and WP-U 2 (its bits take effect in WP-EQ 3).
@@ -740,6 +744,8 @@ Section 3.2 has the short list of what breaks. This table has the details per ch
 | AGG-8 / VAL-7: extensibility of dynamic types (WP-V 3, 4, 9, 10a, 10b) | TypeIds of dynamic types that are malformed today | Old F-over-M and F\|M types are refused; the corrected types have another extensibility, so the old side refuses the pair as well. Release builds of ≤11.1 used the root's flags; debug builds asserted | Full | Only if the user sets a conflicting extensibility explicitly | Malformed anyway | Upgrade both sides; release note |
 | AGG-8: derived keys (WP-V 18-24) | None in type ids and sample bytes. The key, and so the key hash, of two kinds of types changes (WP-V §4) | Matches as before, whatever the setting: the matcher does not look at it. For the types in the previous column, old and new nodes match but group instances differently. Nested D against nested B is one-sided, like the other pairs that K-D3 accepts | Match, whatever the setting | Topic creation follows the setting in all languages. C++ needs the `isKeyless()` fix and then no longer matches C++ code generated earlier for a key over a keyless base; Python needs the annotation fix | Accepted by 1.4 Beta 1, ill-formed in 1.3 | `Compatibility/AllowDerivedKeys` on every node that creates a topic with such a type |
 | VAL-2: unsigned labels (WP-U 7, 8) | New TypeObjects only for IDL that used to be refused | Invalid there (such types were impossible) | Full | cdds-py emits int32 bit patterns | Encoding not in the spec | OMG issue |
+| **Sample bytes** | | | | | | |
+| Arrays of typedef'd arrays nested in XCDR2 (WP-A 4, 5) | XCDR2 data of types with such arrays: DHEADERs for the outer and non-primitive inner arrays; the key hash of such keys, also for XCDR1 samples | Match as before; XCDR2 data is dropped or misread in both directions. XCDR1 works | Full, except with C code generated with the option, which only interoperates with ≤11.1 | C++ flattens until fixed for the same release; Python must be fixed in lockstep | Now conformant: Connext writes and CoreDX reads only the nested form | `-f legacy-flat-typedef-arrays` (C only) |
 | **Discovery data other than types** | | | | | | |
 | Relaxed strong assignability: REP-8, REP-10, TCE-8, label order, D2b and key and must-understand flags (K-D2(b)) (WP-EQ 1-6, WP-U 2) | One bit in the flags of the version-info PID in SPDP | Strict on both sides, so the decision of this rule is the same as today and the same on both sides. The bit is ignored | Relaxed if both nodes are relaxed, else strict. DISALLOW: exact | Matching runs in C, so this applies to both bindings | The local option decides. Asymmetric where the vendor follows the 7.2.4.3 letter | `Compatibility/StrictAssignability` |
 | TCE-13: PID move (WP-D 1) | SEDP reader data: 0x801e instead of 0x0072 | Old reader with updated writer: SSM as today. Updated reader with old writer: no SSM if the SSM address comes from a network partition; delivery continues. An SSM default multicast address should keep working (by reading) | Full | n/a | Stops misusing 0x72; foreign 0x72 ignored | Upgrade the writers of high-volume topics first |
@@ -792,6 +798,7 @@ TypeLookup invariants that every package must keep:
 | The setting for derived keys (WP-V D8) | `Compatibility/AllowDerivedKeys`, off by default. It applies only to topics that the application creates, also if the struct is nested in the topic type. Matching and remote types do not depend on it. idlc accepts `@key` in a derived struct with a warning that names the setting, and gives the same warning for `#pragma keylist`. | Decided 2026-12-11. In validation it would also refuse remote types, and break matches of applications that do not use derived keys. |
 | K-D3 (WP-K, KEY-7) | (a) Outside the topic key a `@key` member may be missing on one side, in every position. Only must_understand makes it required there. C++ readers need a matching change (C22). | Follows from your remark of 2026-12-11, as I read it: the member does not act as a key there, so `@key` does not imply that it must be understood. |
 | K-D4 (WP-K), with MU-1 | (b) Follow 1.4 Beta 1. The reader must know the must_understand members of the writer; what only the reader marks may be missing in the writer. Optional ones count too, unless the types are mutable. | Decided 2026-12-11. Must-understand is about a reader that meets a member it does not know. C++ readers need a matching change (C22). |
+| Arrays of typedef'd arrays (WP-A) | XCDR2 nests them: the outer array has a DHEADER, and so has every inner array whose elements are not primitive. The typebuilder always does this; idlc does it by default and keeps the old flattened ops with `-f legacy-flat-typedef-arrays`. | Decided 2026-12-14. §7.4.3.5 rules 7-9 applied as written, Table 7 and its footnote; Connext writes this and CoreDX reads only this (§5.3). |
 
 **5.2 Recommendations accepted on 2026-12-11**
 
@@ -851,8 +858,9 @@ Per item:
     - Connext writes exactly that: `aoa_i` is `18000000` followed by 1..6, and `aoa_s` has the inner DHEADERs 15, 17 and 14. Its TypeObjects keep the alias as well: `aoa_i` and `md_i` have different minimal and complete hashes. Cyclone's TypeObject also keeps the alias, and Cyclone does not match `aoa_i` with `md_i`.
     - Cyclone writes `aoa_*` exactly like `md_*`: idlc emits one `ARR` of 6 for `aoa_i`, `md_i` and `aoa_s` alike, and the typebuilder does the same. So with Connext in XCDR2: Cyclone reads Connext's `aoa_i` as `[[24,1],[2,3],[4,5]]` without any error, and drops every `aoa_s` sample without saying why. Connext rejects both of Cyclone's (`RTIXCdrInterpreter_fastDeserializeSample:Probe::I2:unknown deserialization error`). XCDR1 has no DHEADERs and works both ways.
     - Not tested: the try-construct half. RTI's XML type format has no way to set an array's element flags (`arrayElementTryConstruct` is a Cyclone extension; a `tryConstruct` on a typedef is ignored by both). Since the inner arrays must stay separate in XCDR2 anyway, the question whether to flatten when the settings differ no longer arises.
-    - **TwinOaks CoreDX 6.14.1, same day: reads the nested form too.** Its TypeObjects keep the alias, and its minimal and complete hashes equal Cyclone's for all four types. In XCDR2 it accepts Connext's nested `aoa_i` and `aoa_s` and rejects Cyclone's flattened ones ("unmarshal array failed to parse element [0]"), also when the types match. Its controls work: Cyclone's and Connext's `md_i`/`md_s`, and Cyclone's `aoa_*` in XCDR1. What CoreDX itself writes could not be observed: its test program cannot load a sample with an array of arrays from XML (`failed to set STRUCT element 'x1': NO_DATA`) and cannot print one (`error printing array: BAD_PARAMETER`), so it never publishes these types.
-    - Also not tested here: Fast DDS, OpenDDS; sequences of typedef'd arrays, typedef'd arrays as union cases, and typedefs of typedefs. Fixing the encoding changes the XCDR2 bytes of these types between Cyclone versions, so how to handle older Cyclone peers is a decision still to take.
+    - **TwinOaks CoreDX 6.14.1, same day: reads the nested form too.** Its TypeObjects keep the alias, and its minimal and complete hashes equal Cyclone's for all four types. In XCDR2 it accepts Connext's nested `aoa_i` and `aoa_s` and rejects Cyclone's flattened ones ("unmarshal array failed to parse element [0]"), also when the types match. Its controls work: Cyclone's and Connext's `md_i`/`md_s`, and Cyclone's `aoa_*` in XCDR1. What CoreDX itself writes could not be observed: its test program cannot load a sample with an array of arrays from XML (`failed to set STRUCT element 'x1': NO_DATA`) and cannot print one (`error printing array: BAD_PARAMETER`), so it never publishes these types. As a direct check, Cyclone wrote the nested bytes itself, using stand-in types named `Probe::aoa_i` (`long x1[7]` holding 24, 1..6) and `Probe::aoa_s` (uint32s and strings laid out as Connext's payload), sent without type information (dds-xtypes' Cyclone test program with `--disable-type-info`, which now strips it from the topic descriptor). CoreDX accepted both, and still rejected Cyclone's real, flattened `aoa_i` sent the same way.
+    - Also not tested here: Fast DDS, OpenDDS; sequences of typedef'd arrays, typedef'd arrays as union cases, and typedefs of typedefs. Fixing the encoding changes the XCDR2 bytes of these types between Cyclone versions.
+  - **Decided 2026-12-14: nested, as the spec's rules give it (reading A of WP-A §1).** The typebuilder always nests and has no option. idlc nests by default, and `-f legacy-flat-typedef-arrays` keeps the old flattened ops for XCDR2 compatibility with ≤11.1. Design, consequences and commits: WP-A.
 - O7: the writer's enum check is bypassed for memcpy-optimised types, so out-of-range enum values are written without a check (`dds_stream_write_sampleLE`, `dds_cdrstream.c:2363-2379`). WP-E fixes the bitmask analogue (WP-E 7) and assigned the enum case to WP-C, which did not take it. WP-E suggests a value-check pre-pass before the memcpy, because excluding enums from the fast path is costly.
 
 ### 6. Test strategy
@@ -3179,7 +3187,7 @@ For existing IDL this gives:
   - `set_try_construct` (:568-622) gains STRUCT, UNION, ARRAY and unbounded SEQUENCE, all DEF only. TRIM on an unbounded sequence has no effect and is not emitted (D5). It also applies to EXT members and to STU/UNI union cases (:1330-1352).
 - **Typebuilder.**
   - TK_ARRAY: elements get `typebuilder_tc_for (element_flags, …, ROLE_ELEMENT)` and the ARR op gets the position TC, both after the TRIM mapping.
-  - Nested arrays are always flattened, as before. *Changed during implementation:* the rule planned here (keep the inner array as a separate ARR op when the outer elements are USE_DEFAULT and the inner ones DISCARD) would add an XCDR2 DHEADER per inner array, because cdrstream writes one for every ARR whose subtype is not primitive. That is a wire change. The flattened elements take the innermost element mode that is not DISCARD, so in that one case only the failing innermost value gets its default, not the whole inner array as the TypeObject says. The release note names this lenient case. *Open:* whether to keep the inner arrays separate when their try-construct settings differ, after checking other vendors (top-level §5.3).
+  - Nested arrays: an array of a typedef'd array keeps the inner array as a separate ARR op, with an XCDR2 DHEADER per level as the spec requires, and its own try-construct settings per level (WP-A, decided 2026-12-14). *History:* during implementation the arrays stayed flattened, with the innermost element mode that is not DISCARD, because nesting changes the XCDR2 bytes; checking other vendors (§5.3) showed that the flattened bytes are the wrong ones.
   - `external_type_args` (:79-120) gains `tc`.
   - `get_type_flags` (:1265-1297) emits TC for EXT, SEQ, BSQ, ARR and STU/UNI JEQ4 (`get_ops_union_case` :1543-1550).
   - The SEQ case (:913-920) keeps USE_DEFAULT for unbounded sequences, and drops TRIM.
@@ -3513,7 +3521,7 @@ module TC2 {
 - Parity idlc ↔ typebuilder for `TypeBuilderTypes.idl` t50-t58, including :586, :599 and :678 (typedef and sequence-element TRIM on arrays → SUBTYPE/inner TRIM, ARR DISCARD). After commit 11 the t52 arrays `f1`, `f3`-`f5`, `f7` and `f8` reach the typebuilder with member DISCARD and element TRIM, and must still give the same ops as idlc.
 - Add to `TypeBuilderTypes.idl`: `@try_construct(TRIM) t56_bstring_arr x[2]` (TRIM has to go through two array levels), `typedef string<3> … @try_construct(TRIM) [2]` as a member, and a mixed declarator list `@try_construct(TRIM) string<3> a, b[2];`.
 - `typebuilder, array_trim_published_forms`: three received TypeObjects for `string<4>[2]`, with member/element flags TRIM/TRIM (older idlc), TRIM/DISCARD (dynamic, XML) and DISCARD/TRIM (new idlc), build identical ops.
-- `typebuilder, array_tc_flatten`: `typedef long A @try_construct(DISCARD) [3]; struct S { A b @try_construct(USE_DEFAULT) [2]; }` is flattened, and only the failing innermost value gets its default (changed during implementation, see the Typebuilder bullet in §2.2).
+- `typebuilder, array_tc_flatten`: `typedef long A @try_construct(DISCARD) [3]; struct S { A b @try_construct(USE_DEFAULT) [2]; }` stays flattened, and only the failing innermost value gets its default. WP-A 4 renames it `array_tc_nested`: the inner array becomes its own level, and the whole inner array gets its default.
 - `typebuilder, invalid_trim_maps_to_discard`: a received TypeObject with enum TRIM or bitmask TRIM builds DISCARD ops for both reader and writer.
 - `typewrap, validate_disc_trim`: a T1|T2 discriminator is invalid, also with `AllowInvalidTryConstruct`.
 - `typewrap, validate_array_member_trim`: all of these are valid: member 0x0003 with element 0x0003; member 0x0003 with a typedef'd array whose element is 0x0001; member 0x0001 with element 0x0003. The flags need not agree.
@@ -3572,7 +3580,7 @@ All commits are part of the update. Numbers are kept stable because other packag
 7. **Contain nested failures at a member's TryConstruct.** Containment points; `dds_stream_value_construct_fails`; read-side defaulting; ops validation for the new placements; cdrstream tests with hand-patched ops; `normalize_flags` invariant docs. Changes which samples a reader gets, for BSQ USE_DEFAULT already with existing descriptors; no match decision or id. Depends on 4 and 6; settle the `normalize_flags` invariant (§8 R2) with WP-P first.
 8. **Emit TryConstruct on aggregate members, cases and unbounded sequences.** libidlc `set_try_construct`, `get_type_flags`, `external_type_args.tc`, unbounded SEQ USE_DEFAULT; regenerate test descriptors; parity tests; `check_generated_sources`. Ops only, no emitted id. Depends on 7.
 9. **Parse element TryConstruct on array declarators.** libidl parser, `idl_declarator.elem_try_construct`, annotate branch, the element-type check after the member, case or typedef is created, the shared array-mode helper with the declarator override in `get_array_element_flags`, libidl and `type_meta.c` tests. No change for existing IDL.
-10. **Take array element TryConstruct from the TypeObject.** libidlc array ops (typedef, sequence element, TRIM mapping), typebuilder TK_ARRAY and flattening, dynamic API TK_ARRAY with the public wrapper, XML `arrayElementTryConstruct`, tests. Changes ops and reader construction (typedef'd-array USE_DEFAULT), no emitted id. Depends on 2, 8 and 9.
+10. **Take array element TryConstruct from the TypeObject.** libidlc array ops (typedef, sequence element, TRIM mapping), typebuilder TK_ARRAY and flattening (replaced by nesting in WP-A 4), dynamic API TK_ARRAY with the public wrapper, XML `arrayElementTryConstruct`, tests. Changes ops and reader construction (typedef'd-array USE_DEFAULT), no emitted id. Depends on 2, 8 and 9.
 11. **Publish TRIM on an array only on its elements.** `get_struct_member_flags` and `get_union_case_flags` with the declarator (D3); the D8 warning and its `-W` option; `type_meta.c`, typebuilder and assignability tests; release note. **Changes emitted ids** of types with TRIM on an anonymous array member or case, and through them match decisions (§4). Depends on 9 (the warning names the new syntax) and 10 (the typebuilder must read the element flags, or parity breaks). Land it in the same release as WP-EQ's and WP-R's id changes.
 
 **cdds-py (C22, owner WP-C).** Before WP-C 3, WP-K's R-1, WP-U 6a and WP-U 6b are merged, run the C22 probe (§4 Python, §6). If any of the three inputs fails, the cdds-py commit **Deserialize union and key inputs that normalize now accepts** ships in the update together with them, with the probe cases as its tests. Otherwise there is no cdds-py code change and the probe becomes a cdds-py test.
@@ -6434,3 +6442,302 @@ All seven review issues were checked against edc118d97 and accepted; none were r
 5. **Upstream check.** Done: `upstream/master` `2ce813808` ends at 0x1d with `piddesc_eclipse_index[30]`. The risk is narrowed to re-checking at merge time.
 6. **Permanent remap vs TypeObjectV1.** The "never send 0x72" rule is now in the define's comment, the commit message, §2 edge cases, §3 and D2.
 7. **Citations.** Corrected to `ddsi_plist.c:2212-2218` (unalias/fini arrays) and `:2900-2901` (PSMX Eclipse gating). The lease-duration remap citation is widened to `:2935-2942`.
+
+### WP-A: Arrays of typedef'd arrays (XCDR2 nesting)
+
+#### 1. Overview
+
+**Decided 2026-12-14.** An array whose element type is a typedef'd array is an array of arrays, and XCDR2 nests it (§5.3, "arrays of typedef'd arrays"). The typebuilder always nests and gets no option. idlc nests by default and gets an option that keeps the old flattened ops.
+
+**Why this reading (A).** Three readings were weighed:
+- (A) Nested: a DHEADER for every array whose element type is not primitive.
+- (B) Flattened, as `long a[3][2]`: what Cyclone, its C++ binding and Python do today.
+- (C) Nested, but with fewer DHEADERs (none for fixed-size elements, or one on the outermost array only).
+
+A is the reading to follow, for these reasons:
+- The serialization rules apply mechanically. An alias is serialized as its base type (rule 7). PARRAY, which has no DHEADER, is an array whose *element type* is primitive (rule 8), and arrays are not primitive types (§7.2.2.2). So the outer array gets a DHEADER (rule 9), and each element is serialized as the inner array, which has its own DHEADER only if its own elements are not primitive.
+- Table 7 says that a higher-dimensional array is distinct from an array of arrays. Its footnote names an intermediate alias as the IDL way to write an array of arrays. 1.4 Beta 1 keeps both.
+- An alias does not make a distinct type (§7.2.2.4.2). That makes `A2 a[3]` an array of `long[2]`; it does not make it `long[3][2]`.
+- The clause that serializes a multi-dimensional array as one array covers one array type with several bounds.
+- Sequences of typedef'd arrays already nest, also in Cyclone. The TypeObjects of `A2 a[3]` and `long a[3][2]` differ, and Cyclone does not match them.
+- RTI Connext writes A, and TwinOaks CoreDX reads only A (§5.3).
+
+B rests on the C memory layout, which Table 7 says does not limit the type system. C has no basis in rules 8 and 9, which test the element type and not its size. No implementation that was examined does C.
+
+**The rule for generators.**
+- One `ARR` op per array *type*. A real multi-dimensional array stays one `ARR`: `long x[3][2]` in IDL, or `bounds={3,2}` in a TypeObject.
+- An array whose element type, after non-array aliases are stripped, is an array gets `ADR|ARR|SUBTYPE_ARR, offset, alen, (next<<16)+5, sizeof(element)`, followed by the element program `ADR|ARR|<subtype>, 0u, inner_alen[, …], RTS`. A typedef of a typedef'd array nests again inside that.
+- A multi-dimensional array of a typedef'd array, `I2 i[2][2]`, is one outer `ARR` of 4 with `SUBTYPE_ARR`, then an `ARR` of 2. Today idlc emits one `ARR` of 8.
+- If the outer op is a key, the inner ADR gets `FLAG_KEY` too. The KOF still points at the outer ADR.
+- Try-construct, level by level:
+  - the position mode (member, case or sequence element) goes on the outer op as `TYPE_TC`;
+  - the outer array's element mode goes on the inner ADR as `TYPE_TC`;
+  - the alias's element mode goes on the inner op as `SUBTYPE_TC`;
+  - the TRIM mapping of WP-C §2.2 ("TRIM at an array position means element TRIM") applies at each level.
+  - `SUBTYPE_TC` on an `ARR|SUBTYPE_ARR` op means nothing: the verifier accepts it (`dds_cdrstream.c:1493-1499`), and normalize and read ignore it (`:1228-1234`).
+- Concrete ops:
+  - `aoa_i`: `ADR|ARR|SUBTYPE_ARR, off, 3u, (9u<<16)+5u, sizeof(I2), ADR|ARR|SUBTYPE_4BY|SGN, 0u, 2u, RTS, RTS`.
+  - `aoa_s`: `ADR|ARR|SUBTYPE_ARR, off, 3u, (11u<<16)+5u, sizeof(S2), ADR|ARR|SUBTYPE_BST, 0u, 2u, 0u, 5u, RTS, RTS`.
+
+The design was mapped by a workflow on 2026-12-14 and checked by a second one, in which three reviewers tried to refute every claim. The probes are in `$XT13/../wf-nested/` and `$XT13/../wf-verify/`: hand-written ops linked against an ASan/UBSan build, idlc output, xmltype runs and a regenerated C++ header.
+
+#### 2. Per area
+
+**cdrstream: no change needed for correctness.**
+- `ARR|SUBTYPE_ARR` is a documented op form (`dds_opcodes.h:317-318`, `:594`). Every walker treats it like the other element-program subtypes:
+  - write (`dds_cdrstream_write.part.h:485-493`), read (`dds_cdrstream.c:4249-4256`), normalize (`:6190-6260`), skip (`:8466-8484`);
+  - getsize (`:3096-3104`), free (`:7956-7965`), print (`:9278-9293`), ops info (`:1561`);
+  - key size (`:9933-9940`, `:10083-10088`) and keyhash (`keys.part.h:58-61`, `:107-140`).
+- `is_dheader_needed` (`:793-796`) decides per op: the outer level gets a DHEADER, an inner array of primitives does not, and an inner BST array gets its own.
+- The probe covers 17 nested types, each next to its flattened equivalent, with no failures and no sanitizer reports. The types include inner STR, STU, ENU, BMK and SEQ levels, `char` followed by `long long L2[2]`, `@optional` and `@external` members, final, appendable and mutable structs, a union with plain and external cases, and keys `O2 k[2]`, `I2 k[2]` and `S2 k[2]`.
+  - It writes XCDR1 and XCDR2 in native, LE and BE order, normalizes with and without byte swap, reads into empty and filled samples, prints and frees.
+  - For keys it also extracts from data and from a key, with SAMPLE and KEYHASH, and reads keyhashes.
+- The XCDR2 bytes are exactly Connext's: `aoa_i` is `18000000` followed by 1..6, and `aoa_s` has the outer DHEADER 0x3e and inner DHEADERs 0x0f, 0x11 and 0x0e.
+- XCDR1 is byte-identical to the flattened form in every probed case, also with 8-byte elements after a `char` (`dds_cdr_get_align`, `:364-375`).
+- Try-construct works per level. With `x1[1][0]="toolong"` in `aoa_s`:
+  - no flags gives DISCARD;
+  - an inner `TYPE_TC_DEF` defaults the whole inner array;
+  - an inner `SUBTYPE_TC_DEF` defaults one element, and an inner `SUBTYPE_TC_TRIM` trims it;
+  - an outer `TYPE_TC_DEF` with the inner op DISCARD defaults the whole member;
+  - an `@optional` outer member with `TYPE_TC_DEF` becomes absent.
+- `construct_ctx_enter_adr` (`:1093-1112`) treats the inner ADR at offset 0 like a member ADR.
+- Old flattened descriptors are ordinary `ARR`-of-primitive or `ARR`-of-BST ops and keep working, so the runtime needs no switch.
+- Caveats, each covered by a test (§6):
+  - `dds_stream_read_key_impl` (`:8683-8711`) and the optimized key-list path abort on an `ARR` with a non-primitive subtype. That is unreachable only because `KEY_ARRAY_NONPRIM` forces `KEY_USE_REGULAR` for SAMPLE.
+  - KEYHASH serialization still takes the optimized key list under `KEY_USE_REGULAR` (`keys.part.h:96-107`). That reaches `write_arrBO` and works.
+  - Nesting shifts op indices, so MID-table entries (XCDR1 optional member headers, key order) and the PLM and KOF offsets after a nested member change.
+
+**A1: verifier hardening (recommended, G6).**
+- In `aggregate_elements_tryconstruct_valid` (`:1493-1499`), reject `SUBTYPE_TC` bits when the subtype is `ARR`.
+  - The check keys on the subtype, so it also covers `SEQ|SUBTYPE_ARR` and `BSQ|SUBTYPE_ARR`. idlc emits those today, but never with `SUBTYPE_TC` (`set_try_construct` returns for an array alias, `libidlc__descriptor.c:568-`), and the typebuilder's `get_type_flags` has no `ARR` case (`ddsi_typebuilder.c:1320-1361`). No deployed descriptor is rejected.
+  - Do not extend it to other subtypes: the typebuilder puts `SUBTYPE_TC` on `ARR|SUBTYPE_BSQ` (`ddsi_typebuilder.c:1474`).
+- Reject an `ARR|SUBTYPE_ARR` with `FLAG_KEY` whose inner ADR lacks `FLAG_KEY`.
+  - Without the inner flag, `dds_cdrstream_desc_init` accepts the descriptor, and the key silently shrinks to the outer DHEADER (4 bytes, `FIXED_KEY*` flags). `enter_adr` then sets `outside_key`, so a failure inside the key is contained instead of discarded, which can merge instances (probe `k.c`).
+  - Limit this check to `ARR|SUBTYPE_ARR`. Existing idlc output has keyed `ARR|SUBTYPE_SEQ` without an inner key flag (the `nested_collection_key` gap below), and those descriptors must keep loading.
+
+**A2: XCDR1 memcpy for arrays of primitive arrays (recommended, G4).**
+- Flattened `aoa_i` is memcpy-able today, and in XCDR2 only because its encoding is wrong. `dds_stream_check_optimize1` (`:1334`) reaches `default: return 0` (`:1401`) for `SUBTYPE_ARR`.
+- For XCDR1 only, accept `ARR|SUBTYPE_ARR` when the element program is a single inner `ARR` of 1/2/4/8/16BY at offset 0 (recursively), followed by RTS, with `ops[4] == inner_alen * prim_size`. Then call `check_optimize_impl(xcdr1, ops, prim_size, outer*inner, …)`. Inner BLN is not accepted.
+- This follows the XCDR1-only ENU and BMK cases (`:1383`, `:1392`). XCDR2 keeps returning 0.
+- `check_optimize_impl` uses `ops[1]`, the outer offset, so this reproduces the flattened values (`aoa_i` 24, `char` + `L2 x[2]` 40).
+
+**Typebuilder (always nested, no option).**
+- `ddsi_typebuilder.c:955-1001`, the `TK_ARRAY` case. Today the `while (true)` loop at `:966-978` unaliases the element, multiplies inner bounds into `bound` and keeps the innermost element mode that is not DISCARD. Replace it with one level:
+  - `bound` is the product of the array's own bounds only;
+  - the element type is not unaliased;
+  - the element mode is `typebuilder_tc_for (element_flags, el_type, DDSI_XT_TC_ELEMENT)`, with the TRIM mapping;
+  - then `typebuilder_add_type` for the element.
+- `TK_ALIAS` (`:1002-1005`) then reaches the inner `TK_ARRAY`, which applies the rule again. `typebuilder_tc_for` with TRIM calls `ddsi_xt_tc_valid_for`, which already unaliases and walks nested arrays (`ddsi_typewrap.c:1002-1004`).
+- Op emission for an `ARR` element exists (`:1505-1513`). It writes the jump and `elem_sz`, recurses with `flags & DDS_OP_FLAG_KEY` so the inner op inherits KEY, and puts no `SUBTYPE_TC` on the outer op. The inner op takes its own TC as `TYPE_TC`.
+- `elem_sz` becomes `sizeof(alias)`: 8 for I2, 10 for S2. Member offsets, sizes and alignment do not change, also for `char` + `long long L2[2]`.
+- Anonymous `PLAIN_ARRAY` of `PLAIN_ARRAY` (only in dynamic and received types) nests too, following the TypeObject (G3).
+- External union case `@external I2 a[3]`: JEQ4 word 3 becomes `sizeof(I2)` (`:1653-1654`), which then equals idlc's `sizeof (U_I2)`. The runtime ignores word 3 for `ARR` (`get_jeq4_type_size`, `dds_cdrstream.c:925-928`).
+  - Other external forms still differ between idlc and the typebuilder, today as after the change. For `@external I2 a`, idlc emits the size of the whole array and the typebuilder 4. For `@external I2x3 b`, idlc emits 24 and the nested typebuilder 8. For `@external long c[3]` and `@external string<5> d[2]`, idlc emits 0 and the typebuilder 4 and 6.
+  - This is harmless at run time, but `topic_desc` compares every word: the new datapoints avoid these forms, or a separate commit unifies word 3 first.
+- `typebuilder_may_fail_construction` (`:781-792`) and idlc's `may_fail_construction` (`libidlc__descriptor.c:679-687`) recurse into array elements, in the same commit (G5). Then `@try_construct(USE_DEFAULT) I2 x[3]` gets no meaningless `TYPE_TC_DEF`.
+- Rewrite the comments at `:956-962` and above `typebuilder_tc_for` (`:756-763`), which speak of flattening and the innermost element mode.
+
+**idlc: nested by default (`libidlc__descriptor.c`).**
+- **`emit_array` (`:1940`).** The squash loop (`:1970-1977`) moves to the legacy branch. In default mode, strip only non-array aliases and forwards: `add_typecode` (`:692-695`) then gives `SUBTYPE_ARR`, and the element is not simple.
+- **Inner levels need their own visit.** On revisit `emit_array` returns UNALIAS, and the visitor answers that with `idl_strip(ALIASES|ALIASES_ARRAY)`, which jumps to the innermost element (`libidl/src/visit.c:209-213`). Returning without UNALIAS, as `emit_sequence` does (`:1933`), would emit the outer `ARR` twice for a plain declarator whose type is an array alias (`I2x3 m`).
+- **Recommended (G2): a new libidl visitor signal `IDL_VISIT_ARRAY_ELEMENT` (1<<8).** It visits the element of the array that the node denotes, with non-array aliases and forwards stripped. That is `idl_type_spec(node)` for an array declarator, and otherwise `idl_type_spec(idl_strip(idl_type_spec(node), ALIASES|FORWARD))`.
+  - Then `emit_array` runs once per level, with the alias declarator as the node: offset 0, no field pushed. The inner levels reuse the path that `sequence<I2>` already takes.
+  - Bit 8 is free among the visit signals (`visit.h:66-91`), and the per-entry stack flags use bits 0-6. The define resolves the FIXME at `visit.h:94`. idlcxx uses only TYPE_SPEC, REVISIT and DONT_RECURSE, so the change is additive.
+  - Alternative without a libidl change: emit all level headers in one `emit_array` call, push one frame holding the offsets of every level, and insert element sizes and RTSs innermost-first on revisit, with `shift_enum_metadata_offsets` per level. That keeps libidl's API unchanged but puts new index bookkeeping in one place. The flag is slightly less risky, because each level goes through per-node code that is already exercised.
+- **Try-construct.**
+  - Relax the assert at `:2018-2019` to `idl_is_sequence(stype->node) || idl_is_declarator(stype->node)`.
+  - At `:2058-2070`, add `else if (idl_is_declarator(stype->node)) tc = stype->elem_try_construct;`, as `emit_sequence` does (`:1873-1877`). `array_try_construct` (`:646-660`) then puts `TYPE_TC_DEF` on the inner `ARR` and applies the TRIM mapping per level.
+  - `array_element_try_construct`'s merge (`:670-675`) applies in legacy mode only. Rewrite its comment (`:661-669`), which says XCDR2 has a single DHEADER.
+- **`nested_collection_key` (`:1760-1780`)** tests `idl_is_array(stype->node)`, which is false for the frame of a plain declarator (`tree.c:3395-3402`). Test `idl_is_declarator(stype->node)` instead; array frames always hold declarators.
+  - For the topic key this is masked: `get_ctype_keys_adr` (`:2868-2882`) adds `FLAG_KEY` to the element ADR of every nested collection on the key path.
+  - The gap is a keyed member of a struct that is not on the topic-key path. It exists today for `@key Q2 z` with `typedef sequence<long> Q2[2]`: the inner SEQ lacks `FLAG_KEY`, where the typebuilder sets it (`ddsi_typebuilder.c:1509`, `:1578`). So the fix changes current idlc output for that form and removes an idlc/typebuilder mismatch. It is a separate commit (§7, commit 2).
+- **`stash_member_size` (`:299-400`).** In default mode the element size of a level is the C type of its direct element.
+  - The element of a level: for an array declarator (member or typedef), `idl_type_spec(node)`; for a non-array declarator, `idl_type_spec(idl_strip(idl_type_spec(node), ALIASES|FORWARD))`.
+  - Print the alias name when that element is a named typedef: `I2x3 m` needs `sizeof (I2)`. The current fallback would give the innermost `int32_t`, and `print_type(idl_type_spec(m))` would give `sizeof (I2x3)`; both are wrong.
+  - `arr_of_seq` (`sizeof (struct X)`) must also fire when the node is an array alias of an anonymous sequence. This is already a bug today: `typedef sequence<long> Q2[2]; struct S { sequence<Q2> y; };` generates `sizeof (dds_sequence_long)`, and the C file does not compile (probe `q/q.idl`). The fix applies in both modes and is a separate commit (§7, commit 3).
+  - Legacy mode keeps the innermost-alias logic.
+- **Unchanged:** TypeObjects and TypeInfo (`print_type_meta_ser` does not use the descriptor), the C types, `m_size` and `m_align`. **Changed:** ops, `nops`, and the KOF and `m_keys[].m_offset` values after a nested member.
+
+**idlc option `-f legacy-flat-typedef-arrays` (an idlc option is decided; name and placement recommended, G1).**
+- A C-generator option in `libidlc__generator.c:192-204`, next to `cdrstream-desc` (G1). It changes only the ops, which belong to the backend. CMake: `idlc_generate(... FEATURES legacy-flat-typedef-arrays)`, which `Generate.cmake:116-121` maps to `-f`.
+  - The precedent `-f legacy-union-member-ids` (`idlc.c:588-591`) is a core option. It is a `bool` field in `pstate->config` (`processor.h:83`), not an `IDL_FLAG_*` bit, because it changes the TypeObject.
+  - Plumbing: a field in `struct generator.config`; `generate_descriptor_impl_opts(…, const struct descriptor_opts *)`, with `generate_descriptor_impl` kept as a wrapper with defaults, so the existing tests (`libidlc/tests/test_common.c:45`, `descriptor.c:213`) do not change; `generate_descriptor` (`:3779-3797`) passes the config.
+- **What it does:** exactly the old behaviour of `emit_array` and `stash_member_size`: squashed dimensions with the merged element mode, and the innermost element size. A sequence of a typedef'd array still nests at the sequence level and flattens below it, as today.
+- **What it leaves alone:** TypeObjects, TypeInfo and TypeMap; the C types; key names and order; the descriptor flags that idlc emits. `FIXED_SIZE`, `FIXED_KEY*`, `KEY_ARRAY_NONPRIM` and `opt_size` are derived from the ops at run time, so they differ between the modes by construction.
+- **Scope:** every topic descriptor of one idlc invocation, including ops inlined from included files. Several invocations can mix modes in one application; document that it should be used uniformly.
+- **Help text:** "Flatten arrays whose elements are typedef'd arrays into one array in the serializer ops, as Cyclone DDS 11.1 and earlier do. Keeps XCDR2 compatible with those versions, at the cost of compatibility with the XTypes specification, other vendors and Cyclone's dynamic types (xmltype, Python). Type information is not affected." The manual does not list idlc `-f` options, so only `-h` changes.
+- No warning in either mode (G7): a default-mode warning would fire forever on correct IDL.
+
+#### 3. Shared infrastructure
+
+- The libidl visitor signal (G2), with a new libidl visitor test file and its CMake registration; libidl has no visitor tests yet.
+- `generate_descriptor_impl_opts` and the `descriptor_opts` struct, which later idlc options can reuse.
+
+#### 4. Wire and compatibility analysis
+
+**Data bytes, XCDR2 only.** XCDR1 sample bytes are identical in every combination.
+
+| Writer ↔ reader | Result |
+|---|---|
+| new idlc default, typebuilder (xmltype, Dynamic Type API, topics from discovered types), Connext, CoreDX | interoperate |
+| new default ↔ Cyclone ≤11.1, or new idlc with the option | broken (below) |
+| new idlc with the option ↔ ≤11.1 | interoperate |
+| new idlc with the option ↔ dynamic types of the same release | broken: the typebuilder has no option |
+
+- TypeIds are equal in both modes, so the endpoints match and the failure is silent: dropped samples and wrong values.
+  - A flattened reader misreads nested `aoa_i` without an error: xmltype gives `{24,1},{2,3},{4,5}` (probe `nested_aoa_i.bin`), as Cyclone did with Connext. It rejects nested `aoa_s`.
+  - A nested reader rejects flattened data in the common case, always for a final type whose only member is `aoa_i`. It can misread it when the first inner value happens to look like a valid DHEADER and more bytes follow: an appendable writer `{I2 x1[3]; long extra;}` with `x1[0][0]` = 24 is read by an appendable reader `{I2 x1[3];}` as `{2,3},{4,5},{6,77}` (probe `rev.c`). That needs trailing members, type evolution or variable-length members.
+- In mutable types the EMHEADER of such a member changes from length code 4 (NEXTINT) to 5 (ALSO_NEXTINT, `get_length_code_arr`, `dds_cdrstream.c:2540-2553`).
+- **Exposure.** A writer without an explicit data representation uses XCDR1 (`dds_ensure_valid_data_representation`, `dds_qos.c:901-955`), unless one of these applies:
+  - the type has `@optional` members, appendable or mutable parts, including mutable unions (`DDS_DATA_TYPE_DEFAULTS_TO_XCDR2_MASK`, `dds_data_type_properties.h:47`; `dds_cdrstream.c:1619-1620`, `:1748`, `:1877`);
+  - XCDR1 is unsupported for the type, e.g. a union whose enum or bitmask discriminator has USE_DEFAULT (`:1631-1636`), or a DLC outside an XCDR1-delimited scope (`:1878-1879`);
+  - `@data_representation(XCDR2)` restricts the type (`libidlc__descriptor.c:3484-3495`);
+  - idlc `-x appendable` or `-x mutable` makes unannotated types appendable or mutable.
+
+  Topics and readers allow both representations by default (`dds_qos.c:952`), so every reader is exposed to a remote writer that picks XCDR2, by QoS or because it is another vendor. `@external` does not force XCDR2. C++ (`idl_xcdr2_is_default`, `tree.c:1624-1660`) and Python (`_builder.py:331-350`) use the same rule.
+- Discovery and type lookup are unaffected: no built-in IDL has an array of typedef'd arrays. The TypeLookup IDL has typedef'd arrays (EquivalenceHash, NameHash, GuidPrefix_t) only as plain members, whose ops do not change.
+- **C descriptors generated by an older idlc keep their flattened ops on the new library**, because those are ordinary `ARR` ops. An application that upgrades only the library stays on the old encoding and cannot exchange XCDR2 for these types with dynamic types or Python of the same release. Hence the release note asks for regeneration.
+
+**Keys and keyhash.**
+- An `ARR|SUBTYPE_ARR` key sets `DDS_TOPIC_KEY_ARRAY_NONPRIM` (`dds_cdrstream.c:10083-10088`, `:10396`), so key handling takes the full-traversal paths.
+- The XCDR2 key, and with it the keyhash, changes:
+  - `typedef octet O2[2]; @key O2 k[2]`: the keyhash input becomes `00000004 01020304` instead of `01020304`. The type stays `FIXED_KEY_XCDR2_KEYHASH`.
+  - `aoa_i` as a key: 28 bytes instead of 24.
+  - `typedef long I2[2]; @key I2 k[2]`: 16 bytes become 20. The type loses `FIXED_KEY_XCDR2_KEYHASH` and switches to MD5, and it also loses `DDS_TOPIC_FIXED_KEY_XCDR2`, which selects the static 16-byte key buffer in serdata (`dds_serdata_default.c:283`). Every such sample now allocates its key. `FIXED_KEY` (XCDR1) stays.
+- The new hash is the one the spec and Connext use.
+- The keyhash is always computed from big-endian XCDR2, also for XCDR1 samples (CHANGELOG, "keyhash"), so the change also shows in XCDR1 traffic. Instance identity between old and new Cyclone does not depend on it, though:
+  - a receiver computes the key from the payload with its own ops;
+  - a received KeyHash is used only for messages without a payload (`ddsi_receive.c:2067-2087`), and only for `FIXED_KEY_XCDR2_KEYHASH` types (`dds_serdata_default.c:552-570`);
+  - a Cyclone writer always sends a payload, either the sample or the serialized key (`ddsi_transmit.c`); only other vendors send keyhash-only disposals, and those use the nested form, which the update now decodes correctly.
+- So keyed XCDR1 traffic still interoperates, and keyed XCDR2 traffic fails as above.
+
+**Performance.** Keys of these types take the slower key paths. The memcpy path is lost in XCDR2, which is unavoidable, and kept in XCDR1 by A2.
+
+**Printing.** `dds_stream_print_sample` and `print_key` change shape, e.g. `{{{1,2},{3,4},{5,6}}}`, and so does the printed EMHEADER length code.
+
+**C++ (cyclonedds-cxx), separate runtime.** It flattens today, like old C:
+- the generator computes "primitive" through array aliases (`idlcxx/src/streamers.c:634`, `:649`);
+- the runtime leaves out the DHEADER of an array nested directly in an array (`extended_cdr_v2_ser.cpp:336`).
+
+After this change C++ stays compatible with ≤11.1 and with C built with the option, and is incompatible with new default C, Python after its fix, Connext and CoreDX. Follow-up in cyclonedds-cxx, for the same release (G9):
+- a generator fix with `IDL_STRIP_ALIASES|IDL_STRIP_FORWARD`, as `unroll_sequence` (`:557-558`) already does;
+- the DHEADER decided in the generated code rather than in the runtime, so that already generated code does not become half fixed;
+- an idlcxx `-f legacy-flat-typedef-arrays` with the same name.
+
+Separately, a union in an array of unions loses its DHEADER in C++ (by reading). That is an existing C/C++ XCDR2 incompatibility, independent of this change.
+
+**Python (cyclonedds-python).**
+- Its ops come from the C typebuilder (`clayer/pysertype.c:850-861`), and every sample it writes or receives is normalized with them (`:195`, `:296-347`). Received samples are then deserialized by Python itself (`sub.py:193`, `:238`). Its own serializer flattens: `_builder.py:124-125` resolves a typedef to its subtype, and `:126-146` drop the outer header and clear the inner ones.
+- With the new libddsc:
+  - Python XCDR2 writes of these types normally fail in normalize. Depending on the data they can also pass, and then flattened bytes go on the wire without an error;
+  - received nested data is misread, or makes the deserializer raise.
+- So the cdds-py fix ships in the same release, and Python has no compatibility mode (G8).
+  - The fix keeps the outer header and the inner ones when the element resolves to an array. idlpy emits string forward references (`types.array['M.I2', 3]`), so the check must use the resolved type and handle a typedef of a typedef.
+  - A minimum-libddsc check needs new infrastructure. Decide whether it is a build-time check (CMake package version) or a run-time one. If the release keeps the 11.x soname, an older library can be picked up without notice.
+- Python's own TypeObject builder turns a received nested anonymous array into one multi-dimensional `pt.array` (`_xt_builder.py:755-758`, `:1514`). Its ops then differ from the sender's nested form. This is an edge case, but G3's "follow the TypeObject" does not hold for Python dynamic subscriptions.
+- `fuzz/fuzz_sample_deser/generate_idl.py:79-91` builds the XCDR2 seed corpus with cdds-py's serializer. Until cdds-py is fixed, seeds for random types with these arrays are flattened and rejected by normalize. That lowers fuzz quality; it does not break the build.
+
+#### 5. Decision points
+
+Reading A and the idlc option are decided (§1). These are recommendations, open until you confirm them:
+
+| Id | Recommendation |
+|---|---|
+| G1 | `-f legacy-flat-typedef-arrays`, a C-generator option; `-l cxx` and `-l py` reject it until they implement it. |
+| G2 | The libidl visitor signal `IDL_VISIT_ARRAY_ELEMENT`. |
+| G3 | An anonymous `PLAIN_ARRAY` of `PLAIN_ARRAY` nests, following the TypeObject. Only an array with several bounds is one array. |
+| G4 | A2, the XCDR1 memcpy, in the same series. |
+| G5 | `may_fail_construction` and `typebuilder_may_fail_construction` recurse into array elements, in the same commit. |
+| G6 | A1, both checks. |
+| G7 | No warnings. |
+| G8 | cdds-py fixed in lockstep, with a minimum libddsc version. |
+| G9 | cyclonedds-cxx fixed for the same release, with the same option name and the DHEADER decided in generated code. |
+| G10 | The option is kept through the next major release, documented as only for interoperability with Cyclone ≤11.1, and deprecated then. |
+
+#### 6. Tests
+
+All runs use `LSAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 CYCLONEDDS_URI="<General><Transport>fakeudp</Transport></General>"`.
+
+**cdrstream** (`src/core/ddsc/tests/cdrstream.c`): hand-written ops first, IDL once idlc nests.
+- `aoa_i` and `aoa_s` in XCDR1 and XCDR2, native, LE and BE. Expected XCDR2 LE bytes: `aoa_i` `18000000 01000000 … 06000000`; `aoa_s` with `{a,bb},{ccc,dddd},{e,f}` as Connext's payload in §5.3. XCDR1 equals the flattened bytes.
+- Normalize with byte swap, read round-trip, skip (an aoa member before a key member, on the optimized key-from-data path), getsize, free with an inner `STR` (LSan), print.
+- Keys `O2 k[2]` and `I2 k[2]` with `FLAG_KEY` on both ADRs:
+  - extract from data and from a key, XCDR1 to XCDR2, SAMPLE and KEYHASH;
+  - keyhash bytes `00000004 01020304`;
+  - descriptor flags: `KEY_ARRAY_NONPRIM`, and for `I2 k[2]` neither `FIXED_KEY_XCDR2_KEYHASH` nor `FIXED_KEY_XCDR2`; this pins the `KEY_USE_REGULAR` path that keeps `dds_stream_read_key_impl` away from its abort;
+  - KOF offset.
+- Try-construct per level, as in §2, including that the containment counts of normalize and read agree.
+- An `@optional` member after a nested member in a final struct, in XCDR1, where the MID table is used.
+- Mutable container: EMHEADER length code 5.
+- Verifier (A1): `SUBTYPE_TC` on `ARR|SUBTYPE_ARR` is rejected; a keyed `ARR|SUBTYPE_ARR` whose inner ADR lacks KEY is rejected; a keyed `ARR|SUBTYPE_SEQ` without an inner KEY still loads.
+- `CdrStreamOptimize.idl`: `aoa_i` has `opt_size_xcdr1 > 0` and `opt_size_xcdr2 == 0`; `aoa_s` has 0 for both; `char` + `L2 x[2]` has XCDR1 40.
+
+**Typebuilder** (`typebuilder.c`, `TypeBuilderTypes.idl`).
+- New `topic_desc` datapoints:
+  - an array of a typedef'd array, with primitive, bounded string, enum and struct elements;
+  - a typedef of a typedef (`I2b x[3]`), three levels (`I2x3 x[4]`), and `I2 i[2][2]`;
+  - the plain member `I2x3 m` (its outer element size is `sizeof (I2)`);
+  - `sequence<I2x3>`, and `typedef sequence<long> Q2[2]; Q2 x[3]`;
+  - union cases `I2 a[3]` and `@external I2 a[3]` (no other external array forms, see §2);
+  - `@key I2x3 k`, and a struct with `@key Q2 z` used as a non-key member (`nested_collection_key`);
+  - `@optional` and `@external` `I2 x[3]`;
+  - appendable and mutable containers;
+  - `md_i` and `md_s` as controls, which stay one `ARR`.
+- Existing datapoints whose ops change: t5 (`tda4 u32[400][500]`), t6 (f11, f12, f13, f17), t22 (f2, f3), t23 (`arr_s2 f1[2]`), t49 (`td49 u4[4]`, the only one that exercises the `arr_of_seq` size of an inner level, in a union case), `TypeBuilderArrayTryConstruct_t` (f12-f15, f18) and `TypeBuilderArrayTcFlatten_s`.
+- Existing tests whose expectations change:
+  - `array_try_construct_ops` (`:1476`): the flags of f12-f15 and f18 are split over the outer and inner ops;
+  - `array_published_forms` (`:1555`): count the inner ADRs, and expect length 2 at each level and `TYPE_TC_DEF` on the inner op. The anonymous nested `PLAIN_ARRAY` nests now;
+  - `array_tc_flatten` (`:1640`) becomes `array_tc_nested`: the expected `exp_r` row is the default for the whole inner array. Rename the module `TypeBuilderArrayTcFlatten`, and rewrite the comments in `TypeBuilderTypes.idl` at `:1245-1250` and `:1290-1295`, which say "flattened".
+- Try-construct per level from the TypeObject: outer element USE_DEFAULT with alias element DISCARD gives an inner `TYPE_TC_DEF`; alias element USE_DEFAULT gives an inner `SUBTYPE_TC_DEF`; TRIM at the member gives `SUBTYPE_TC_TRIM` on the innermost op only; `@try_construct(TRIM) SA x[3]`.
+- `topic_desc` compares idlc in default mode with the typebuilder. Its IDL must not be compiled with the option.
+
+**idlc** (`libidlc/tests/descriptor.c`).
+- Ops, `nops` and KOF for the forms above, in both modes.
+- In legacy mode, the ops of `I2 x1[3]` equal those of `long x1[3][2]`, as today.
+- Legacy-mode TypeInfo and TypeMap are byte-equal to default mode.
+- The `sequence<Q2>` case compiles (the `arr_of_seq` fix).
+- Tests that change behaviour but not their expectations: the xtest `idlc_test_bounded_str` (`str_arr_t f6[4]`, round-trips XCDR1, XCDR2 and keys through nested BST levels) and `descriptor.c:562` (`arrlong b[5]` inside `@key sub a[2][3]`, now through the key post-pass with `ARR|SUBTYPE_ARR`).
+
+**ddsc, legacy option.** A new `TypeBuilderLegacyArrays.idl`, compiled with `FEATURES legacy-flat-typedef-arrays` in `src/core/ddsc/tests/CMakeLists.txt`. Check the flattened ops, TypeInfo equal to the same IDL compiled normally, equal XCDR1 bytes, and today's XCDR2 bytes (`aoa_i` six ints without DHEADER, `aoa_s` DHEADER 0x32 then six strings).
+
+**xmltype** (`src/tools/xmltype/tests/typedef_arrays/`, with `xmltype_expect_output` and `-C`).
+- `-x 2` dumps of `aoa_i` and `aoa_s` contain the expected DHEADERs; `-x 1` dumps equal today's.
+- `.bin` inputs with Connext's payloads decode to the right values; the flattened `aoa_i` `.bin` is rejected.
+- A sequence of a typedef'd array (unchanged: BSQ DHEADER 0x17, then inner 0x0f), a union case, a typedef of a typedef, a key member, and the `md_*` controls.
+
+**Manual.** Repeat the §5.3 runs with Connext and CoreDX in the qubuntu24 VM, Cyclone built from the branch, in both directions. Run the cdds-py fuzz harness once Python is fixed.
+
+**Per commit.** Run `check_generated_sources` in commit 4. No static function may become unused in any commit, so that `WERROR=ON` builds (`CMakeLists.txt:67`, `:133`) pass at each step.
+
+#### 7. Commit plan
+
+1. **Test arrays of arrays in cdrstream.** Hand-written `ARR|SUBTYPE_ARR` ops, the cdrstream tests of §6, and A1. Emitted ops do not change.
+2. **Mark the elements of key collections in nested structs as key.** `nested_collection_key` tests for a declarator. Changes the ops of keyed array-of-sequence-alias members of structs off the topic-key path; a `topic_desc` datapoint for it. (Any time.)
+3. **Size inner sequences of arrays as structs.** The `arr_of_seq` fix in `stash_member_size`, with the `sequence<Q2>` test. Fixes generated C that does not compile today. (Any time.)
+4. **Serialize arrays of typedef'd arrays as nested arrays.** One commit, because `topic_desc` compares idlc with the typebuilder:
+   - the libidl visitor signal and its test;
+   - libidlc `emit_array` and `stash_member_size`, with try-construct per level;
+   - typebuilder `TK_ARRAY`, and G5 on both sides;
+   - the typebuilder, idlc and `TypeBuilderTypes.idl` changes of §6;
+   - the rewritten comments;
+   - `docs/dev/xtypes_relnotes.md:99-103`, from "Arrays of typedef'd arrays" on: "Arrays of typedef'd arrays are arrays of arrays: with `USE_DEFAULT` for the outer elements and `DISCARD` for the inner ones, an inner element that cannot be constructed gives the whole inner array its default value.";
+   - `CHANGELOG.rst`: remove the last two sentences of the existing try-construct bullet (`:195-200`, "Arrays of typedef'd arrays remain one array …"), and add the bullet below under "Limitations on backwards compatibility".
+5. **Add idlc option for flattened typedef'd arrays.** The option, its plumbing, the legacy idlc tests and the ddsc FEATURES test, with its own CHANGELOG bullet.
+6. **Copy XCDR1 arrays of primitive arrays directly.** A2, with the `CdrStreamOptimize.idl` cases. Between commits 4 and 6 the XCDR1 memcpy path for these arrays is missing; no existing test asserts it.
+7. **Check typedef'd arrays against the specified bytes.** The xmltype regression directory with hexdumps and the Connext `.bin` inputs.
+
+The visitor signal could be a commit of its own before 4, but it has no user until 4.
+
+**CHANGELOG bullet of commit 4** (draft):
+
+"Regenerate C topic descriptors for types with an array whose element type is a typedef'd array (e.g. `typedef long I2[2]; struct S { I2 x[3]; };`), also as a union case, sequence element or key. Their XCDR2 serialization now follows XTypes 1.3 §7.4.3.5: the outer array has a DHEADER, and so does every inner array whose elements are not primitive. Cyclone DDS 11.1 and earlier, the C++ binding until its matching release, and Python before its matching release flatten these arrays into one, which RTI Connext and TwinOaks CoreDX reject or misread. Type information does not change, so old and new endpoints still match, but in XCDR2 a reader can drop the samples or deliver wrong values. XCDR1 sample bytes do not change; the key hash of keys of such types does. Writers use XCDR2 by default for types with `@optional` members or appendable or mutable parts, and for types restricted to it with `@data_representation`; readers accept both. Descriptors generated by an older idlc keep the old encoding."
+
+Commit 5 adds: "`idlc -f legacy-flat-typedef-arrays` (CMake: `FEATURES legacy-flat-typedef-arrays`) keeps the flattened encoding in generated C, for XCDR2 compatibility with Cyclone DDS 11.1 and earlier. Dynamic types (the Dynamic Type API, XML types, topics built from discovered types, Python) always use the new encoding."
+
+**Outside this repository, in the same release:** the cdds-py serializer fix with its minimum libddsc version (required), and the cyclonedds-cxx generator fix with the matching idlcxx option.
+
+#### 8. Risks and open points
+
+- Mixed systems with ≤11.1 that use XCDR2 for these types fail silently. The option and the release note are the only mitigation; there is no detection.
+- `@external` union cases of array type: JEQ4 word 3 differs between idlc and the typebuilder for several forms (§2). Harmless today; unify it if a test needs those forms.
+- Not checked at other vendors: Fast DDS and OpenDDS; sequences of typedef'd arrays, typedef'd arrays as union cases, and typedefs of typedefs (all follow from the same rules).
