@@ -5,6 +5,7 @@ gen.*
 .settings/
 .vs/
 .vscode/
+.claude/
 build/
 build-*/
 *~
