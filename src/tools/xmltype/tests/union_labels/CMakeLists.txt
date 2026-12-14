@@ -114,3 +114,33 @@ foreach(ext appendable mutable)
   xmltype_case(union_labels_discard_representable_${ext} -E TC_EXT=${ext} DISC_KIND=Kind3
     -q type-consistency try-construct.xml UnionTC::DiscardWS/UnionTC::DiscardRS)
 endforeach()
+
+# A reader whose discriminator has USE_DEFAULT replaces C by A. If the
+# writer has no case for C, the reader's case for A gets its default value;
+# if the reader has no case for A, the writer's case for C is dropped. A
+# mutable union is delimited and has its cases as parameters, so the reader
+# handles both. A final union needs the same labels and default.
+foreach(ext final appendable)
+  xmltype_case(union_labels_use_default_defaulted_${ext} -E TC_EXT=${ext}
+    -q type-consistency try-construct.xml UnionTC::DefaultedWS/UnionTC::DefaultedRS)
+  xmltype_case(union_labels_use_default_truncated_${ext} -E TC_EXT=${ext}
+    -q type-consistency try-construct.xml UnionTC::TruncatedWS/UnionTC::TruncatedRS)
+endforeach()
+xmltype_case(union_labels_use_default_defaulted_mutable -E TC_EXT=mutable
+  -e defaulted-a.xml try-construct.xml UnionTC::DefaultedWS/UnionTC::DefaultedRS defaulted-c.xml)
+xmltype_case(union_labels_use_default_truncated_mutable -E TC_EXT=mutable
+  -e truncated-a.xml try-construct.xml UnionTC::TruncatedWS/UnionTC::TruncatedRS truncated-c.xml)
+
+# A mutable union bounds itself, so it needs no bound from its position: as
+# a member of a final or appendable struct followed by the guard, and as a
+# sequence element followed by another one.
+foreach(sext final appendable)
+  xmltype_case(union_labels_use_default_defaulted_mutable_in_${sext} -E TC_EXT=mutable TC_SEXT=${sext}
+    -e defaulted-a.xml try-construct.xml UnionTC::DefaultedWS/UnionTC::DefaultedRS defaulted-c.xml)
+  xmltype_case(union_labels_use_default_truncated_mutable_in_${sext} -E TC_EXT=mutable TC_SEXT=${sext}
+    -e truncated-a.xml try-construct.xml UnionTC::TruncatedWS/UnionTC::TruncatedRS truncated-c.xml)
+endforeach()
+xmltype_case(union_labels_use_default_defaulted_mutable_in_sequence -E TC_EXT=mutable
+  -e defaulted-qa.xml try-construct.xml UnionTC::DefaultedWQ/UnionTC::DefaultedRQ defaulted-qc.xml)
+xmltype_case(union_labels_use_default_truncated_mutable_in_sequence -E TC_EXT=mutable
+  -e truncated-qa.xml try-construct.xml UnionTC::TruncatedWQ/UnionTC::TruncatedRQ truncated-qc.xml)

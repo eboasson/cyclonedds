@@ -4469,15 +4469,26 @@ static bool xt_union_writer_unlabeled_invalid_disc_values_assignable (struct dds
   const struct xt_union_member *m1 = uctx->t1_disc_def_m;
   const uint32_t i1 = m1 ? xt_union_labels_member_index (&uctx->l1, m1) : 0;
   const uint32_t i2 = uctx->l2.def;
+
+  /* If one of the two selects no member, the reader either gets a member
+     that the writer did not send, or the writer sends a member that the
+     reader drops. A mutable union is delimited and its members are
+     parameters, so a reader handles both: the member it selects gets its
+     default value, and it skips a member it does not expect. */
+  const bool case_may_be_omitted = xt_get_extensibility (uctx->t1) == DDS_XTypes_IS_MUTABLE;
   if (!uctx->t2_def_m)
   {
-    if (!m1)
+    if (!m1 || case_may_be_omitted)
       return true;
     return xt_non_assignable_union_member (context, DDSI_NONASSIGN_MISSING_CASE, uctx->t1, uctx->t2, m1->id, m1, i1, NULL, 0, label);
   }
 
   if (!m1)
+  {
+    if (case_may_be_omitted)
+      return true;
     return xt_non_assignable_union_member (context, DDSI_NONASSIGN_MISSING_CASE, uctx->t1, uctx->t2, uctx->t2_def_m->id, NULL, 0, uctx->t2_def_m, i2, label);
+  }
 
   const struct xt_type *m2t = ddsi_xt_unalias (&uctx->t2_def_m->type->xt);
   struct xt_nonassign_path path;

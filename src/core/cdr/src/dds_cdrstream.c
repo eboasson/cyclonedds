@@ -1615,7 +1615,11 @@ static const uint32_t *dds_stream_get_ops_info_arr (const uint32_t *ops, uint32_
 ddsrt_nonnull_all
 static const uint32_t *dds_stream_get_ops_info_uni (const uint32_t *ops, bool top_level_key_scope, struct dds_cdrstream_ops_info *info, uint32_t value_bound_xcdrv, uint32_t tail_bound_xcdrv, bool at_tail, bool in_recursive, bool mutable_union)
 {
-  const uint32_t union_bound_xcdrv = value_bound_xcdrv | (at_tail ? tail_bound_xcdrv : 0u);
+  /* A mutable union bounds itself and its case wherever it is: a DHEADER and
+     member headers in XCDR2, a parameter list in XCDR1. Other unions depend
+     on the bound of their position. */
+  const uint32_t union_bound_xcdrv =
+    mutable_union ? XCDR12_REP : (value_bound_xcdrv | (at_tail ? tail_bound_xcdrv : 0u));
   if (mutable_union)
     info->data_types |= DDS_DATA_TYPE_DEFAULTS_TO_XCDR2;
   const enum dds_stream_typecode disc_type = DDS_OP_SUBTYPE (*ops);

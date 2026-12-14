@@ -716,3 +716,46 @@ CU_Test (ddsc_typewrap, union_writer_label_discarded, .init = unions_init, .fini
   set_disc_try_construct (&r, DDS_XTypes_TRY_CONSTRUCT_USE_DEFAULT);
   check_union_rw (gv, &r, &w, &tce, DDSI_NONASSIGN_INCOMPATIBLE_TYPE);
 }
+
+/* A reader whose discriminator has USE_DEFAULT replaces writer value C,
+   which its enum does not have, by its default value A. If the writer has
+   no member for C but the reader has one for A, the reader's member is
+   omitted (b); if the writer has one but the reader has none, the writer's
+   member is truncated (c). Mutable unions are delimited and their members
+   are parameters, so the reader handles both. A final union is not
+   delimited, and the label sets would have to be the same. */
+CU_Test (ddsc_typewrap, union_use_default_omitted_cases, .init = unions_init, .fini = typewrap_fini)
+{
+  struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+  const dds_type_consistency_enforcement_qospolicy_t tce = { .kind = DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION };
+  struct xt_enum_literal lit2[2], lit3[3];
+  struct ddsi_type e2, e3;
+  init_enum_disc (&e2, lit2, 2, 1);
+  init_enum_disc (&e3, lit3, 3, 2);
+  const struct union_spec rd_b = { 2, { C1 ("a", 1, 0, CT_LONG), C1 ("b", 2, 1, CT_LONG) } };
+  const struct union_spec wr_b = { 2, { C1 ("a", 1, 0, CT_LONG), C1 ("b", 2, 1, CT_LONG) } };
+  const struct union_spec rd_c = { 1, { C1 ("b", 1, 1, CT_LONG) } };
+  const struct union_spec wr_c = { 2, { C1 ("b", 1, 1, CT_LONG), CD ("d", 2, CT_LONG) } };
+  static const struct {
+    DDS_XTypes_UnionTypeFlag ext;
+    enum ddsi_non_assignability_code b, c;
+  } cases[] = {
+    { DDS_XTypes_IS_FINAL, DDSI_NONASSIGN_MISSING_CASE, DDSI_NONASSIGN_MISSING_CASE },
+    { DDS_XTypes_IS_APPENDABLE, DDSI_NONASSIGN_MISSING_CASE, DDSI_NONASSIGN_MISSING_CASE },
+    { DDS_XTypes_IS_MUTABLE, DDSI_NONASSIGN_ASSIGNABLE, DDSI_NONASSIGN_ASSIGNABLE }
+  };
+  for (size_t i = 0; i < sizeof (cases) / sizeof (cases[0]); i++)
+  {
+    struct test_union r, w;
+    build_union (&r, &rd_b, cases[i].ext, &e2, 3);
+    build_union (&w, &wr_b, cases[i].ext, &e3, 4);
+    /* A reader that drops samples with C needs no member for it */
+    check_union_rw (gv, &r, &w, &tce, DDSI_NONASSIGN_ASSIGNABLE);
+    set_disc_try_construct (&r, DDS_XTypes_TRY_CONSTRUCT_USE_DEFAULT);
+    check_union_rw (gv, &r, &w, &tce, cases[i].b);
+    build_union (&r, &rd_c, cases[i].ext, &e2, 5);
+    build_union (&w, &wr_c, cases[i].ext, &e3, 6);
+    set_disc_try_construct (&r, DDS_XTypes_TRY_CONSTRUCT_USE_DEFAULT);
+    check_union_rw (gv, &r, &w, &tce, cases[i].c);
+  }
+}

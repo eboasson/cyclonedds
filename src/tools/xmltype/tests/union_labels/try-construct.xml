@@ -2,8 +2,11 @@
 <!--
   Writer discriminator values that the reader's discriminator cannot hold.
   The writer's enum has C, the reader's does not. Each union is a member of
-  a mutable struct with a trailing guard. TC_EXT sets the extensibility of
-  the unions, DISC_KIND the enum of the reader that discards.
+  a struct with a trailing guard. TC_EXT sets the extensibility of the
+  unions, TC_SEXT that of the structs of the USE_DEFAULT unions (mutable by
+  default), DISC_KIND the enum of the reader that discards. A reader with
+  USE_DEFAULT replaces C by its default value A. The *Q structs have a
+  sequence of these unions instead.
 -->
 <dds>
   <types>
@@ -43,6 +46,50 @@
         </case>
       </union>
 
+      <!-- The writer has no case for C, the reader has one for A -->
+      <union name="DefaultedR" extensibility="${TC_EXT:?set TC_EXT}">
+        <discriminator type="nonBasic" nonBasicTypeName="Kind2" tryConstruct="use_default"/>
+        <case>
+          <caseDiscriminator value="A"/>
+          <member name="a" id="1" type="int32"/>
+        </case>
+        <case>
+          <caseDiscriminator value="B"/>
+          <member name="b" id="2" type="int32"/>
+        </case>
+      </union>
+      <union name="DefaultedW" extensibility="${TC_EXT:?set TC_EXT}">
+        <discriminator type="nonBasic" nonBasicTypeName="Kind3"/>
+        <case>
+          <caseDiscriminator value="A"/>
+          <member name="a" id="1" type="int32"/>
+        </case>
+        <case>
+          <caseDiscriminator value="B"/>
+          <member name="b" id="2" type="int32"/>
+        </case>
+      </union>
+
+      <!-- The writer's default case d has C, the reader has no case for A -->
+      <union name="TruncatedR" extensibility="${TC_EXT:?set TC_EXT}">
+        <discriminator type="nonBasic" nonBasicTypeName="Kind2" tryConstruct="use_default"/>
+        <case>
+          <caseDiscriminator value="B"/>
+          <member name="b" id="1" type="int32"/>
+        </case>
+      </union>
+      <union name="TruncatedW" extensibility="${TC_EXT:?set TC_EXT}">
+        <discriminator type="nonBasic" nonBasicTypeName="Kind3"/>
+        <case>
+          <caseDiscriminator value="B"/>
+          <member name="b" id="1" type="int32"/>
+        </case>
+        <case>
+          <caseDiscriminator value="default"/>
+          <member name="d" id="2" type="int32"/>
+        </case>
+      </union>
+
       <struct name="DiscardRS" extensibility="mutable">
         <member name="u" id="1" type="nonBasic" nonBasicTypeName="DiscardR"/>
         <member name="guard" id="2" type="uint32"/>
@@ -50,6 +97,38 @@
       <struct name="DiscardWS" extensibility="mutable">
         <member name="u" id="1" type="nonBasic" nonBasicTypeName="DiscardW"/>
         <member name="guard" id="2" type="uint32"/>
+      </struct>
+      <struct name="DefaultedRS" extensibility="${TC_SEXT:-mutable}">
+        <member name="u" id="1" type="nonBasic" nonBasicTypeName="DefaultedR"/>
+        <member name="guard" id="2" type="uint32"/>
+      </struct>
+      <struct name="DefaultedWS" extensibility="${TC_SEXT:-mutable}">
+        <member name="u" id="1" type="nonBasic" nonBasicTypeName="DefaultedW"/>
+        <member name="guard" id="2" type="uint32"/>
+      </struct>
+      <struct name="TruncatedRS" extensibility="${TC_SEXT:-mutable}">
+        <member name="u" id="1" type="nonBasic" nonBasicTypeName="TruncatedR"/>
+        <member name="guard" id="2" type="uint32"/>
+      </struct>
+      <struct name="TruncatedWS" extensibility="${TC_SEXT:-mutable}">
+        <member name="u" id="1" type="nonBasic" nonBasicTypeName="TruncatedW"/>
+        <member name="guard" id="2" type="uint32"/>
+      </struct>
+      <struct name="DefaultedRQ" extensibility="appendable">
+        <member name="u" type="nonBasic" nonBasicTypeName="DefaultedR" sequenceMaxLength="-1"/>
+        <member name="guard" type="uint32"/>
+      </struct>
+      <struct name="DefaultedWQ" extensibility="appendable">
+        <member name="u" type="nonBasic" nonBasicTypeName="DefaultedW" sequenceMaxLength="-1"/>
+        <member name="guard" type="uint32"/>
+      </struct>
+      <struct name="TruncatedRQ" extensibility="appendable">
+        <member name="u" type="nonBasic" nonBasicTypeName="TruncatedR" sequenceMaxLength="-1"/>
+        <member name="guard" type="uint32"/>
+      </struct>
+      <struct name="TruncatedWQ" extensibility="appendable">
+        <member name="u" type="nonBasic" nonBasicTypeName="TruncatedW" sequenceMaxLength="-1"/>
+        <member name="guard" type="uint32"/>
       </struct>
     </module>
   </types>

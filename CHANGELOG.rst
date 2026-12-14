@@ -397,6 +397,20 @@ Noteworthy bug fixes:
   require the reader's default case to be assignable from the writer's case,
   as if the label selected it. Older versions do not accept these pairs, so
   with an older peer the endpoints match on one side only.
+* A mutable union whose enum or bitmask discriminator has
+  ``@try_construct`` ``USE_DEFAULT`` can now be a sequence element or a
+  member of a final or appendable struct that is not its last member.
+  Creating a topic for such a type used to fail with a bad parameter error,
+  although such a union bounds itself and its case in XCDR1 and XCDR2.
+* A mutable union reader whose enum or bitmask discriminator has
+  ``@try_construct`` ``USE_DEFAULT`` now matches a writer that has a value
+  the reader cannot hold and that selects no case in the writer's type while
+  the reader's default discriminator value selects one, or the other way
+  around. The reader replaces the value by its default and gives its case
+  the default value of the case's type, or skips the writer's case, as it
+  already did for values that it can hold. Type matching used to reject
+  these pairs. Older versions still do, so with an older peer the endpoints
+  match on one side only.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------
