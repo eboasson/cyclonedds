@@ -755,6 +755,12 @@ Later: RES-9 (WP-R 9, after 8), TCE-2 (on WP-R's S6), REQUIRE_FULL_CONSUMPTION (
 - F14 (cxx, question): whether a key may contain an optional member (through a keyless nested struct) is not settled. The old maximum-size pass threw on an unset one; the new one does not.
 - F15 (cxx, found while fixing F7): C++ writes a `@mutable` union in XCDR2 as DHEADER, discriminator and case, without EMHEADERs; C rejects such a sample (`from_ser` returns NULL). A data interop defect between C++ and every other implementation for mutable unions.
 - F16 (cdds-py, found while fixing F7): the key hash differs from C's. The bytes agree, but the MD5-or-not decision uses `DDS_TOPIC_FIXED_KEY` (XCDR1 data) or `DDS_TOPIC_FIXED_KEY_XCDR2` instead of `DDS_TOPIC_FIXED_KEY_XCDR2_KEYHASH`, so it depends on the data representation; keys under 16 bytes are padded before MD5 (also with force_md5); keyless topics give zeros instead of the MD5 of the empty key. Recommendation: fix as F7, in the update.
+- F17 (to check): what the correct key hash of a keyless topic is. Implementations disagree:
+  - C gives the MD5 of the empty key (`d41d8cd98f00b204e9800998ecf8427e`), because `DDS_TOPIC_FIXED_KEY_XCDR2_KEYHASH` is set only for keyed types (`dds_cdrstream.c`, near the key-size computation);
+  - C++ gave 16 zero bytes until cxx 3ba3c77, which now follows C;
+  - cdds-py gives 16 zero bytes (part of F16).
+
+  7.6.8 is titled for keyed topics, yet its step 1 says to keep all members when there are no key members, which read literally hashes the whole sample. RTPS 9.6.3.8 has its own text on PID_KEY_HASH. Check both texts, what RTI Connext and CoreDX send for a keyless topic (in the VM), and whether Cyclone should send PID_KEY_HASH for keyless topics at all. Then align C, C++ and cdds-py on the answer. Until then C++ follows C.
 - Fixed on the way in stage 3: negative labels of 64-bit discriminators in the type builder (refused, consistent with idlc; 26a7a92f7); a mutable union with a USE_DEFAULT discriminator could not be a non-final member or a sequence element (250a40ec3); libidl read hexadecimal escapes with the digits a to f wrongly (9ac27c81c); idlc compared inherited member names case-sensitively (0dfe4d7ac).
 - Plan correction: idlc used to emit uint64 labels as negative labels only from 2^64-2^31 up, not from 2^63.
 
