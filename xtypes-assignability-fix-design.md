@@ -723,13 +723,36 @@ PR 3 does not depend on the others. PR 4 needs PR 2 (WP-C 1 and 3, R-1), PR 5 ne
 
 Later: RES-9 (WP-R 9, after 8), TCE-2 (on WP-R's S6), REQUIRE_FULL_CONSUMPTION (WP-P 4).
 
-**Found while implementing PR 4 stage 1 (2026-12-14), not yet scheduled.** All pre-existing; each needs its own fix and test:
+**Found while implementing PR 4 stage 1 (2026-12-14).** All pre-existing; each needs its own fix and test. F1 to F4 and F6 are done in PR 4 stage 3; F5 waits for PR 6:
 - F1 (cxx, idlcxx): `generate_member_properties` (`src/idlcxx/src/streamers.c`) evaluates `must_understand(type_spec)`, which is false for members of a named type (struct, typedef, `sequence<struct>`), so C++ writers never set the must-understand flag on the wire for them. Likely `must_understand(decl)`.
+  - Done (cxx 437ec4e): `must_understand(decl)`. Key members still get the flag only from an explicit annotation, as in C (left off because RTI rejects it on keys) and cdds-py.
 - F2 (cxx): in key mode the writer serialises no members of a keyless struct reached through a typedef, a union case or recursion, so the key and key hash of such topics are wrong (16 instead of 40 bytes in the probe). Fixing it changes C++ key hashes for those types: release note.
+  - Done (cxx bd4223d, with 5f48c9d first: writing any topic with a union key member threw in the maximum-size pass, and that pass also mishandled bounded sequences, optional, external and recursive members; it now uses the type alone). The release note is in the commit body: cxx has no changelog file.
 - F3 (cxx): in XCDR1 the reader treats an empty mutable member as absent; a key-mode round trip of a mutable struct holding an appendable keyless typedef'd struct fails.
+  - Done (cxx 59aee1b). The same bug was in XCDR2. The reproduction above no longer applies after F2; the lasting test uses an empty final struct.
 - F4 (core): `dds_lookup_instance` on a reader whose data representation is XCDR1 only returns 0 even for identical types; `dds_instance.c` (~:226, FIXME) uses the topic's sertype instead of the one derived for the representation.
+  - Done (0b17b0729): also `dds_instance_get_key` and `dds_unregister_instance_ih`, which tripped the assertion at `dds_serdata_default.c:828` in debug builds. Same defect as the 5.3 item on `dds_lookup_instance`.
 - F5 (core, PR 6): a final recursive type loaded from XML hits the assertion in `update_type_state_locked` (`ddsi_typelib.c:1442`). When PR 6 fixes it, add the recursive final pair to the xmltype group `key_mapping_final_key_member_set` (the C test `ddsc_typewrap.recursive_key_member_set` covers it meanwhile).
 - F6 (core, test): `ddsc_psmx_local_zero_copy` once reported a 2080-byte LeakSanitizer leak of the thread-local storage behind `ddsi_lookup_thread_state`; not reproduced alone.
+  - Done (54489de68): not a Cyclone leak. The test PSMX plugin never joined its receive thread, so the process could exit while that thread still held its thread-local block (2080 bytes), which LSan on arm64 macOS does not scan for running threads. The plugin now joins the thread. Reproduced with a delay before the fix.
+
+**Found while implementing PR 4 stage 3 (2026-12-14), not yet scheduled.** Pre-existing unless stated; each needs its own fix and test:
+- F7 (cxx, needs a decision): C++ key hashes differ from C's, and from 7.6.8, in four ways, all confirmed against the C library by `KeyHash.keyless_types_in_key_as_c`:
+  - C++ serialises the key with basic CDR and 8-byte maximum alignment, so a uint8 key followed by a uint64 key gets 7 padding bytes where C uses 3;
+  - C++ leaves out the XCDR2 DHEADER of sequences and arrays of non-primitive elements;
+  - `force_md5` hashes the 16-byte hash in C++ (`datatopic.hpp`) and the key bytes in C;
+  - for a key whose maximum size exceeds 16 bytes but whose actual size is less, C++ pads to 16 bytes before hashing, C hashes the bytes (`dds_serdata_default.c:896`).
+
+  The existing `KeyHash` tests pin the C++ behaviour. Recommendation: fix in the update (one break, X2), with a release note, after checking where a C++ key hash meets another implementation's (key hash in DATA, instance lookup across languages).
+- F8 (core): `dds_stream_read_xcdr1_pl` (`dds_cdrstream.c`, ~4905) skips zero-length parameters, so an optional empty-struct member in XCDR1 is read as absent while normalize accepts it as present. Confirmed with a probe; XCDR2 reads it as present. The core counterpart of F3.
+- F9 (cxx, unconfirmed): the XCDR1 writer pads the length of a member of a mutable struct to a multiple of 4, also for appendable values. C does not, because the padding can make an omitted trailing member look present to the reader.
+- F10 (core): the older validation warnings (extensibility differs from the base, unsorted enum literals and bitflags, "invalid type object") repeat on every attempt; apply `XT_WARN_INVALID_TYPE` and check their tests.
+- F11 (core): `ddsi_fini` never destroys `typelib_resolved_cond`; only the error path of `ddsi_init` does.
+- F12 (core, unconfirmed): dyntypelib seems to refuse enum-literal labels when the discriminator is a typedef of an enum ("Non enum type for literal values").
+- F13 (core): instance handles are not checked against the entity: `dds_instance_get_key` and `dds_unregister_instance_ih` with a handle created by an entity of the same topic in another representation still trip the assertion at `dds_serdata_default.c:828` in debug builds (release builds are fine: key bytes are always XCDR2), and the tkmap is shared by all topics of a domain, so a handle of another topic is converted with the wrong type.
+- F14 (cxx, question): whether a key may contain an optional member (through a keyless nested struct) is not settled. The old maximum-size pass threw on an unset one; the new one does not.
+- Fixed on the way in stage 3: negative labels of 64-bit discriminators in the type builder (refused, consistent with idlc; 26a7a92f7); a mutable union with a USE_DEFAULT discriminator could not be a non-final member or a sequence element (250a40ec3); libidl read hexadecimal escapes with the digits a to f wrongly (9ac27c81c); idlc compared inherited member names case-sensitively (0dfe4d7ac).
+- Plan correction: idlc used to emit uint64 labels as negative labels only from 2^64-2^31 up, not from 2^63.
 
 Every step carries its own tests and keeps the tree buildable. The intentionally inert commits are WP-C's plumbing commits 4 and 6 (idempotence and debug-assert tests), WP-EQ 1 (tested through a hook), WP-EQ 2 (the mode is plumbed through, but erases nothing yet) and WP-U 2 (its bits take effect in WP-EQ 3).
 
@@ -857,7 +880,7 @@ Per item:
 - `#pragma keylist` sets the key flag on the member itself, which all types that share the base then have. With `#pragma keylist LD a k` and `#pragma keylist LE e` on two structs derived from the same base, LE gets the keys a and e. idlc says nothing. `@key` is not affected.
 - `#pragma keylist D b` with `long b, c;` makes c a key as well, because the flag sits on the member that both declarators share. And `-f keylist`, documented as ignoring annotations, still counts `@key`.
 - A remote type that turns out to be invalid stops the match without any incompatible-QoS status, because endpoints are only evaluated again when a type becomes resolved (`update_type_state_locked`). The other side may see a match, and a reliable keep-all writer then blocks. Reporting TYPE_CONSISTENCY there would help with every type that WP-V refuses.
-- `dds_lookup_instance` fails, and a debug build then aborts in `dds_instance_get_key`, if only the endpoint QoS sets a data representation that differs from the topic's (`dds_serdata_default.c:828`, `dds_instance.c:287`). Found by a probe with flat types; cause not investigated.
+- `dds_lookup_instance` fails, and a debug build then aborts in `dds_instance_get_key`, if only the endpoint QoS sets a data representation that differs from the topic's (`dds_serdata_default.c:828`, `dds_instance.c:287`). Found by a probe with flat types; cause not investigated. **Same defect as F4, fixed in PR 4 stage 3.**
 - `processor.c:505-508` precedence bug.
 - cdds-py: its type builder sets USE_DEFAULT for a field annotation named `default` (`_xt_builder.py`, `_xt_member_flag`), but nothing public sets that annotation and idlpy does not emit `@try_construct`. If it is ever exposed, the Python deserializer has to construct contained values itself: it reads the normalized data, which keeps a value that the C reader replaces by its default or leaves absent as received (found 2026-12-12).
 - cdds-py: `md5(str)` TypeError (`_main.py:107`), no range check on sequential IDs, TK_STRING8 accepted, the A/B minimal hash mismatch.
@@ -2735,7 +2758,7 @@ Everything below lands in the update, and its changed match decisions go in the 
 
 **D2. Log level for non-canonical order (ENUM-2).**
 - Options: keep GVTRACE, like every other validation failure, or use GVWARNING.
-- A failed type is INVALID and sticky, so a warning fires once per type id.
+- A failed type is INVALID and sticky, so a warning fires once per type id. **Wrong (found in PR 4 stage 3):** a refused type is removed from the type library and validated again on the next attempt. The member-name refusals use a per-domain set of warned type ids (`XT_WARN_INVALID_TYPE`); the older warnings still repeat (F10).
 - **Recommendation:** GVWARNING, for the order violation only.
   - Its likely sources are a known Cyclone version range (dynamic API from 11.0.0, XML from 11.1.0) and possibly a foreign vendor (section 4). Users need to find it.
   - The message should name 7.3.4.5.
