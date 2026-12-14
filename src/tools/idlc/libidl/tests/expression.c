@@ -61,6 +61,7 @@
 #define UINT32(value) LITERAL(IDL_UINT32, .uint32 = (value))
 #define INT64(value) LITERAL(IDL_INT64, .int64 = (value))
 #define UINT64(value) LITERAL(IDL_UINT64, .uint64 = (value))
+#define STRING(value) LITERAL(IDL_STRING, .str = (char *) (value))
 
 static void
 test_expr(
@@ -100,6 +101,7 @@ test_expr(
 #define semantic_error     (IDL_RETCODE_SEMANTIC_ERROR)
 #define illegal_expression (IDL_RETCODE_ILLEGAL_EXPRESSION)
 #define out_of_range       (IDL_RETCODE_OUT_OF_RANGE)
+#define syntax_error       (IDL_RETCODE_SYNTAX_ERROR)
 
 struct expr {
   const char *str;
@@ -111,6 +113,13 @@ struct expr {
 static struct expr chr_exprs[] = {
   {  x " = 'c';",    ok,                  &CHAR('c')  },
   {  x " = '\\n';",  ok,                  &CHAR('\n') },
+  /* hexadecimal digits a-f are 10-15, in either case */
+  {  x " = '\\xa';",   ok,                &CHAR('\n') },
+  {  x " = '\\x4A';",  ok,                &CHAR('J')  },
+  {  x " = '\\xe9';",  ok,                &CHAR('\xe9') },
+  {  x " = '\\xFF';",  ok,                &CHAR('\xff') },
+  {  x " = '\\351';",  ok,                &CHAR('\xe9') },
+  {  x " = '\\xg';",   syntax_error,      NULL       },
   {  x " = \"c\";",  illegal_expression,   NULL       }
 };
 #undef x
@@ -120,6 +129,19 @@ CU_Test(idl_expression, character)
   const size_t n = (sizeof(chr_exprs)/sizeof(chr_exprs[0]));
   for (size_t i=0; i < n; i++)
     test_expr(chr_exprs[i].str, chr_exprs[i].ret, chr_exprs[i].val);
+}
+
+#define x "const string x"
+static struct expr str_exprs[] = {
+  {  x " = \"\\x41\\xe9\\xBc\\x7\";",  ok,  &STRING("A\xe9\xbc\x07") }
+};
+#undef x
+
+CU_Test(idl_expression, string_hex_escapes)
+{
+  const size_t n = (sizeof(str_exprs)/sizeof(str_exprs[0]));
+  for (size_t i=0; i < n; i++)
+    test_expr(str_exprs[i].str, str_exprs[i].ret, str_exprs[i].val);
 }
 
 #define x "const octet x"

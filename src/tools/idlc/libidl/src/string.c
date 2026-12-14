@@ -92,9 +92,9 @@ int idl_isdigit(int chr, int base)
   if (chr >= '0' && chr <= '9')
     num = (char) chr - '0';
   else if (chr >= 'a' && chr <= 'z')
-    num = (char) chr - 'a';
+    num = (char) chr - 'a' + 10;
   else if (chr >= 'A' && chr <= 'Z')
-    num = (char) chr - 'A';
+    num = (char) chr - 'A' + 10;
   return num != -1 && num < base ? num : -1;
 }
 
