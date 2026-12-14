@@ -109,6 +109,45 @@ module MENames {
   @appendable struct SeqC { sequence<PC> v; };
 };
 
+// Differences that change the type, which no erasure may leave out, in a
+// final struct that is a member of an appendable struct
+module MENegatives {
+  @final struct TC1 { @try_construct(DISCARD) string<5> s; };
+  @final struct TC2 { @try_construct(TRIM) string<5> s; };
+  @appendable struct OTC1 { TC1 c; };
+  @appendable struct OTC2 { TC2 c; };
+
+  @final struct EX1 { @external long x; };
+  @final struct EX2 { long x; };
+  @appendable struct OEX1 { EX1 c; };
+  @appendable struct OEX2 { EX2 c; };
+
+  @final struct BS1 { string<5> s; };
+  @final struct BS2 { string<6> s; };
+  @appendable struct OBS1 { BS1 c; };
+  @appendable struct OBS2 { BS2 c; };
+
+  @final struct BQ1 { sequence<long, 5> s; };
+  @final struct BQ2 { sequence<long, 6> s; };
+  @appendable struct OBQ1 { BQ1 c; };
+  @appendable struct OBQ2 { BQ2 c; };
+
+  @final struct BA1 { long s[5]; };
+  @final struct BA2 { long s[6]; };
+  @appendable struct OBA1 { BA1 c; };
+  @appendable struct OBA2 { BA2 c; };
+
+  // enums and bitmasks, each in a module of its own so that the literals
+  // can have the same names
+  module EnumBase { enum E { LA, LB }; @final struct S { E e; }; @appendable struct O { S s; }; };
+  module EnumValues { enum E { @value(0) LA, @value(2) LB }; @final struct S { E e; }; @appendable struct O { S s; }; };
+  module EnumBitBound { @bit_bound(8) enum E { LA, LB }; @final struct S { E e; }; @appendable struct O { S s; }; };
+  module EnumNames { enum E { LA, LX }; @final struct S { E e; }; @appendable struct O { S s; }; };
+  module MaskBase { bitmask B { FA, FB }; @final struct S { B b; }; @appendable struct O { S s; }; };
+  module MaskPositions { bitmask B { @position(0) FA, @position(2) FB }; @final struct S { B b; }; @appendable struct O { S s; }; };
+  module MaskNames { bitmask B { FA, FX }; @final struct S { B b; }; @appendable struct O { S s; }; };
+};
+
 // Types without anything to erase
 module MEMixed {
   @final union U switch (long) { case 1: long a; case 2: case 3: short b; default: double c; };

@@ -206,6 +206,28 @@ Dynamic Type API cannot be created. XTypes 1.4 adds 64-bit labels, which
 Cyclone does not support yet. Other implementations may refuse TypeObjects
 with such labels, or read them otherwise.
 
+## Strong assignability
+
+Where the writer's type is not delimited, XTypes 1.3 requires strong
+assignability: a final struct or union used as a member of a final or
+appendable struct or as the element of a collection must be equivalent to
+the reader's type, which means it must have the same minimal
+TypeIdentifier.
+[DDS-XTypes 1.3, §7.2.4.3](https://www.omg.org/spec/DDS-XTypes/1.3/PDF#page=76)
+Those identifiers also differ in things that do not change the type. By
+default Cyclone compares minimal identifiers derived with the following
+differences erased, at every depth:
+
+- The nested and automatic member id flags of structs and unions, which
+  `@nested` and `@autoid(HASH)` set and which say how a type was declared.
+- The order of the labels of a union case, and labels on the default case.
+
+`Compatibility/StrictAssignability` makes Cyclone require equal minimal
+identifiers, as 1.3 says and as Cyclone DDS 11.1 and older do. The relaxed
+comparison applies to a reader and a writer in the same domain instance
+and to endpoints of other vendors; endpoints of other Cyclone participants
+are compared strictly.
+
 ## Type discovery
 
 TypeLookup neither requests nor answers `getTypeDependencies`. With an

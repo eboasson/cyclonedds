@@ -10,19 +10,33 @@
 # SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
 #
 
+# An optional second argument is added to the configuration. A test with
+# a configuration of its own sets CYCLONEDDS_URI, which replaces any value
+# in the environment of ctest, also without the fake UDP transport.
 function(xmltype_test_properties test)
   set_tests_properties(${test} PROPERTIES
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
     LABELS xtypes
     TIMEOUT 20)
+  set(config "")
+  if(ARGC GREATER 1)
+    set(config "${ARGV1}")
+  endif()
   if(ENABLE_FAKEUDP)
-    set_property(TEST ${test} APPEND PROPERTY ENVIRONMENT
-      "CYCLONEDDS_URI=<General><Transport>fakeudp</Transport></General>")
+    set(config "<General><Transport>fakeudp</Transport></General>${config}")
+  endif()
+  if(config)
+    set_property(TEST ${test} APPEND PROPERTY ENVIRONMENT "CYCLONEDDS_URI=${config}")
   endif()
 endfunction()
 
+# STRICT selects the strict interpretation of strong assignability.
 function(xmltype_case name)
-  cmake_parse_arguments(CASE "" "TCE;XCDR" "" ${ARGN})
+  cmake_parse_arguments(CASE "STRICT" "TCE;XCDR" "" ${ARGN})
+  set(config "")
+  if(CASE_STRICT)
+    set(config "<Compatibility><StrictAssignability>true</StrictAssignability></Compatibility>")
+  endif()
   if(NOT DEFINED CASE_TCE)
     set(CASE_TCE 11001)
   endif()
@@ -32,7 +46,7 @@ function(xmltype_case name)
   foreach(x IN LISTS CASE_XCDR)
     set(test "xmltype_${name}_xcdr${x}")
     add_test(NAME ${test} COMMAND xmltype -x ${x} -c ${CASE_TCE} ${CASE_UNPARSED_ARGUMENTS})
-    xmltype_test_properties(${test})
+    xmltype_test_properties(${test} "${config}")
   endforeach()
 endfunction()
 
@@ -77,3 +91,4 @@ add_subdirectory(widening)
 add_subdirectory(must_understand)
 add_subdirectory(union_labels)
 add_subdirectory(member_names)
+add_subdirectory(minimal_equivalence)

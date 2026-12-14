@@ -57,6 +57,20 @@ void ddsi_xt_get_typeid_impl (const struct xt_type *xt, struct DDS_XTypes_TypeId
 #define DDSI_XT_ERASE_UNION_LABEL_ORDER     8u /**< labels of each union member in increasing (signed int32) order */
 #define DDSI_XT_ERASE_DEFAULT_MEMBER_LABELS 16u /**< no explicit labels on the default union member */
 
+/** @brief The erasures of the relaxed interpretation of strong assignability
+ *
+ * Where the writer's type is not delimited, XTypes 1.3 requires equal
+ * minimal identifiers. The relaxed interpretation compares erased minimal
+ * identifiers instead, with the erasures this returns. It is the one
+ * definition of that interpretation: two Cyclone participants that both
+ * announce it must apply the same erasures.
+ *
+ * @param[in] tce type consistency enforcement policy of the reader
+ * @return erasures (DDSI_XT_ERASE_...), not 0
+ * @component xtypes_wrapper */
+uint32_t ddsi_xt_relaxed_erasure (const dds_type_consistency_enforcement_qospolicy_t *tce)
+  ddsrt_nonnull_all;
+
 /** @brief The minimal identifier of a type with the erasures in ERASE
  *
  * Erased identifiers are derived from the type definitions, also where the
@@ -160,6 +174,9 @@ struct ddsi_non_assignability_reason {
   uint8_t t1_typekind;
   uint8_t t2_typekind;
   uint32_t id;
+  /* For WR_TYPE_NOT_DELIMITED in the strict interpretation, with details:
+     whether the relaxed interpretation would have accepted the pair */
+  bool equal_if_relaxed;
   bool detailed;
   bool path_truncated;
   char path[DDSI_NONASSIGN_REASON_PATH_BUFSZ];

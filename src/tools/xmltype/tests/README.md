@@ -40,7 +40,9 @@ The helper adds `-x 1` and `-x 2` in separate tests with the suffixes
 `_xcdr1` and `_xcdr2`. It also adds `-c 11001`, which forces type validation,
 permits widening, and ignores sequence and string bounds. Override these
 defaults with `XCDR 1` or `XCDR 2` to select one encoding, or with a setting
-such as `TCE 01001` to check sequence bounds.
+such as `TCE 01001` to check sequence bounds. `STRICT` selects the strict
+interpretation of strong assignability with
+`Compatibility/StrictAssignability`.
 
 Use `-e` with expected data expressed in the **reader's type**. A trailing
 field with a recognizable value helps catch misalignment after a skipped or
@@ -528,6 +530,19 @@ type library fails for a struct with a member named like a member of the
 base type of its base type, and for a union with a case named
 `discriminator`. Member names must be unique in a struct and its base
 types, and the name of the discriminator is reserved.
+
+## Minimal equivalence
+
+The [minimal equivalence cases](minimal_equivalence/CMakeLists.txt) use a
+final struct as the element of a bounded sequence, where XTypes 1.3
+requires strong assignability. A final struct is not delimited, so the
+minimal identifiers of the element types must be equal. By default Cyclone
+compares them with differences erased that do not change the type: the
+nested and automatic member id flags of structs and unions, the order of
+union labels and labels on the default case. A struct with automatically
+hashed member ids therefore matches one with the same ids given
+explicitly, unless `Compatibility/StrictAssignability` is set. Another
+member type is always incompatible.
 
 ## Tool behavior
 

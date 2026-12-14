@@ -490,6 +490,16 @@ Noteworthy bug fixes:
   topic, which Cyclone sends only to a remote Cyclone reader that asks for it
   (only readers using a custom sertype that requests it). Cyclone ignores the
   value it receives for a keyless topic.
+* A final struct or union that is a member of a final or appendable struct,
+  or the element of a collection, must have the same minimal TypeIdentifier
+  as the reader's type (XTypes 1.3, 7.2.4.3). Cyclone now ignores
+  differences in it that do not change the type: the nested and automatic
+  member id flags (``@nested``, ``@autoid(HASH)``) and the order of the
+  labels of a union case, also labels on the default case. Such types
+  failed to match before. ``Compatibility/StrictAssignability`` keeps the
+  strict comparison. The relaxed one applies between a reader and a writer
+  in one domain instance and with other vendors; other Cyclone
+  participants are compared strictly.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

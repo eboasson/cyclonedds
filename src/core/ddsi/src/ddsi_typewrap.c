@@ -251,6 +251,14 @@ struct xt_assignability_context {
   const struct xt_type *rd_topic, *wr_topic;
   /* Interpretation of strong assignability, the same for the whole check */
   enum ddsi_strong_assignability strong_assignability;
+  /* Erased minimal identifiers for the relaxed interpretation, also used in
+     the strict one to explain a failure if reason details are collected */
+  struct xt_erased_ids erased;
+  /* Whether the relaxed interpretation would accept the pair for which a
+     WR_TYPE_NOT_DELIMITED failure is being reported */
+  bool equal_if_relaxed;
+  /* Whether the erased identifiers of that pair could not be derived */
+  bool erased_unavailable;
   const struct xt_nonassign_path *path;
   struct ddsi_non_assignability_reason *reason;
   bool collect_reason_detail;
@@ -3783,8 +3791,19 @@ static void xt_nonassign_format_detail (const struct xt_assignability_context *c
   switch (code)
   {
     case DDSI_NONASSIGN_WR_TYPE_NOT_DELIMITED:
-      xt_nonassign_append (&cursor, end,
-                           "minimal identifiers differ and writer type is not delimited");
+      if (context->strong_assignability == DDSI_STRONG_ASSIGNABILITY_RELAXED && context->erased_unavailable)
+        xt_nonassign_append (&cursor, end,
+                             "minimal identifiers differ, erased identifiers unavailable (missing definition), and writer type is not delimited");
+      else if (context->strong_assignability == DDSI_STRONG_ASSIGNABILITY_RELAXED)
+        xt_nonassign_append (&cursor, end,
+                             "minimal identifiers differ, also after erasure, and writer type is not delimited");
+      else
+      {
+        xt_nonassign_append (&cursor, end,
+                             "minimal identifiers differ and writer type is not delimited");
+        if (reason->equal_if_relaxed)
+          xt_nonassign_append (&cursor, end, "; relaxed strong assignability would ignore this difference");
+      }
       break;
     case DDSI_NONASSIGN_NAME_HASH_DIFFERS:
       xt_nonassign_append (&cursor, end,
@@ -3871,6 +3890,7 @@ static bool xt_non_assignable_reason (const struct xt_assignability_context *con
 {
   reason->code = code;
   reason->id = id;
+  reason->equal_if_relaxed = code == DDSI_NONASSIGN_WR_TYPE_NOT_DELIMITED && context && context->equal_if_relaxed;
   reason->t1_id = t1->id.x;
   reason->t1_typekind = t1->_d;
   if (t2)
@@ -4244,6 +4264,21 @@ static bool xt_is_assignable_from_impl (struct ddsi_domaingv *gv, struct xt_assi
   return xt_is_assignable_from_view (gv, context, rd_xt, wr_xt, tce, XT_ASSIGN_ORDINARY);
 }
 
+static void xt_erased_ids_init (struct xt_erased_ids *ids, uint32_t erase, struct ddsrt_ehh *sorted_copy_memo);
+static void xt_erased_ids_fini (struct xt_erased_ids *ids);
+static const struct DDS_XTypes_TypeIdentifier *xt_erased_minimal_id (struct xt_erased_ids *ids, const struct xt_type *xt);
+
+/* Whether T1 and T2 have the same erased minimal identifiers, which leave out
+   the differences that the relaxed interpretation of strong assignability
+   ignores. False if either cannot be derived, and then *AVAILABLE is false. */
+static bool xt_is_equivalent_minimal_erased (struct xt_erased_ids *ids, const struct xt_type *t1, const struct xt_type *t2, bool *available)
+{
+  const struct DDS_XTypes_TypeIdentifier *id1 = xt_erased_minimal_id (ids, t1);
+  const struct DDS_XTypes_TypeIdentifier *id2 = id1 ? xt_erased_minimal_id (ids, t2) : NULL;
+  *available = id1 && id2;
+  return *available && ddsi_typeid_compare_acflag (id1, id2, true) == 0;
+}
+
 ddsrt_nonnull_all
 static bool xt_is_strongly_assignable_from (struct ddsi_domaingv *gv, struct xt_assignability_context *context, const struct xt_type *t1a, const struct xt_type *t2a, const dds_type_consistency_enforcement_qospolicy_t *tce)
 {
@@ -4255,8 +4290,31 @@ static bool xt_is_strongly_assignable_from (struct ddsi_domaingv *gv, struct xt_
   bool result;
   if (xt_is_delimited (gv, t2))
     result = xt_is_assignable_from_impl (gv, context, t1, t2, tce);
+  else if (context->strong_assignability == DDSI_STRONG_ASSIGNABILITY_RELAXED)
+  {
+    /* XTypes 1.3 requires equal minimal identifiers (7.2.4.3), but those
+       also differ in things that do not change the type: the relaxed
+       interpretation compares identifiers with these erased */
+    bool available;
+    if (xt_is_equivalent_minimal_erased (&context->erased, t1, t2, &available))
+      result = true;
+    else
+    {
+      context->erased_unavailable = !available;
+      result = xt_non_assignable (context, DDSI_NONASSIGN_WR_TYPE_NOT_DELIMITED, t1, t2, 0);
+      context->erased_unavailable = false;
+    }
+  }
   else
+  {
+    /* With details, also say whether the relaxed interpretation would
+       accept the pair: that explains a mismatch with a peer that is strict,
+       or with an older version, which always is */
+    bool available;
+    context->equal_if_relaxed = context->collect_reason_detail && xt_is_equivalent_minimal_erased (&context->erased, t1, t2, &available);
     result = xt_non_assignable (context, DDSI_NONASSIGN_WR_TYPE_NOT_DELIMITED, t1, t2, 0);
+    context->equal_if_relaxed = false;
+  }
   xt_nonassign_path_pop (context, &path);
   return result;
 }
@@ -5908,6 +5966,7 @@ bool ddsi_xt_is_assignable_from (struct ddsi_domaingv *gv, const struct xt_type 
   reason->t1_typekind = DDS_XTypes_TK_NONE;
   reason->t2_typekind = DDS_XTypes_TK_NONE;
   reason->id = 0;
+  reason->equal_if_relaxed = false;
   reason->detailed = false;
   reason->path_truncated = false;
   reason->path[0] = 0;
@@ -5922,6 +5981,7 @@ bool ddsi_xt_is_assignable_from (struct ddsi_domaingv *gv, const struct xt_type 
     .strong_assignability = strong_assignability,
     .reason = reason, .collect_reason_detail = (reason_flags & DDSI_NONASSIGN_REASON_DETAIL_PATH) != 0
   };
+  xt_erased_ids_init (&context.erased, ddsi_xt_relaxed_erasure (tce), sorted_copy_memo);
   bool assignable = xt_is_assignable_from_impl (gv, &context, rd_xt, wr_xt, tce);
   if (assignable)
   {
@@ -5939,6 +5999,7 @@ bool ddsi_xt_is_assignable_from (struct ddsi_domaingv *gv, const struct xt_type 
   ddsrt_ehh_free (context.visited);
   xt_typeid_gen_context_fini (&context.rd_ids.gen);
   xt_typeid_gen_context_fini (&context.wr_ids.gen);
+  xt_erased_ids_fini (&context.erased);
   if (sorted_copy_memo)
     ddsrt_ehh_free (sorted_copy_memo);
   if (assignable)
@@ -7085,6 +7146,12 @@ void ddsi_xt_get_typeid_impl (const struct xt_type *xt, struct DDS_XTypes_TypeId
     abort ();
   xt_typeid_gen_emit_typeid (&context, xt, ti, kind);
   xt_typeid_gen_context_fini (&context);
+}
+
+uint32_t ddsi_xt_relaxed_erasure (const dds_type_consistency_enforcement_qospolicy_t *tce)
+{
+  (void) tce;
+  return DDSI_XT_ERASE_TYPE_FLAGS | DDSI_XT_ERASE_UNION_LABEL_ORDER | DDSI_XT_ERASE_DEFAULT_MEMBER_LABELS;
 }
 
 ddsrt_nonnull_all

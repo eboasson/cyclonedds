@@ -18,6 +18,7 @@
 #include "dds/ddsrt/string.h"
 #include "dds/ddsi/ddsi_domaingv.h"
 #include "dds/ddsi/ddsi_typelib.h"
+#include "ddsi__typelib.h"
 #include "ddsi__typewrap.h"
 #include "ddsi__xt_impl.h"
 #include "test_util.h"
@@ -605,5 +606,284 @@ CU_Test (ddsc_typewrap, minimal_ids_pinned, .init = typewrap_init, .fini = typew
     ddsi_typeid_fini_impl (&emitted);
     me_type_fini (&t);
     ddsi_typeinfo_free (type_info);
+  }
+}
+
+/* Checks whether the topic types of DESC1 and DESC2 are assignable in both
+   directions, in the strict and in the relaxed interpretation of strong
+   assignability, and the reason if not */
+static void check_strong_assignability_mode (const dds_topic_descriptor_t *desc1, const dds_topic_descriptor_t *desc2, bool ignore_member_names, bool strict, bool relaxed)
+{
+  struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+  const dds_type_consistency_enforcement_qospolicy_t tce = {
+    .kind = DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION, .ignore_member_names = ignore_member_names
+  };
+  struct me_type t[2];
+  me_type_init (&t[0], desc1);
+  me_type_init (&t[1], desc2);
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  for (int dir = 0; dir < 2; dir++)
+  {
+    const struct me_type *rd = &t[dir], *wr = &t[1 - dir];
+    /* Minimal definitions, and one of them complete */
+    const struct xt_type *operands[][2] = {
+      { rd->minimal, wr->minimal }, { rd->complete, wr->minimal }, { rd->minimal, wr->complete }
+    };
+    for (size_t k = 0; k < sizeof (operands) / sizeof (operands[0]); k++)
+    {
+      enum ddsi_non_assignability_code strict_code = DDSI_NONASSIGN_ASSIGNABLE;
+      for (int mode = 0; mode < 2; mode++)
+      {
+        const enum ddsi_strong_assignability sa = mode ? DDSI_STRONG_ASSIGNABILITY_RELAXED : DDSI_STRONG_ASSIGNABILITY_STRICT;
+        const bool expected = mode ? relaxed : strict;
+        struct ddsi_non_assignability_reason reason;
+        const bool result = ddsi_xt_is_assignable_from (gv, operands[k][0], operands[k][1], &tce, sa, &reason, DDSI_NONASSIGN_REASON_DETAIL_PATH);
+        if (result != expected)
+          printf ("%s <= %s (%zu) %s: %s (%s)\n", rd->minimal == operands[k][0] ? "minimal" : "complete", wr->minimal == operands[k][1] ? "minimal" : "complete",
+                  k, mode ? "relaxed" : "strict", result ? "accepted" : "rejected", reason.detail);
+        CU_ASSERT_EQ (result, expected);
+        if (result)
+          continue;
+        if (mode == 0)
+        {
+          strict_code = reason.code;
+          /* The detail says whether the relaxed interpretation would accept
+             the pair */
+          if (relaxed)
+            CU_ASSERT_EQ (reason.code, DDSI_NONASSIGN_WR_TYPE_NOT_DELIMITED);
+          CU_ASSERT_EQ (reason.equal_if_relaxed, relaxed);
+          CU_ASSERT_EQ (strstr (reason.detail, "relaxed strong assignability would ignore") != NULL, relaxed);
+        }
+        else
+        {
+          /* A difference that the relaxed interpretation does not erase is
+             reported as in the strict one */
+          if (!strict)
+            CU_ASSERT_EQ (reason.code, strict_code);
+          CU_ASSERT (!reason.equal_if_relaxed);
+          if (reason.code == DDSI_NONASSIGN_WR_TYPE_NOT_DELIMITED)
+            CU_ASSERT (strstr (reason.detail, "also after erasure") != NULL);
+        }
+      }
+    }
+  }
+  ddsrt_mutex_unlock (&gv->typelib_lock);
+  me_type_fini (&t[0]);
+  me_type_fini (&t[1]);
+}
+
+/* Strong assignability, which applies where the writer's type is not
+   delimited, in its strict and relaxed interpretation. Each pair of topic
+   types has the same members, but a final type in a strong position differs
+   in something that relaxed strong assignability may ignore. Pairs that the
+   relaxed interpretation must reject have relaxed false. */
+CU_TheoryDataPoints (ddsc_typewrap, strong_assignability_mode) = {
+  CU_DataPoints (const dds_topic_descriptor_t *,
+    /* nestedness and automatic member ids */
+    &MEFlags_ON1_desc, &MEFlags_OH1_desc, &MEFlags_OU1_desc,
+    /* union labels in another order, labels on the default member */
+    &MELabels_S1_desc, &MELabels_Q1_desc, &MELabels_SD1_desc, &MELabels_SR1_desc,
+    /* aliases */
+    &MEAlias_AP1_desc, &MEAlias_SQ1_desc, &MEAlias_OT1_desc, &MEAlias_ORB_desc,
+    /* member names, ignored and not */
+    &MENames_SeqB_desc, &MENames_DirB_desc, &MENames_OUB_desc, &MENames_SeqB_desc, &MENames_DirB_desc,
+    /* the outermost alias is resolved in both interpretations */
+    &MEAlias_OAA1_desc,
+    /* negatives */
+    &MELabels_S3_desc, &MEAlias_NS1_desc, &MEAlias_NI1_desc, &MEAlias_OXB_desc, &MENames_SeqC_desc, &MEScc_OM_desc),
+  CU_DataPoints (const dds_topic_descriptor_t *,
+    &MEFlags_ON2_desc, &MEFlags_OH2_desc, &MEFlags_OU2_desc,
+    &MELabels_S2_desc, &MELabels_Q2_desc, &MELabels_SD2_desc, &MELabels_SR2_desc,
+    &MEAlias_AP2_desc, &MEAlias_SQ2_desc, &MEAlias_OT2_desc, &MEAlias_OWB_desc,
+    &MENames_SeqA_desc, &MENames_DirA_desc, &MENames_OUA_desc, &MENames_SeqA_desc, &MENames_DirA_desc,
+    &MEAlias_OAA2_desc,
+    &MELabels_S1_desc, &MEAlias_AP2_desc, &MEAlias_AP2_desc, &MEAlias_OWB_desc, &MENames_SeqA_desc, &MEScc_ON_desc),
+  CU_DataPoints (bool, /* ignore member names */
+    false, false, false,
+    false, false, false, false,
+    false, false, false, false,
+    true, true, true, false, false,
+    false,
+    false, false, false, false, true, false),
+  CU_DataPoints (bool, /* accepted in the strict interpretation */
+    false, false, false,
+    false, false, false, false,
+    false, false, false, false,
+    false, false, false, false, false,
+    true,
+    false, false, false, false, false, false),
+  CU_DataPoints (bool, /* accepted in the relaxed interpretation */
+    true, true, true,
+    true, true, true, true,
+    false, false, false, false,
+    false, false, false, false, false,
+    true,
+    false, false, false, false, false, false)
+};
+
+CU_Theory ((const dds_topic_descriptor_t *desc1, const dds_topic_descriptor_t *desc2, bool ignore_member_names, bool strict, bool relaxed),
+    ddsc_typewrap, strong_assignability_mode, .init = typewrap_init, .fini = typewrap_fini)
+{
+  check_strong_assignability_mode (desc1, desc2, ignore_member_names, strict, relaxed);
+}
+
+/* Differences that change the type are rejected in both interpretations,
+   for the same reason, whatever the relaxed interpretation erases */
+CU_Test (ddsc_typewrap, strong_assignability_not_erased, .init = typewrap_init, .fini = typewrap_fini)
+{
+  static const struct {
+    const dds_topic_descriptor_t *a, *b;
+    bool ignore_member_names;
+  } pairs[] = {
+    /* try-construct and external flags */
+    { &MENegatives_OTC1_desc, &MENegatives_OTC2_desc, false },
+    { &MENegatives_OEX1_desc, &MENegatives_OEX2_desc, false },
+    /* bounds of strings, sequences and arrays */
+    { &MENegatives_OBS1_desc, &MENegatives_OBS2_desc, false },
+    { &MENegatives_OBQ1_desc, &MENegatives_OBQ2_desc, false },
+    { &MENegatives_OBA1_desc, &MENegatives_OBA2_desc, false },
+    /* enum literal values and bit bound, bitmask flag positions */
+    { &MENegatives_EnumBase_O_desc, &MENegatives_EnumValues_O_desc, false },
+    { &MENegatives_EnumBase_O_desc, &MENegatives_EnumBitBound_O_desc, false },
+    { &MENegatives_MaskBase_O_desc, &MENegatives_MaskPositions_O_desc, false }
+  };
+  for (size_t i = 0; i < sizeof (pairs) / sizeof (pairs[0]); i++)
+  {
+    tprintf ("%s, %s, ignore member names %d\n", pairs[i].a->m_typename, pairs[i].b->m_typename, pairs[i].ignore_member_names);
+    check_strong_assignability_mode (pairs[i].a, pairs[i].b, pairs[i].ignore_member_names, false, false);
+  }
+}
+
+/* Erased identifiers need every definition reachable from a type, also
+   those the ordinary rules do not visit, such as the types of members of a
+   mutable struct that only one side has. Without them the relaxed
+   interpretation rejects the pair as the strict one does, and says why. */
+CU_Test (ddsc_typewrap, strong_assignability_missing_definition, .init = typewrap_init, .fini = typewrap_fini)
+{
+  struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+  const dds_type_consistency_enforcement_qospolicy_t tce = { .kind = DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION };
+  struct ddsi_type integer = { .refc = 1, .xt = { .kind = DDSI_TYPEID_KIND_FULLY_DESCRIPTIVE,
+    ._d = DDS_XTypes_TK_INT32, .id.x._d = DDS_XTypes_TK_INT32 } };
+  struct ddsi_type missing = { .refc = 1, .xt = { .kind = DDSI_TYPEID_KIND_MINIMAL, ._d = DDS_XTypes_TK_NONE } };
+  missing.xt.id.x._d = DDS_XTypes_EK_MINIMAL;
+  missing.xt.id.x._u.equivalence_hash[0] = 1;
+  /* As received, with minimal identifiers, the reader's type (0) and the
+     writer's (1): E = final {missing z}, M0 = mutable {long a},
+     M1 = mutable {long a; E e}, Fi = final {Mi m}, Oi = appendable {Fi f} */
+  struct xt_struct_member e_member, m_member[2][2], f_member[2], o_member[2];
+  struct ddsi_type e, m[2], f[2], o[2];
+  init_member (&e_member, 1, "z", &missing);
+  init_assignability_struct (&e, 20, DDS_XTypes_IS_FINAL, 1, &e_member);
+  struct ddsi_type *types[] = { &e, &m[0], &m[1], &f[0], &f[1], &o[0], &o[1] };
+  for (uint32_t i = 0; i < 2; i++)
+  {
+    init_member (&m_member[i][0], 1, "a", &integer);
+    init_member (&m_member[i][1], 2, "e", &e);
+    init_assignability_struct (&m[i], (uint8_t) (21 + i), DDS_XTypes_IS_MUTABLE, 1 + i, m_member[i]);
+    init_member (&f_member[i], 1, "m", &m[i]);
+    init_assignability_struct (&f[i], (uint8_t) (23 + i), DDS_XTypes_IS_FINAL, 1, &f_member[i]);
+    init_member (&o_member[i], 1, "f", &f[i]);
+    init_assignability_struct (&o[i], (uint8_t) (25 + i), DDS_XTypes_IS_APPENDABLE, 1, &o_member[i]);
+  }
+  for (size_t i = 0; i < sizeof (types) / sizeof (types[0]); i++)
+  {
+    types[i]->xt.kind = DDSI_TYPEID_KIND_MINIMAL;
+    types[i]->xt.id.x._d = DDS_XTypes_EK_MINIMAL;
+  }
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  for (int mode = 0; mode < 2; mode++)
+  {
+    const enum ddsi_strong_assignability sa = mode ? DDSI_STRONG_ASSIGNABILITY_RELAXED : DDSI_STRONG_ASSIGNABILITY_STRICT;
+    struct ddsi_non_assignability_reason reason;
+    CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &o[0].xt, &o[1].xt, &tce, sa, &reason, DDSI_NONASSIGN_REASON_DETAIL_PATH));
+    CU_ASSERT_EQ (reason.code, DDSI_NONASSIGN_WR_TYPE_NOT_DELIMITED);
+    CU_ASSERT (!reason.equal_if_relaxed);
+    CU_ASSERT_EQ (strstr (reason.detail, "erased identifiers unavailable (missing definition)") != NULL, mode == 1);
+    CU_ASSERT (strstr (reason.detail, "also after erasure") == NULL);
+  }
+  ddsrt_mutex_unlock (&gv->typelib_lock);
+}
+
+/* Adds a received minimal type object to the type library, returns the type
+   with a reference. The caller holds the type library lock. */
+static struct ddsi_type *add_received_minimal_typeobj (struct ddsi_domaingv *gv, const struct DDS_XTypes_TypeObject *to, ddsi_typeid_t *id)
+{
+  CU_ASSERT_EQ_FATAL (ddsi_typeobj_get_hash_id (to, id), DDS_RETCODE_OK);
+  struct ddsi_type *type;
+  CU_ASSERT_EQ_FATAL (ddsi_type_ref_id_locked (gv, &type, id), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (ddsi_type_add_typeobj (gv, type, to), DDS_RETCODE_OK);
+  return type;
+}
+
+/* A peer may put nestedness and automatic member ids in its minimal type
+   objects, as Cyclone itself does at the time of writing. A final type with
+   such a flag in a strong position is then assignable from and to the local
+   type without it only in the relaxed interpretation. The peer's type
+   objects are those of the local types with the flag added. */
+CU_Test (ddsc_typewrap, strong_assignability_unmasked_peer_typeobject, .init = typewrap_init, .fini = typewrap_fini)
+{
+  struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+  const dds_type_consistency_enforcement_qospolicy_t tce = { .kind = DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION };
+  const struct {
+    const dds_topic_descriptor_t *desc;
+    uint16_t flag;
+  } cases[] = {
+    /* appendable struct with a final struct member */
+    { &MEAlias_AP2_desc, DDS_XTypes_IS_NESTED },
+    /* final struct with a final union member */
+    { &MEFlags_OU2_desc, DDS_XTypes_IS_AUTOID_HASH }
+  };
+  for (size_t i = 0; i < sizeof (cases) / sizeof (cases[0]); i++)
+  {
+    struct me_type local;
+    me_type_init (&local, cases[i].desc);
+    const struct xt_type *inner = me_member (local.minimal, 0);
+    struct DDS_XTypes_TypeObject inner_to, outer_to;
+    ddsi_xt_get_typeobject_impl (inner, &inner_to);
+    ddsi_xt_get_typeobject_impl (local.minimal, &outer_to);
+    CU_ASSERT_EQ_FATAL (inner_to._d, DDS_XTypes_EK_MINIMAL);
+    if (inner_to._u.minimal._d == DDS_XTypes_TK_STRUCTURE)
+    {
+      CU_ASSERT_EQ (inner_to._u.minimal._u.struct_type.struct_flags, DDS_XTypes_IS_FINAL);
+      inner_to._u.minimal._u.struct_type.struct_flags |= cases[i].flag;
+    }
+    else
+    {
+      CU_ASSERT_EQ_FATAL (inner_to._u.minimal._d, DDS_XTypes_TK_UNION);
+      CU_ASSERT_EQ (inner_to._u.minimal._u.union_type.union_flags, DDS_XTypes_IS_FINAL);
+      inner_to._u.minimal._u.union_type.union_flags |= cases[i].flag;
+    }
+
+    ddsrt_mutex_lock (&gv->typelib_lock);
+    ddsi_typeid_t inner_id, outer_id;
+    struct ddsi_type *peer_inner = add_received_minimal_typeobj (gv, &inner_to, &inner_id);
+    CU_ASSERT_EQ_FATAL (outer_to._u.minimal._d, DDS_XTypes_TK_STRUCTURE);
+    struct DDS_XTypes_TypeIdentifier * const member_type_id = &outer_to._u.minimal._u.struct_type.member_seq._buffer[0].common.member_type_id;
+    CU_ASSERT_EQ_FATAL (member_type_id->_d, DDS_XTypes_EK_MINIMAL);
+    *member_type_id = inner_id.x;
+    struct ddsi_type *peer_outer = add_received_minimal_typeobj (gv, &outer_to, &outer_id);
+    CU_ASSERT_NEQ (ddsi_typeid_compare_impl (&peer_outer->xt.id.x, &local.minimal->id.x), 0);
+    CU_ASSERT_EQ (peer_outer->xt.kind, DDSI_TYPEID_KIND_MINIMAL);
+
+    const struct xt_type *operands[][2] = {
+      { local.minimal, &peer_outer->xt }, { &peer_outer->xt, local.minimal },
+      { local.complete, &peer_outer->xt }, { &peer_outer->xt, local.complete }
+    };
+    for (size_t k = 0; k < sizeof (operands) / sizeof (operands[0]); k++)
+    {
+      struct ddsi_non_assignability_reason reason;
+      CU_ASSERT (!ddsi_xt_is_assignable_from (gv, operands[k][0], operands[k][1], &tce, DDSI_STRONG_ASSIGNABILITY_STRICT, &reason, DDSI_NONASSIGN_REASON_DETAIL_PATH));
+      CU_ASSERT_EQ (reason.code, DDSI_NONASSIGN_WR_TYPE_NOT_DELIMITED);
+      CU_ASSERT (reason.equal_if_relaxed);
+      CU_ASSERT (ddsi_xt_is_assignable_from (gv, operands[k][0], operands[k][1], &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, 0));
+    }
+    ddsi_type_unref_locked (gv, peer_outer);
+    ddsi_type_unref_locked (gv, peer_inner);
+    ddsrt_mutex_unlock (&gv->typelib_lock);
+    ddsi_typeid_fini (&outer_id);
+    ddsi_typeid_fini (&inner_id);
+    ddsi_typeobj_fini_impl (&outer_to);
+    ddsi_typeobj_fini_impl (&inner_to);
+    me_type_fini (&local);
   }
 }

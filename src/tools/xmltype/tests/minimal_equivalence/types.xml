@@ -1,0 +1,38 @@
+<dds>
+  <types>
+    <module name="Equiv">
+      <!-- Final elements, which a sequence requires to be strongly
+           assignable. The explicit member id of ExplicitHash is the hashed
+           id of x, so it differs from AutoHash only in the type flags. -->
+      <struct name="AutoHash" extensibility="final" autoid="hash">
+        <member name="x" type="uint32"/>
+      </struct>
+      <struct name="ExplicitHash" extensibility="final">
+        <member name="x" id="31773853" type="uint32"/>
+      </struct>
+      <struct name="Plain" extensibility="final">
+        <member name="x" id="0" type="uint32"/>
+      </struct>
+      <struct name="Short" extensibility="final">
+        <member name="x" id="0" type="uint16"/>
+      </struct>
+
+      <struct name="AutoHashSeq" extensibility="mutable">
+        <member name="values" id="0" type="nonBasic" nonBasicTypeName="AutoHash" sequenceMaxLength="3"/>
+        <member name="guard" id="1" type="uint32"/>
+      </struct>
+      <struct name="ExplicitHashSeq" extensibility="mutable">
+        <member name="values" id="0" type="nonBasic" nonBasicTypeName="ExplicitHash" sequenceMaxLength="3"/>
+        <member name="guard" id="1" type="uint32"/>
+      </struct>
+      <struct name="PlainSeq" extensibility="mutable">
+        <member name="values" id="0" type="nonBasic" nonBasicTypeName="Plain" sequenceMaxLength="3"/>
+        <member name="guard" id="1" type="uint32"/>
+      </struct>
+      <struct name="ShortSeq" extensibility="mutable">
+        <member name="values" id="0" type="nonBasic" nonBasicTypeName="Short" sequenceMaxLength="3"/>
+        <member name="guard" id="1" type="uint32"/>
+      </struct>
+    </module>
+  </types>
+</dds>
