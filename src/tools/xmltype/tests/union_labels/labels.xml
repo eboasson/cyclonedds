@@ -1,0 +1,174 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Unions whose label sets agree or differ only in labels that cannot
+  change which member a value selects. Each is a member of a mutable struct
+  with a trailing guard, where ordinary assignability applies.
+-->
+<dds>
+  <types>
+    <module name="UnionLabels">
+      <!-- A final case with two labels, split in two cases -->
+      <union name="SplitR" extensibility="final">
+        <discriminator type="int32"/>
+        <case>
+          <caseDiscriminator value="1"/>
+          <caseDiscriminator value="2"/>
+          <member name="a" id="1" type="int32"/>
+        </case>
+      </union>
+      <union name="SplitW" extensibility="final">
+        <discriminator type="int32"/>
+        <case>
+          <caseDiscriminator value="1"/>
+          <member name="a" id="1" type="int32"/>
+        </case>
+        <case>
+          <caseDiscriminator value="2"/>
+          <member name="b" id="2" type="int32"/>
+        </case>
+      </union>
+      <!-- Label 1 of the default member is redundant -->
+      <union name="RedundantR" extensibility="final">
+        <discriminator type="int32"/>
+        <case>
+          <caseDiscriminator value="1"/>
+          <caseDiscriminator value="default"/>
+          <member name="a" id="1" type="int32"/>
+        </case>
+        <case>
+          <caseDiscriminator value="2"/>
+          <member name="b" id="2" type="int32"/>
+        </case>
+      </union>
+      <union name="RedundantW" extensibility="final">
+        <discriminator type="int32"/>
+        <case>
+          <caseDiscriminator value="default"/>
+          <member name="a" id="1" type="int32"/>
+        </case>
+        <case>
+          <caseDiscriminator value="2"/>
+          <member name="b" id="2" type="int32"/>
+        </case>
+      </union>
+      <!-- Only a default member, with different string bounds -->
+      <union name="DefaultOnlyR" extensibility="${DEFAULT_ONLY_EXT:?set DEFAULT_ONLY_EXT}">
+        <discriminator type="int32"/>
+        <case>
+          <caseDiscriminator value="default"/>
+          <member name="x" id="1" type="string" stringMaxLength="10"/>
+        </case>
+      </union>
+      <union name="DefaultOnlyW" extensibility="${DEFAULT_ONLY_EXT:?set DEFAULT_ONLY_EXT}">
+        <discriminator type="int32"/>
+        <case>
+          <caseDiscriminator value="default"/>
+          <member name="x" id="1" type="string" stringMaxLength="20"/>
+        </case>
+      </union>
+      <!-- Label 7 is the only one both have, on the default member of both -->
+      <union name="BothDefaultR" extensibility="appendable">
+        <discriminator type="int32"/>
+        <case>
+          <caseDiscriminator value="7"/>
+          <caseDiscriminator value="default"/>
+          <member name="a" id="1" type="int32"/>
+        </case>
+        <case>
+          <caseDiscriminator value="8"/>
+          <member name="b" id="2" type="int32"/>
+        </case>
+      </union>
+      <union name="BothDefaultW" extensibility="appendable">
+        <discriminator type="int32"/>
+        <case>
+          <caseDiscriminator value="7"/>
+          <caseDiscriminator value="default"/>
+          <member name="a" id="1" type="int32"/>
+        </case>
+        <case>
+          <caseDiscriminator value="9"/>
+          <member name="c" id="3" type="int32"/>
+        </case>
+      </union>
+      <!-- Label 7 selects a in both, but it is redundant in OneSidedW,
+           which maps every value to a. OneSidedW8 also has label 8. -->
+      <union name="OneSidedR" extensibility="appendable">
+        <discriminator type="int32"/>
+        <case>
+          <caseDiscriminator value="7"/>
+          <member name="a" id="1" type="int32"/>
+        </case>
+        <case>
+          <caseDiscriminator value="8"/>
+          <member name="b" id="2" type="int32"/>
+        </case>
+      </union>
+      <union name="OneSidedW" extensibility="appendable">
+        <discriminator type="int32"/>
+        <case>
+          <caseDiscriminator value="7"/>
+          <caseDiscriminator value="default"/>
+          <member name="a" id="1" type="int32"/>
+        </case>
+      </union>
+      <union name="OneSidedW8" extensibility="appendable">
+        <discriminator type="int32"/>
+        <case>
+          <caseDiscriminator value="7"/>
+          <caseDiscriminator value="default"/>
+          <member name="a" id="1" type="int32"/>
+        </case>
+        <case>
+          <caseDiscriminator value="8"/>
+          <member name="b" id="2" type="int32"/>
+        </case>
+      </union>
+
+      <struct name="SplitRS" extensibility="mutable">
+        <member name="u" id="1" type="nonBasic" nonBasicTypeName="SplitR"/>
+        <member name="guard" id="2" type="uint32"/>
+      </struct>
+      <struct name="SplitWS" extensibility="mutable">
+        <member name="u" id="1" type="nonBasic" nonBasicTypeName="SplitW"/>
+        <member name="guard" id="2" type="uint32"/>
+      </struct>
+      <struct name="RedundantRS" extensibility="mutable">
+        <member name="u" id="1" type="nonBasic" nonBasicTypeName="RedundantR"/>
+        <member name="guard" id="2" type="uint32"/>
+      </struct>
+      <struct name="RedundantWS" extensibility="mutable">
+        <member name="u" id="1" type="nonBasic" nonBasicTypeName="RedundantW"/>
+        <member name="guard" id="2" type="uint32"/>
+      </struct>
+      <struct name="DefaultOnlyRS" extensibility="mutable">
+        <member name="u" id="1" type="nonBasic" nonBasicTypeName="DefaultOnlyR"/>
+        <member name="guard" id="2" type="uint32"/>
+      </struct>
+      <struct name="DefaultOnlyWS" extensibility="mutable">
+        <member name="u" id="1" type="nonBasic" nonBasicTypeName="DefaultOnlyW"/>
+        <member name="guard" id="2" type="uint32"/>
+      </struct>
+      <struct name="BothDefaultRS" extensibility="mutable">
+        <member name="u" id="1" type="nonBasic" nonBasicTypeName="BothDefaultR"/>
+        <member name="guard" id="2" type="uint32"/>
+      </struct>
+      <struct name="BothDefaultWS" extensibility="mutable">
+        <member name="u" id="1" type="nonBasic" nonBasicTypeName="BothDefaultW"/>
+        <member name="guard" id="2" type="uint32"/>
+      </struct>
+      <struct name="OneSidedRS" extensibility="mutable">
+        <member name="u" id="1" type="nonBasic" nonBasicTypeName="OneSidedR"/>
+        <member name="guard" id="2" type="uint32"/>
+      </struct>
+      <struct name="OneSidedWS" extensibility="mutable">
+        <member name="u" id="1" type="nonBasic" nonBasicTypeName="OneSidedW"/>
+        <member name="guard" id="2" type="uint32"/>
+      </struct>
+      <struct name="OneSidedW8S" extensibility="mutable">
+        <member name="u" id="1" type="nonBasic" nonBasicTypeName="OneSidedW8"/>
+        <member name="guard" id="2" type="uint32"/>
+      </struct>
+    </module>
+  </types>
+</dds>

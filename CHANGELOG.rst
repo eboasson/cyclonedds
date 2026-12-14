@@ -266,6 +266,19 @@ Limitations on backwards compatibility:
   unions where such a label selects cases of incompatible types, which the
   reader used to misread, no longer match. Older versions still decide by
   the order, so with an older peer the endpoints may match on one side only.
+* Final unions now match if the same values select a non-default member in
+  both types and both or neither have a default member, as XTypes 1.3
+  Table 19 requires identical sets of labels. Type matching used to require
+  the same number of members and the same labels for each member id, so that,
+  for example, splitting a case, an explicit label on the default member, or
+  a union with only a default member gave unions that did not match. The
+  rules for members decide whether a label selects corresponding members.
+  Other unions still need a label in common, but it must now select a
+  non-default member in both types: an explicit label of a default member
+  selects that member also without the label. So ``{case 7: a; case 8: b}``
+  no longer matches ``{case 7: default: a}``, which maps every value to
+  ``a``, as ``{default: a}`` already did not. Older versions decide as
+  before, so with an older peer the endpoints may match on one side only.
 
 Noteworthy bug fixes:
 

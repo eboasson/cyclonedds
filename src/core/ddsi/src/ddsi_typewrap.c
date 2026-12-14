@@ -4224,30 +4224,52 @@ static const struct xt_union_member *xt_union_labels_select (const struct xt_uni
   return m ? m : xt_union_labels_default (ul);
 }
 
-/* Whether member I1 of the union of L1 has the same labels as member I2 of
-   the union of L2 */
+/* Whether the explicit labels of the non-default members of the two unions
+   are the same. If not, VALUE is the smallest label that only one of them
+   has. A label of the default member selects the member that the value
+   would select without it, so it does not count. */
 ddsrt_nonnull_all
-static bool xt_union_labels_member_equal (const struct xt_union_labels *l1, uint32_t i1, const struct xt_union_labels *l2, uint32_t i2)
+static bool xt_union_labels_same_set (const struct xt_union_labels *l1, const struct xt_union_labels *l2, int64_t *value)
 {
-  const struct xt_union_member *m1 = xt_union_labels_member (l1, i1), *m2 = xt_union_labels_member (l2, i2);
-  if (m1->label_seq._length != m2->label_seq._length)
-    return false;
-  for (uint32_t j = 0; j < m1->label_seq._length; j++)
-    if (xt_union_labels_explicit (l2, xt_union_label_value (l1->disc, m1->label_seq._buffer[j])) != m2)
+  uint32_t k1 = 0, k2 = 0;
+  while (true)
+  {
+    while (k1 < l1->n && l1->v[k1].member == l1->def)
+      k1++;
+    while (k2 < l2->n && l2->v[k2].member == l2->def)
+      k2++;
+    if (k1 == l1->n || k2 == l2->n)
+      break;
+    if (l1->v[k1].value != l2->v[k2].value)
+    {
+      *value = (l1->v[k1].value < l2->v[k2].value) ? l1->v[k1].value : l2->v[k2].value;
       return false;
-  return true;
+    }
+    k1++;
+    k2++;
+  }
+  if (k1 == l1->n && k2 == l2->n)
+    return true;
+  *value = (k1 < l1->n) ? l1->v[k1].value : l2->v[k2].value;
+  return false;
 }
 
-/* Whether some explicit label of one union is also an explicit label of
-   the other */
+/* Whether some value selects a non-default member in both unions through
+   an explicit label. For the same reason as in xt_union_labels_same_set,
+   a label of the default member does not count. */
 ddsrt_nonnull_all
-static bool xt_union_labels_any_common (const struct xt_union_labels *l1, const struct xt_union_labels *l2)
+static bool xt_union_labels_common (const struct xt_union_labels *l1, const struct xt_union_labels *l2)
 {
   uint32_t k1 = 0, k2 = 0;
   while (k1 < l1->n && k2 < l2->n)
   {
     if (l1->v[k1].value == l2->v[k2].value)
-      return true;
+    {
+      if (l1->v[k1].member != l1->def && l2->v[k2].member != l2->def)
+        return true;
+      k1++;
+      k2++;
+    }
     else if (l1->v[k1].value < l2->v[k2].value)
       k1++;
     else
@@ -4516,45 +4538,54 @@ static bool xt_is_assignable_from_enum (struct xt_assignability_context *context
   return true;
 }
 
-/* Whether an explicit label of reader member M1 is a writer discriminator
-   value that selects the writer's default member. */
 ddsrt_nonnull_all
-static bool xt_union_member_reaches_writer_default (const struct xt_union_assignability_ctx *uctx, const struct xt_union_member *m1)
+static bool xt_union_member_pair_assignable (struct ddsi_domaingv *gv, struct xt_assignability_context *context, const struct xt_union_assignability_ctx *uctx, const struct xt_union_member *m1, const struct xt_union_member *m2, struct xt_nonassign_label label, const dds_type_consistency_enforcement_qospolicy_t *tce)
 {
-  for (uint32_t j = 0; j < m1->label_seq._length; j++)
-  {
-    const int64_t value = xt_union_label_value (uctx->t1_disc, m1->label_seq._buffer[j]);
-    if ((uctx->t1_disc == uctx->t2_disc || xt_union_disc_value_valid (uctx->t2_disc, value)) &&
-        !xt_union_labels_explicit (&uctx->l2, value))
-      return true;
-  }
-  return false;
+  struct xt_nonassign_path path;
+  xt_nonassign_path_push (context, &path, XT_NONASSIGN_PATH_UNION_MEMBER,
+                          xt_nonassign_member_ref (&m1->detail, m1->id, xt_union_labels_member_index (&uctx->l1, m1)),
+                          xt_nonassign_member_ref (&m2->detail, m2->id, xt_union_labels_member_index (&uctx->l2, m2)), label);
+  const bool result = xt_is_assignable_from_impl (gv, context, ddsi_xt_unalias (&m1->type->xt), ddsi_xt_unalias (&m2->type->xt), tce);
+  xt_nonassign_path_pop (context, &path);
+  return result;
 }
 
 ddsrt_nonnull_all
 static bool xt_is_assignable_from_union_cases (struct ddsi_domaingv *gv, struct xt_assignability_context *context, const struct xt_union_assignability_ctx *uctx, const dds_type_consistency_enforcement_qospolicy_t *tce)
 {
   const struct xt_type *t1 = uctx->t1, *t2 = uctx->t2;
+  const bool final = xt_get_extensibility (t1) == DDS_XTypes_IS_FINAL;
 
-  /* Note that union members are ordered by their member index (=ordering in idl) and not by their member ID */
-  uint32_t i1_max = t1->_u.union_type.members.length, i2_max = t2->_u.union_type.members.length;
-  /* Rule: If T1 (and therefore T2) extensibility is final then the set of labels is identical. By marking it
-     non-assignable early if the number of labels is different, the remainder only needs to check that the
-     cases in T1 exist in T2. */
-  if (i1_max != i2_max && xt_get_extensibility (t1) == DDS_XTypes_IS_FINAL)
-    return xt_non_assignable (context, DDSI_NONASSIGN_MISSING_CASE, t1, t2, 0);
-  for (uint32_t i1 = 0; i1 < i1_max; i1++)
+  /* Rule: If T1 (and therefore T2) extensibility is final then the set of labels is identical. The default
+     label counts as a label, explicit labels of the default member do not: such a label selects the same member
+     with or without it. Under prevent_type_widening the same applies to the other extensibilities. */
+  if (final || tce->prevent_type_widening)
   {
-    struct xt_union_member *m1 = &t1->_u.union_type.members.seq[i1];
-    const struct xt_type *m1t = ddsi_xt_unalias (&m1->type->xt);
-    bool m2_id_match = false, m2_labels_match = true;
-    /* Rule: Any members in T1 and T2 that have the same name also have the same ID and any members
-       with the same ID also have the same name. */
-    if (!tce->ignore_member_names)
+    int64_t value;
+    if ((uctx->t1_def_m == NULL) != (uctx->t2_def_m == NULL))
+      return xt_non_assignable_union_member (context, DDSI_NONASSIGN_MISSING_CASE, t1, t2, uctx->t1_def_m ? uctx->t1_def_m->id : uctx->t2_def_m->id,
+                                             uctx->t1_def_m, uctx->l1.def, uctx->t2_def_m, uctx->l2.def, xt_nonassign_no_label ());
+    if (!xt_union_labels_same_set (&uctx->l1, &uctx->l2, &value))
     {
+      const struct xt_union_member *m1 = xt_union_labels_explicit (&uctx->l1, value), *m2 = xt_union_labels_explicit (&uctx->l2, value);
+      return xt_non_assignable_union_member (context, DDSI_NONASSIGN_MISSING_CASE, t1, t2, m1 ? m1->id : m2->id,
+                                             m1, m1 ? xt_union_labels_member_index (&uctx->l1, m1) : 0,
+                                             m2, m2 ? xt_union_labels_member_index (&uctx->l2, m2) : 0, xt_nonassign_label (value));
+    }
+  }
+
+  /* Rule: Any members in T1 and T2 that have the same name also have the same ID and any members
+     with the same ID also have the same name. Union members are ordered by their member index (the order
+     of declaration in IDL), not by their member ID. */
+  if (!tce->ignore_member_names)
+  {
+    const uint32_t i1_max = t1->_u.union_type.members.length, i2_max = t2->_u.union_type.members.length;
+    for (uint32_t i1 = 0; i1 < i1_max; i1++)
+    {
+      const struct xt_union_member *m1 = &t1->_u.union_type.members.seq[i1];
       for (uint32_t i2 = i1; i2 < i2_max + i1; i2++)
       {
-        struct xt_union_member *m2 = &t2->_u.union_type.members.seq[i2 % i2_max];
+        const struct xt_union_member *m2 = &t2->_u.union_type.members.seq[i2 % i2_max];
         if ((m1->id == m2->id) != xt_namehash_eq (&m1->detail.name_hash, &m2->detail.name_hash))
         {
           enum ddsi_non_assignability_code code;
@@ -4563,78 +4594,42 @@ static bool xt_is_assignable_from_union_cases (struct ddsi_domaingv *gv, struct 
         }
       }
     }
-    for (uint32_t i2 = i1; i2 < i2_max + i1; i2++)
+  }
+
+  /* Rule: If T1 and T2 both have default labels, the type associated with T1 default member is assignable from
+     the type associated with T2 default member. */
+  if (uctx->t1_def_m && uctx->t2_def_m &&
+      !xt_union_member_pair_assignable (gv, context, uctx, uctx->t1_def_m, uctx->t2_def_m, xt_nonassign_no_label (), tce))
+    return false;
+
+  /* Rule: If any non-default labels in T1 that select the default member in T2, the type of the member in T1 is
+     assignable from the type of the T2 default member. This holds per label: another label of the same T1
+     member may select an explicit T2 member. */
+  if (uctx->t2_def_m)
+  {
+    for (uint32_t k = 0; k < uctx->l1.n; k++)
     {
-      struct xt_union_member *m2 = &t2->_u.union_type.members.seq[i2 % i2_max];
-      const struct xt_type *m2t = ddsi_xt_unalias (&m2->type->xt);
-      if (m1->id == m2->id)
-        m2_id_match = true;
-
-      /* Rule: If T1 and T2 both have default labels, the type associated with T1 default member is assignable from
-          the type associated with T2 default member. */
-      if ((m1->flags & DDS_XTypes_IS_DEFAULT) && (m2->flags & DDS_XTypes_IS_DEFAULT))
-      {
-        struct xt_nonassign_path path;
-        xt_nonassign_path_push (context, &path, XT_NONASSIGN_PATH_UNION_MEMBER,
-                                xt_nonassign_member_ref (&m1->detail, m1->id, i1),
-                                xt_nonassign_member_ref (&m2->detail, m2->id, i2 % i2_max), xt_nonassign_no_label ());
-        const bool member_assignable = xt_is_assignable_from_impl (gv, context, m1t, m2t, tce);
-        xt_nonassign_path_pop (context, &path);
-        if (!member_assignable)
-          return false;
-      }
-
-      /* The default flag is part of the label set: a reader member that is
-         also the default selects values for which the writer sends no case. */
-      if (m1->id == m2->id &&
-          (!xt_union_labels_member_equal (&uctx->l1, i1, &uctx->l2, i2 % i2_max) ||
-           (m1->flags & DDS_XTypes_IS_DEFAULT) != (m2->flags & DDS_XTypes_IS_DEFAULT)))
-        m2_labels_match = false;
-    } /* loop T2 members */
-
-    /* Rule: If any non-default labels in T1 that select the default member in T2, the type of the member in T1 is
-      assignable from the type of the T2 default member. This holds per label: another label of the same T1
-      member may select an explicit T2 member. */
-    if (uctx->t2_def_m && xt_union_member_reaches_writer_default (uctx, m1))
-    {
-      struct xt_nonassign_path path;
-      xt_nonassign_path_push (context, &path, XT_NONASSIGN_PATH_UNION_MEMBER,
-                              xt_nonassign_member_ref (&m1->detail, m1->id, i1),
-                              xt_nonassign_member_ref (&uctx->t2_def_m->detail, uctx->t2_def_m->id, uctx->l2.def), xt_nonassign_no_label ());
-      const bool member_assignable = xt_is_assignable_from_impl (gv, context, m1t, ddsi_xt_unalias (&uctx->t2_def_m->type->xt), tce);
-      xt_nonassign_path_pop (context, &path);
-      if (!member_assignable)
+      const int64_t value = uctx->l1.v[k].value;
+      if ((uctx->t1_disc == uctx->t2_disc || xt_union_disc_value_valid (uctx->t2_disc, value)) &&
+          !xt_union_labels_explicit (&uctx->l2, value) &&
+          !xt_union_member_pair_assignable (gv, context, uctx, xt_union_labels_member (&uctx->l1, uctx->l1.v[k].member), uctx->t2_def_m, xt_nonassign_label (value), tce))
         return false;
     }
-
-    /* Rule: If T1 (and therefore T2) extensibility is final or prevent type widening is set then the
-       set of labels is identical. */
-    if ((xt_get_extensibility (t1) == DDS_XTypes_IS_FINAL || tce->prevent_type_widening) && (!m2_id_match || !m2_labels_match))
-      return xt_non_assignable_union_member (context, DDSI_NONASSIGN_MISSING_CASE, t1, t2, m1->id, m1, i1, NULL, 0, xt_nonassign_no_label ());
-  } /* loop T1 members */
+  }
 
   /* Rule: For all non-default labels in T2 that select some member in T1 (including selecting the member in T1’s
     default label), the type of the selected member in T1 is assignable from the type of the T2 member.  When
     a T2 discriminator value is invalid in T1 and the T1 discriminator has @try_construct(DEFAULT), the selected
     T1 member is the one selected by T1's discriminator default value. The labels of the default member of T2
-    are non-default labels, too. */
+    are non-default labels, too: the reader rule above does not see them. */
   for (uint32_t k = 0; k < uctx->l2.n; k++)
   {
     const int64_t value = uctx->l2.v[k].value;
     const uint32_t i2 = uctx->l2.v[k].member;
-    const struct xt_union_member *m2 = &t2->_u.union_type.members.seq[i2];
+    const struct xt_union_member *m2 = xt_union_labels_member (&uctx->l2, i2);
     const struct xt_union_member *m1 = xt_union_selected_reader_member (uctx, value);
-    if (m1)
-    {
-      struct xt_nonassign_path path;
-      xt_nonassign_path_push (context, &path, XT_NONASSIGN_PATH_UNION_MEMBER,
-                              xt_nonassign_member_ref (&m1->detail, m1->id, xt_union_labels_member_index (&uctx->l1, m1)),
-                              xt_nonassign_member_ref (&m2->detail, m2->id, i2), xt_nonassign_label (value));
-      const bool member_assignable = xt_is_assignable_from_impl (gv, context, ddsi_xt_unalias (&m1->type->xt), ddsi_xt_unalias (&m2->type->xt), tce);
-      xt_nonassign_path_pop (context, &path);
-      if (!member_assignable)
-        return false;
-    }
+    if (m1 && !xt_union_member_pair_assignable (gv, context, uctx, m1, m2, xt_nonassign_label (value), tce))
+      return false;
     if (!m1 && tce->prevent_type_widening)
       return xt_non_assignable_union_member (context, DDSI_NONASSIGN_MISSING_CASE, t1, t2, m2->id, NULL, 0, m2, i2, xt_nonassign_label (value));
   }
@@ -4645,8 +4640,10 @@ static bool xt_is_assignable_from_union_cases (struct ddsi_domaingv *gv, struct 
   if (uctx->t1_disc_tc == XT_TC_USE_DEFAULT && !xt_union_writer_unlabeled_invalid_disc_values_assignable (gv, context, uctx, tce))
     return false;
 
-  /* Rule: [extensibility is final], otherwise, they have at least one common label other than the default label. */
-  if (!xt_union_labels_any_common (&uctx->l1, &uctx->l2))
+  /* Rule: [extensibility is final], otherwise, they have at least one common label other than the default label.
+     Final unions have the same labels. A label of a default member does not count, as above: in either union
+     the value selects the same member with or without it. */
+  if (!final && !xt_union_labels_common (&uctx->l1, &uctx->l2))
     return xt_non_assignable (context, DDSI_NONASSIGN_NO_OVERLAP, t1, t2, 0);
   return true;
 }

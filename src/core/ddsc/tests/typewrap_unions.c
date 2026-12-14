@@ -179,3 +179,110 @@ CU_Test (ddsc_typewrap, union_unsorted_labels, .init = unions_init, .fini = type
   u_unsorted.labels[0][1] = 3;
   CU_ASSERT_EQ (ddsi_xt_validate (gv, &u_unsorted.type), DDS_RETCODE_BAD_PARAMETER);
 }
+
+/* Final unions match if their explicit labels of non-default members are
+   the same, and both or neither have a default member. Which member a
+   label selects is left to the rules for members. Explicit labels of a
+   default member do not count, also not when looking for a label that
+   other unions have in common. */
+CU_Test (ddsc_typewrap, final_union_label_sets, .init = unions_init, .fini = typewrap_fini)
+{
+  struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+  struct ddsi_type disc = { .refc = 1, .xt = { .kind = DDSI_TYPEID_KIND_FULLY_DESCRIPTIVE, ._d = DDS_XTypes_TK_INT32, .id.x._d = DDS_XTypes_TK_INT32 } };
+  const dds_type_consistency_enforcement_qospolicy_t tce = { .kind = DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION };
+  dds_type_consistency_enforcement_qospolicy_t tce_ignore_names = tce;
+  tce_ignore_names.ignore_member_names = true;
+  static const struct {
+    const char *descr;
+    DDS_XTypes_UnionTypeFlag ext;
+    struct union_spec a, b;
+    enum ddsi_non_assignability_code expected, expected_ignore_names;
+  } cases[] = {
+    { "a split case", DDS_XTypes_IS_FINAL,
+      { 1, { C2 ("a", 1, 1, 2, CT_LONG) } },
+      { 2, { C1 ("a", 1, 1, CT_LONG), C1 ("b", 2, 2, CT_LONG) } },
+      DDSI_NONASSIGN_UNKNOWN, DDSI_NONASSIGN_ASSIGNABLE },
+    { "member ids 0 and 1 against 1 and 2", DDS_XTypes_IS_FINAL,
+      { 2, { C1 ("a", 0, 1, CT_LONG), C1 ("b", 1, 2, CT_INT64) } },
+      { 2, { C1 ("a", 1, 1, CT_LONG), C1 ("b", 2, 2, CT_INT64) } },
+      DDSI_NONASSIGN_MEMBER_ID_DIFFERS, DDSI_NONASSIGN_ASSIGNABLE },
+    { "labels 1, 2 against 1, 3", DDS_XTypes_IS_FINAL,
+      { 2, { C1 ("a", 1, 1, CT_LONG), C1 ("b", 2, 2, CT_LONG) } },
+      { 2, { C1 ("a", 1, 1, CT_LONG), C1 ("b", 2, 3, CT_LONG) } },
+      DDSI_NONASSIGN_MISSING_CASE, DDSI_NONASSIGN_MISSING_CASE },
+    { "a default member in one", DDS_XTypes_IS_FINAL,
+      { 2, { C1 ("a", 1, 1, CT_LONG), C1 ("b", 2, 2, CT_LONG) } },
+      { 2, { C1 ("a", 1, 1, CT_LONG), CD1 ("b", 2, 2, CT_LONG) } },
+      DDSI_NONASSIGN_MISSING_CASE, DDSI_NONASSIGN_MISSING_CASE },
+    { "the same labels, and a default member in one", DDS_XTypes_IS_FINAL,
+      { 2, { C1 ("a", 1, 1, CT_LONG), C1 ("b", 2, 2, CT_LONG) } },
+      { 3, { C1 ("a", 1, 1, CT_LONG), C1 ("b", 2, 2, CT_LONG), CD ("c", 3, CT_LONG) } },
+      DDSI_NONASSIGN_MISSING_CASE, DDSI_NONASSIGN_MISSING_CASE },
+    { "a redundant label on the default member", DDS_XTypes_IS_FINAL,
+      { 2, { CD1 ("a", 1, 1, CT_LONG), C1 ("b", 2, 2, CT_LONG) } },
+      { 2, { CD ("a", 1, CT_LONG), C1 ("b", 2, 2, CT_LONG) } },
+      DDSI_NONASSIGN_ASSIGNABLE, DDSI_NONASSIGN_ASSIGNABLE },
+    { "only label 7 shared, on both default members", DDS_XTypes_IS_APPENDABLE,
+      { 2, { CD1 ("a", 1, 7, CT_LONG), C1 ("b", 2, 8, CT_LONG) } },
+      { 2, { CD1 ("a", 1, 7, CT_LONG), C1 ("c", 3, 9, CT_LONG) } },
+      DDSI_NONASSIGN_NO_OVERLAP, DDSI_NONASSIGN_NO_OVERLAP },
+    { "only label 7 shared, on one default member", DDS_XTypes_IS_APPENDABLE,
+      { 2, { C1 ("a", 1, 7, CT_LONG), C1 ("b", 2, 8, CT_LONG) } },
+      { 1, { CD1 ("a", 1, 7, CT_LONG) } },
+      DDSI_NONASSIGN_NO_OVERLAP, DDSI_NONASSIGN_NO_OVERLAP },
+    { "label 8 shared as well", DDS_XTypes_IS_APPENDABLE,
+      { 2, { C1 ("a", 1, 7, CT_LONG), C1 ("b", 2, 8, CT_LONG) } },
+      { 2, { CD1 ("a", 1, 7, CT_LONG), C1 ("b", 2, 8, CT_LONG) } },
+      DDSI_NONASSIGN_ASSIGNABLE, DDSI_NONASSIGN_ASSIGNABLE }
+  };
+  for (size_t i = 0; i < sizeof (cases) / sizeof (cases[0]); i++)
+  {
+    tprintf ("final_union_label_sets: %s\n", cases[i].descr);
+    struct test_union a, b;
+    build_union (&a, &cases[i].a, cases[i].ext, &disc, 1);
+    build_union (&b, &cases[i].b, cases[i].ext, &disc, 2);
+    /* Which member a label selects is the subject of the member rules */
+    if (cases[i].expected != DDSI_NONASSIGN_UNKNOWN)
+      check_union_pair (gv, &a, &b, &tce, cases[i].expected);
+    check_union_pair (gv, &a, &b, &tce_ignore_names, cases[i].expected_ignore_names);
+  }
+}
+
+/* A final union with only a default member has no label in common with
+   another, but it needs none. */
+CU_Test (ddsc_typewrap, final_default_only_union, .init = unions_init, .fini = typewrap_fini)
+{
+  struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+  struct ddsi_type disc = { .refc = 1, .xt = { .kind = DDSI_TYPEID_KIND_FULLY_DESCRIPTIVE, ._d = DDS_XTypes_TK_INT32, .id.x._d = DDS_XTypes_TK_INT32 } };
+  const dds_type_consistency_enforcement_qospolicy_t tce = { .kind = DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION };
+  dds_type_consistency_enforcement_qospolicy_t tce_ignore_bounds = tce;
+  tce_ignore_bounds.ignore_string_bounds = true;
+  const struct union_spec s10 = { 1, { CD ("x", 1, CT_STRING10) } };
+  const struct union_spec s20 = { 1, { CD ("x", 1, CT_STRING20) } };
+  const struct union_spec l = { 1, { CD ("x", 1, CT_LONG) } };
+  const struct union_spec s = { 1, { CD ("x", 1, CT_STRING) } };
+  const struct union_spec s10_extra = { 2, { CD ("x", 1, CT_STRING10), C1 ("y", 2, 1, CT_LONG) } };
+  struct ddsi_non_assignability_reason reason;
+  struct test_union u10, u20;
+
+  const DDS_XTypes_UnionTypeFlag ext[] = { DDS_XTypes_IS_FINAL, DDS_XTypes_IS_APPENDABLE, DDS_XTypes_IS_MUTABLE };
+  for (size_t i = 0; i < sizeof (ext) / sizeof (ext[0]); i++)
+  {
+    build_union (&u10, &s10, ext[i], &disc, 1);
+    build_union (&u20, &s20, ext[i], &disc, 2);
+    check_union_pair (gv, &u10, &u20, &tce_ignore_bounds, ext[i] == DDS_XTypes_IS_FINAL ? DDSI_NONASSIGN_ASSIGNABLE : DDSI_NONASSIGN_NO_OVERLAP);
+  }
+
+  build_union (&u10, &s10, DDS_XTypes_IS_FINAL, &disc, 1);
+  build_union (&u20, &s20, DDS_XTypes_IS_FINAL, &disc, 2);
+  CU_ASSERT (!union_assignable (gv, &u10, &u20, &tce, &reason));
+  CU_ASSERT_EQ (reason.code, DDSI_NONASSIGN_BOUND);
+  CU_ASSERT (union_assignable (gv, &u20, &u10, &tce, &reason));
+
+  struct test_union ul, us, ux;
+  build_union (&ul, &l, DDS_XTypes_IS_FINAL, &disc, 3);
+  build_union (&us, &s, DDS_XTypes_IS_FINAL, &disc, 4);
+  check_union_pair (gv, &ul, &us, &tce, DDSI_NONASSIGN_INCOMPATIBLE_TYPE);
+  build_union (&ux, &s10_extra, DDS_XTypes_IS_FINAL, &disc, 5);
+  check_union_pair (gv, &u10, &ux, &tce_ignore_bounds, DDSI_NONASSIGN_MISSING_CASE);
+}

@@ -217,6 +217,16 @@ mutable union sends only the discriminator for value 3. The reader then
 constructs its selected member with the default value, both in an ordinary
 field and in a struct key. Appendable unions use XCDR2 only.
 
+The [union label cases](union_labels/CMakeLists.txt) compare unions by the
+values that select their members. Final unions match if the same values
+select a non-default member and both or neither have a default member, so
+a redundant label on the default member and a union with only a default
+member match. Splitting a case changes the member that a label selects,
+which only `ignore_member_names` allows. Other unions need a value that
+selects a non-default member in both. A label shared only through the
+default member of one side, as in `{case 7: a; case 8: b}` against
+`{case 7: default: a}`, does not count.
+
 ## Key mapping
 
 Each writer instance must remain a distinct reader instance, so every
