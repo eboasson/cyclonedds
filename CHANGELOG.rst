@@ -390,6 +390,13 @@ Noteworthy bug fixes:
   versions do not accept these pairs, so with an older peer the endpoints
   match on one side only. Readers in the C++ binding need a matching update,
   otherwise they drop the samples of a writer that lacks such a member.
+* A union reader whose enum or bitmask discriminator has ``@try_construct``
+  ``DISCARD`` now matches a writer with a case label that the reader's
+  discriminator cannot hold, whatever the type of that case. The reader drops
+  such samples, so it never selects a case for them. Type matching used to
+  require the reader's default case to be assignable from the writer's case,
+  as if the label selected it. Older versions do not accept these pairs, so
+  with an older peer the endpoints match on one side only.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

@@ -26,6 +26,11 @@ module XSpaceEnumUnionRd {
     case 0: @id(0) long z;
     case B0: @id(1) long a;
   };
+
+  @appendable union discard_default_string switch (e) {
+    case A: @id(0) long a;
+    default: @id(20) string s;
+  };
 };
 
 module XSpaceEnumUnionWr {

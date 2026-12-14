@@ -104,3 +104,13 @@ foreach(ext appendable mutable)
   xmltype_case(union_rules_swapped_labels_${ext} -E RULES_EXT=${ext}
     -q type-consistency rules.xml UnionRules::SwappedBS/UnionRules::SwappedAS)
 endforeach()
+
+# A reader whose discriminator discards the values it cannot hold drops the
+# samples with C, so it does not matter that its default member could not
+# hold c. A reader whose enum has C would select d for it.
+foreach(ext appendable mutable)
+  xmltype_case(union_labels_discard_unrepresentable_${ext} -E TC_EXT=${ext}
+    -d discard-c.xml -e discard-a.xml try-construct.xml UnionTC::DiscardWS/UnionTC::DiscardRS discard-a.xml)
+  xmltype_case(union_labels_discard_representable_${ext} -E TC_EXT=${ext} DISC_KIND=Kind3
+    -q type-consistency try-construct.xml UnionTC::DiscardWS/UnionTC::DiscardRS)
+endforeach()

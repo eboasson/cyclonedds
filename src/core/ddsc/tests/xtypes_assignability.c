@@ -1280,6 +1280,51 @@ CU_Test (ddsc_xtypes_assignability, bitmask_uint_union_discriminator_try_constru
   do_test (&XSpaceEnumUnionRd_bitmask_uint_default_long_desc, NULL, &XSpaceEnumUnionWr_uint8_implicit_none_desc, NULL, false, 0, false, 0);
 }
 
+/* A reader whose discriminator discards the values it cannot hold drops
+   the samples with writer label C, so the type of c does not matter: the
+   reader's default member s, which C would otherwise select, cannot hold
+   it. The sample with label A that follows it arrives. */
+CU_Test (ddsc_xtypes_assignability, enum_union_discriminator_discard_skips_labels, .init = xtypes_assignability_init, .fini = xtypes_assignability_fini)
+{
+  char topic_name[100];
+  create_unique_topic_name ("ddsc_xtypes_assignability", topic_name, sizeof (topic_name));
+  dds_entity_t topic_wr = dds_create_topic (g_participant1, &XSpaceEnumUnionWr_extra_explicit_long_desc, topic_name, NULL, NULL);
+  CU_ASSERT_GT_FATAL (topic_wr, 0);
+  dds_entity_t topic_rd = dds_create_topic (g_participant2, &XSpaceEnumUnionRd_discard_default_string_desc, topic_name, NULL, NULL);
+  CU_ASSERT_GT_FATAL (topic_rd, 0);
+  dds_qos_t *qos = dds_create_qos ();
+  dds_qset_reliability (qos, DDS_RELIABILITY_RELIABLE, DDS_SECS (10));
+  dds_qset_history (qos, DDS_HISTORY_KEEP_ALL, 0);
+  dds_qset_data_representation (qos, 1, (dds_data_representation_id_t[]) { DDS_DATA_REPRESENTATION_XCDR2 });
+  dds_entity_t writer = dds_create_writer (g_participant1, topic_wr, qos, NULL);
+  CU_ASSERT_GT_FATAL (writer, 0);
+  dds_entity_t reader = dds_create_reader (g_participant2, topic_rd, qos, NULL);
+  CU_ASSERT_GT_FATAL (reader, 0);
+  dds_delete_qos (qos);
+  sync_reader_writer (g_participant2, reader, g_participant1, writer);
+  dds_return_t ret = dds_set_status_mask (reader, DDS_DATA_AVAILABLE_STATUS);
+  CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+
+  ret = dds_write (writer, &(XSpaceEnumUnionWr_extra_explicit_long) { ._d = XSpaceEnumUnionWr_C, ._u.c = 42 });
+  CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+  ret = dds_write (writer, &(XSpaceEnumUnionWr_extra_explicit_long) { ._d = XSpaceEnumUnionWr_A, ._u.a = 17 });
+  CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+
+  /* Delivery is in order, so the first sample was dropped if only the
+     second one is there */
+  CU_ASSERT_FATAL (reader_wait_for_status (g_participant2, reader, DDS_SECS (5)));
+  XSpaceEnumUnionRd_discard_default_string samples[2];
+  memset (samples, 0, sizeof (samples));
+  void *ptrs[2] = { &samples[0], &samples[1] };
+  dds_sample_info_t infos[2];
+  const int32_t n = dds_take (reader, ptrs, infos, 2, 2);
+  CU_ASSERT_EQ_FATAL (n, 1);
+  CU_ASSERT_FATAL (infos[0].valid_data);
+  CU_ASSERT_EQ (samples[0]._d, XSpaceEnumUnionRd_A);
+  CU_ASSERT_EQ (samples[0]._u.a, 17);
+  dds_sample_free (&samples[0], &XSpaceEnumUnionRd_discard_default_string_desc, DDS_FREE_CONTENTS);
+}
+
 static void count_historical_conversion_warnings (void *arg, const dds_log_data_t *msg)
 {
   if ((msg->priority & DDS_LC_WARNING) && strstr (msg->message, "failed in topic type conversion"))

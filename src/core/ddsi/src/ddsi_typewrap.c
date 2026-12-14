@@ -4352,12 +4352,27 @@ static int64_t xt_union_disc_default_value (const struct xt_type *disc_type)
   return 0;
 }
 
-/* The reader member that writer discriminator value VALUE selects */
+/* The reader member that writer discriminator value VALUE selects, or NULL
+   if it selects none. A value that the reader's discriminator cannot hold
+   becomes the default value of the discriminator under USE_DEFAULT. Under
+   DISCARD the reader drops the sample, so the value selects nothing and no
+   member type needs checking. Validation rejects TRIM on a discriminator and
+   the type builder reads it as DISCARD, so it is treated as DISCARD here
+   too, rather than trusting that this is unreachable. */
 ddsrt_nonnull_all
 static const struct xt_union_member *xt_union_selected_reader_member (const struct xt_union_assignability_ctx *uctx, int64_t value)
 {
-  if (uctx->t1_disc_tc == XT_TC_USE_DEFAULT && !xt_union_disc_value_valid (uctx->t1_disc, value))
-    return uctx->t1_disc_def_m;
+  if (!xt_union_disc_value_valid (uctx->t1_disc, value))
+  {
+    switch (uctx->t1_disc_tc)
+    {
+      case XT_TC_USE_DEFAULT:
+        return uctx->t1_disc_def_m;
+      case XT_TC_DISCARD:
+      case XT_TC_TRIM:
+        return NULL;
+    }
+  }
   return xt_union_labels_select (&uctx->l1, value);
 }
 
@@ -4712,8 +4727,9 @@ static bool xt_is_assignable_from_union_cases (struct ddsi_domaingv *gv, struct 
   /* Rule: For all non-default labels in T2 that select some member in T1 (including selecting the member in T1’s
     default label), the type of the selected member in T1 is assignable from the type of the T2 member.  When
     a T2 discriminator value is invalid in T1 and the T1 discriminator has @try_construct(DEFAULT), the selected
-    T1 member is the one selected by T1's discriminator default value. The labels of the default member of T2
-    are non-default labels, too: the reader rule above does not see them. */
+    T1 member is the one selected by T1's discriminator default value. With @try_construct(DISCARD), the reader
+    drops samples with that value, so it selects no member and there is nothing to check. The labels of the
+    default member of T2 are non-default labels, too: the reader rule above does not see them. */
   for (uint32_t k = 0; k < uctx->l2.n; k++)
   {
     const int64_t value = uctx->l2.v[k].value;

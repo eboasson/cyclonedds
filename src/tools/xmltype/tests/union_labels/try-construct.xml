@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Writer discriminator values that the reader's discriminator cannot hold.
+  The writer's enum has C, the reader's does not. Each union is a member of
+  a mutable struct with a trailing guard. TC_EXT sets the extensibility of
+  the unions, DISC_KIND the enum of the reader that discards.
+-->
+<dds>
+  <types>
+    <module name="UnionTC">
+      <enum name="Kind2" extensibility="appendable">
+        <enumerator name="A" value="0"/>
+        <enumerator name="B" value="1"/>
+      </enum>
+      <enum name="Kind3" extensibility="appendable">
+        <enumerator name="A" value="0"/>
+        <enumerator name="B" value="1"/>
+        <enumerator name="C" value="2"/>
+      </enum>
+
+      <!-- A reader that drops samples with C. With Kind3, C selects d,
+           which cannot hold c. -->
+      <union name="DiscardR" extensibility="${TC_EXT:?set TC_EXT}">
+        <discriminator type="nonBasic" nonBasicTypeName="${DISC_KIND:-Kind2}"/>
+        <case>
+          <caseDiscriminator value="A"/>
+          <member name="a" id="1" type="int32"/>
+        </case>
+        <case>
+          <caseDiscriminator value="default"/>
+          <member name="d" id="3" type="string"/>
+        </case>
+      </union>
+      <union name="DiscardW" extensibility="${TC_EXT:?set TC_EXT}">
+        <discriminator type="nonBasic" nonBasicTypeName="Kind3"/>
+        <case>
+          <caseDiscriminator value="A"/>
+          <member name="a" id="1" type="int32"/>
+        </case>
+        <case>
+          <caseDiscriminator value="C"/>
+          <member name="c" id="2" type="int32"/>
+        </case>
+      </union>
+
+      <struct name="DiscardRS" extensibility="mutable">
+        <member name="u" id="1" type="nonBasic" nonBasicTypeName="DiscardR"/>
+        <member name="guard" id="2" type="uint32"/>
+      </struct>
+      <struct name="DiscardWS" extensibility="mutable">
+        <member name="u" id="1" type="nonBasic" nonBasicTypeName="DiscardW"/>
+        <member name="guard" id="2" type="uint32"/>
+      </struct>
+    </module>
+  </types>
+</dds>

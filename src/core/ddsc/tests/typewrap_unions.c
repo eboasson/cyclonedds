@@ -8,6 +8,7 @@
 //
 // SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
 
+#include <assert.h>
 #include <string.h>
 
 #include "CUnit/Theory.h"
@@ -607,4 +608,111 @@ CU_Test (ddsc_typewrap, union_case_member_differs_reason, .init = unions_init, .
   CU_ASSERT_NEQ (strstr (reason.detail, "label 2 "), NULL);
   CU_ASSERT_NEQ (strstr (reason.detail, "y[id=20]"), NULL);
   CU_ASSERT_NEQ (strstr (reason.detail, "weight[id=30]"), NULL);
+}
+
+/* Checks the result with reader RD and writer WR, with EXPECTED as in
+   check_union_pair */
+static void check_union_rw (struct ddsi_domaingv *gv, struct test_union *rd, struct test_union *wr, const dds_type_consistency_enforcement_qospolicy_t *tce, enum ddsi_non_assignability_code expected)
+{
+  struct ddsi_non_assignability_reason reason;
+  const bool ok = union_assignable (gv, rd, wr, tce, &reason);
+  if (ok != (expected == DDSI_NONASSIGN_ASSIGNABLE) || (!ok && reason.code != expected))
+    printf ("expected %d, got %s (%d) %s %s\n", (int) expected, ok ? "assignable" : "not assignable", (int) reason.code, reason.path, reason.detail);
+  CU_ASSERT_EQ (ok, expected == DDSI_NONASSIGN_ASSIGNABLE);
+  if (!ok)
+    CU_ASSERT_EQ (reason.code, expected);
+}
+
+/* An appendable enum with literals A, B, ... with values 0, 1, ... */
+static void init_enum_disc (struct ddsi_type *t, struct xt_enum_literal *literals, uint32_t n, uint8_t id)
+{
+  static const char *names[] = { "A", "B", "C", "D" };
+  assert (n <= sizeof (names) / sizeof (names[0]));
+  for (uint32_t i = 0; i < n; i++)
+  {
+    literals[i] = (struct xt_enum_literal) { .value = (int32_t) i };
+    ddsrt_strlcpy (literals[i].detail.name, names[i], sizeof (literals[i].detail.name));
+    ddsi_xt_get_namehash (literals[i].detail.name_hash, names[i]);
+  }
+  *t = (struct ddsi_type) { .refc = 1, .xt = { .kind = DDSI_TYPEID_KIND_COMPLETE, ._d = DDS_XTypes_TK_ENUM,
+    ._u.enum_type = { .flags = DDS_XTypes_IS_APPENDABLE, .bit_bound = 32, .literals = { .length = n, .seq = literals } } } };
+  init_test_hash_id (&t->xt.id, id);
+}
+
+/* A bitmask of 8 bits with flags at positions 0, 1, ... */
+static void init_bitmask_disc (struct ddsi_type *t, struct xt_bitflag *flags, uint32_t n, uint8_t id)
+{
+  static const char *names[] = { "F0", "F1", "F2", "F3" };
+  assert (n <= sizeof (names) / sizeof (names[0]));
+  for (uint32_t i = 0; i < n; i++)
+  {
+    flags[i] = (struct xt_bitflag) { .position = (uint16_t) i };
+    ddsrt_strlcpy (flags[i].detail.name, names[i], sizeof (flags[i].detail.name));
+    ddsi_xt_get_namehash (flags[i].detail.name_hash, names[i]);
+  }
+  *t = (struct ddsi_type) { .refc = 1, .xt = { .kind = DDSI_TYPEID_KIND_COMPLETE, ._d = DDS_XTypes_TK_BITMASK,
+    ._u.bitmask = { .flags = DDS_XTypes_IS_FINAL, .bit_bound = 8, .bitflags = { .length = n, .seq = flags } } } };
+  init_test_hash_id (&t->xt.id, id);
+}
+
+static void set_disc_try_construct (struct test_union *u, uint16_t tc)
+{
+  u->type.xt._u.union_type.disc_flags = (DDS_XTypes_UnionDiscriminatorFlag) tc;
+}
+
+/* A writer label that the reader's discriminator cannot hold selects no
+   reader member if the reader discards such a sample, so the type of the
+   writer member does not matter. With USE_DEFAULT, the reader's
+   discriminator gets its default value instead, and the member that
+   selects must be assignable. TRIM is invalid on a discriminator; if it
+   gets here anyway, it is read as DISCARD, as the type builder does. */
+CU_Test (ddsc_typewrap, union_writer_label_discarded, .init = unions_init, .fini = typewrap_fini)
+{
+  struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+  const dds_type_consistency_enforcement_qospolicy_t tce = { .kind = DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION };
+  struct xt_enum_literal lit2[2], lit3[3];
+  struct ddsi_type e2, e3;
+  init_enum_disc (&e2, lit2, 2, 1);
+  init_enum_disc (&e3, lit3, 3, 2);
+  struct test_union r, w;
+
+  /* Writer label C (2) selects string d at the reader if the reader's enum
+     has it, and nothing if the reader drops the sample */
+  const struct union_spec rd = { 2, { C1 ("a", 1, 0, CT_LONG), CD ("d", 2, CT_STRING) } };
+  const struct union_spec wr = { 2, { C1 ("a", 1, 0, CT_LONG), C1 ("c", 2, 2, CT_LONG) } };
+  build_union (&w, &wr, DDS_XTypes_IS_APPENDABLE, &e3, 4);
+  build_union (&r, &rd, DDS_XTypes_IS_APPENDABLE, &e3, 3);
+  check_union_rw (gv, &r, &w, &tce, DDSI_NONASSIGN_INCOMPATIBLE_TYPE);
+  build_union (&r, &rd, DDS_XTypes_IS_APPENDABLE, &e2, 3);
+  check_union_rw (gv, &r, &w, &tce, DDSI_NONASSIGN_ASSIGNABLE);
+  set_disc_try_construct (&r, DDS_XTypes_TRY_CONSTRUCT_TRIM);
+  check_union_rw (gv, &r, &w, &tce, DDSI_NONASSIGN_ASSIGNABLE);
+  /* With USE_DEFAULT, C becomes A, which selects long a */
+  set_disc_try_construct (&r, DDS_XTypes_TRY_CONSTRUCT_USE_DEFAULT);
+  check_union_rw (gv, &r, &w, &tce, DDSI_NONASSIGN_ASSIGNABLE);
+
+  /* With USE_DEFAULT, C becomes A, which selects string a */
+  const struct union_spec rd_ud = { 2, { C1 ("a", 1, 0, CT_STRING), C1 ("b", 2, 1, CT_LONG) } };
+  const struct union_spec wr_ud = { 2, { C1 ("b", 1, 1, CT_LONG), C1 ("c", 2, 2, CT_LONG) } };
+  build_union (&r, &rd_ud, DDS_XTypes_IS_APPENDABLE, &e2, 5);
+  build_union (&w, &wr_ud, DDS_XTypes_IS_APPENDABLE, &e3, 6);
+  check_union_rw (gv, &r, &w, &tce, DDSI_NONASSIGN_ASSIGNABLE);
+  set_disc_try_construct (&r, DDS_XTypes_TRY_CONSTRUCT_USE_DEFAULT);
+  check_union_rw (gv, &r, &w, &tce, DDSI_NONASSIGN_INCOMPATIBLE_TYPE);
+
+  /* The same with a bitmask: writer label 4 has a bit the reader lacks */
+  struct xt_bitflag flags2[2], flags3[3];
+  struct ddsi_type bm2, bm3;
+  init_bitmask_disc (&bm2, flags2, 2, 7);
+  init_bitmask_disc (&bm3, flags3, 3, 8);
+  const struct union_spec rd_bm = { 2, { C1 ("a", 1, 1, CT_LONG), CD ("d", 2, CT_STRING) } };
+  const struct union_spec wr_bm = { 2, { C1 ("a", 1, 1, CT_LONG), C1 ("c", 2, 4, CT_LONG) } };
+  build_union (&w, &wr_bm, DDS_XTypes_IS_APPENDABLE, &bm3, 10);
+  build_union (&r, &rd_bm, DDS_XTypes_IS_APPENDABLE, &bm3, 9);
+  check_union_rw (gv, &r, &w, &tce, DDSI_NONASSIGN_INCOMPATIBLE_TYPE);
+  build_union (&r, &rd_bm, DDS_XTypes_IS_APPENDABLE, &bm2, 9);
+  check_union_rw (gv, &r, &w, &tce, DDSI_NONASSIGN_ASSIGNABLE);
+  /* With USE_DEFAULT, 4 becomes 0, which selects string d */
+  set_disc_try_construct (&r, DDS_XTypes_TRY_CONSTRUCT_USE_DEFAULT);
+  check_union_rw (gv, &r, &w, &tce, DDSI_NONASSIGN_INCOMPATIBLE_TYPE);
 }
