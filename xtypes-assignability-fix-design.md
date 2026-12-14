@@ -766,6 +766,14 @@ Later: RES-9 (WP-R 9, after 8), TCE-2 (on WP-R's S6), REQUIRE_FULL_CONSUMPTION (
 - Fixed on the way in stage 3: negative labels of 64-bit discriminators in the type builder (refused, consistent with idlc; 26a7a92f7); a mutable union with a USE_DEFAULT discriminator could not be a non-final member or a sequence element (250a40ec3); libidl read hexadecimal escapes with the digits a to f wrongly (9ac27c81c); idlc compared inherited member names case-sensitively (0dfe4d7ac).
 - Plan correction: idlc used to emit uint64 labels as negative labels only from 2^64-2^31 up, not from 2^63.
 
+**PR 5 done (2026-12-14)**: WP-EQ 1 to 6, 5a and WP-U 2 as eight commits, from "Add erased minimal identifiers to the typeid generator" to "Advertise relaxed strong assignability in SPDP". One CHANGELOG bullet per behaviour-changing commit instead of one in WP-EQ 6. What differs from the plan:
+- `Equiv::ExplicitHash` in xmltype uses the explicit id 31773853: dyntypelib refuses `hashid=""` on a struct without `autoid="hash"` (as the WP-V 12 tests found too).
+- `MEFlags::N1` is `@nested`, so the DISALLOW_TYPE_COERCION test uses the outer ON1/ON2.
+- The pinned minimal ids use a new non-recursive `MEMixed::Flat`; its id equals the 11.0.1 idlc output.
+- In strict mode, topic-key sequences and arrays whose element types differ only in nested key flags are rejected by the ordinary rules (WR_TYPE_NOT_DELIMITED) before the key rules see them. Harmless.
+- An erased id is unavailable through `ddsi_xt_is_assignable_from` only via a definition the ordinary walk skips (a writer-only member of a mutable struct inside a final one); the detail text then says so.
+- Proxy readers are not injected in the per-peer test: one without a TCE policy falls under the omitted-policy DISALLOW default.
+
 Every step carries its own tests and keeps the tree buildable. The intentionally inert commits are WP-C's plumbing commits 4 and 6 (idempotence and debug-assert tests), WP-EQ 1 (tested through a hook), WP-EQ 2 (the mode is plumbed through, but erases nothing yet) and WP-U 2 (its bits take effect in WP-EQ 3).
 
 ### 4. Consolidated compatibility table
