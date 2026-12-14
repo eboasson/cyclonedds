@@ -831,6 +831,93 @@ CU_Test (ddsc_typewrap, non_assignability_reason_member_path, .init = typewrap_i
   CU_ASSERT (strstr (reason.path, "reader .payload[id=1] <= writer .payload[id=1]") != NULL);
 }
 
+struct test_enum_literal {
+  const char *name;
+  int32_t value;
+};
+
+/* An enum for direct calls to the assignability check, with at most 4 literals */
+static void init_assignability_enum (struct ddsi_type *type, struct xt_enum_literal *buf, uint8_t id, DDS_XTypes_EnumTypeFlag flags,
+    uint32_t n_literals, const struct test_enum_literal *literals)
+{
+  CU_ASSERT_LEQ_FATAL (n_literals, 4);
+  memset (type, 0, sizeof (*type));
+  type->refc = 1;
+  init_test_hash_id (&type->xt.id, id);
+  type->xt.kind = DDSI_TYPEID_KIND_COMPLETE;
+  type->xt._d = DDS_XTypes_TK_ENUM;
+  type->xt._u.enum_type.flags = flags;
+  type->xt._u.enum_type.bit_bound = 32;
+  type->xt._u.enum_type.literals.length = n_literals;
+  type->xt._u.enum_type.literals.seq = buf;
+  for (uint32_t n = 0; n < n_literals; n++)
+  {
+    buf[n] = (struct xt_enum_literal) { .value = literals[n].value };
+    ddsrt_strlcpy (buf[n].detail.name, literals[n].name, sizeof (buf[n].detail.name));
+    ddsi_xt_get_namehash (buf[n].detail.name_hash, buf[n].detail.name);
+  }
+}
+
+CU_Test (ddsc_typewrap, enum_literal_name_value_consistency, .init = typewrap_init, .fini = typewrap_fini)
+{
+  /* XTypes 1.3 Table 18: literals with the same name have the same value and
+     literals with the same value the same name, also for appendable enums */
+  static const struct test_enum_literal a0b1[] = { { "A", 0 }, { "B", 1 } };
+  static const struct test_enum_literal a0b2[] = { { "A", 0 }, { "B", 2 } };
+  static const struct test_enum_literal a0x1[] = { { "A", 0 }, { "X", 1 } };
+  static const struct test_enum_literal a0b1c5[] = { { "A", 0 }, { "B", 1 }, { "C", 5 } };
+  static const struct test_enum_literal a0b5[] = { { "A", 0 }, { "B", 5 } };
+  static const struct test_enum_literal a0c3b5[] = { { "A", 0 }, { "C", 3 }, { "B", 5 } };
+  static const struct test_enum_literal a0x1b2[] = { { "A", 0 }, { "X", 1 }, { "B", 2 } };
+  static const struct {
+    DDS_XTypes_EnumTypeFlag ext;
+    uint32_t n_rd; const struct test_enum_literal *rd;
+    uint32_t n_wr; const struct test_enum_literal *wr;
+    bool assignable;
+    enum ddsi_non_assignability_code code;
+    uint32_t id;
+  } tests[] = {
+    /* B has another value: the reader's value of B is reported, 1 in one
+       direction and 2 in the other */
+    { DDS_XTypes_IS_APPENDABLE, 2, a0b1, 2, a0b2, false, DDSI_NONASSIGN_LITERAL_VALUE_DIFFERS, 1 },
+    { DDS_XTypes_IS_APPENDABLE, 2, a0b2, 2, a0b1, false, DDSI_NONASSIGN_LITERAL_VALUE_DIFFERS, 2 },
+    /* Value 1 has another name */
+    { DDS_XTypes_IS_APPENDABLE, 2, a0b1, 2, a0x1, false, DDSI_NONASSIGN_LITERAL_NAME_DIFFERS, 1 },
+    { DDS_XTypes_IS_APPENDABLE, 3, a0x1b2, 2, a0b1, false, DDSI_NONASSIGN_LITERAL_NAME_DIFFERS, 1 },
+    /* Additional literals are fine, also between common ones */
+    { DDS_XTypes_IS_APPENDABLE, 2, a0b1, 3, a0b1c5, true, DDSI_NONASSIGN_ASSIGNABLE, 0 },
+    { DDS_XTypes_IS_APPENDABLE, 3, a0b1c5, 2, a0b1, true, DDSI_NONASSIGN_ASSIGNABLE, 0 },
+    { DDS_XTypes_IS_APPENDABLE, 2, a0b5, 3, a0c3b5, true, DDSI_NONASSIGN_ASSIGNABLE, 0 },
+    { DDS_XTypes_IS_APPENDABLE, 3, a0c3b5, 2, a0b5, true, DDSI_NONASSIGN_ASSIGNABLE, 0 },
+    /* A final enum requires the same literals */
+    { DDS_XTypes_IS_FINAL, 2, a0b1, 2, a0b2, false, DDSI_NONASSIGN_MISSING_CASE, 1 }
+  };
+  struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+  const dds_type_consistency_enforcement_qospolicy_t tce = { .kind = DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION };
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    struct xt_enum_literal rd_buf[4], wr_buf[4];
+    struct ddsi_type rd, wr;
+    init_assignability_enum (&rd, rd_buf, 1, tests[i].ext, tests[i].n_rd, tests[i].rd);
+    init_assignability_enum (&wr, wr_buf, 2, tests[i].ext, tests[i].n_wr, tests[i].wr);
+    CU_ASSERT_EQ_FATAL (ddsi_xt_validate (gv, &rd), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (ddsi_xt_validate (gv, &wr), DDS_RETCODE_OK);
+    struct ddsi_non_assignability_reason reason;
+    const bool assignable = ddsi_xt_is_assignable_from (gv, &rd.xt, &wr.xt, &tce, &reason, DDSI_NONASSIGN_REASON_DETAIL_PATH);
+    tprintf ("test %zu: assignable %d\n", i, assignable);
+    CU_ASSERT_EQ (assignable, tests[i].assignable);
+    if (assignable || tests[i].assignable)
+      continue;
+    tprintf ("code %d id %"PRIu32" detail %s\n", (int) reason.code, reason.id, reason.detail);
+    CU_ASSERT_EQ (reason.code, tests[i].code);
+    CU_ASSERT_EQ (reason.id, tests[i].id);
+    if (tests[i].code == DDSI_NONASSIGN_LITERAL_VALUE_DIFFERS)
+      CU_ASSERT (strstr (reason.detail, "same literal name has different values") != NULL);
+    else if (tests[i].code == DDSI_NONASSIGN_LITERAL_NAME_DIFFERS)
+      CU_ASSERT (strstr (reason.detail, "same literal value has different names") != NULL);
+  }
+}
+
 CU_Test (ddsc_typewrap, alias_base_validation, .init = typewrap_init, .fini = typewrap_fini)
 {
   struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);

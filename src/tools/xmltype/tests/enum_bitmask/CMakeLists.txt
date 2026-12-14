@@ -41,3 +41,13 @@ xmltype_case(enum_order_appendable_reader
   -q type-consistency order.xml EnumBitmask::SRevApp/EnumBitmask::SFwdApp)
 xmltype_case(enum_order_appendable_writer
   -q type-consistency order.xml EnumBitmask::SFwdApp/EnumBitmask::SRevApp)
+
+# Literals with the same name have the same value, also in appendable enums
+# (XTypes 1.3 Table 18). Changing the value of B prevents matching in both
+# directions; adding C does not.
+xmltype_case(enum_value_changed_reader
+  -q type-consistency value.xml EnumBitmask::SValAB2/EnumBitmask::SValAB)
+xmltype_case(enum_value_changed_writer
+  -q type-consistency value.xml EnumBitmask::SValAB/EnumBitmask::SValAB2)
+xmltype_case(enum_value_added
+  -e order-b.xml value.xml EnumBitmask::SValAB/EnumBitmask::SValABC order-b.xml)

@@ -878,13 +878,14 @@ static void sample_init_en_wr2_4 (void *ptr)
 #define DP(n) XSpaceEnumPlus_ ## n ## _desc
 #define DM(n) XSpaceEnumMin_ ## n ## _desc
 #define DL(n) XSpaceEnumLabel_ ## n ## _desc
+#define DV(n) XSpaceEnumValue_ ## n ## _desc
 #define I(n) sample_init_ ## n
 CU_TheoryDataPoints (ddsc_xtypes_assignability, enum_extensibility) = {
-  CU_DataPoints (const dds_topic_descriptor_t *,  &D(rd1),     &D(rd1),   &D(rd1),    &D(rd1),    &D(rd1),    &D(rd2),     &D(rd2),   &D(rd2),     &D(rd2),     &D(rd2)    ),
-  CU_DataPoints (const dds_topic_descriptor_t *,  &D(wr1_1),   &D(wr1_2), &DP(wr1_3), &DM(wr1_4), &DL(wr1_5), &D(wr2_1),   &D(wr2_2), &DP(wr2_3),  &DM(wr2_4),  &DL(wr2_5) ),
-  CU_DataPoints (bool,                            true,        false,     false,      false,      false,      true,        false,     true,        true,        false      ),
-  CU_DataPoints (sample_init,                     I(en_wr1_1), 0,         0,          0,          0,          I(en_wr2_1), 0,         I(en_wr2_3), I(en_wr2_4), 0          ),
-  CU_DataPoints (bool,                            true,        false,     false,      false,      false,      true,        false,     true,        true,        false      )
+  CU_DataPoints (const dds_topic_descriptor_t *,  &D(rd1),     &D(rd1),   &D(rd1),    &D(rd1),    &D(rd1),    &D(rd2),     &D(rd2),   &D(rd2),     &D(rd2),     &D(rd2),     &D(rd2)     ),
+  CU_DataPoints (const dds_topic_descriptor_t *,  &D(wr1_1),   &D(wr1_2), &DP(wr1_3), &DM(wr1_4), &DL(wr1_5), &D(wr2_1),   &D(wr2_2), &DP(wr2_3),  &DM(wr2_4),  &DL(wr2_5),  &DV(wr2_6)  ),
+  CU_DataPoints (bool,                            true,        false,     false,      false,      false,      true,        false,     true,        true,        false,       false       ),
+  CU_DataPoints (sample_init,                     I(en_wr1_1), 0,         0,          0,          0,          I(en_wr2_1), 0,         I(en_wr2_3), I(en_wr2_4), 0,           0           ),
+  CU_DataPoints (bool,                            true,        false,     false,      false,      false,      true,        false,     true,        true,        false,       false       )
 };
 
 CU_Theory ((const dds_topic_descriptor_t *rd_desc, const dds_topic_descriptor_t *wr_desc, bool assignable, sample_init fn_init, bool read_sample),
@@ -894,10 +895,18 @@ CU_Theory ((const dds_topic_descriptor_t *rd_desc, const dds_topic_descriptor_t 
   do_test (rd_desc, NULL, wr_desc, NULL, assignable, fn_init, read_sample, 0);
 }
 
+/* A literal with the same name must have the same value, also in an
+   appendable enum (XTypes 1.3 Table 18) */
+CU_Test (ddsc_xtypes_assignability, enum_value_changed, .init = xtypes_assignability_init, .fini = xtypes_assignability_fini)
+{
+  do_test (&DV(rd2_6), NULL, &D(wr2_1), NULL, false, 0, false, 0);
+}
+
 #undef D
 #undef DP
 #undef DM
 #undef DL
+#undef DV
 #undef I
 
 /* Enum width test cases: the bit bound selects the serialized width. All

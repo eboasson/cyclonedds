@@ -232,6 +232,13 @@ Limitations on backwards compatibility:
   these and a reader the last, as the value for data that the reader cannot
   represent. ``idlc``, the Dynamic Type API and XML type libraries do not
   allow more than one default literal.
+* A reader and a writer whose types contain appendable enums no longer match
+  if a literal has the same name but another value in the two enums, as
+  XTypes 1.3 Table 18 requires. They used to match, and the reader then
+  dropped samples with that literal, or gave it the default literal with
+  ``@try_construct`` ``USE_DEFAULT``. Older versions still accept such a pair,
+  so with an older peer the endpoints match on that side only. Final enums,
+  the default in IDL, already required the same literals.
 
 Noteworthy bug fixes:
 

@@ -3459,6 +3459,14 @@ static void xt_nonassign_format_detail (const struct xt_assignability_context *c
       xt_nonassign_append (&cursor, end,
                            "bounds are incompatible");
       break;
+    case DDSI_NONASSIGN_LITERAL_VALUE_DIFFERS:
+      xt_nonassign_append (&cursor, end,
+                           "same literal name has different values");
+      break;
+    case DDSI_NONASSIGN_LITERAL_NAME_DIFFERS:
+      xt_nonassign_append (&cursor, end,
+                           "same literal value has different names");
+      break;
     default:
       break;
   }
@@ -4222,6 +4230,16 @@ static uint32_t xt_enum_holder_size (DDS_XTypes_BitBound bit_bound)
 }
 
 ddsrt_nonnull_all
+static const struct xt_enum_literal *xt_enum_literal_by_namehash (const struct xt_type *t, const DDS_XTypes_NameHash *name_hash)
+{
+  assert (t->_d == DDS_XTypes_TK_ENUM);
+  for (uint32_t i = 0; i < t->_u.enum_type.literals.length; i++)
+    if (xt_namehash_eq (&t->_u.enum_type.literals.seq[i].detail.name_hash, name_hash))
+      return &t->_u.enum_type.literals.seq[i];
+  return NULL;
+}
+
+ddsrt_nonnull_all
 static bool xt_is_assignable_from_enum (struct xt_assignability_context *context, const struct xt_type *t1, const struct xt_type *t2)
 {
   assert (t1->_d == DDS_XTypes_TK_ENUM);
@@ -4234,29 +4252,47 @@ static bool xt_is_assignable_from_enum (struct xt_assignability_context *context
      even though XTypes defines no such rule. */
   if (xt_enum_holder_size (t1->_u.enum_type.bit_bound) != xt_enum_holder_size (t2->_u.enum_type.bit_bound))
     return xt_non_assignable (context, DDSI_NONASSIGN_BOUND, t1, t2, 0);
-  /* Literals are ordered by increasing value (XTypes 1.3 7.3.4.5): validation
-     refuses other type objects and the Dynamic Type API sorts them */
+  /* Literals that the two types have in common must have the same name and the
+     same value (XTypes 1.3 Table 18). Both types list them by increasing value
+     (XTypes 1.3 7.3.4.5): validation refuses other type objects and the Dynamic
+     Type API sorts them. A walk over both lists in parallel therefore finds all
+     literals with equal values.
+
+     Names are unique within a type, so a literal of T1 that has the same value
+     and name as one in T2 cannot also share its name with another literal of
+     T2. A name shared at different values thus always shows up as a literal of
+     T1 without a literal of the same value in T2, and only those need looking
+     up by name. A future @ignore_literal_names would skip both name checks. */
   uint32_t i1 = 0, i2 = 0, i1_max = t1->_u.enum_type.literals.length, i2_max = t2->_u.enum_type.literals.length;
   while (i1 < i1_max && i2 < i2_max)
   {
     struct xt_enum_literal *l1 = &t1->_u.enum_type.literals.seq[i1], *l2 = &t2->_u.enum_type.literals.seq[i2];
     if (l1->value == l2->value)
     {
-      /* FIXME: implement @ignore_literal_names */
       if (!xt_namehash_eq (&l1->detail.name_hash, &l2->detail.name_hash))
-        return xt_non_assignable (context, DDSI_NONASSIGN_NAME_HASH_DIFFERS, t1, t2, (uint32_t) l1->value);
+        return xt_non_assignable (context, DDSI_NONASSIGN_LITERAL_NAME_DIFFERS, t1, t2, (uint32_t) l1->value);
       i1++;
       i2++;
     }
     else if (xt_get_extensibility (t1) == DDS_XTypes_IS_FINAL)
       return xt_non_assignable (context, DDSI_NONASSIGN_MISSING_CASE, t1, t2, (uint32_t) l1->value);
     else if (l1->value < l2->value)
+    {
+      if (xt_enum_literal_by_namehash (t2, &l1->detail.name_hash))
+        return xt_non_assignable (context, DDSI_NONASSIGN_LITERAL_VALUE_DIFFERS, t1, t2, (uint32_t) l1->value);
       i1++;
+    }
     else
       i2++;
   }
   if ((i1 != i1_max || i2 != i2_max) && xt_get_extensibility (t1) == DDS_XTypes_IS_FINAL)
     return xt_non_assignable (context, DDSI_NONASSIGN_NUMBER_OF_MEMBERS, t1, t2, 0);
+  for (; i1 < i1_max; i1++)
+  {
+    const struct xt_enum_literal *l1 = &t1->_u.enum_type.literals.seq[i1];
+    if (xt_enum_literal_by_namehash (t2, &l1->detail.name_hash))
+      return xt_non_assignable (context, DDSI_NONASSIGN_LITERAL_VALUE_DIFFERS, t1, t2, (uint32_t) l1->value);
+  }
   return true;
 }
 

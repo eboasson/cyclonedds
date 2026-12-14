@@ -427,6 +427,11 @@ directions, and both enumerators reach the reader unchanged. Two appendable
 enums that give value 0 different names, one declared in descending order,
 are refused in both directions.
 
+The [enumerator value cases](enum_bitmask/value.xml) give an enumerator of
+an appendable enum another value. Enumerators with the same name must have
+the same value (XTypes 1.3 Table 18), so these types are refused in both
+directions. An enum with an additional enumerator still matches.
+
 ## Try-construct placement
 
 The [try-construct cases](try_construct/CMakeLists.txt) check where

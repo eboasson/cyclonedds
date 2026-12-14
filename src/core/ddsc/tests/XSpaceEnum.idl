@@ -45,6 +45,14 @@ module XSpaceEnumLabel {
   @final struct wr2_5 { enum_a_label f1; };
 };
 
+// A2 has another value than in enum_a
+module XSpaceEnumValue {
+  @appendable enum enum_a_value { A1, @value(5) A2, A3 };
+
+  @final struct rd2_6 { enum_a_value f1; };
+  @final struct wr2_6 { enum_a_value f1; };
+};
+
 module XSpaceBitmask {
   @final @bit_bound(8) bitmask bm_f { BMF0, BMF1 };
   @appendable @bit_bound(8) bitmask bm_a { BMA0, BMA1 };
