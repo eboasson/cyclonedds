@@ -716,7 +716,7 @@ CU_TheoryDataPoints (ddsc_typewrap, strong_assignability_mode) = {
     true, true, true,
     true, true, true, true,
     true, true, true, true,
-    false, false, false, false, false,
+    true, true, true, false, false,
     true,
     false, false, false, false, false, false)
 };
@@ -745,7 +745,13 @@ CU_Test (ddsc_typewrap, strong_assignability_not_erased, .init = typewrap_init, 
     /* enum literal values and bit bound, bitmask flag positions */
     { &MENegatives_EnumBase_O_desc, &MENegatives_EnumValues_O_desc, false },
     { &MENegatives_EnumBase_O_desc, &MENegatives_EnumBitBound_O_desc, false },
-    { &MENegatives_MaskBase_O_desc, &MENegatives_MaskPositions_O_desc, false }
+    { &MENegatives_MaskBase_O_desc, &MENegatives_MaskPositions_O_desc, false },
+    /* names of enum literals and bitmask flags, also if member names are
+       ignored */
+    { &MENegatives_EnumBase_O_desc, &MENegatives_EnumNames_O_desc, false },
+    { &MENegatives_EnumBase_O_desc, &MENegatives_EnumNames_O_desc, true },
+    { &MENegatives_MaskBase_O_desc, &MENegatives_MaskNames_O_desc, false },
+    { &MENegatives_MaskBase_O_desc, &MENegatives_MaskNames_O_desc, true }
   };
   for (size_t i = 0; i < sizeof (pairs) / sizeof (pairs[0]); i++)
   {

@@ -1,7 +1,7 @@
 <dds>
   <types>
     <module name="Collections">
-      <struct name="Renamed" extensibility="mutable">
+      <struct name="Renamed" extensibility="${XMLTYPE_EXTENSIBILITY:?set XMLTYPE_EXTENSIBILITY}">
         <member name="reading" id="0" type="uint32"/>
       </struct>
       <typedef name="RowRenamed" type="nonBasic" nonBasicTypeName="Renamed" sequenceMaxLength="4"/>

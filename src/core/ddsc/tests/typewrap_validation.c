@@ -1610,6 +1610,31 @@ CU_Test (ddsc_typewrap, unsorted_typeobject_nested_assignability, .init = typewr
   dds_typeinfo_t *type_info;
   CU_ASSERT_EQ_FATAL (dds_dynamic_type_register (&ds, &type_info), DDS_RETCODE_OK);
 
+  /* The same with other names for the members of U and I */
+  dds_dynamic_type_t du_renamed = dds_dynamic_type_create (typewrap_participant, (dds_dynamic_type_descriptor_t) {
+    .kind = DDS_DYNAMIC_UNION, .name = "U", .discriminator_type = DDS_DYNAMIC_TYPE_SPEC (dds_dynamic_type_ref (&de))
+  });
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&du_renamed, DDS_DYNAMIC_TYPE_EXT_FINAL), DDS_RETCODE_OK);
+  for (uint32_t n = 0; n < 2; n++)
+  {
+    int32_t label = nested_union_members[n].label;
+    char name[16];
+    (void) snprintf (name, sizeof (name), "%s_renamed", nested_union_members[n].name);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&du_renamed, DDS_DYNAMIC_UNION_MEMBER_ID_PRIM (DDS_DYNAMIC_INT32,
+        name, nested_union_members[n].id, 1, &label)), DDS_RETCODE_OK);
+  }
+  dds_dynamic_type_t di_renamed = dds_dynamic_type_create (typewrap_participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "I" });
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&di_renamed, DDS_DYNAMIC_TYPE_EXT_FINAL), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&di_renamed, DDS_DYNAMIC_MEMBER_ID (dds_dynamic_type_ref (&dm), "m_renamed", 0)), DDS_RETCODE_OK);
+  dds_dynamic_type_t ds_renamed = dds_dynamic_type_create (typewrap_participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "S" });
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&ds_renamed, DDS_DYNAMIC_TYPE_EXT_FINAL), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&ds_renamed, DDS_DYNAMIC_MEMBER_ID (du_renamed, "u", 0)), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&ds_renamed, DDS_DYNAMIC_MEMBER_ID (di_renamed, "i", 1)), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&ds_renamed, DDS_DYNAMIC_MEMBER_ID (dds_dynamic_type_ref (&de), "e", 2)), DDS_RETCODE_OK);
+  dds_typeinfo_t *type_info_renamed;
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_register (&ds_renamed, &type_info_renamed), DDS_RETCODE_OK);
+  const dds_type_consistency_enforcement_qospolicy_t tce_names = { .kind = DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION, .ignore_member_names = true };
+
   const struct enum_literal unsorted[] = { { "A", 1, 0 }, { "B", 0, 0 }, { "C", 2, 0 } };
   const struct enum_literal sorted[] = { { "B", 0, 0 }, { "A", 1, DDS_XTypes_IS_DEFAULT }, { "C", 2, 0 } };
   const struct enum_literal sorted_other_default[] = { { "B", 0, 0 }, { "A", 1, 0 }, { "C", 2, 0 } };
@@ -1644,6 +1669,21 @@ CU_Test (ddsc_typewrap, unsorted_typeobject_nested_assignability, .init = typewr
     CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &other_default[NESTED_S]->xt, &unsorted_enum[NESTED_S]->xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, 0));
     CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &unsorted_enum[NESTED_S]->xt, &other_default[NESTED_S]->xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, 0));
 
+    /* With other member names as well, only the relaxed interpretation
+       accepts the pair if member names are ignored, by comparing erased
+       identifiers. These must also be derived from the sorted copies. */
+    struct ddsi_type *renamed = ddsi_type_lookup (gv, minimal ? ddsi_typeinfo_minimal_typeid (type_info_renamed) : ddsi_typeinfo_complete_typeid (type_info_renamed));
+    CU_ASSERT_NEQ_FATAL (renamed, NULL);
+    struct ddsi_type * const received[] = { unsorted_enum[NESTED_S], unsorted_bitmask[NESTED_S] };
+    for (size_t r = 0; r < sizeof (received) / sizeof (received[0]); r++)
+    {
+      CU_ASSERT (ddsi_xt_is_assignable_from (gv, &renamed->xt, &received[r]->xt, &tce_names, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, 0));
+      CU_ASSERT (ddsi_xt_is_assignable_from (gv, &received[r]->xt, &renamed->xt, &tce_names, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, 0));
+      CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &renamed->xt, &received[r]->xt, &tce_names, DDSI_STRONG_ASSIGNABILITY_STRICT, &reason, 0));
+      CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &renamed->xt, &received[r]->xt, &tce, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, 0));
+    }
+    CU_ASSERT (!ddsi_xt_is_assignable_from (gv, &renamed->xt, &other_default[NESTED_S]->xt, &tce_names, DDSI_STRONG_ASSIGNABILITY_RELAXED, &reason, 0));
+
     /* Assignability does not change the identifiers derived from the
        received types */
     check_served_typeobject (unsorted_enum[NESTED_S], NULL);
@@ -1653,8 +1693,10 @@ CU_Test (ddsc_typewrap, unsorted_typeobject_nested_assignability, .init = typewr
     unref_nested_types (unsorted_bitmask);
     unref_nested_types (unsorted_enum);
   }
+  dds_free_typeinfo (type_info_renamed);
   dds_free_typeinfo (type_info);
   /* S owns the other types */
+  dds_dynamic_type_unref (&ds_renamed);
   dds_dynamic_type_unref (&ds);
 }
 

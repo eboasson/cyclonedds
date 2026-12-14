@@ -7150,8 +7150,12 @@ void ddsi_xt_get_typeid_impl (const struct xt_type *xt, struct DDS_XTypes_TypeId
 
 uint32_t ddsi_xt_relaxed_erasure (const dds_type_consistency_enforcement_qospolicy_t *tce)
 {
-  (void) tce;
-  return DDSI_XT_ERASE_TYPE_FLAGS | DDSI_XT_ERASE_ALIASES | DDSI_XT_ERASE_UNION_LABEL_ORDER | DDSI_XT_ERASE_DEFAULT_MEMBER_LABELS;
+  uint32_t erase = DDSI_XT_ERASE_TYPE_FLAGS | DDSI_XT_ERASE_ALIASES | DDSI_XT_ERASE_UNION_LABEL_ORDER | DDSI_XT_ERASE_DEFAULT_MEMBER_LABELS;
+  /* Only for struct and union members: enum literals and bitmask flags keep
+     their names, as they do in the ordinary rules */
+  if (tce->ignore_member_names)
+    erase |= DDSI_XT_ERASE_MEMBER_NAMES;
+  return erase;
 }
 
 ddsrt_nonnull_all

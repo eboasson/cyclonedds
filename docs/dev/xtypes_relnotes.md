@@ -224,6 +224,9 @@ differences erased, at every depth:
   elsewhere, but which have type objects of their own below the outermost
   level.
 - The order of the labels of a union case, and labels on the default case.
+- The names of struct and union members, if the reader's type consistency
+  policy sets ignore_member_names. The names of enum literals and bitmask
+  flags still count.
 
 `Compatibility/StrictAssignability` makes Cyclone require equal minimal
 identifiers, as 1.3 says and as Cyclone DDS 11.1 and older do. The relaxed

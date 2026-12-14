@@ -101,6 +101,13 @@ of mutable structs to match. For final struct elements, the changed inner
 sequences are neither minimally equivalent nor delimited, so the pair
 must report type inconsistency. See [XTypes 1.3 §§7.2.4.2–3 and Table 17](https://www.omg.org/spec/DDS-XTypes/1.3/PDF).
 
+Renaming the field of the element is accepted when the reader ignores
+member names, for mutable elements by the ordinary rules. For final
+elements it takes the relaxed interpretation of strong assignability,
+which leaves out member names that the reader ignores when it compares
+minimal identifiers, so with `Compatibility/StrictAssignability` the pair
+reports type inconsistency.
+
 Cyclone currently excludes XCDR1 for collections of appendable structs,
 including an identical-type control. Only those XCDR1 tests treat exit
 status 77 as a CTest skip. If topic creation becomes supported, the
@@ -539,11 +546,12 @@ requires strong assignability. A final struct is not delimited, so the
 minimal identifiers of the element types must be equal. By default Cyclone
 compares them with differences erased that do not change the type: the
 nested and automatic member id flags of structs and unions, aliases, the
-order of union labels and labels on the default case. A struct with
-automatically hashed member ids therefore matches one with the same ids
-given explicitly, and a member type given through an alias matches the
-type itself, unless `Compatibility/StrictAssignability` is set. Another
-member type is always incompatible.
+order of union labels and labels on the default case, and member names
+if the reader ignores them. A struct with automatically hashed member ids
+therefore matches one with the same ids given explicitly, and a member
+type given through an alias matches the type itself, unless
+`Compatibility/StrictAssignability` is set. Another member type is always
+incompatible.
 
 ## Tool behavior
 

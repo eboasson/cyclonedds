@@ -506,6 +506,11 @@ Noteworthy bug fixes:
   the same struct with a ``long`` member only as the topic type itself, not
   as a member or a collection element. ``Compatibility/StrictAssignability``
   keeps the strict comparison, and the same rules apply as above.
+* If a reader ignores member names, that now also holds for the members of
+  final structs and unions in the positions above, which used to have to
+  have the same names as the writer's. Enum literals and bitmask flags
+  still need the same names. ``Compatibility/StrictAssignability`` keeps
+  the strict comparison, and the same rules apply as above.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

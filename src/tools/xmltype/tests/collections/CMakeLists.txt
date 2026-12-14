@@ -30,6 +30,12 @@ xmltype_case(collection_array_mutable_added ${mutable} -e flat.xml ${types} Coll
 set(renamed Collections::NestedBase/Collections::NestedRenamed)
 xmltype_case(collection_nested_names_checked ${mutable} -q type-consistency ${types} rename.xml ${renamed})
 xmltype_case(collection_nested_names_ignored TCE 11101 ${mutable} -e nested-renamed.xml ${types} rename.xml ${renamed} nested.xml)
+# Final elements must be strongly assignable. Their minimal identifiers
+# differ in the member names, which only the relaxed interpretation (the
+# default) can ignore, and only if the reader ignores member names.
+xmltype_case(collection_nested_final_names_checked ${final} -q type-consistency ${types} rename.xml ${renamed})
+xmltype_case(collection_nested_final_names_ignored TCE 11101 ${final} -e nested-renamed.xml ${types} rename.xml ${renamed} nested.xml)
+xmltype_case(collection_nested_final_names_ignored_strict STRICT TCE 11101 ${final} -q type-consistency ${types} rename.xml ${renamed})
 
 # Change only the inner sequence bound (4 and 2). A sequence of mutable
 # elements is delimited, whereas a sequence of final structs is not. Thus
