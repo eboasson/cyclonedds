@@ -744,6 +744,8 @@ Later: RES-9 (WP-R 9, after 8), TCE-2 (on WP-R's S6), REQUIRE_FULL_CONSUMPTION (
   - for a key whose maximum size exceeds 16 bytes but whose actual size is less, C++ pads to 16 bytes before hashing, C hashes the bytes (`dds_serdata_default.c:896`).
 
   The existing `KeyHash` tests pin the C++ behaviour. Recommendation: fix in the update (one break, X2), with a release note, after checking where a C++ key hash meets another implementation's (key hash in DATA, instance lookup across languages).
+
+  **Decided by the user 2026-12-14: fix it in the update.** C++ computes key hashes as 7.6.8 and the C library do; the `KeyHash` tests change with it.
 - F8 (core): `dds_stream_read_xcdr1_pl` (`dds_cdrstream.c`, ~4905) skips zero-length parameters, so an optional empty-struct member in XCDR1 is read as absent while normalize accepts it as present. Confirmed with a probe; XCDR2 reads it as present. The core counterpart of F3.
 - F9 (cxx, unconfirmed): the XCDR1 writer pads the length of a member of a mutable struct to a multiple of 4, also for appendable values. C does not, because the padding can make an omitted trailing member look present to the reader.
 - F10 (core): the older validation warnings (extensibility differs from the base, unsorted enum literals and bitflags, "invalid type object") repeat on every attempt; apply `XT_WARN_INVALID_TYPE` and check their tests.
