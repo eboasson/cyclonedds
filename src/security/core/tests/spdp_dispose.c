@@ -18,7 +18,6 @@
 #include "dds/ddsrt/heap.h"
 #include "dds/ddsrt/string.h"
 #include "dds/ddsrt/sync.h"
-#include "dds/ddsrt/sockets.h"
 #include "dds/ddsrt/avl.h"
 #include "dds/ddsi/ddsi_domaingv.h"
 #include "dds/ddsi/ddsi_entity_index.h"
@@ -26,6 +25,7 @@
 #include "dds/ddsi/ddsi_proxy_endpoint.h"
 #include "dds/ddsi/ddsi_thread.h"
 #include "ddsi__plist.h"
+#include "ddsi__tran.h"
 #include "ddsi__security_omg.h"
 #include "dds__entity.h"
 
@@ -228,24 +228,18 @@ static size_t make_spoofed_spdp_dispose (unsigned char *buf, const ddsi_guid_t *
   return (size_t) (p - buf);
 }
 
-/* Send the message as a plain UDP datagram to the unicast discovery locator of gv */
-static void send_udp_to_gv (struct ddsi_domaingv *gv, const unsigned char *buf, size_t len)
+/* Send the message as a single datagram to the unicast discovery locator of gv.
+   It goes out through one of gv's own transmit connections rather than a socket
+   of the test's own, so that it travels over whatever transport the domain uses:
+   with the in-process fakeudp transport, a datagram sent from an operating
+   system socket never reaches the domain.  What the test exercises is the RTPS
+   content (the spoofed GUID prefix and writer), not where the datagram comes from. */
+static void send_datagram_to_gv (struct ddsi_domaingv *gv, const unsigned char *buf, size_t len)
 {
-  const ddsi_locator_t *loc = &gv->loc_meta_uc;
-  CU_ASSERT_EQ_FATAL (loc->kind, DDSI_LOCATOR_KIND_UDPv4);
-  struct sockaddr_in sa;
-  memset (&sa, 0, sizeof (sa));
-  sa.sin_family = AF_INET;
-  sa.sin_port = ddsrt_toBE2u ((uint16_t) loc->port);
-  memcpy (&sa.sin_addr, loc->address + 12, 4);
-
-  ddsrt_socket_t sock;
-  CU_ASSERT_EQ_FATAL (ddsrt_socket (&sock, AF_INET, SOCK_DGRAM, 0), DDS_RETCODE_OK);
-  CU_ASSERT_EQ_FATAL (ddsrt_connect (sock, (struct sockaddr *) &sa, sizeof (sa)), DDS_RETCODE_OK);
-  size_t sent = 0;
-  CU_ASSERT_EQ_FATAL (ddsrt_send (sock, buf, len, 0, &sent), DDS_RETCODE_OK);
-  CU_ASSERT_EQ_FATAL (sent, len);
-  ddsrt_close (sock);
+  DDSI_DECL_CONST_TRAN_WRITE_MSGFRAGS_PTR (mf, ((ddsrt_iovec_t) { .iov_base = (void *) buf, .iov_len = (ddsrt_iov_len_t) len }));
+  size_t written = 0;
+  CU_ASSERT_EQ_FATAL (ddsi_conn_write (gv->xmit_conns_data[0], &gv->loc_meta_uc, mf, 0, &written), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (written, len);
 }
 
 /* Sets up two participants that authenticate each other and returns once the
@@ -272,7 +266,7 @@ static bool send_spoof_and_check_deleted (struct ddsi_domaingv *gv1, const ddsi_
   unsigned char buf[256];
   reset_log_counters ();
   const size_t len = make_spoofed_spdp_dispose (buf, victim, writer_id, reader_id, seq);
-  send_udp_to_gv (gv1, buf, len);
+  send_datagram_to_gv (gv1, buf, len);
 
   /* Deletion is immediate once the sample is processed, the peer re-announcing
      itself takes much longer than this, so polling for a short while suffices */
