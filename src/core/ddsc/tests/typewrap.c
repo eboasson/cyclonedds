@@ -1960,6 +1960,45 @@ CU_Test (ddsc_typewrap, scc_identifier_bounds, .init = typewrap_init, .fini = ty
   ddsrt_mutex_unlock (&gv->typelib_lock);
 }
 
+/* An SCCIdentifier (scc_index 0) names a component, a member id (1 to
+   scc_length) a type in it. Type records and component imports exist only
+   for members. */
+CU_Test (ddsc_typewrap, scc_identifier_not_a_member, .init = typewrap_init, .fini = typewrap_fini)
+{
+  static const struct { int32_t length, index; bool member, identifier; } cases[] = {
+    { 2, 0, false, true }, { 2, 1, true, false }, { 2, 2, true, false }, { 2, 3, false, false },
+    { 2, -1, false, false }, { 0, 0, false, false }, { 100, 0, false, true }, { 101, 0, false, false }
+  };
+  for (size_t n = 0; n < sizeof (cases) / sizeof (cases[0]); n++)
+  {
+    ddsi_typeid_t typeid;
+    init_scc_typeid (&typeid, cases[n].length, cases[n].index);
+    const struct DDS_XTypes_StronglyConnectedComponentId *id = &typeid.x._u.sc_component_id;
+    CU_ASSERT_EQ (ddsi_type_scc_id_is_valid_impl (id), cases[n].member);
+    CU_ASSERT_EQ (ddsi_type_scc_identifier_is_valid_impl (id), cases[n].identifier);
+    CU_ASSERT_EQ (ddsi_type_scc_ref_is_valid_impl (id), cases[n].member || cases[n].identifier);
+  }
+  ddsi_typeid_t typeid;
+  init_scc_typeid (&typeid, 2, 0);
+  typeid.x._u.sc_component_id.sc_component_id._d = DDS_XTypes_EK_BOTH;
+  CU_ASSERT (!ddsi_type_scc_identifier_is_valid_impl (&typeid.x._u.sc_component_id));
+
+  struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+  struct ddsi_type *type = NULL;
+  init_scc_typeid (&typeid, 2, 0);
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  const dds_sequence_DDS_XTypes_TypeIdentifierTypeObjectPair pairs = { 0 };
+  bool complete = true;
+  dds_return_t ret = ddsi_type_add_scc_typeobjs_locked (gv, &pairs, &typeid.x, false, &complete);
+  CU_ASSERT_EQ (ret, DDS_RETCODE_BAD_PARAMETER);
+  CU_ASSERT (!complete);
+  ret = ddsi_type_ref_id_locked (gv, &type, &typeid);
+  CU_ASSERT_EQ (ret, DDS_RETCODE_BAD_PARAMETER);
+  CU_ASSERT_EQ (type, NULL);
+  CU_ASSERT (ddsrt_avl_is_empty (&gv->typelib));
+  ddsrt_mutex_unlock (&gv->typelib_lock);
+}
+
 CU_Test (ddsc_typewrap, scc_component_must_be_strongly_connected, .init = typewrap_init, .fini = typewrap_fini)
 {
   const ddsi_typeid_t int32_typeid = { .x = { ._d = DDS_XTypes_TK_INT32 } };

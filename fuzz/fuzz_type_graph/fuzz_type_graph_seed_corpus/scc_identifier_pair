@@ -1,0 +1,9 @@
+allow_recursive_types: true
+root: 0
+types { kind: TYPE_STRUCT members { id: 1 type: 1 flags: 1 wrap: REF_SEQUENCE } }
+types { kind: TYPE_STRUCT members { id: 1 type: 2 } members { id: 2 type: 1 wrap: REF_SEQUENCE } }
+types { kind: TYPE_PRIMITIVE }
+actions { action: ACTION_IMPORT_TYPEINFO_TYPEMAP }
+actions { action: ACTION_ROUNDTRIP_TYPEINFO_TYPEMAP }
+actions { action: ACTION_ROUNDTRIP_GENERATED_TYPEINFO_TYPEMAP }
+mutations { kind: MUTATION_SCC_IDENTIFIER_PAIR target: 0 } mutations { kind: MUTATION_SCC_IDENTIFIER_PAIR target: 1 }

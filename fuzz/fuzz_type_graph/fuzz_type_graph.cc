@@ -1936,6 +1936,79 @@ static void invalidate_typeinfo_dependent_count(ddsi_typeinfo_t *type_info, uint
     half.dependent_typeids._length > 0 ? static_cast<int32_t>(half.dependent_typeids._length - 1u) : -2;
 }
 
+/* A dependent_typeid_count of -1 means the list may be incomplete, even if
+   it is not empty; anything below -1 is invalid */
+static void set_typeinfo_negative_count(ddsi_typeinfo_t *type_info, uint32_t target, uint32_t arg)
+{
+  if (type_info == nullptr)
+    return;
+  DDS_XTypes_TypeIdentifierWithDependencies &half =
+    (target & 1u) == 0 ? type_info->x.complete : type_info->x.minimal;
+  half.dependent_typeid_count = (arg & 1u) == 0 ? -1 : -2 - static_cast<int32_t>((arg >> 1) & 0x3fffffffu);
+}
+
+static bool copy_typeobject(DDS_XTypes_TypeObject &dst, const DDS_XTypes_TypeObject &src)
+{
+  dds_ostream_t os = { nullptr, 0, 0, DDSI_RTPS_CDR_ENC_VERSION_2 };
+  if (!dds_stream_write_sample(&os, &dds_cdrstream_default_allocator, &src, &DDS_XTypes_TypeObject_cdrstream_desc))
+  {
+    dds_ostream_fini(&os, &dds_cdrstream_default_allocator);
+    return false;
+  }
+  dds_istream_t is = { os.m_buffer, os.m_index, 0, DDSI_RTPS_CDR_ENC_VERSION_2 };
+  memset(&dst, 0, sizeof(dst));
+  dds_stream_read(&is, reinterpret_cast<char *>(&dst), &dds_cdrstream_default_allocator, DDS_XTypes_TypeObject_desc.m_ops);
+  dds_ostream_fini(&os, &dds_cdrstream_default_allocator);
+  return true;
+}
+
+/* Appends a copy of an SCC pair keyed by the SCCIdentifier (scc_index 0) of
+   its component, which importers must skip */
+static void add_scc_identifier_pair(ddsi_typemap_t *type_map, uint32_t target)
+{
+  if (type_map == nullptr)
+    return;
+  dds_sequence_DDS_XTypes_TypeIdentifierTypeObjectPair &seq =
+    (target & 1u) == 0 ? type_map->x.identifier_object_pair_complete : type_map->x.identifier_object_pair_minimal;
+  uint32_t src = UINT32_MAX;
+  for (uint32_t n = 0, k = target >> 1; n < seq._length; n++)
+  {
+    if (seq._buffer[n].type_identifier._d == DDS_XTypes_TI_STRONGLY_CONNECTED_COMPONENT)
+    {
+      src = n;
+      if (k-- == 0)
+        break;
+    }
+  }
+  if (src == UINT32_MAX || seq._length >= kMaxTypes * 2)
+    return;
+  DDS_XTypes_TypeIdentifierTypeObjectPair *buf = static_cast<DDS_XTypes_TypeIdentifierTypeObjectPair *>(
+    ddsrt_realloc(seq._buffer, (seq._length + 1) * sizeof(*seq._buffer)));
+  if (buf == nullptr)
+    return;
+  seq._buffer = buf;
+  seq._maximum = seq._length + 1;
+  DDS_XTypes_TypeIdentifierTypeObjectPair &pair = seq._buffer[seq._length];
+  memset(&pair, 0, sizeof(pair));
+  if (!copy_typeobject(pair.type_object, seq._buffer[src].type_object))
+    return;
+  pair.type_identifier = seq._buffer[src].type_identifier;
+  pair.type_identifier._u.sc_component_id.scc_index = 0;
+  seq._length++;
+}
+
+/* Makes the topic type the SCCIdentifier (scc_index 0) of its component,
+   which identifies no type, so that importers must refuse it */
+static void use_scc_identifier_root(ddsi_typeinfo_t *type_info, uint32_t target)
+{
+  if (type_info == nullptr)
+    return;
+  DDS_XTypes_TypeIdentifier &id =
+    ((target & 1u) == 0 ? type_info->x.complete : type_info->x.minimal).typeid_with_size.type_id;
+  if (id._d == DDS_XTypes_TI_STRONGLY_CONNECTED_COMPONENT)
+    id._u.sc_component_id.scc_index = 0;
+}
+
 static void apply_typeinfo_typemap_mutations(ddsi_typeinfo_t *type_info, ddsi_typemap_t *type_map, const fuzz_type_graph::FuzzMsg &msg)
 {
   const uint32_t n = bounded_count(msg.mutations_size(), kMaxMutations);
@@ -1997,6 +2070,15 @@ static void apply_typeinfo_typemap_mutations(ddsi_typeinfo_t *type_info, ddsi_ty
         if (typeobj_pair != nullptr)
           set_typeid_none(typeobj_pair->type_identifier);
         invalidate_typeinfo_dependent_count(type_info, target);
+        break;
+      case fuzz_type_graph::MUTATION_TYPEINFO_NEGATIVE_COUNT:
+        set_typeinfo_negative_count(type_info, target, mutation.arg());
+        break;
+      case fuzz_type_graph::MUTATION_SCC_IDENTIFIER_PAIR:
+        add_scc_identifier_pair(type_map, target);
+        break;
+      case fuzz_type_graph::MUTATION_SCC_IDENTIFIER_ROOT:
+        use_scc_identifier_root(type_info, target);
         break;
       default:
         break;

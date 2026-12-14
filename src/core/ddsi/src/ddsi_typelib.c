@@ -651,6 +651,7 @@ static dds_return_t typeobj_deep_copy (struct DDS_XTypes_TypeObject *dst, const 
 }
 
 static dds_return_t type_scc_collect_component_pairs (
+    struct ddsi_domaingv *gv,
     const dds_sequence_DDS_XTypes_TypeIdentifierTypeObjectPair *pairs,
     const struct DDS_XTypes_StronglyConnectedComponentId *scc_id,
     const struct DDS_XTypes_TypeIdentifierTypeObjectPair ***slots,
@@ -676,6 +677,14 @@ static dds_return_t type_scc_collect_component_pairs (
     if (type_id->_d != DDS_XTypes_TI_STRONGLY_CONNECTED_COMPONENT ||
         !ddsi_type_scc_id_same_component_impl (&type_id->_u.sc_component_id, scc_id))
       continue;
+    if (type_id->_u.sc_component_id.scc_index == 0)
+    {
+      /* The spec doesn't say how a reply to a request for an SCCIdentifier
+         keys its TypeObjects. One keyed by the SCCIdentifier can only be
+         placed by its position, so rely on the member pairs instead. */
+      TYPELIB_IMPORT_TRACE ("skip SCCIdentifier pair %s\n", typelib_trace_make_typeid_str (&tistr, type_id));
+      continue;
+    }
     if (!ddsi_type_scc_id_is_valid_impl (&type_id->_u.sc_component_id) || pair->type_object._d != scc_id->sc_component_id._d)
     {
       ddsrt_free (xs);
@@ -749,7 +758,7 @@ static dds_return_t type_scc_verify_component_pairs (
     const struct DDS_XTypes_TypeIdentifierTypeObjectPair ***slots,
     bool *complete)
 {
-  dds_return_t ret = type_scc_collect_component_pairs (pairs, scc_id, slots, complete);
+  dds_return_t ret = type_scc_collect_component_pairs (gv, pairs, scc_id, slots, complete);
   if (ret != DDS_RETCODE_OK || !*complete)
     return ret;
   bool hash_matches;
@@ -2123,8 +2132,15 @@ static dds_return_t type_ref_scc_pairseq_locked (
 
   for (uint32_t n = 0; n < pairs->_length && ret == DDS_RETCODE_OK; n++)
   {
+    const struct DDS_XTypes_TypeIdentifier *type_id = &pairs->_buffer[n].type_identifier;
+    if (type_id->_d == DDS_XTypes_TI_STRONGLY_CONNECTED_COMPONENT && type_id->_u.sc_component_id.scc_index == 0)
+    {
+      /* Not a type: the component is imported from its member pairs */
+      TYPELIB_IMPORT_TRACE ("skip SCCIdentifier pair %s\n", typelib_trace_make_typeid_str (&tistr, type_id));
+      continue;
+    }
     struct ddsi_type *type = NULL;
-    ret = ddsi_type_ref_id_locked_impl (gv, &type, &pairs->_buffer[n].type_identifier);
+    ret = ddsi_type_ref_id_locked_impl (gv, &type, type_id);
     if (ret == DDS_RETCODE_OK && type != NULL)
       refs[(*ntypes)++] = type;
   }
@@ -2233,7 +2249,21 @@ static dds_return_t type_add_dep (
   return ret;
 }
 
-static dds_return_t type_add_deps (struct ddsi_domaingv *gv, struct ddsi_type *type, const ddsi_typeinfo_t *type_info, const ddsi_typemap_t *type_map, ddsi_typeid_kind_t kind, uint32_t *n_match_upd, struct ddsi_generic_proxy_endpoint ***gpe_match_upd)
+static void warn_invalid_scc_dependency (struct ddsi_domaingv *gv, const struct ddsi_type *type, const struct DDS_XTypes_TypeIdentifier *dep_type_id, const ddsi_guid_t *proxy_guid)
+{
+  struct typelib_trace_typeid_str depstr;
+  if (proxy_guid != NULL)
+    GVWARNING ("endpoint "PGUIDFMT": invalid SCC dependency %s\n", PGUID (*proxy_guid),
+               typelib_trace_make_typeid_str (&depstr, dep_type_id));
+  else
+  {
+    struct typelib_trace_typeid_str typestr;
+    GVWARNING ("type %s: invalid SCC dependency %s\n", typelib_trace_make_typeid_str (&typestr, &type->xt.id.x),
+               typelib_trace_make_typeid_str (&depstr, dep_type_id));
+  }
+}
+
+static dds_return_t type_add_deps (struct ddsi_domaingv *gv, struct ddsi_type *type, const ddsi_typeinfo_t *type_info, const ddsi_typemap_t *type_map, ddsi_typeid_kind_t kind, const ddsi_guid_t *proxy_guid, uint32_t *n_match_upd, struct ddsi_generic_proxy_endpoint ***gpe_match_upd)
 {
   assert (type_info);
   assert (kind == DDSI_TYPEID_KIND_MINIMAL || kind == DDSI_TYPEID_KIND_COMPLETE);
@@ -2252,8 +2282,14 @@ static dds_return_t type_add_deps (struct ddsi_domaingv *gv, struct ddsi_type *t
       return DDS_RETCODE_UNSUPPORTED;
     if (dep_type_id->_d == DDS_XTypes_TI_STRONGLY_CONNECTED_COMPONENT)
     {
-      if (!ddsi_type_scc_id_is_valid_impl (&dep_type_id->_u.sc_component_id))
+      /* Either a member or the SCCIdentifier (index 0) of a component
+         (XTypes 1.3 7.6.3.2.1). Both stand for all members of the component,
+         because a member cannot be resolved without the others. */
+      if (!ddsi_type_scc_ref_is_valid_impl (&dep_type_id->_u.sc_component_id))
+      {
+        warn_invalid_scc_dependency (gv, type, dep_type_id, proxy_guid);
         return DDS_RETCODE_BAD_PARAMETER;
+      }
       for (int32_t i = 1; i <= dep_type_id->_u.sc_component_id.scc_length && ret == DDS_RETCODE_OK; i++)
       {
         struct DDS_XTypes_TypeIdentifier dep_type_id_i = *dep_type_id;
@@ -2331,6 +2367,24 @@ dds_return_t ddsi_type_ref_id_locked (struct ddsi_domaingv *gv, struct ddsi_type
   return ddsi_type_ref_id_locked_impl (gv, type, &type_id->x);
 }
 
+/* An SCCIdentifier (scc_index 0) identifies a component, not one of its
+   types (XTypes 1.3 7.3.4.9.3), so it can't be the type of a topic. */
+static bool typeid_is_scc_identifier (const struct DDS_XTypes_TypeIdentifier *type_id)
+{
+  return type_id->_d == DDS_XTypes_TI_STRONGLY_CONNECTED_COMPONENT && type_id->_u.sc_component_id.scc_index == 0;
+}
+
+static void warn_scc_identifier_root (struct ddsi_domaingv *gv, const struct DDS_XTypes_TypeIdentifier *type_id, const ddsi_guid_t *proxy_guid)
+{
+  struct typelib_trace_typeid_str idstr;
+  if (proxy_guid != NULL)
+    GVWARNING ("endpoint "PGUIDFMT": topic type %s is an SCCIdentifier (scc_index 0), which does not identify a type\n",
+               PGUID (*proxy_guid), typelib_trace_make_typeid_str (&idstr, type_id));
+  else
+    GVWARNING ("topic type %s is an SCCIdentifier (scc_index 0), which does not identify a type\n",
+               typelib_trace_make_typeid_str (&idstr, type_id));
+}
+
 static bool valid_top_level_type (const struct ddsi_type *type)
 {
   if (type->state == DDSI_TYPE_INVALID)
@@ -2389,6 +2443,12 @@ static dds_return_t type_add_ref_impl (struct ddsi_domaingv *gv, struct ddsi_typ
   if (!gv->config.allow_recursive_types && ddsi_typeid_contains_scc_impl (type_id))
   {
     ret = DDS_RETCODE_UNSUPPORTED;
+    goto unlock;
+  }
+  if (typeid_is_scc_identifier (type_id))
+  {
+    warn_scc_identifier_root (gv, type_id, NULL);
+    ret = DDS_RETCODE_BAD_PARAMETER;
     goto unlock;
   }
   if (type_id->_d == DDS_XTypes_TI_STRONGLY_CONNECTED_COMPONENT)
@@ -2468,7 +2528,7 @@ static dds_return_t type_add_ref_impl (struct ddsi_domaingv *gv, struct ddsi_typ
   scc_import_refs = NULL;
   n_scc_import_refs = 0;
 
-  if ((ret = type_add_deps (gv, t, type_info, type_map, kind, &matches.count, &matches.endpoints))
+  if ((ret = type_add_deps (gv, t, type_info, type_map, kind, NULL, &matches.count, &matches.endpoints))
       || (t->state == DDSI_TYPE_PARTIAL_RESOLVED &&
           (ret = ddsi_type_retry_validation_locked (gv, t, &matches.endpoints, &matches.count)) != DDS_RETCODE_OK)
       || (ret = valid_top_level_type (t) ? DDS_RETCODE_OK : DDS_RETCODE_BAD_PARAMETER))
@@ -2571,6 +2631,13 @@ dds_return_t ddsi_type_ref_proxy (struct ddsi_domaingv *gv, struct ddsi_type **t
 
   TYPELIB_TRACE ("ref ddsi_type proxy id %s", typelib_trace_make_typeid_str (&tistr, type_id));
   struct ddsi_type *t;
+  if (typeid_is_scc_identifier (type_id))
+  {
+    TYPELIB_TRACE ("\n");
+    warn_scc_identifier_root (gv, type_id, proxy_guid);
+    ret = DDS_RETCODE_BAD_PARAMETER;
+    goto err;
+  }
   if ((ret = ddsi_type_ref_id_locked_impl (gv, &t, type_id)) != DDS_RETCODE_OK)
     goto err;
   if (!valid_top_level_type (t))
@@ -2581,7 +2648,7 @@ dds_return_t ddsi_type_ref_proxy (struct ddsi_domaingv *gv, struct ddsi_type **t
     goto err;
   }
 
-  if ((ret = type_add_deps (gv, t, type_info, NULL, kind, NULL, NULL)) != DDS_RETCODE_OK)
+  if ((ret = type_add_deps (gv, t, type_info, NULL, kind, proxy_guid, NULL, NULL)) != DDS_RETCODE_OK)
   {
     ddsi_type_unref_locked (gv, t);
     goto err;
@@ -3882,7 +3949,8 @@ dds_return_t ddsi_type_retry_validation_locked (struct ddsi_domaingv *gv, struct
 static dds_return_t wait_for_type_resolved_locked (struct ddsi_domaingv *gv, const ddsi_typeid_t *type_id, ddsrt_etime_t abstimeout, struct ddsi_type **type, enum ddsi_type_include_deps resolved_kind, ddsi_type_request_t request)
 {
   assert (type);
-  if (ddsi_typeid_is_none (type_id) || !ddsi_typeid_is_hash (type_id))
+  /* One TypeObject can't represent a whole SCC */
+  if (ddsi_typeid_is_none (type_id) || !ddsi_typeid_is_hash (type_id) || typeid_is_scc_identifier (&type_id->x))
     return DDS_RETCODE_BAD_PARAMETER;
 
   struct ddsi_type *t = ddsi_type_lookup_locked (gv, type_id);

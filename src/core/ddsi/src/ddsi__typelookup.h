@@ -61,6 +61,30 @@ void ddsi_tl_handle_request (struct ddsi_domaingv *gv, struct ddsi_serdata *samp
 /**
  * @component type_lookup
  *
+ * Collect the TypeObjects for the types in a getTypes request that are known
+ * in this node. An SCC member or SCCIdentifier (scc_index 0) gets the
+ * TypeObjects of all members of its component, keyed by their member ids,
+ * provided all of them are known; otherwise the id is left out. Unknown ids
+ * are left out as well.
+ *
+ * @param[in] gv domain
+ * @param[in] type_ids the requested type identifiers
+ * @param[out] types the pairs for the reply, to be freed using
+ *   ddsi_tl_getTypes_reply_fini; empty on failure
+ * @returns DDS_RETCODE_OK, or DDS_RETCODE_OUT_OF_RESOURCES
+ */
+dds_return_t ddsi_tl_build_getTypes_reply (struct ddsi_domaingv *gv, const dds_sequence_DDS_XTypes_TypeIdentifier *type_ids, struct DDS_XTypes_TypeIdentifierTypeObjectPairSeq *types);
+
+/**
+ * @component type_lookup
+ *
+ * Free the contents of the pairs constructed by ddsi_tl_build_getTypes_reply.
+ */
+void ddsi_tl_getTypes_reply_fini (struct DDS_XTypes_TypeIdentifierTypeObjectPairSeq *types);
+
+/**
+ * @component type_lookup
+ *
  * Add type information from a type lookup reply to the type library.
  */
 void ddsi_tl_add_types (struct ddsi_domaingv *gv, const DDS_Builtin_TypeLookup_Reply *reply, struct ddsi_generic_proxy_endpoint ***gpe_match_upd, uint32_t *n_match_upd);

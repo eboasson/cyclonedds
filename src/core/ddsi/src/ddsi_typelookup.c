@@ -469,20 +469,99 @@ static dds_return_t tl_reply_append_type (struct DDS_XTypes_TypeIdentifierTypeOb
   return DDS_RETCODE_OK;
 }
 
-static dds_return_t tl_reply_append_type_component (struct DDS_XTypes_TypeIdentifierTypeObjectPairSeq *types, const struct ddsi_type *type)
+/* Whether every TypeObject of the component of an SCC member is available,
+   so that the reply can contain the component as a whole */
+static bool tl_scc_component_resolved (const struct ddsi_type *type)
 {
-  if (type->xt.id.x._d != DDS_XTypes_TI_STRONGLY_CONNECTED_COMPONENT || type->scc == NULL)
-    return tl_reply_append_type (types, type);
-
-  dds_return_t ret = DDS_RETCODE_OK;
-  for (uint32_t n = 0; ret == DDS_RETCODE_OK && n < type->scc->n_wire_types; n++)
+  if (type->scc == NULL)
+    return false;
+  for (uint32_t n = 0; n < type->scc->n_wire_types; n++)
   {
     const struct ddsi_type *member = type->scc->types[n];
     if (member == NULL || !ddsi_type_resolved_locked (type->gv, member, DDSI_TYPE_IGNORE_DEPS))
-      return DDS_RETCODE_BAD_PARAMETER;
-    ret = tl_reply_append_type (types, member);
+      return false;
+  }
+  return true;
+}
+
+static dds_return_t tl_reply_append_type_component (struct DDS_XTypes_TypeIdentifierTypeObjectPairSeq *types, const struct ddsi_type *type)
+{
+  if (type->xt.id.x._d != DDS_XTypes_TI_STRONGLY_CONNECTED_COMPONENT)
+    return tl_reply_append_type (types, type);
+
+  /* The members are keyed by their own identifiers, also if the request was
+     for the SCCIdentifier: these are the identifiers they refer to each other
+     by. The caller checked that all of them are present. */
+  assert (tl_scc_component_resolved (type));
+  dds_return_t ret = DDS_RETCODE_OK;
+  for (uint32_t n = 0; ret == DDS_RETCODE_OK && n < type->scc->n_wire_types; n++)
+    ret = tl_reply_append_type (types, type->scc->types[n]);
+  return ret;
+}
+
+static const struct ddsi_type *tl_lookup_requested_type (struct ddsi_domaingv *gv, const struct DDS_XTypes_TypeIdentifier *type_id)
+{
+  struct ddsi_typeid_str tidstr;
+  if (type_id->_d != DDS_XTypes_TI_STRONGLY_CONNECTED_COMPONENT)
+    return ddsi_type_lookup_locked_impl (gv, type_id);
+  if (ddsi_type_scc_id_is_valid_impl (&type_id->_u.sc_component_id))
+    return ddsi_type_lookup_locked_impl (gv, type_id);
+  if (!ddsi_type_scc_identifier_is_valid_impl (&type_id->_u.sc_component_id))
+  {
+    GVTRACE (" invalid SCC id %s", ddsi_make_typeid_str_impl (&tidstr, type_id));
+    return NULL;
+  }
+  /* An SCCIdentifier stands for the whole component (XTypes 1.3 7.3.4.9.3),
+     which is found through any of its members */
+  struct DDS_XTypes_TypeIdentifier member_id = *type_id;
+  member_id._u.sc_component_id.scc_index = 1;
+  return ddsi_type_lookup_locked_impl (gv, &member_id);
+}
+
+dds_return_t ddsi_tl_build_getTypes_reply (struct ddsi_domaingv *gv, const dds_sequence_DDS_XTypes_TypeIdentifier *type_ids, struct DDS_XTypes_TypeIdentifierTypeObjectPairSeq *types)
+{
+  memset (types, 0, sizeof (*types));
+  dds_return_t ret = DDS_RETCODE_OK;
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  for (uint32_t n = 0; n < type_ids->_length && ret == DDS_RETCODE_OK; n++)
+  {
+    struct ddsi_typeid_str tidstr;
+    const struct DDS_XTypes_TypeIdentifier *type_id = &type_ids->_buffer[n];
+    if (!ddsi_typeid_is_hash_impl (type_id))
+    {
+      GVTRACE (" non-hash id %s", ddsi_make_typeid_str_impl (&tidstr, type_id));
+      continue;
+    }
+    GVTRACE (" id %s", ddsi_make_typeid_str_impl (&tidstr, type_id));
+    const struct ddsi_type *type = tl_lookup_requested_type (gv, type_id);
+    if (type == NULL || !ddsi_type_resolved_locked (gv, type, DDSI_TYPE_IGNORE_DEPS))
+      continue;
+    /* A component is sent completely or not at all (XTypes 1.3 7.6.3.3.4.2).
+       An incomplete one is left out without affecting the other ids. */
+    if (type->xt.id.x._d == DDS_XTypes_TI_STRONGLY_CONNECTED_COMPONENT && !tl_scc_component_resolved (type))
+    {
+      GVTRACE (" (incomplete component)");
+      continue;
+    }
+    ret = tl_reply_append_type_component (types, type);
+  }
+  ddsrt_mutex_unlock (&gv->typelib_lock);
+  if (ret != DDS_RETCODE_OK)
+  {
+    ddsi_tl_getTypes_reply_fini (types);
+    memset (types, 0, sizeof (*types));
   }
   return ret;
+}
+
+void ddsi_tl_getTypes_reply_fini (struct DDS_XTypes_TypeIdentifierTypeObjectPairSeq *types)
+{
+  for (uint32_t n = 0; n < types->_length; n++)
+  {
+    ddsi_typeid_fini_impl (&types->_buffer[n].type_identifier);
+    ddsi_typeobj_fini_impl (&types->_buffer[n].type_object);
+  }
+  ddsrt_free (types->_buffer);
 }
 
 static ddsi_guid_t from_guid (const DDS_GUID_t *guid)
@@ -519,28 +598,8 @@ void ddsi_tl_handle_request (struct ddsi_domaingv *gv, struct ddsi_serdata *d)
 
   GVTRACE (" handle-tl-req wr "PGUIDFMT " seqnr %"PRIu64" ntypeids %"PRIu32, PGUID (from_guid (&req.header.requestId.writer_guid)), from_seqno (&req.header.requestId.sequence_number), req.data._u.getTypes.type_ids._length);
 
-  ddsrt_mutex_lock (&gv->typelib_lock);
-  struct DDS_XTypes_TypeIdentifierTypeObjectPairSeq types = { 0, 0, NULL, false };
-  dds_return_t ret = DDS_RETCODE_OK;
-  for (uint32_t n = 0; n < req.data._u.getTypes.type_ids._length; n++)
-  {
-    struct ddsi_typeid_str tidstr;
-    struct DDS_XTypes_TypeIdentifier *type_id = &req.data._u.getTypes.type_ids._buffer[n];
-    if (!ddsi_typeid_is_hash_impl (type_id))
-    {
-      GVTRACE (" non-hash id %s", ddsi_make_typeid_str_impl (&tidstr, type_id));
-      continue;
-    }
-    GVTRACE (" id %s", ddsi_make_typeid_str_impl (&tidstr, type_id));
-    const struct ddsi_type *type = ddsi_type_lookup_locked_impl (gv, type_id);
-    if (type && ddsi_type_resolved_locked (gv, type, DDSI_TYPE_IGNORE_DEPS))
-    {
-      if ((ret = tl_reply_append_type_component (&types, type)) != DDS_RETCODE_OK)
-        break;
-    }
-  }
-  ddsrt_mutex_unlock (&gv->typelib_lock);
-
+  struct DDS_XTypes_TypeIdentifierTypeObjectPairSeq types;
+  const dds_return_t ret = ddsi_tl_build_getTypes_reply (gv, &req.data._u.getTypes.type_ids, &types);
   struct ddsi_writer *wr = get_typelookup_writer (gv, DDSI_ENTITYID_TL_SVC_BUILTIN_REPLY_WRITER);
   if (ret != DDS_RETCODE_OK)
     GVTRACE (" failed to construct tl-reply");
@@ -550,12 +609,7 @@ void ddsi_tl_handle_request (struct ddsi_domaingv *gv, struct ddsi_serdata *d)
     GVTRACE (" no tl-reply writer");
 
   ddsi_sertype_free_sample (d->type, &req, DDS_FREE_CONTENTS);
-  for (uint32_t n = 0; n < types._length; n++)
-  {
-    ddsi_typeid_fini_impl (&types._buffer[n].type_identifier);
-    ddsi_typeobj_fini_impl (&types._buffer[n].type_object);
-  }
-  ddsrt_free (types._buffer);
+  ddsi_tl_getTypes_reply_fini (&types);
 }
 
 void ddsi_tl_add_types (struct ddsi_domaingv *gv, const DDS_Builtin_TypeLookup_Reply *reply, struct ddsi_generic_proxy_endpoint ***gpe_match_upd, uint32_t *n_match_upd)

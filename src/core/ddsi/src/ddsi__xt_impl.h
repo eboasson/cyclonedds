@@ -350,8 +350,19 @@ int ddsi_typeobject_hashid_compare_impl (const struct DDS_XTypes_TypeObjectHashI
 bool ddsi_typeobject_hashid_equal_impl (const struct DDS_XTypes_TypeObjectHashId *a, const struct DDS_XTypes_TypeObjectHashId *b)
   ddsrt_nonnull_all;
 
-/** @component xtypes_wrapper */
+/** @brief Whether an SCC identifier names a member of a component (index 1 to length)
+    @component xtypes_wrapper */
 bool ddsi_type_scc_id_is_valid_impl (const struct DDS_XTypes_StronglyConnectedComponentId *id)
+  ddsrt_nonnull_all;
+
+/** @brief Whether an SCC identifier names a whole component (index 0, XTypes 1.3 7.3.4.9.3)
+    @component xtypes_wrapper */
+bool ddsi_type_scc_identifier_is_valid_impl (const struct DDS_XTypes_StronglyConnectedComponentId *id)
+  ddsrt_nonnull_all;
+
+/** @brief Whether an SCC identifier names a member or a whole component
+    @component xtypes_wrapper */
+bool ddsi_type_scc_ref_is_valid_impl (const struct DDS_XTypes_StronglyConnectedComponentId *id)
   ddsrt_nonnull_all;
 
 /** @component xtypes_wrapper */

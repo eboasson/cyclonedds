@@ -251,6 +251,17 @@ to fetch dependencies as their IDs become known. A global `dds_find_topic`
 or `dds_create_topic_descriptor` can time out if a reply reveals another
 dependency and no endpoint triggers the follow-up request.
 
+A recursive type belongs to a strongly connected component (SCC) of types
+that refer to each other. Its SCCIdentifier, the type identifier of a member
+with `scc_index` 0, stands for the whole component (XTypes 1.3 7.3.4.9.3).
+Cyclone accepts it among the dependencies in type information, and answers
+a `getTypes` request for it with the TypeObjects of all members, keyed by
+their own identifiers. A component is in a reply completely or not at all;
+a component that is not completely known is left out of the reply, and the
+other types requested are still answered. Pairs keyed by an SCCIdentifier in
+a reply or a type map are ignored. An endpoint whose topic type is an
+SCCIdentifier is ignored with a warning, as it does not identify a type.
+
 ## Wire representation
 
 With default DataRepresentation QoS, Cyclone chooses the writer's encoding

@@ -495,11 +495,25 @@ static uint32_t typeobject_hashid_hash_impl (const struct DDS_XTypes_TypeObjectH
   return typeid_hash_bytes (id->_u.hash, sizeof (id->_u.hash), hash);
 }
 
-bool ddsi_type_scc_id_is_valid_impl (const struct DDS_XTypes_StronglyConnectedComponentId *id)
+static bool scc_component_is_valid (const struct DDS_XTypes_StronglyConnectedComponentId *id)
 {
   return (id->sc_component_id._d == DDS_XTypes_EK_MINIMAL || id->sc_component_id._d == DDS_XTypes_EK_COMPLETE) &&
-    id->scc_length > 0 && (uint32_t) id->scc_length <= DDSI_TYPE_SCC_MAX_WIRE_TYPES &&
-    id->scc_index > 0 && id->scc_index <= id->scc_length;
+    id->scc_length > 0 && (uint32_t) id->scc_length <= DDSI_TYPE_SCC_MAX_WIRE_TYPES;
+}
+
+bool ddsi_type_scc_id_is_valid_impl (const struct DDS_XTypes_StronglyConnectedComponentId *id)
+{
+  return scc_component_is_valid (id) && id->scc_index > 0 && id->scc_index <= id->scc_length;
+}
+
+bool ddsi_type_scc_identifier_is_valid_impl (const struct DDS_XTypes_StronglyConnectedComponentId *id)
+{
+  return scc_component_is_valid (id) && id->scc_index == 0;
+}
+
+bool ddsi_type_scc_ref_is_valid_impl (const struct DDS_XTypes_StronglyConnectedComponentId *id)
+{
+  return ddsi_type_scc_id_is_valid_impl (id) || ddsi_type_scc_identifier_is_valid_impl (id);
 }
 
 bool ddsi_type_scc_id_same_component_impl (const struct DDS_XTypes_StronglyConnectedComponentId *a, const struct DDS_XTypes_StronglyConnectedComponentId *b)

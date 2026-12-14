@@ -540,6 +540,16 @@ Noteworthy bug fixes:
   array of ``sequence<Node>``, registration failed and left records in the
   type library, on which debug builds aborted at shutdown. Types received
   from other participants were not affected.
+* Remote endpoints whose type information lists the identifier of a whole
+  strongly connected component of recursive types (an SCCIdentifier, with
+  ``scc_index`` 0) as a dependency are no longer ignored. The Python
+  binding announces dependencies this way. A TypeLookup request for an
+  SCCIdentifier is now answered with all types of the component, and a
+  component that is not completely known is left out of a reply instead
+  of suppressing the whole reply. An endpoint whose topic type is an
+  SCCIdentifier is still ignored, now with a warning, and
+  ``dds_get_typeobj`` returns ``DDS_RETCODE_BAD_PARAMETER`` for an
+  SCCIdentifier.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

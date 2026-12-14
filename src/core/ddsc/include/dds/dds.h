@@ -4291,7 +4291,9 @@ dds_domain_set_deafmute (
  *
  * @retval DDS_RETCODE_OK The type object was returned.
  * @retval DDS_RETCODE_BAD_PARAMETER `type_obj` or `type_id` is null, the identifier
- *         is not hash-based, or the timeout is negative.
+ *         is not hash-based, the identifier is an SCCIdentifier (a strongly connected
+ *         component identifier with `scc_index` 0, which stands for all types of the
+ *         component and so has no single type object), or the timeout is negative.
  * @retval DDS_RETCODE_PRECONDITION_NOT_MET The domain does not know the identifier,
  *         or a request for the unresolved type could not be issued.
  * @retval DDS_RETCODE_TIMEOUT The known type was still unresolved when the wait expired.
