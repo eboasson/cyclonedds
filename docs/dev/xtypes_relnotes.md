@@ -254,12 +254,13 @@ dependency and no endpoint triggers the follow-up request.
 A recursive type belongs to a strongly connected component (SCC) of types
 that refer to each other. Its SCCIdentifier, the type identifier of a member
 with `scc_index` 0, stands for the whole component (XTypes 1.3 7.3.4.9.3).
-Cyclone accepts it among the dependencies in type information, and answers
-a `getTypes` request for it with the TypeObjects of all members, keyed by
-their own identifiers. A component is in a reply completely or not at all;
-a component that is not completely known is left out of the reply, and the
-other types requested are still answered. Pairs keyed by an SCCIdentifier in
-a reply or a type map are ignored.
+Cyclone accepts it among the dependencies in type information, requests the
+types of a component with it, and answers a `getTypes` request for it with
+the TypeObjects of all members, keyed by their own identifiers. A component
+is in a reply completely or not at all; a component that is not completely
+known is left out of the reply, and the other types requested are still
+answered. Pairs keyed by an SCCIdentifier in a reply or a type map are
+ignored.
 
 The identifiers of the members of an SCC have the hash of the XCDR2
 serialization of the sequence of their TypeObjects, little-endian and

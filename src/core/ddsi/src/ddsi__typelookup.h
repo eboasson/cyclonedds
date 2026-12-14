@@ -51,6 +51,26 @@ bool ddsi_tl_request_type (struct ddsi_domaingv * const gv, const ddsi_typeid_t 
 /**
  * @component type_lookup
  *
+ * Construct a getTypes request for a type and, with DDSI_TYPE_INCLUDE_DEPS,
+ * its unresolved dependencies, and mark those types as requested. A type that
+ * is a member of a strongly connected component is requested by the
+ * component's SCCIdentifier (scc_index 0), once per component (XTypes 1.3
+ * 7.6.3.3.4.2). Must be called with the type library lock held.
+ *
+ * @param[in] gv domain
+ * @param[out] request the request; the caller frees the type id buffer
+ *   with ddsrt_free
+ * @param[in] wr_guid GUID of the type lookup request writer
+ * @param[in] proxypp_guid GUID of the participant addressed, or NULL
+ * @param[in] type the type to request
+ * @param[in] resolve_deps whether to include the unresolved dependencies
+ * @returns the number of type ids in the request, or a negative error code
+ */
+dds_return_t ddsi_tl_build_getTypes_request (struct ddsi_domaingv * const gv, DDS_Builtin_TypeLookup_Request *request, const ddsi_guid_t *wr_guid, const ddsi_guid_t *proxypp_guid, struct ddsi_type *type, enum ddsi_type_include_deps resolve_deps);
+
+/**
+ * @component type_lookup
+ *
  * Handle an incoming type lookup request message. For all types requested
  * that are known in this node, the serialized sertype is send in a type
  * lookup reply message. In case none of the requested types is known,

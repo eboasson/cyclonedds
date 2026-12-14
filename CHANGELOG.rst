@@ -575,6 +575,12 @@ Noteworthy bug fixes:
   of suppressing the whole reply. Local type information whose topic type
   is an SCCIdentifier is refused with a warning, and ``dds_get_typeobj``
   returns ``DDS_RETCODE_BAD_PARAMETER`` for an SCCIdentifier.
+* TypeLookup requests for recursive types now list the SCCIdentifier of
+  the strongly connected component, once, as XTypes 1.3 7.6.3.3.4.2
+  requires. They listed every member of the component instead, and could
+  list them twice if a type and its dependency were in the same component.
+  Cyclone DDS 11.1.0 does not answer such requests, but its recursive types
+  have other identifiers anyway.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

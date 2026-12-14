@@ -2757,3 +2757,130 @@ CU_Test (ddsc_typelookup, scc_reply_legacy_hash_rejected, .init = typelookup_ini
   ddsi_typemap_fini (type_map);
   ddsrt_free (type_map);
 }
+
+/* Checks the type ids in a getTypes request for the type of DESC, as a proxy
+   endpoint that announces its type information would make it */
+static void check_request_ids (const dds_topic_descriptor_t *desc, enum ddsi_type_include_deps deps, const struct DDS_XTypes_TypeIdentifier *expected, uint32_t nexpected)
+{
+  struct ddsi_domaingv *gv = get_domaingv (g_participant1);
+  ddsi_typeinfo_t *ti = ddsi_typeinfo_deser (desc->type_information.data, desc->type_information.sz);
+  CU_ASSERT_NEQ_FATAL (ti, NULL);
+  struct ddsi_guid wr_guid, pp_guid;
+  gen_test_guid (gv, &wr_guid, DDSI_ENTITYID_TL_SVC_BUILTIN_REQUEST_WRITER);
+  gen_test_guid (gv, &pp_guid, DDSI_ENTITYID_PARTICIPANT);
+  struct ddsi_type *type;
+  CU_ASSERT_EQ_FATAL (ddsi_type_ref_proxy (gv, &type, ti, DDSI_TYPEID_KIND_MINIMAL, NULL), DDS_RETCODE_OK);
+
+  /* The form doesn't depend on the participant addressed, if any */
+  const ddsi_guid_t *targets[] = { NULL, &pp_guid };
+  for (size_t t = 0; t < sizeof (targets) / sizeof (targets[0]); t++)
+  {
+    DDS_Builtin_TypeLookup_Request request;
+    ddsrt_mutex_lock (&gv->typelib_lock);
+    const dds_return_t n = ddsi_tl_build_getTypes_request (gv, &request, &wr_guid, targets[t], type, deps);
+    ddsrt_mutex_unlock (&gv->typelib_lock);
+    CU_ASSERT_EQ (n, (int32_t) nexpected);
+    CU_ASSERT_EQ_FATAL (request.data._u.getTypes.type_ids._length, nexpected);
+    for (uint32_t i = 0; i < nexpected; i++)
+    {
+      /* the order of the dependencies is not defined */
+      bool found = false;
+      for (uint32_t j = 0; j < nexpected && !found; j++)
+        found = ddsi_typeid_compare_impl (&request.data._u.getTypes.type_ids._buffer[j], &expected[i]) == 0;
+      CU_ASSERT (found);
+    }
+    ddsrt_free (request.data._u.getTypes.type_ids._buffer);
+  }
+  ddsi_type_unref (gv, type);
+  ddsi_typeinfo_free (ti);
+}
+
+static struct DDS_XTypes_TypeIdentifier scc_identifier_of (const struct DDS_XTypes_TypeIdentifier *member)
+{
+  struct DDS_XTypes_TypeIdentifier id = *member;
+  CU_ASSERT_EQ_FATAL (id._d, DDS_XTypes_TI_STRONGLY_CONNECTED_COMPONENT);
+  id._u.sc_component_id.scc_index = 0;
+  return id;
+}
+
+/* A getTypes request lists the SCCIdentifier of a strongly connected
+   component, once, instead of its members (XTypes 1.3 7.6.3.3.4.2) */
+CU_Test (ddsc_typelookup, request_uses_scc_identifier, .init = typelookup_init, .fini = typelookup_fini)
+{
+  /* M::A depends on M::B, which is in the same component */
+  ddsi_typeinfo_t *ti_a = ddsi_typeinfo_deser (M_A_desc.type_information.data, M_A_desc.type_information.sz);
+  CU_ASSERT_NEQ_FATAL (ti_a, NULL);
+  const struct DDS_XTypes_TypeIdentifier a0 = scc_identifier_of (&ddsi_typeinfo_minimal_typeid (ti_a)->x);
+  CU_ASSERT_EQ_FATAL (a0._u.sc_component_id.scc_length, 2);
+  check_request_ids (&M_A_desc, DDSI_TYPE_INCLUDE_DEPS, &a0, 1);
+  check_request_ids (&M_A_desc, DDSI_TYPE_IGNORE_DEPS, &a0, 1);
+  ddsi_typeinfo_free (ti_a);
+
+  /* A type with a recursive type as a dependency: the type itself and the
+     component of the dependency */
+  ddsi_typeinfo_t *ti_tree = ddsi_typeinfo_deser (M_TreeNode_desc.type_information.data, M_TreeNode_desc.type_information.sz);
+  ddsi_typeinfo_t *ti_holder = ddsi_typeinfo_deser (M2_Holder_desc.type_information.data, M2_Holder_desc.type_information.sz);
+  CU_ASSERT_NEQ_FATAL (ti_tree, NULL);
+  CU_ASSERT_NEQ_FATAL (ti_holder, NULL);
+  const struct DDS_XTypes_TypeIdentifier holder[] = {
+    ddsi_typeinfo_minimal_typeid (ti_holder)->x,
+    scc_identifier_of (&ddsi_typeinfo_minimal_typeid (ti_tree)->x)
+  };
+  check_request_ids (&M2_Holder_desc, DDSI_TYPE_INCLUDE_DEPS, holder, 2);
+  check_request_ids (&M2_Holder_desc, DDSI_TYPE_IGNORE_DEPS, holder, 1);
+  check_request_ids (&M_TreeNode_desc, DDSI_TYPE_INCLUDE_DEPS, &holder[1], 1);
+  ddsi_typeinfo_free (ti_tree);
+  ddsi_typeinfo_free (ti_holder);
+}
+
+static void legacy_peer_reader (const dds_topic_descriptor_t *peer_desc, dds_return_t exp_matched)
+{
+  struct ddsi_domaingv *gv = get_domaingv (g_participant1);
+  char topic_name[100];
+  create_unique_topic_name ("ddsc_typelookup", topic_name, sizeof (topic_name));
+  dds_entity_t topic = dds_create_topic (g_participant1, &M_TreeNode_desc, topic_name, NULL, NULL);
+  CU_ASSERT_GT_FATAL (topic, 0);
+  dds_qos_t *qos = dds_create_qos ();
+  dds_qset_data_representation (qos, 1, (dds_data_representation_id_t[]) { DDS_DATA_REPRESENTATION_XCDR2 });
+  dds_entity_t wr = dds_create_writer (g_participant1, topic, qos, NULL);
+  dds_delete_qos (qos);
+  CU_ASSERT_GT_FATAL (wr, 0);
+
+  DDS_XTypes_TypeInformation *ti;
+  typeinfo_deser (&ti, &peer_desc->type_information);
+  struct ddsi_guid pp_guid, rd_guid;
+  gen_test_guid (gv, &pp_guid, DDSI_ENTITYID_PARTICIPANT);
+  gen_test_guid (gv, &rd_guid, DDSI_ENTITYID_KIND_READER_NO_KEY);
+  test_proxy_rd_create (gv, topic_name, ti, DDS_RETCODE_OK, &pp_guid, &rd_guid);
+  /* With the current identifiers, the type is known already */
+  CU_ASSERT_EQ (dds_get_matched_subscriptions (wr, NULL, 0), exp_matched);
+
+  /* The peer's reply to the request for the type */
+  DDS_XTypes_TypeMapping *tmap;
+  typemap_deser (&tmap, &peer_desc->type_mapping);
+  (void) add_proxy_type_lookup_reply (gv, tmap->identifier_object_pair_minimal._buffer, tmap->identifier_object_pair_minimal._length);
+  (void) add_proxy_type_lookup_reply (gv, tmap->identifier_object_pair_complete._buffer, tmap->identifier_object_pair_complete._length);
+  ddsi_typeid_t root = { .x = ti->minimal.typeid_with_size.type_id };
+  struct ddsi_type *type = ddsi_type_lookup (gv, &root);
+  CU_ASSERT_NEQ_FATAL (type, NULL);
+  CU_ASSERT_EQ (ddsi_type_resolved (gv, type, DDSI_TYPE_IGNORE_DEPS), exp_matched > 0);
+  CU_ASSERT_EQ (dds_get_matched_subscriptions (wr, NULL, 0), exp_matched);
+
+  test_proxy_rd_fini (gv, &pp_guid, &rd_guid);
+  ddsi_typeinfo_fini ((ddsi_typeinfo_t *) ti);
+  ddsrt_free (ti);
+  ddsi_typemap_fini ((ddsi_typemap_t *) tmap);
+  ddsrt_free (tmap);
+  dds_delete (wr);
+  dds_delete (topic);
+}
+
+/* A reader of a recursive type in a participant using Cyclone DDS 11.1.0
+   doesn't match a writer of the same type here: their identifiers differ,
+   and the TypeObjects with the old identifiers don't verify */
+CU_Test (ddsc_typelookup, legacy_peer_recursive_type_no_match, .init = typelookup_init, .fini = typelookup_fini)
+{
+  legacy_peer_reader (&legacy_M_TreeNode_desc, 0);
+  /* The same with a peer with the current identifiers does match */
+  legacy_peer_reader (&M_TreeNode_desc, 1);
+}

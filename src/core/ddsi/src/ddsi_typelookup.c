@@ -88,13 +88,10 @@ static int32_t tl_request_get_deps (struct ddsi_domaingv * const gv, struct ddsr
     if (!ddsi_type_resolved_locked (gv, dep_type, DDSI_TYPE_IGNORE_DEPS))
     {
       assert (ddsi_typeid_is_hash (&dep_type->xt.id));
+      /* The table has one entry per SCC, for which the request has the
+         SCCIdentifier */
       if (ddsrt_hh_add (deps, &dep_type->xt.id))
-      {
-        int32_t add = 1;
-        if (dep_type->xt.id.x._d == DDS_XTypes_TI_STRONGLY_CONNECTED_COMPONENT)
-          add = dep_type->xt.id.x._u.sc_component_id.scc_length;
-        cnt = (add > 0 && add <= INT32_MAX - cnt) ? cnt + add : INT32_MAX;
-      }
+        cnt = (cnt < INT32_MAX) ? cnt + 1 : INT32_MAX;
       dep_type->state = DDSI_TYPE_REQUESTED;
     }
     cnt = tl_request_get_deps (gv, deps, visited, cnt, dep_type);
@@ -123,13 +120,6 @@ static uint32_t deps_typeid_hash (const void *type_id)
   if (id->x._d == DDS_XTypes_TI_STRONGLY_CONNECTED_COMPONENT)
     return ddsi_type_scc_id_component_hash_impl (&id->x._u.sc_component_id);
   return ddsi_typeid_hash (id);
-}
-
-static int32_t tl_typeid_request_count (const ddsi_typeid_t *type_id)
-{
-  if (type_id->x._d != DDS_XTypes_TI_STRONGLY_CONNECTED_COMPONENT)
-    return 1;
-  return type_id->x._u.sc_component_id.scc_length > 0 ? type_id->x._u.sc_component_id.scc_length : INT32_MAX;
 }
 
 struct tl_scc_import_cache_entry {
@@ -195,33 +185,28 @@ static void tl_scc_import_cache_free (struct ddsrt_hh *cache)
   }
 }
 
-static void tl_typeid_copy_request_ids (struct DDS_XTypes_TypeIdentifier *dst, uint32_t *index, const ddsi_typeid_t *type_id)
+/* XTypes 1.3 7.6.3.3.4.2: a request lists the SCCIdentifier (scc_index 0)
+   of a strongly connected component instead of its members */
+static void tl_typeid_copy_request_id (struct DDS_XTypes_TypeIdentifier *dst, uint32_t *index, const ddsi_typeid_t *type_id)
 {
+  ddsi_typeid_copy_impl (&dst[*index], &type_id->x);
   if (type_id->x._d == DDS_XTypes_TI_STRONGLY_CONNECTED_COMPONENT)
   {
-    const int32_t scc_length = type_id->x._u.sc_component_id.scc_length;
-    assert (scc_length > 0);
-    for (int32_t n = 1; n <= scc_length; n++)
-    {
-      ddsi_typeid_copy_impl (&dst[(*index)++], &type_id->x);
-      dst[*index - 1]._u.sc_component_id.scc_index = n;
-    }
+    assert (type_id->x._u.sc_component_id.scc_length > 0);
+    dst[*index]._u.sc_component_id.scc_index = 0;
   }
-  else
-  {
-    ddsi_typeid_copy_impl (&dst[(*index)++], &type_id->x);
-  }
+  (*index)++;
 }
 
-static dds_return_t create_tl_request_msg (struct ddsi_domaingv * const gv, DDS_Builtin_TypeLookup_Request *request, const struct ddsi_writer *wr, const ddsi_guid_t *proxypp_guid, struct ddsi_type *type, enum ddsi_type_include_deps resolve_deps)
+dds_return_t ddsi_tl_build_getTypes_request (struct ddsi_domaingv * const gv, DDS_Builtin_TypeLookup_Request *request, const ddsi_guid_t *wr_guid, const ddsi_guid_t *proxypp_guid, struct ddsi_type *type, enum ddsi_type_include_deps resolve_deps)
 {
   int32_t cnt = 0;
   uint32_t index = 0;
   struct ddsrt_hh *deps = NULL;
   memset (request, 0, sizeof (*request));
   const ddsi_guid_t wr_guid_ext = {
-    .prefix = ddsi_hton_guid_prefix (wr->e.guid.prefix),
-    .entityid = ddsi_hton_entityid (wr->e.guid.entityid)
+    .prefix = ddsi_hton_guid_prefix (wr_guid->prefix),
+    .entityid = ddsi_hton_entityid (wr_guid->entityid)
   };
   DDSRT_STATIC_ASSERT (sizeof (request->header.requestId.writer_guid) == sizeof (wr_guid_ext));
   memcpy (&request->header.requestId.writer_guid, &wr_guid_ext, sizeof (request->header.requestId.writer_guid));
@@ -236,17 +221,20 @@ static dds_return_t create_tl_request_msg (struct ddsi_domaingv * const gv, DDS_
     instance_name_guid->prefix.u[0], instance_name_guid->prefix.u[1], instance_name_guid->prefix.u[2], instance_name_guid->entityid.u);
   request->data._d = DDS_Builtin_TypeLookup_getTypes_HashId;
 
-  if (!ddsi_type_resolved_locked (gv, type, DDSI_TYPE_IGNORE_DEPS))
+  const bool request_root = !ddsi_type_resolved_locked (gv, type, DDSI_TYPE_IGNORE_DEPS);
+  if (request_root)
   {
     if (!gv->config.allow_recursive_types && ddsi_typeid_contains_scc_impl (&type->xt.id.x))
       goto err;
-    cnt = tl_typeid_request_count (&type->xt.id);
-    if (cnt == INT32_MAX)
-      goto err;
+    cnt = 1;
   }
   if (resolve_deps == DDSI_TYPE_INCLUDE_DEPS)
   {
     deps = ddsrt_hh_new (1, deps_typeid_hash, deps_typeid_equal);
+    /* The root goes in the table, so that a dependency in its own SCC does
+       not add a second copy of the SCCIdentifier */
+    if (request_root)
+      ddsrt_hh_add_absent (deps, &type->xt.id);
     struct ddsrt_hh *visited = ddsi_type_visit_new ();
     const int32_t subcnt = tl_request_get_deps (gv, deps, visited, 0, type);
     ddsi_type_visit_free (visited);
@@ -266,9 +254,9 @@ static dds_return_t create_tl_request_msg (struct ddsi_domaingv * const gv, DDS_
       goto err;
     }
 
-    if (!ddsi_type_resolved_locked (gv, type, DDSI_TYPE_IGNORE_DEPS))
+    if (request_root)
     {
-      tl_typeid_copy_request_ids (request->data._u.getTypes.type_ids._buffer, &index, &type->xt.id);
+      tl_typeid_copy_request_id (request->data._u.getTypes.type_ids._buffer, &index, &type->xt.id);
       type->state = DDSI_TYPE_REQUESTED;
     }
 
@@ -276,9 +264,11 @@ static dds_return_t create_tl_request_msg (struct ddsi_domaingv * const gv, DDS_
     {
       struct ddsrt_hh_iter iter;
       for (ddsi_typeid_t *tid = ddsrt_hh_iter_first (deps, &iter); tid; tid = ddsrt_hh_iter_next (&iter))
-        tl_typeid_copy_request_ids (request->data._u.getTypes.type_ids._buffer, &index, tid);
+        if (tid != &type->xt.id)
+          tl_typeid_copy_request_id (request->data._u.getTypes.type_ids._buffer, &index, tid);
     }
   }
+  assert (index == (uint32_t) cnt);
 
 err:
   if (deps)
@@ -379,7 +369,7 @@ bool ddsi_tl_request_type (struct ddsi_domaingv * const gv, const ddsi_typeid_t 
   {
     DDS_Builtin_TypeLookup_Request request;
     type->request_seqno++;
-    const dds_return_t n = create_tl_request_msg (gv, &request, wr, proxypp_guid, type, deps);
+    const dds_return_t n = ddsi_tl_build_getTypes_request (gv, &request, &wr->e.guid, proxypp_guid, type, deps);
     if (n > 0)
     {
       if (ddsi_serdata_from_sample_err (&serdata, gv->tl_svc_request_type, SDK_DATA, &request) == DDS_RETCODE_OK)
