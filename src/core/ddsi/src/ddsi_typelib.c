@@ -3982,7 +3982,20 @@ bool ddsi_is_assignable_from (struct ddsi_domaingv *gv, const struct ddsi_type_p
 
 char *ddsi_make_typeid_str_impl (struct ddsi_typeid_str *buf, const DDS_XTypes_TypeIdentifier *type_id)
 {
-  snprintf (buf->str, sizeof (buf->str), PTYPEIDFMT, PTYPEID (*type_id));
+  if (type_id->_d == DDS_XTypes_TI_STRONGLY_CONNECTED_COMPONENT)
+  {
+    /* Kind of hash, index/length and the hash: with up to two digits for the
+       index and the length, this fits in the buffer */
+    const struct DDS_XTypes_StronglyConnectedComponentId *id = &type_id->_u.sc_component_id;
+    const unsigned char *h = id->sc_component_id._u.hash;
+    snprintf (buf->str, sizeof (buf->str), "[SCC %s %d/%d %02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x]",
+              typelib_trace_scc_kind_str (id->sc_component_id._d), (int) id->scc_index, (int) id->scc_length,
+              h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7], h[8], h[9], h[10], h[11], h[12], h[13]);
+  }
+  else
+  {
+    snprintf (buf->str, sizeof (buf->str), PTYPEIDFMT, PTYPEID (*type_id));
+  }
   return buf->str;
 }
 

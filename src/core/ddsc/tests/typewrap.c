@@ -2952,6 +2952,28 @@ CU_Test (ddsc_typewrap, typeid_compare_impl_orders_null)
   assert_cmp_sign ("non-null/null", ddsi_typeid_compare_impl (&tid, NULL), 1);
 }
 
+/* An SCC identifier prints with its kind, index, length and full hash */
+CU_Test (ddsc_typewrap, scc_typeid_str)
+{
+  ddsi_typeid_t tid = { .x = {
+    ._d = DDS_XTypes_TI_STRONGLY_CONNECTED_COMPONENT,
+    ._u.sc_component_id = { .sc_component_id = { ._d = DDS_XTypes_EK_COMPLETE }, .scc_length = 12, .scc_index = 10 }
+  } };
+  memcpy (tid.x._u.sc_component_id.sc_component_id._u.hash, recursive_vector_a.complete, sizeof (recursive_vector_a.complete));
+  struct ddsi_typeid_str str;
+  char expected[sizeof (str.str)];
+  const uint8_t *h = recursive_vector_a.complete;
+  (void) snprintf (expected, sizeof (expected), "[SCC COMPLETE 10/12 %02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x]",
+                   h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7], h[8], h[9], h[10], h[11], h[12], h[13]);
+  CU_ASSERT_STREQ (ddsi_make_typeid_str (&str, &tid), expected);
+  CU_ASSERT_EQ (strlen (expected), sizeof (str.str) - 1);
+
+  tid.x._u.sc_component_id.sc_component_id._d = DDS_XTypes_EK_MINIMAL;
+  tid.x._u.sc_component_id.scc_index = 0;
+  tid.x._u.sc_component_id.scc_length = 2;
+  CU_ASSERT_EQ (strncmp (ddsi_make_typeid_str (&str, &tid), "[SCC MINIMAL 0/2 ", 17), 0);
+}
+
 CU_Test (ddsc_typewrap, large_map_kind_uses_key_identifier)
 {
   struct DDS_XTypes_TypeIdentifier key_typeid = {

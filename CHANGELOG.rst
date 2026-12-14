@@ -596,6 +596,9 @@ Noteworthy bug fixes:
 * With topic discovery enabled, every discovery message for a remote topic
   whose type information could not be used, for example because its topic
   type is not a valid topic type, leaked a copy of the topic's QoS.
+* Traces, and the type information comment that ``idlc`` puts in generated
+  C code, now show the identifier of a recursive type with its kind, index,
+  component length and hash. They showed a truncated string of zeros.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------
