@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Must-understand members in one of the types only. RE and WE select the
+  reader's and the writer's struct, EX the extensibility of all of them.
+-->
+<dds>
+  <types>
+    <module name="MustUnderstand">
+      <struct name="A" extensibility="${EX:?set EX}">
+        <member name="a" id="1" type="int32"/>
+      </struct>
+      <struct name="AB" extensibility="${EX:?set EX}">
+        <member name="a" id="1" type="int32"/>
+        <member name="b" id="2" type="int32" mustUnderstand="true"/>
+      </struct>
+      <struct name="AOptB" extensibility="${EX:?set EX}">
+        <member name="a" id="1" type="int32"/>
+        <member name="b" id="2" type="int32" optional="true" mustUnderstand="true"/>
+      </struct>
+
+      <!-- The same as a member of a mutable struct and as a union case -->
+      <struct name="NestedR" extensibility="mutable">
+        <member name="id" id="1" type="int32" key="true"/>
+        <member name="e" id="2" type="nonBasic" nonBasicTypeName="${RE:-A}"/>
+        <member name="g" id="3" type="uint32"/>
+      </struct>
+      <struct name="NestedW" extensibility="mutable">
+        <member name="id" id="1" type="int32" key="true"/>
+        <member name="e" id="2" type="nonBasic" nonBasicTypeName="${WE:-A}"/>
+        <member name="g" id="3" type="uint32"/>
+      </struct>
+      <union name="ChoiceR" extensibility="mutable">
+        <discriminator type="int32"/>
+        <case>
+          <caseDiscriminator value="1"/>
+          <member name="e" id="1" type="nonBasic" nonBasicTypeName="${RE:-A}"/>
+        </case>
+      </union>
+      <union name="ChoiceW" extensibility="mutable">
+        <discriminator type="int32"/>
+        <case>
+          <caseDiscriminator value="1"/>
+          <member name="e" id="1" type="nonBasic" nonBasicTypeName="${WE:-A}"/>
+        </case>
+      </union>
+      <struct name="CaseR" extensibility="mutable">
+        <member name="id" id="1" type="int32" key="true"/>
+        <member name="u" id="2" type="nonBasic" nonBasicTypeName="ChoiceR"/>
+        <member name="g" id="3" type="uint32"/>
+      </struct>
+      <struct name="CaseW" extensibility="mutable">
+        <member name="id" id="1" type="int32" key="true"/>
+        <member name="u" id="2" type="nonBasic" nonBasicTypeName="ChoiceW"/>
+        <member name="g" id="3" type="uint32"/>
+      </struct>
+    </module>
+  </types>
+</dds>

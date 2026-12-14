@@ -401,3 +401,60 @@ CU_Test (ddsc_typewrap, discriminator_key_flag_outside_topic_key, .init = typewr
     }
   }
 }
+
+/* XTypes 1.4 Beta 1: a reader must know the must-understand members of the
+   writer, but a must-understand member of the reader may be missing in the
+   writer. An optional one counts too, except in a mutable type, where the
+   flag travels with the member and the reader drops the samples that have
+   it. Checked as topic types and in every position outside the topic key. */
+CU_Test (ddsc_typewrap, must_understand_known_to_reader, .init = typewrap_init, .fini = typewrap_fini)
+{
+  struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+  struct ddsi_type int32_type = { .refc = 1, .xt = { .kind = DDSI_TYPEID_KIND_FULLY_DESCRIPTIVE,
+    ._d = DDS_XTypes_TK_INT32, .id.x = { ._d = DDS_XTypes_TK_INT32 } } };
+  /* {a}, {a; @must_understand b} and {a; @optional @must_understand b} */
+  enum { A, AB, AOPTB, NV };
+  static const DDS_XTypes_StructMemberFlag b_flags[NV] = {
+    [AB] = DDS_XTypes_IS_MUST_UNDERSTAND,
+    [AOPTB] = DDS_XTypes_IS_MUST_UNDERSTAND | DDS_XTypes_IS_OPTIONAL
+  };
+  static const struct { int rd, wr; bool mutable_ok, appendable_ok; } pairs[] = {
+    { A, AB, false, false },
+    { AB, A, true, true },
+    { A, AOPTB, true, false },
+    { AOPTB, A, true, true }
+  };
+  const DDS_XTypes_StructTypeFlag ext[] = { DDS_XTypes_IS_MUTABLE, DDS_XTypes_IS_APPENDABLE };
+  for (size_t k = 0; k < sizeof (ext) / sizeof (ext[0]); k++)
+  {
+    struct xt_struct_member em[NV][2];
+    struct ddsi_type e[NV];
+    for (int i = 0; i < NV; i++)
+    {
+      init_named_member (&em[i][0], 1, "a", 0, &int32_type);
+      init_named_member (&em[i][1], 2, "b", b_flags[i], &int32_type);
+      init_assignability_struct (&e[i], (uint8_t) (10 + i), ext[k], (i == A) ? 1 : 2, em[i]);
+    }
+    for (int minimal = 0; minimal < 2; minimal++)
+    {
+      if (minimal)
+      {
+        for (int i = 0; i < NV; i++)
+          refresh_minimal_struct_id (&e[i]);
+      }
+      for (size_t p = 0; p < sizeof (pairs) / sizeof (pairs[0]); p++)
+      {
+        const bool expected = (ext[k] == DDS_XTypes_IS_MUTABLE) ? pairs[p].mutable_ok : pairs[p].appendable_ok;
+        tprintf ("must_understand_known_to_reader: ext %d minimal %d rd %d wr %d\n", (int) k, minimal, pairs[p].rd, pairs[p].wr);
+        struct ddsi_non_assignability_reason reason;
+        CU_ASSERT_EQ (keys_assignable (gv, &e[pairs[p].rd], &e[pairs[p].wr], &reason), expected);
+        if (!expected)
+        {
+          CU_ASSERT_EQ (reason.code, DDSI_NONASSIGN_STRUCT_MUST_UNDERSTAND);
+          CU_ASSERT (strstr (reason.path, ".b[id=2]") != NULL);
+        }
+        check_outside_topic_key (gv, &e[pairs[p].rd], &e[pairs[p].wr], minimal, expected);
+      }
+    }
+  }
+}

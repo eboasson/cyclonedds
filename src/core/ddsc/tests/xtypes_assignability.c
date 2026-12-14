@@ -620,6 +620,16 @@ CU_Test (ddsc_xtypes_assignability, type_widening, .init = xtypes_assignability_
     CU_ASSERT_EQ (rd->x.k, wr->x.k); \
     CU_ASSERT_EQ (rd->y.v, wr->y.v); \
     CU_ASSERT_EQ (rd->guard, wr->guard); \
+  } \
+  static void check_##mod##_mu (void *writer, void *reader) \
+  { \
+    const mod##_ShortY *wr = writer; \
+    const mod##_MustUnderstandY *rd = reader; \
+    CU_ASSERT_EQ (rd->x.v, wr->x.v); \
+    CU_ASSERT_EQ (rd->x.k, wr->x.k); \
+    CU_ASSERT_EQ (rd->y.v, wr->y.v); \
+    CU_ASSERT_EQ (rd->y.k, 0); \
+    CU_ASSERT_EQ (rd->guard, wr->guard); \
   }
 NESTED_KEY_SAMPLES (MutableInner)
 NESTED_KEY_SAMPLES (AppendableInner)
@@ -683,32 +693,46 @@ CU_Test (ddsc_xtypes_assignability, declared_key_in_ordinary_member_from_typeobj
   check_declared_key_in_ordinary_member (true);
 }
 
+/* A must-understand member of the reader that the writer lacks gets its
+   default value (XTypes 1.4 Beta 1). */
+CU_Test (ddsc_xtypes_assignability, reader_only_must_understand, .init = xtypes_assignability_init, .fini = xtypes_assignability_fini)
+{
+  static const dds_data_representation_id_t repr[] = { DDS_DATA_REPRESENTATION_XCDR1, DDS_DATA_REPRESENTATION_XCDR2 };
+  for (size_t i = 0; i < sizeof (repr) / sizeof (repr[0]); i++)
+  {
+    dds_qos_t *qos = dds_create_qos ();
+    dds_qset_data_representation (qos, 1, &repr[i]);
+    dds_qset_type_consistency (qos, DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION, true, true, false, false, true);
+    do_test (&MutableInner_MustUnderstandY_desc, qos, &MutableInner_ShortY_desc, qos, true, init_MutableInner_short, true, check_MutableInner_mu);
+    do_test (&AppendableInner_MustUnderstandY_desc, qos, &AppendableInner_ShortY_desc, qos, true, init_AppendableInner_short, true, check_AppendableInner_mu);
+    dds_delete_qos (qos);
+  }
+}
+
 CU_Test (ddsc_xtypes_assignability, declared_key_matching_controls, .init = xtypes_assignability_init, .fini = xtypes_assignability_fini)
 {
-  /* ShortX changes the topic key. Explicit non-optional MU on y.k counts
-     outside the topic key, where y.k is not a key, and XTypes 1.3 Table 19
-     requires that member on both sides. */
-  static const struct { const dds_topic_descriptor_t *a, *b; } pairs[] = {
+  /* ShortX changes the topic key, in both directions. Explicit non-optional
+     MU on y.k counts outside the topic key, where y.k is not a key: the
+     reader must know a must-understand member of the writer (XTypes 1.4
+     Beta 1). A reader-only one is fine, see the next test. */
+  static const struct { const dds_topic_descriptor_t *rd, *wr; } pairs[] = {
     { &MutableInner_Full_desc, &MutableInner_ShortX_desc },
-    { &MutableInner_MustUnderstandY_desc, &MutableInner_ShortY_desc },
+    { &MutableInner_ShortX_desc, &MutableInner_Full_desc },
+    { &MutableInner_ShortY_desc, &MutableInner_MustUnderstandY_desc },
     { &AppendableInner_Full_desc, &AppendableInner_ShortX_desc },
-    { &AppendableInner_MustUnderstandY_desc, &AppendableInner_ShortY_desc }
+    { &AppendableInner_ShortX_desc, &AppendableInner_Full_desc },
+    { &AppendableInner_ShortY_desc, &AppendableInner_MustUnderstandY_desc }
   };
   dds_qos_t *qos = dds_create_qos ();
   dds_qset_type_consistency (qos, DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION, true, true, false, false, true);
   for (size_t i = 0; i < sizeof (pairs) / sizeof (pairs[0]); i++)
   {
-    for (unsigned reverse = 0; reverse < 2; reverse++)
-    {
-      const dds_topic_descriptor_t *rd = reverse ? pairs[i].b : pairs[i].a;
-      const dds_topic_descriptor_t *wr = reverse ? pairs[i].a : pairs[i].b;
-      dds_entity_t reader = do_test (rd, qos, wr, NULL, false, NULL, false, NULL);
-      CU_ASSERT_EQ_FATAL (dds_set_status_mask (reader, DDS_REQUESTED_INCOMPATIBLE_QOS_STATUS), DDS_RETCODE_OK);
-      CU_ASSERT_FATAL (reader_wait_for_status (g_participant2, reader, DDS_SECS (5)));
-      dds_requested_incompatible_qos_status_t status;
-      CU_ASSERT_EQ_FATAL (dds_get_requested_incompatible_qos_status (reader, &status), DDS_RETCODE_OK);
-      CU_ASSERT_EQ (status.last_policy_id, DDS_TYPE_CONSISTENCY_ENFORCEMENT_QOS_POLICY_ID);
-    }
+    dds_entity_t reader = do_test (pairs[i].rd, qos, pairs[i].wr, NULL, false, NULL, false, NULL);
+    CU_ASSERT_EQ_FATAL (dds_set_status_mask (reader, DDS_REQUESTED_INCOMPATIBLE_QOS_STATUS), DDS_RETCODE_OK);
+    CU_ASSERT_FATAL (reader_wait_for_status (g_participant2, reader, DDS_SECS (5)));
+    dds_requested_incompatible_qos_status_t status;
+    CU_ASSERT_EQ_FATAL (dds_get_requested_incompatible_qos_status (reader, &status), DDS_RETCODE_OK);
+    CU_ASSERT_EQ (status.last_policy_id, DDS_TYPE_CONSISTENCY_ENFORCEMENT_QOS_POLICY_ID);
   }
   dds_delete_qos (qos);
 }

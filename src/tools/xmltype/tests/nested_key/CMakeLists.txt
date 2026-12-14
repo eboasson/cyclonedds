@@ -23,20 +23,22 @@ foreach(ext mutable appendable)
   xmltype_case(${name}_bare_to_omitted ${ext_arg} -e omitted.xml   ${types} NestedKey::Bare/NestedKey::Omitted present.xml)
   xmltype_case(${name}_omitted_to_bare ${ext_arg} -e defaulted.xml ${types} NestedKey::Omitted/NestedKey::Bare omitted.xml)
 
-  # A non-optional must-understand member requires a counterpart on both sides.
+  # A must-understand member of the writer requires a counterpart in the
+  # reader. One of the reader may be missing in the writer: nothing arrives
+  # that the reader could fail to understand, and it gets the default.
   xmltype_case(${name}_explicit_to_omitted ${ext_arg} -q type-consistency ${types} NestedKey::Explicit/NestedKey::Omitted)
-  xmltype_case(${name}_omitted_to_explicit ${ext_arg} -q type-consistency ${types} NestedKey::Omitted/NestedKey::Explicit)
+  xmltype_case(${name}_omitted_to_explicit ${ext_arg} -e defaulted.xml ${types} NestedKey::Omitted/NestedKey::Explicit omitted.xml)
 endforeach()
 
 set(ext_arg -E XMLTYPE_EXTENSIBILITY=mutable)
 xmltype_expect_failure(wrong_sample "sample differs"
   ${ext_arg} -e present.xml ${types} NestedKey::Omitted/NestedKey::Bare omitted.xml)
 xmltype_expect_failure(wrong_policy "unexpected incompatible QoS"
-  ${ext_arg} -q 11 ${types} NestedKey::Omitted/NestedKey::Explicit)
+  ${ext_arg} -q 11 ${types} NestedKey::Explicit/NestedKey::Omitted)
 xmltype_expect_failure(unexpected_match "endpoints matched, expected incompatible QoS policy 24"
   ${ext_arg} -q 24 ${types} NestedKey::Bare)
 xmltype_expect_failure(unexpected_rejection "unexpected incompatible QoS"
-  ${ext_arg} -e present.xml ${types} NestedKey::Omitted/NestedKey::Explicit omitted.xml)
+  ${ext_arg} -e omitted.xml ${types} NestedKey::Explicit/NestedKey::Omitted present.xml)
 xmltype_expect_failure(unknown_expected_member "member k not found"
   ${ext_arg} -e present.xml ${types} NestedKey::Omitted omitted.xml)
 xmltype_expect_failure(unset_extensibility "set XMLTYPE_EXTENSIBILITY"

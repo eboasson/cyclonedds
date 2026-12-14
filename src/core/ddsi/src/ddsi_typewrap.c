@@ -4876,8 +4876,6 @@ static bool xt_is_assignable_from_struct (struct ddsi_domaingv *gv, struct xt_as
     const struct xt_type *m1t = ddsi_xt_unalias (&m1->type->xt);
 
     bool match = false,
-      m1_opt = (m1->flags & DDS_XTypes_IS_OPTIONAL),
-      m1_mu = (m1->flags & DDS_XTypes_IS_MUST_UNDERSTAND),
       m1_k = topic_key && (m1->flags & DDS_XTypes_IS_KEY);
 
     /* Rule: Any members in T1 and T2 that have the same name also have the same ID and any members
@@ -4955,13 +4953,10 @@ static bool xt_is_assignable_from_struct (struct ddsi_domaingv *gv, struct xt_as
       xt_non_assignable_struct_member (context, DDSI_NONASSIGN_KEY_DIFFERS, t1, t2, m1->id, m1, i1, NULL, 0);
       goto struct_failed;
     }
-    /* Rule (for T1 members): "Members for which both optional is false and must_understand is true in either T1 or T2 appear (i.e., have a
-        corresponding member of the same member ID) in both T1 and T2. */
-    if (!m1_opt && m1_mu && !match)
-    {
-      xt_non_assignable_struct_member (context, DDSI_NONASSIGN_STRUCT_MUST_UNDERSTAND, t1, m1t, m1->id, m1, i1, NULL, 0);
-      goto struct_failed;
-    }
+    /* Not applied to T1 members: XTypes 1.3 also requires a non-optional must_understand member of T1 to appear in T2. A
+       must-understand member concerns a reader that receives a member it does not know, which a member of T1 cannot be:
+       the writer does not send it, and the reader gives it its default value. XTypes 1.4 Beta 1 only requires the
+       must_understand members of T2. */
     /* Rules:
         - if T1 is appendable, then members with the same member_index have the same member ID, the same setting for the
           optional attribute and the T1 member type is strongly assignable from the T2 member type
@@ -4998,25 +4993,29 @@ static bool xt_is_assignable_from_struct (struct ddsi_domaingv *gv, struct xt_as
   } /* for members in T1 */
 
   /* Rules (for T2 members):
-      - Members for which both optional is false and must_understand is true in either T1 or T2 appear (i.e., have a corresponding member
-        of the same member ID) in both T1 and T2
+      - Members for which must_understand is true in T2 appear (i.e., have a corresponding member of the same member ID) in
+        T1, also if they are optional, unless the types are mutable (XTypes 1.4 Beta 1). XTypes 1.3 exempts all optional
+        members, but in an appendable or final type the reader cannot tell that the writer sent such a member, and it
+        would be lost silently. In a mutable type, the must-understand flag in the data lets the reader drop exactly the
+        samples that contain it.
       - Members marked as key in either T1 or T2 appear (i.e., have a corresponding member of the same member ID) in both T1 and T2.
       - If T1 is final, or prevent type-widening is set: ... [continued] in addition T1 and T2 have the same set of member IDs
-    [Note that the first 2 rules are checked here for T2 members only, in the loop above this was checked for T1 members] */
+    [Note that the key rule is checked here for T2 members only, in the loop above this was checked for T1 members] */
   for (uint32_t i2 = 0; i2 < i2_max; i2++)
   {
     struct xt_struct_member *m2 = &te2->_u.structure.members.seq[i2 % i2_max];
     bool match = false;
     const bool m2_k = topic_key && (m2->flags & DDS_XTypes_IS_KEY);
-    if ((!(m2->flags & DDS_XTypes_IS_OPTIONAL) && (m2->flags & DDS_XTypes_IS_MUST_UNDERSTAND))
-        || m2_k
-        || xt_get_extensibility (te1) == DDS_XTypes_IS_FINAL)
+    const bool m2_mu = (m2->flags & DDS_XTypes_IS_MUST_UNDERSTAND) &&
+      (!(m2->flags & DDS_XTypes_IS_OPTIONAL) || xt_get_extensibility (te1) != DDS_XTypes_IS_MUTABLE);
+    if (m2_mu || m2_k || xt_get_extensibility (te1) == DDS_XTypes_IS_FINAL)
     {
       for (uint32_t i1 = i2; !match && i1 < i1_max + i2; i1++)
         match = (te1->_u.structure.members.seq[i1 % i1_max].id == m2->id);
       if (!match)
       {
-        const enum ddsi_non_assignability_code code = m2_k ? DDSI_NONASSIGN_KEY_DIFFERS : DDSI_NONASSIGN_STRUCT_MEMBER_MISMATCH;
+        const enum ddsi_non_assignability_code code =
+          m2_k ? DDSI_NONASSIGN_KEY_DIFFERS : m2_mu ? DDSI_NONASSIGN_STRUCT_MUST_UNDERSTAND : DDSI_NONASSIGN_STRUCT_MEMBER_MISMATCH;
         xt_non_assignable_struct_member (context, code, t1, t2, m2->id, NULL, 0, m2, i2);
         goto struct_failed;
       }

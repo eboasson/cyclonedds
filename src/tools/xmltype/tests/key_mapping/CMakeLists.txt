@@ -107,9 +107,10 @@ xmltype_case(key_mapping_nested_base_key ${vars}
 # The key members of a struct outside the topic key identify nothing, so
 # they are compared as ordinary members: wherever such a struct occurs, the
 # key sets may differ, and a key member may exist on one side only. Only an
-# explicit must-understand makes such a member required. A sequence element,
-# a union topic, a case of a union member and a direct member of a struct of
-# each extensibility. Appendable types need XCDR2.
+# explicit must-understand on the writer's member makes the reader require
+# it. A sequence element, a union topic, a case of a union member and a
+# direct member of a struct of each extensibility. Appendable types need
+# XCDR2.
 function(outside_key_positions name rd wr input expected)
   xmltype_case(key_mapping_outside_key_${name}_sequence ${ARGN} -E RE=${rd} WE=${wr}
     -e outside-seq-${expected}.xml outside-key.xml OutsideKey::SeqW/OutsideKey::SeqR outside-seq-${input}.xml)
@@ -137,11 +138,18 @@ xmltype_case(key_mapping_outside_key_reader_only_key_appendable_union_topic XCDR
   -e outside-choice-a0.xml outside-key.xml OutsideKey::ChoiceW/OutsideKey::ChoiceR outside-choice-a.xml)
 xmltype_case(key_mapping_outside_key_writer_only_key_appendable_union_topic XCDR 2 -E RE=EAO WE=EAB EX=appendable
   -e outside-choice-a.xml outside-key.xml OutsideKey::ChoiceW/OutsideKey::ChoiceR outside-choice-ab.xml)
-# A writer-only member that must be understood is refused.
+# A writer-only member that must be understood is refused. A reader-only
+# one gets its default value.
 xmltype_case(key_mapping_outside_key_must_understand_sequence -E RE=EAO WE=EAOB MU=true
   -q type-consistency outside-key.xml OutsideKey::SeqW/OutsideKey::SeqR)
 xmltype_case(key_mapping_outside_key_must_understand_union_topic -E RE=EAO WE=EAOB MU=true
   -q type-consistency outside-key.xml OutsideKey::ChoiceW/OutsideKey::ChoiceR)
+xmltype_case(key_mapping_outside_key_must_understand_reader_only_sequence -E RE=EAOB WE=EAO MU=true
+  -e outside-seq-a0.xml outside-key.xml OutsideKey::SeqW/OutsideKey::SeqR outside-seq-a.xml)
+xmltype_case(key_mapping_outside_key_must_understand_reader_only_union_topic -E RE=EAOB WE=EAO MU=true
+  -e outside-choice-a0.xml outside-key.xml OutsideKey::ChoiceW/OutsideKey::ChoiceR outside-choice-a.xml)
+xmltype_case(key_mapping_outside_key_must_understand_reader_only_appendable_member XCDR 2 -E RE=EAOB WE=EAO MU=true EX=appendable OX=appendable
+  -e outside-member-a0.xml outside-key.xml OutsideKey::MemberW/OutsideKey::MemberR outside-member-a.xml)
 # As topic types, the same structs have different keys.
 xmltype_case(key_mapping_key_set_topic -E EX=mutable
   -q type-consistency outside-key.xml OutsideKey::EAB/OutsideKey::EA)

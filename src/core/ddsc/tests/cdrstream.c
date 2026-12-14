@@ -4944,6 +4944,9 @@ CU_Test (ddsc_cdrstream, check_xcdr1_mutable_zero_length_member_normalize)
   dds_cdrstream_desc_fini (&desc, &dds_cdrstream_default_allocator);
 }
 
+/* A member of the topic key must be present. A must-understand member need
+   not be: it concerns writer members unknown to the reader, which the
+   reader drops because of the flag in the data. */
 CU_Test (ddsc_cdrstream, check_mutable_required_members_normalize)
 {
   const struct {
@@ -4957,8 +4960,8 @@ CU_Test (ddsc_cdrstream, check_mutable_required_members_normalize)
     { "key-xcdr1-empty", &CdrStreamMutable_key_tail_desc, XCDR1, DDS_STREAM_NORMALIZE_ERROR, CDR(PHDR(DDS_XCDR1_PL_SHORT_PID_LIST_END, 0)) },
     { "key-xcdr1-f1-only", &CdrStreamMutable_key_tail_desc, XCDR1, DDS_STREAM_NORMALIZE_ERROR, CDR(PHDR(1, 4), 32, 7, PHDR(DDS_XCDR1_PL_SHORT_PID_LIST_END, 0)) },
     { "key-xcdr1-f2-present", &CdrStreamMutable_key_tail_desc, XCDR1, DDS_STREAM_NORMALIZE_SUCCESS, CDR(PHDR(2, 4), 32, 9, PHDR(DDS_XCDR1_PL_SHORT_PID_LIST_END, 0)) },
-    { "mu-xcdr1-empty", &CdrStreamMutable_mu_tail_desc, XCDR1, DDS_STREAM_NORMALIZE_ERROR, CDR(PHDR(DDS_XCDR1_PL_SHORT_PID_LIST_END, 0)) },
-    { "mu-xcdr1-f1-only", &CdrStreamMutable_mu_tail_desc, XCDR1, DDS_STREAM_NORMALIZE_ERROR, CDR(PHDR(1, 4), 32, 7, PHDR(DDS_XCDR1_PL_SHORT_PID_LIST_END, 0)) },
+    { "mu-xcdr1-empty", &CdrStreamMutable_mu_tail_desc, XCDR1, DDS_STREAM_NORMALIZE_SUCCESS, CDR(PHDR(DDS_XCDR1_PL_SHORT_PID_LIST_END, 0)) },
+    { "mu-xcdr1-f1-only", &CdrStreamMutable_mu_tail_desc, XCDR1, DDS_STREAM_NORMALIZE_SUCCESS, CDR(PHDR(1, 4), 32, 7, PHDR(DDS_XCDR1_PL_SHORT_PID_LIST_END, 0)) },
     { "mu-xcdr1-f2-present", &CdrStreamMutable_mu_tail_desc, XCDR1, DDS_STREAM_NORMALIZE_SUCCESS, CDR(PHDR(2, 4), 32, 9, PHDR(DDS_XCDR1_PL_SHORT_PID_LIST_END, 0)) },
     { "optional-mu-xcdr1-empty", &CdrStreamMutable_optional_mu_tail_desc, XCDR1, DDS_STREAM_NORMALIZE_SUCCESS, CDR(PHDR(DDS_XCDR1_PL_SHORT_PID_LIST_END, 0)) },
     { "optional-mu-xcdr1-f1-only", &CdrStreamMutable_optional_mu_tail_desc, XCDR1, DDS_STREAM_NORMALIZE_SUCCESS, CDR(PHDR(1, 4), 32, 7, PHDR(DDS_XCDR1_PL_SHORT_PID_LIST_END, 0)) },
@@ -4966,8 +4969,8 @@ CU_Test (ddsc_cdrstream, check_mutable_required_members_normalize)
     { "key-xcdr2-empty", &CdrStreamMutable_key_tail_desc, XCDR2, DDS_STREAM_NORMALIZE_ERROR, CDR(32, 0) },
     { "key-xcdr2-f1-only", &CdrStreamMutable_key_tail_desc, XCDR2, DDS_STREAM_NORMALIZE_ERROR, CDR(DHDR(32, 0x20000001, 32, 7)) },
     { "key-xcdr2-f2-present", &CdrStreamMutable_key_tail_desc, XCDR2, DDS_STREAM_NORMALIZE_SUCCESS, CDR(DHDR(32, 0x20000002, 32, 9)) },
-    { "mu-xcdr2-empty", &CdrStreamMutable_mu_tail_desc, XCDR2, DDS_STREAM_NORMALIZE_ERROR, CDR(32, 0) },
-    { "mu-xcdr2-f1-only", &CdrStreamMutable_mu_tail_desc, XCDR2, DDS_STREAM_NORMALIZE_ERROR, CDR(DHDR(32, 0x20000001, 32, 7)) },
+    { "mu-xcdr2-empty", &CdrStreamMutable_mu_tail_desc, XCDR2, DDS_STREAM_NORMALIZE_SUCCESS, CDR(32, 0) },
+    { "mu-xcdr2-f1-only", &CdrStreamMutable_mu_tail_desc, XCDR2, DDS_STREAM_NORMALIZE_SUCCESS, CDR(DHDR(32, 0x20000001, 32, 7)) },
     { "mu-xcdr2-f2-present", &CdrStreamMutable_mu_tail_desc, XCDR2, DDS_STREAM_NORMALIZE_SUCCESS, CDR(DHDR(32, 0x20000002, 32, 9)) },
     { "optional-mu-xcdr2-empty", &CdrStreamMutable_optional_mu_tail_desc, XCDR2, DDS_STREAM_NORMALIZE_SUCCESS, CDR(32, 0) },
     { "optional-mu-xcdr2-f1-only", &CdrStreamMutable_optional_mu_tail_desc, XCDR2, DDS_STREAM_NORMALIZE_SUCCESS, CDR(DHDR(32, 0x20000001, 32, 7)) }
@@ -5771,7 +5774,7 @@ CU_Test (ddsc_cdrstream, check_xcdr1_appendable_normalize)
     { D(wide), true, 0, CDR(32,1) },               // valid, narrow type widened to wide
     { D(key_tail), false, 0, CDR(32,1) },           // invalid, key member missing in CDR
     { D(key_tail), true, 0, CDR(32,1, 32,2) },      // valid, key member present
-    { D(mu_tail), false, 0, CDR(32,1) },            // invalid, non-optional must-understand member missing in CDR
+    { D(mu_tail), true, 0, CDR(32,1) },             // valid, a must-understand member of the reader may be missing in CDR
     { D(mu_tail), true, 0, CDR(32,1, 32,2) },       // valid, must-understand member present
     { D(optional_mu_tail), false, 0, 0, empty_cdr }, // invalid, no members consumed
     { D(optional_mu_tail), true, 0, CDR(32,1) },    // valid, optional must-understand member missing in CDR
@@ -5824,7 +5827,7 @@ CU_Test (ddsc_cdrstream, check_xcdr2_appendable_normalize)
     { D(wide), true, CDR(DHDR(32,1)) },               // valid, narrow type widened to wide
     { D(key_tail), false, CDR(DHDR(32,1)) },           // invalid, key member missing in CDR
     { D(key_tail), true, CDR(DHDR(32,1, 32,2)) },      // valid, key member present
-    { D(mu_tail), false, CDR(DHDR(32,1)) },            // invalid, non-optional must-understand member missing in CDR
+    { D(mu_tail), true, CDR(DHDR(32,1)) },             // valid, a must-understand member of the reader may be missing in CDR
     { D(mu_tail), true, CDR(DHDR(32,1, 32,2)) },       // valid, must-understand member present
     { D(optional_mu_tail), false, CDR(32,0) },         // invalid, zero DHEADER and no members consumed
     { D(optional_mu_tail), true, CDR(DHDR(32,1)) },    // valid, optional must-understand member missing in CDR
@@ -6064,7 +6067,8 @@ CU_Test (ddsc_cdrstream, check_appendable_prevent_type_widening_normalize)
   // default value. A missing optional member is simply absent, as it is in a
   // mutable type. A reader that requires the writer's type to be its own also
   // rejects a missing optional member, because a writer of that type would
-  // have sent it, if only as absent.
+  // have sent it, if only as absent. A must-understand member is not required
+  // by itself: it concerns members of the writer that the reader lacks.
   const struct {
     const char *name;
     const dds_topic_descriptor_t *desc;
@@ -6083,8 +6087,8 @@ CU_Test (ddsc_cdrstream, check_appendable_prevent_type_widening_normalize)
     { "xcdr2-wide-complete", D(wide), XCDR2, true, true, true, CDR(DHDR(32,1, 32,2)) },
     { "xcdr2-optional-missing", D(a2), XCDR2, true, true, false, CDR(DHDR(32,1)) },
     { "xcdr2-optional-absent", D(a2), XCDR2, true, true, true, CDR(DHDR(32,1, 8,0)) },
-    { "nested-mu-missing", D(ordinary_mu), XCDR1, false, false, false, CDR(32,7, 32,1) },
-    { "nested-mu-missing", D(ordinary_mu), XCDR2, false, false, false, CDR(32,7, DHDR(32,1)) },
+    { "nested-mu-missing", D(ordinary_mu), XCDR1, true, false, false, CDR(32,7, 32,1) },
+    { "nested-mu-missing", D(ordinary_mu), XCDR2, true, false, false, CDR(32,7, DHDR(32,1)) },
     { "nested-mu-present", D(ordinary_mu), XCDR1, true, true, true, CDR(32,7, 32,1, 32,2) },
     { "nested-mu-present", D(ordinary_mu), XCDR2, true, true, true, CDR(32,7, DHDR(32,1, 32,2)) },
     { "nested-optional-mu-missing", D(ordinary_optional_mu), XCDR1, true, true, false, CDR(32,7, 32,1) },

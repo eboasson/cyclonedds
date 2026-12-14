@@ -245,6 +245,17 @@ Limitations on backwards compatibility:
   ``@try_construct`` ``USE_DEFAULT``. Older versions still accept such a pair,
   so with an older peer the endpoints match on that side only. Final enums,
   the default in IDL, already required the same literals.
+* Must-understand members of structs now follow XTypes 1.4 Beta 1 instead of
+  1.3: the reader's type must have every must-understand member of the
+  writer's type, but a must-understand member of the reader may be missing in
+  the writer and the reader then gets its default value. An appendable writer
+  type with an optional must-understand member that the reader lacks no
+  longer matches, because the reader cannot tell whether the writer sent it
+  and would lose it silently. In mutable types such a member is still
+  accepted and the reader drops the samples that contain it. Older versions
+  refuse a must-understand member that only the reader has and accept the
+  appendable optional one, so with an older peer the endpoints match on one
+  side only.
 
 Noteworthy bug fixes:
 
@@ -330,11 +341,11 @@ Noteworthy bug fixes:
   and the discriminator of such a union may be a key in one of the types only.
   Such pairs used to be rejected. Final types compared through their minimal
   type identifiers are the exception, as in the previous item. An explicit
-  ``@must_understand`` still requires the member in both types. The key of the
-  topic type is checked as before. Older versions do not accept these pairs,
-  so with an older peer the endpoints match on one side only. Readers in the
-  C++ binding need a matching update, otherwise they drop the samples of a
-  writer that lacks such a member.
+  ``@must_understand`` on the writer's member still requires it in the
+  reader's type. The key of the topic type is checked as before. Older
+  versions do not accept these pairs, so with an older peer the endpoints
+  match on one side only. Readers in the C++ binding need a matching update,
+  otherwise they drop the samples of a writer that lacks such a member.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

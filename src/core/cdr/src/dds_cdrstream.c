@@ -7061,8 +7061,15 @@ static enum dds_stream_normalize_result stream_normalize_adr (struct normalize_s
 }
 
 /* Find the end of the required prefix in the part of an appendable value that
-   has no bytes left. Examining the opcodes here also supports descriptors in
-   which the DLC prefix includes declared keys outside the active topic key.
+   has no bytes left. The writer's type may lack the members that remain.
+
+   The first member is required, and so are the members that are part of the
+   topic key. A must-understand member is not: it concerns a member of the
+   writer's type that the reader does not know, as in XTypes 1.4 Beta 1, and
+   the matcher has checked that the reader knows all of them. The DLC prefix
+   that idlc and the type builder generate also covers must-understand
+   members, and declared keys outside the active topic key, so only its first
+   member counts here and the opcodes give the rest.
 
    With prevent_type_widening, every non-optional member is required: the
    writer did not send it, and the reader would have to give it its default
@@ -7072,7 +7079,7 @@ ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
 static bool appendable_required_tail (const uint32_t *dlc, const uint32_t *op, bool outside_key, bool prevent_widening, const uint32_t **required_end, const uint32_t **end)
 {
   const uint32_t *prefix_end = dlc + DDS_OP_DLC_REQUIRED_PREFIX (*dlc);
-  *required_end = outside_key ? op : prefix_end;
+  *required_end = op;
   while (*op != DDS_OP_RTS)
   {
     const uint32_t *next;
@@ -7091,7 +7098,7 @@ static bool appendable_required_tail (const uint32_t *dlc, const uint32_t *op, b
         return false;
       required = (op == dlc + 1 && op < prefix_end) ||
                  (!outside_key && (*op & DDS_OP_FLAG_KEY)) ||
-                 (((*op & DDS_OP_FLAG_MU) || prevent_widening) && !op_type_optional (*op));
+                 (prevent_widening && !op_type_optional (*op));
     }
     if (required && next > *required_end)
       *required_end = next;
@@ -7210,12 +7217,18 @@ static bool mutable_member_mask_nonzero (const uint32_t mask[MUTABLE_MEMBER_MASK
   return false;
 }
 
+/* Whether a member of a mutable type that the writer did not send fails the
+   sample. A member of the topic key does. A must-understand member does not:
+   it concerns a member of the writer's type that the reader does not know
+   (XTypes 1.4 Beta 1), and a sample with such a member carries the flag.
+   With prevent_type_widening, every non-optional member is required, as in
+   appendable_required_tail. */
 static bool mutable_member_is_required (const struct normalize_state *st, uint32_t adr)
 {
   if (!st->outside_key && (adr & DDS_OP_FLAG_KEY))
     return true;
   return st->cdr_kind == CDR_KIND_DATA && !op_type_optional (adr) &&
-    ((adr & DDS_OP_FLAG_MU) || (st->normalize_flags & DDS_STREAM_NORMALIZE_FLAG_PREVENT_TYPE_WIDENING));
+    (st->normalize_flags & DDS_STREAM_NORMALIZE_FLAG_PREVENT_TYPE_WIDENING);
 }
 
 static bool dds_stream_pl_required_mask (const struct normalize_state *st, const uint32_t *ops, uint32_t *slot, uint32_t missing[MUTABLE_MEMBER_MASK_WORDS])

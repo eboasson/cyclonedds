@@ -120,10 +120,28 @@ key annotations were erased, the KeyErased view of 7.2.2.4.6, which 1.3
 applies only to the members of a struct. So the key sets of such a struct may
 differ, a key member may exist on one side only and then gets its default
 value or is dropped, and the discriminator of such a union may be a key on
-one side only. An explicit must-understand member still has to exist on both
-sides. Final types in a sequence or as members of an appendable
-or final struct have to agree on their key annotations all the same, as
-they are compared through their minimal type identifiers.
+one side only. Only an explicit must-understand member can still make
+such a member required, as described below. Final types in a sequence or as
+members of an appendable or final struct have to agree on their key
+annotations all the same, as they are compared through their minimal type
+identifiers.
+[DDS-XTypes 1.3, §7.2.4.4.8](https://www.omg.org/spec/DDS-XTypes/1.3/PDF#page=84)
+
+## Must-understand members
+
+Cyclone follows XTypes 1.4 Beta 1 rather than 1.3 for must-understand
+members of a struct. A must-understand member concerns a reader that
+receives a member it does not know, so the reader's type must have every
+must-understand member of the writer's type. A must-understand member of
+the reader may be missing in the writer, and the reader then gets its
+default value; 1.3 requires it on both sides. 1.3 also exempts all
+optional members, 1.4 Beta 1 only those of mutable types, where the flag
+travels with the member and the reader drops just the samples that contain
+it. In an appendable type the reader cannot see that the member was sent,
+so a writer type with an optional must-understand member that the reader
+lacks is not assignable.
+Members that act as a key are required by the key rules regardless of the
+must-understand flag.
 [DDS-XTypes 1.3, §7.2.4.4.8](https://www.omg.org/spec/DDS-XTypes/1.3/PDF#page=84)
 
 ## Type discovery
