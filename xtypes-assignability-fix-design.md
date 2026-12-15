@@ -827,7 +827,11 @@ Later: RES-9 (WP-R 9, after 8), TCE-2 (on WP-R's S6), REQUIRE_FULL_CONSUMPTION (
 - cxx: a new virtual `cdr_stream::start_array` (vtable change). Generated code decides each array's DHEADER where the typedef is defined, so the option must be the same for an IDL file and the files it includes; the manual and help text say so.
 - Pre-existing, not fixed: idlc's C header for `typedef sequence<T> X[n]` is not valid C++ (the cxx test avoids it); C refuses XCDR1 for arrays of appendable structs (documented); C++ uses other mutable EMHEADER and XCDR1 PL headers than C, and an 8-byte SDK key for keyless appendable/mutable types; Python pads PL lengths in XCDR1 mutable types. The minimal TypeId of `aoa_i` differs from Connext's (not investigated).
 - Results: core 3045/3045 (4 usual skips), cxx 620/620, cdds-py 241 passed with the usual 36 failures and 1 error.
-- Still open: the manual Connext/CoreDX re-run in the VM, a fuzzer for the typebuilder, F15 and the Python items of the PR 8 note.
+- Vendor re-run (2026-12-15, qubuntu24, the branch at 4c5c3fa49 under the dds-xtypes Cyclone test program, so the typebuilder; `AllowMismatchingTypeId`): types `aoa_i`, `aoa_s` and `md_i`, `md_s` of §5.3, plus final keyed `key_i` (`@key I2 k[2]; long v`), and appendable `app_s` and mutable `mut_s` (`S2 x1[3]; long y`).
+  - Connext 7.7.0, both directions, XCDR2 and XCDR1: every sample arrives and equals the one sent.
+  - CoreDX 6.14.1 (it cannot publish arrays of arrays): it accepts every Cyclone sample in XCDR2 and XCDR1, and decodes the members after the arrays correctly. Its test program still cannot print an array of arrays; it rejected the flattened XCDR2 before.
+  - Probe files: scratchpad `pr10probe/`.
+- Still open: a fuzzer for the typebuilder, F15 and the Python items of the PR 8 note.
 
 Every step carries its own tests and keeps the tree buildable. The intentionally inert commits are WP-C's plumbing commits 4 and 6 (idempotence and debug-assert tests), WP-EQ 1 (tested through a hook), WP-EQ 2 (the mode is plumbed through, but erases nothing yet) and WP-U 2 (its bits take effect in WP-EQ 3).
 
