@@ -683,3 +683,54 @@ CU_Test(ddsc_data_representation, qos_annotation, .init = data_representation_in
     fflush (stdout);
   }
 }
+
+/* Two descriptors of the same type that differ only in the data
+   representations they allow, such as those of different versions of idlc,
+   give separate sertypes, each with its own restriction, whichever topic is
+   created first */
+CU_Test (ddsc_data_representation, sertype_restriction, .init = data_representation_init, .fini = data_representation_fini)
+{
+  const dds_topic_descriptor_t *d = &DESC (TypeXcdr1_2);
+  CU_ASSERT_FATAL (d->m_flagset & DDS_TOPIC_RESTRICT_DATA_REPRESENTATION);
+  CU_ASSERT_EQ_FATAL (d->restrict_data_representation, DDS_DATA_REPRESENTATION_FLAG_XCDR1 | DDS_DATA_REPRESENTATION_FLAG_XCDR2);
+  const dds_topic_descriptor_t narrow = {
+    .m_size = d->m_size, .m_align = d->m_align, .m_flagset = d->m_flagset, .m_nkeys = d->m_nkeys,
+    .m_typename = d->m_typename, .m_keys = d->m_keys, .m_nops = d->m_nops, .m_ops = d->m_ops, .m_meta = d->m_meta,
+    .type_information = d->type_information, .type_mapping = d->type_mapping,
+    .restrict_data_representation = DDS_DATA_REPRESENTATION_FLAG_XCDR2
+  };
+  const dds_topic_descriptor_t *descs[2][2] = { { d, &narrow }, { &narrow, d } };
+
+  for (uint32_t order = 0; order < 2; order++)
+  {
+    dds_entity_t pp = dds_create_participant (DDS_DOMAINID1, NULL, NULL);
+    CU_ASSERT_GT_FATAL (pp, 0);
+    dds_qos_t *qos = dds_create_qos ();
+    dds_qset_data_representation (qos, 1, (dds_data_representation_id_t[]) { XCDR2 });
+    dds_entity_t tps[2];
+    for (uint32_t i = 0; i < 2; i++)
+    {
+      char topicname[100];
+      create_unique_topic_name ("ddsc_data_representation", topicname, sizeof topicname);
+      tps[i] = dds_create_topic (i == 0 ? dp1 : pp, descs[order][i], topicname, qos, NULL);
+      CU_ASSERT_GT_FATAL (tps[i], 0);
+    }
+    dds_qset_data_representation (qos, 1, (dds_data_representation_id_t[]) { XCDR1 });
+    for (uint32_t i = 0; i < 2; i++)
+    {
+      dds_entity_t wr = dds_create_writer (i == 0 ? dp1 : pp, tps[i], qos, NULL);
+      if (descs[order][i] == d)
+      {
+        CU_ASSERT_GT (wr, 0);
+        dds_delete (wr);
+      }
+      else
+      {
+        CU_ASSERT_EQ (wr, DDS_RETCODE_BAD_PARAMETER);
+      }
+    }
+    dds_delete_qos (qos);
+    dds_delete (tps[0]);
+    dds_delete (pp);
+  }
+}

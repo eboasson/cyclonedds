@@ -695,6 +695,11 @@ Noteworthy bug fixes:
   identifier of the same type from ``idlc``. This changes the complete
   type identifiers of such dynamic and XML types; the minimal ones, and so
   matching, are not affected.
+* Topics created in one domain from two topic descriptors of the same type
+  that differ only in the data representations they allow, for example
+  because ``idlc`` versions generated them differently, no longer share
+  one sertype. Debug builds aborted on an assertion, and release builds
+  applied the restriction of the first such topic to the others.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

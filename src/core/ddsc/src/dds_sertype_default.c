@@ -55,6 +55,11 @@ static bool sertype_default_equal (const struct ddsi_sertype *acmn, const struct
     (a->type.ops.nops > 0) &&
     memcmp (a->type.ops.ops, b->type.ops.ops, a->type.ops.nops * sizeof (*a->type.ops.ops)) != 0)
     return false;
+  /* the same type from descriptors with different restrictions on the data
+     representations, e.g. from different versions of idlc, are different
+     sertypes, and the optimized sizes depend on the representations */
+  if (a->c.allowed_data_representation != b->c.allowed_data_representation)
+    return false;
   assert (a->type.opt_size_xcdr1 == b->type.opt_size_xcdr1);
   assert (a->type.opt_size_xcdr2 == b->type.opt_size_xcdr2);
 
@@ -136,6 +141,7 @@ static uint32_t sertype_default_hash (const struct ddsi_sertype *tpcmn)
   ddsrt_md5_append (&md5st, (ddsrt_md5_byte_t *) &tp->type.size, sizeof (tp->type.size));
   ddsrt_md5_append (&md5st, (ddsrt_md5_byte_t *) &tp->type.align, sizeof (tp->type.align));
   ddsrt_md5_append (&md5st, (ddsrt_md5_byte_t *) &tp->type.flagset, sizeof (tp->type.flagset));
+  ddsrt_md5_append (&md5st, (ddsrt_md5_byte_t *) &tp->c.allowed_data_representation, sizeof (tp->c.allowed_data_representation));
   ddsrt_md5_append (&md5st, (ddsrt_md5_byte_t *) tp->type.keys.keys, (uint32_t) (tp->type.keys.nkeys * sizeof (*tp->type.keys.keys)));
   ddsrt_md5_append (&md5st, (ddsrt_md5_byte_t *) tp->type.ops.ops, (uint32_t) (tp->type.ops.nops * sizeof (*tp->type.ops.ops)));
 #ifdef DDS_HAS_TYPELIB
