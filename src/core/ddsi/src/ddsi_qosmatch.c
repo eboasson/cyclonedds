@@ -70,21 +70,33 @@ static int partitions_match_p (const dds_qos_t *a, const dds_qos_t *b)
 
 #ifdef DDS_HAS_TYPELIB
 
-static uint32_t is_endpoint_type_resolved (struct ddsi_domaingv *gv, char *type_name, const ddsi_type_pair_t *type_pair, bool *req_lookup, const char *entity)
+static uint32_t is_endpoint_type_resolved (struct ddsi_domaingv *gv, char *type_name, const ddsi_type_pair_t *type_pair, enum ddsi_strong_assignability strong_assignability, bool *req_lookup, const char *entity)
   ddsrt_nonnull((1, 2, 3));
 
-static uint32_t is_endpoint_type_resolved (struct ddsi_domaingv *gv, char *type_name, const ddsi_type_pair_t *type_pair, bool *req_lookup, const char *entity)
+static uint32_t is_endpoint_type_resolved (struct ddsi_domaingv *gv, char *type_name, const ddsi_type_pair_t *type_pair, enum ddsi_strong_assignability strong_assignability, bool *req_lookup, const char *entity)
 {
   assert (type_pair);
   ddsrt_mutex_lock (&gv->typelib_lock);
   bool min_resolved = ddsi_type_resolved_locked (gv, type_pair->minimal, DDSI_TYPE_INCLUDE_DEPS),
     compl_resolved = ddsi_type_resolved_locked (gv, type_pair->complete, DDSI_TYPE_INCLUDE_DEPS);
-  if (!min_resolved && !compl_resolved)
+  /* The strict interpretation of strong assignability compares the minimal
+     identifiers that were announced. Those derived from the complete
+     definition stand in for them only if they are the same: a peer may
+     derive them differently, e.g. keeping nestedness in them as older
+     versions do, and then a decision based on the complete definition
+     need not be the one the peer reaches. In that case, the minimal type
+     is needed (if it can be requested). */
+  const bool need_minimal = !min_resolved && compl_resolved && type_pair->minimal != NULL && req_lookup != NULL &&
+    strong_assignability == DDSI_STRONG_ASSIGNABILITY_STRICT &&
+    !ddsi_type_minimal_id_derives_from_locked (type_pair->complete, ddsi_type_pair_minimal_id (type_pair));
+  if ((!min_resolved && !compl_resolved) || need_minimal)
   {
     struct ddsi_typeid_str str;
     const ddsi_typeid_t *tid_m = ddsi_type_pair_minimal_id (type_pair),
       *tid_c = ddsi_type_pair_complete_id (type_pair);
     GVTRACE ("unresolved %s type %s ", entity, type_name);
+    if (need_minimal)
+      GVTRACE ("(minimal needed: it differs from the one derived from the complete type) ");
     if (tid_m)
       GVTRACE ("min %s", ddsi_make_typeid_str (&str, tid_m));
     if (tid_c)
@@ -272,8 +284,8 @@ bool ddsi_qos_match_mask_p (
     else
     {
       uint32_t rd_resolved, wr_resolved;
-      if (!(rd_resolved = is_endpoint_type_resolved (gv, rd_qos->type_name, rd_type_pair, rd_typeid_req_lookup, "rd"))
-          || !(wr_resolved = is_endpoint_type_resolved (gv, wr_qos->type_name, wr_type_pair, wr_typeid_req_lookup, "wr")))
+      if (!(rd_resolved = is_endpoint_type_resolved (gv, rd_qos->type_name, rd_type_pair, strong_assignability, rd_typeid_req_lookup, "rd"))
+          || !(wr_resolved = is_endpoint_type_resolved (gv, wr_qos->type_name, wr_type_pair, strong_assignability, wr_typeid_req_lookup, "wr")))
         return false;
 
       if (!ddsi_is_assignable_from (gv, rd_type_pair, rd_resolved, wr_type_pair, wr_resolved, &tce, strong_assignability))

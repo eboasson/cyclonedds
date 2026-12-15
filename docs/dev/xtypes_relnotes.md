@@ -213,6 +213,46 @@ minimal identifiers are compared: with `DISALLOW_TYPE_COERCION`, and in a
 strong position with `Compatibility/StrictAssignability` set on either side
 (see strong assignability below).
 
+## Nestedness and automatic member ids in minimal type objects
+
+The minimal type object of a struct or union has the same type flags as the
+complete one, but XTypes 1.3 Annex B defines `TypeFlagMinimalMask` to select
+only the extensibility. IDLC and the library apply it: the nested flag
+(`@nested`, `@default_nested`, `idlc -n true`, `dds_dynamic_type_set_nested`)
+and the automatic member id flag (`@autoid(HASH)`, `autoid="hash"` in XML,
+`dds_dynamic_type_set_autoid`) are only in the complete type object. Neither
+affects assignability, so two types that differ only in these now have the
+same minimal identifier. The library applies the mask when it derives a
+minimal type object from a complete one, and keeps the flags of a minimal
+type object it received, so that it reproduces the identifier of the
+sender.
+[DDS-XTypes 1.3, Annex B](https://www.omg.org/spec/DDS-XTypes/1.3/PDF#page=281)
+
+IDLC and the library of Cyclone DDS 11.1 and older keep the flags, so such a
+type and every type that contains it have another minimal identifier there.
+Against those versions, and against a participant with
+`Compatibility/StrictAssignability`, a final type with one of these flags
+does not match in a strong position, on either side, and with
+`DISALLOW_TYPE_COERCION` it does not match anywhere. `idlc -f
+legacy-minimal-type-flags` keeps the flags in the minimal type objects of
+generated C and C++ code, and so the identifiers of earlier versions. This
+version matches code generated with and without the option, except where
+minimal identifiers are compared, as for the order of union case labels
+above. Types from the Dynamic Type API, XML type libraries and
+`dds_create_topic_descriptor` always leave the flags out. The latter also
+applies to a complete type object received from an older version, so that
+a topic made from it does not match that peer in these cases, and a minimal
+dependency that the peer announces cannot be found among the local types
+and has to be obtained through type lookup.
+
+Matching may use a peer's complete type when its minimal type is not (yet)
+known, for example because the local node has the same complete type. Where
+strong assignability is strict, it does so only if the minimal identifier
+derived from the complete type is the one the peer announced. Otherwise it
+requests the peer's minimal type and decides once that is known, because
+the peer compares the minimal identifiers and deciding on the derived one
+would give a match on one side only.
+
 ## Union case labels of unsigned discriminators
 
 A TypeObject holds case labels as 32-bit signed integers, so XTypes 1.3

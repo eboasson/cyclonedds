@@ -45,8 +45,13 @@ idlc_generate(TARGET Array100 FILES Array100.idl WARNINGS no-implicit-extensibil
 idlc_generate(TARGET DynamicData FILES DynamicData.idl WARNINGS no-implicit-extensibility)
 idlc_generate(TARGET SertypeData FILES SertypeData.idl)
 if(ENABLE_TYPELIB)
-  idlc_generate(TARGET XSpace FILES XSpace.idl XSpaceEnum.idl XSpaceEnumUnion.idl XSpaceMustUnderstand.idl XSpaceNestedKey.idl XSpaceTypeConsistencyEnforcement.idl XSpaceUnionLabels.idl XSpaceMinimalEquivalence.idl RecursiveVectors.idl WARNINGS no-implicit-extensibility no-inherit-appendable no-union-label-order)
+  idlc_generate(TARGET XSpace FILES XSpace.idl XSpaceEnum.idl XSpaceEnumUnion.idl XSpaceMustUnderstand.idl XSpaceNestedKey.idl XSpaceTypeConsistencyEnforcement.idl XSpaceUnionLabels.idl XSpaceMinimalEquivalence.idl XSpaceMinimalEquivalenceFlags.idl RecursiveVectors.idl WARNINGS no-implicit-extensibility no-inherit-appendable no-union-label-order)
   idlc_generate(TARGET XSpaceLegacyLabels FILES XSpaceMinimalEquivalenceLabels.idl FEATURES legacy-union-label-order WARNINGS no-implicit-extensibility)
+  # The types of XSpaceMinimalEquivalenceFlags.idl as module MEFlagsLegacy,
+  # with the minimal type identifiers of idlc before the option
+  configure_file(XSpaceMinimalEquivalenceFlags.idl XSpaceMinimalEquivalenceFlagsLegacy.idl COPYONLY)
+  idlc_generate(TARGET XSpaceLegacyFlags FILES ${CMAKE_CURRENT_BINARY_DIR}/XSpaceMinimalEquivalenceFlagsLegacy.idl
+    DEFINES MEFLAGS_MODULE=MEFlagsLegacy FEATURES legacy-minimal-type-flags WARNINGS no-implicit-extensibility)
   idlc_generate(TARGET XSpaceNoTypeInfo FILES XSpaceNoTypeInfo.idl NO_TYPE_INFO WARNINGS no-implicit-extensibility)
   idlc_generate(TARGET TypeBuilderTypes FILES TypeBuilderTypes.idl WARNINGS no-implicit-extensibility no-inherit-appendable no-union-label-order)
   idlc_generate(TARGET TypeBuilderKeylist FILES TypeBuilderKeylist.idl FEATURES keylist)
@@ -295,7 +300,7 @@ target_link_libraries(cunit_ddsc PRIVATE
 
 if(ENABLE_TYPELIB)
   target_link_libraries(cunit_ddsc PRIVATE
-  XSpace XSpaceLegacyLabels XSpaceNoTypeInfo TypeBuilderTypes TypeBuilderKeylist DynamicTypeTypes)
+  XSpace XSpaceLegacyLabels XSpaceLegacyFlags XSpaceNoTypeInfo TypeBuilderTypes TypeBuilderKeylist DynamicTypeTypes)
 endif()
 
 # Setup environment for config-tests

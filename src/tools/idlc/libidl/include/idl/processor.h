@@ -84,6 +84,7 @@ struct idl_pstate {
     bool default_nested; /**< default nestedness for aggregated types */
     bool legacy_union_member_ids; /**< start sequential union member ids at 0 */
     bool legacy_union_label_order; /**< keep the declared order of case labels in type information */
+    bool legacy_minimal_type_flags; /**< keep nestedness and autoid kind in minimal type objects */
   } config;
   track_warning_fn track_warning;
   idl_file_t *paths; /**< normalized paths used in include statements */

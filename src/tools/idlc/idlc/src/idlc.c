@@ -67,6 +67,7 @@ static struct {
   bool default_nested;
   int legacy_union_member_ids;
   int legacy_union_label_order;
+  int legacy_minimal_type_flags;
   struct idlc_disable_warning_list disable_warnings;
   bool werror;
   int help;
@@ -355,6 +356,7 @@ static idl_retcode_t idlc_parse(const idl_builtin_annotation_t ** generator_anno
     pstate->config.default_nested = config.default_nested;
     pstate->config.legacy_union_member_ids = config.legacy_union_member_ids != 0;
     pstate->config.legacy_union_label_order = config.legacy_union_label_order != 0;
+    pstate->config.legacy_minimal_type_flags = config.legacy_minimal_type_flags != 0;
     pstate->track_warning = &track_warning;
   }
 
@@ -605,6 +607,13 @@ static const idlc_option_t *compopts[] = {
     "declared out of order gets another type identifier depending on this "
     "option." },
   &(idlc_option_t){
+    IDLC_FLAG, { .flag = &config.legacy_minimal_type_flags }, 'f', "legacy-minimal-type-flags", "",
+    "Keep nestedness and automatic member id kind in minimal type objects, "
+    "as versions before this option did, to match applications that use such "
+    "versions. A nested struct or union, or one with @autoid(HASH), gets "
+    "another minimal type identifier depending on this option, and so does "
+    "every type that contains it." },
+  &(idlc_option_t){
     IDLC_FLAG, { .flag = &config.help }, 'h', "", "",
     "Display available options." },
   &(idlc_option_t){
@@ -707,6 +716,7 @@ int main(int argc, char *argv[])
   config.default_nested = false;
   config.legacy_union_member_ids = 0;
   config.legacy_union_label_order = 0;
+  config.legacy_minimal_type_flags = 0;
   config.disable_warnings.list = NULL;
   config.disable_warnings.size = 0;
   config.disable_warnings.count = 0;

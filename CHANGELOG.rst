@@ -416,6 +416,41 @@ Limitations on backwards compatibility:
   ``hashid=""`` in XML type libraries; it now also accepts ``NULL`` for the
   name, where it crashed, and setting the id that a member already has with
   automatic hashed ids, which it refused.
+* ``idlc`` and the library now leave the nested and the automatic member id
+  flags out of the minimal type objects of structs and unions, which keep
+  only the extensibility, as ``TypeFlagMinimalMask`` in XTypes 1.3 Annex B
+  selects. Complete type objects keep them. A struct or union that is
+  ``@nested`` (also through ``@default_nested`` or ``idlc -n true``) or has
+  ``@autoid(HASH)``, and every type that contains one, therefore gets
+  another minimal type identifier: in C and C++ code once it is regenerated,
+  and with the library for types from the Dynamic Type API
+  (``dds_dynamic_type_set_nested``, ``dds_dynamic_type_set_autoid``), XML
+  type libraries (``autoid="hash"``) and ``dds_create_topic_descriptor``. It
+  is the identifier of the same type without these flags, so that such types
+  now also match where minimal identifiers must be equal. Against Cyclone
+  DDS 11.1 and older, and against a participant with
+  ``Compatibility/StrictAssignability``, a final type with such a flag no
+  longer matches as a member of a final or appendable struct or as the
+  element of a collection, on either side, with an incompatible QoS status;
+  with ``DISALLOW_TYPE_COERCION`` this holds wherever the type occurs. The
+  new option ``idlc -f legacy-minimal-type-flags`` keeps the flags, and the
+  old identifiers, in generated code until all peers are upgraded. This
+  version matches code generated with and without it, except under
+  ``DISALLOW_TYPE_COERCION`` and, for such a type in a final or appendable
+  struct or a collection, with ``Compatibility/StrictAssignability``. The
+  other kinds of types have no such option. Minimal type objects from
+  discovery keep their flags, but a minimal identifier that the library
+  derives from a complete type object of an older peer leaves them out: a
+  dependency with the peer's identifier is then not found among the local
+  types, so it has to come from that peer through type lookup, and a topic
+  made from that complete type with ``dds_create_topic_descriptor`` may not
+  match the peer. Where strong assignability is strict, matching likewise
+  waits for the peer's minimal type rather than deciding on its complete
+  type, so that both sides decide on the same identifiers. The Python
+  binding builds its own type objects and leaves the flags out as well,
+  without an option to keep them. Other vendors may keep the flags; with
+  them, a pair that only the relaxed strong assignability accepts matches on
+  the Cyclone side only.
 
 Noteworthy bug fixes:
 

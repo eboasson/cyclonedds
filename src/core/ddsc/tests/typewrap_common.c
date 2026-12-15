@@ -77,9 +77,13 @@ void init_assignability_sequence (struct ddsi_type *seq, struct ddsi_type *eleme
 
 void refresh_minimal_struct_id (struct ddsi_type *type)
 {
+  /* The type becomes a minimal definition, as if received, before deriving
+     its identifier: the identifier then covers its type flags as they are,
+     where one derived from a complete definition would only cover the
+     extensibility */
   struct DDS_XTypes_TypeIdentifier id = {0};
+  type->xt.kind = DDSI_TYPEID_KIND_MINIMAL;
   ddsi_xt_get_typeid_impl (&type->xt, &id, DDSI_TYPEID_KIND_MINIMAL);
   CU_ASSERT_EQ_FATAL (id._d, DDS_XTypes_EK_MINIMAL);
-  type->xt.kind = DDSI_TYPEID_KIND_MINIMAL;
   type->xt.id.x = id;
 }

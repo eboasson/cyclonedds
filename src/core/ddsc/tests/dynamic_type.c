@@ -2678,6 +2678,84 @@ CU_Test (ddsc_dynamic_type, hashid_empty_and_self, .init = dynamic_type_init, .f
   }
 }
 
+/* A final struct or union with member x, or a union case x with label 1:
+   nested if NESTED, with hashed automatic member ids if AUTOID_HASH, else
+   with the hashed id of x given explicitly if EXPLICIT_HASH */
+static dds_dynamic_type_t nested_autoid_type_create (bool is_union, bool nested, bool autoid_hash, bool explicit_hash)
+{
+  dds_dynamic_type_t dtype = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) {
+    .kind = is_union ? DDS_DYNAMIC_UNION : DDS_DYNAMIC_STRUCTURE,
+    .name = is_union ? "NestedAutoidU" : "NestedAutoidS",
+    .discriminator_type = is_union ? DDS_DYNAMIC_TYPE_SPEC_PRIM (DDS_DYNAMIC_INT32) : (dds_dynamic_type_spec_t) { 0 }
+  });
+  CU_ASSERT_EQ_FATAL (dtype.ret, DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&dtype, DDS_DYNAMIC_TYPE_EXT_FINAL), DDS_RETCODE_OK);
+  if (nested)
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_nested (&dtype, true), DDS_RETCODE_OK);
+  if (autoid_hash)
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_autoid (&dtype, DDS_DYNAMIC_TYPE_AUTOID_HASH), DDS_RETCODE_OK);
+  const uint32_t id = explicit_hash ? ddsi_dynamic_type_member_hashid ("x") : DDS_DYNAMIC_MEMBER_ID_AUTO;
+  if (is_union)
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&dtype, DDS_DYNAMIC_UNION_MEMBER_ID_PRIM (DDS_DYNAMIC_INT32, "x", id, 1, ((int32_t[]) { 1 }))), DDS_RETCODE_OK);
+  else
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&dtype, DDS_DYNAMIC_MEMBER_ID_PRIM (DDS_DYNAMIC_INT32, "x", id)), DDS_RETCODE_OK);
+  return dtype;
+}
+
+/* Nestedness and hashed automatic member ids are in the complete type
+   object of a struct or union, but not in the minimal one, as with idlc:
+   the minimal identifiers are those of the type without them */
+CU_Test (ddsc_dynamic_type, nested_autoid_minimal_identity, .init = dynamic_type_init, .fini = dynamic_type_fini)
+{
+  for (int is_union = 0; is_union <= 1; is_union++)
+  {
+    for (int variant = 0; variant < 2; variant++)
+    {
+      /* nested against plain; hashed automatic ids against the same ids
+         given explicitly */
+      const bool autoid = (variant == 1);
+      dds_dynamic_type_t a = nested_autoid_type_create (is_union, !autoid, autoid, false);
+      dds_dynamic_type_t b = nested_autoid_type_create (is_union, false, false, autoid);
+      dds_typeinfo_t *ti_a, *ti_b;
+      CU_ASSERT_EQ_FATAL (dds_dynamic_type_register (&a, &ti_a), DDS_RETCODE_OK);
+      CU_ASSERT_EQ_FATAL (dds_dynamic_type_register (&b, &ti_b), DDS_RETCODE_OK);
+      CU_ASSERT_EQ (ddsi_typeid_compare (ddsi_typeinfo_minimal_typeid (ti_a), ddsi_typeinfo_minimal_typeid (ti_b)), 0);
+      CU_ASSERT_NEQ (ddsi_typeid_compare (ddsi_typeinfo_complete_typeid (ti_a), ddsi_typeinfo_complete_typeid (ti_b)), 0);
+      /* the type keeps the flag, the minimal type object does not */
+      const struct ddsi_type *type = get_ddsi_type (&a);
+      const uint16_t flags = is_union ? type->xt._u.union_type.flags : type->xt._u.structure.flags;
+      CU_ASSERT_EQ (flags, DDS_XTypes_IS_FINAL | (autoid ? DDS_XTypes_IS_AUTOID_HASH : DDS_XTypes_IS_NESTED));
+      struct ddsi_domaingv *gv = get_domaingv (participant);
+      const struct ddsi_type *minimal = ddsi_type_lookup (gv, ddsi_typeinfo_minimal_typeid (ti_a));
+      CU_ASSERT_NEQ_FATAL (minimal, NULL);
+      struct DDS_XTypes_TypeObject to;
+      ddsi_xt_get_typeobject_impl (&minimal->xt, &to);
+      CU_ASSERT_EQ_FATAL (to._d, DDS_XTypes_EK_MINIMAL);
+      if (is_union)
+        CU_ASSERT_EQ (to._u.minimal._u.union_type.union_flags, DDS_XTypes_IS_FINAL);
+      else
+        CU_ASSERT_EQ (to._u.minimal._u.struct_type.struct_flags, DDS_XTypes_IS_FINAL);
+      ddsi_typeobj_fini_impl (&to);
+      dds_free_typeinfo (ti_a);
+      dds_free_typeinfo (ti_b);
+      dds_dynamic_type_unref (&a);
+      dds_dynamic_type_unref (&b);
+    }
+  }
+
+  /* a struct with a nested member gets the type information and the type
+     objects of idlc */
+  dds_dynamic_type_t dinner = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "NestedFlagsInner" });
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&dinner, DDS_DYNAMIC_TYPE_EXT_FINAL), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_nested (&dinner, true), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&dinner, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_INT32, "x")), DDS_RETCODE_OK);
+  dds_dynamic_type_t douter = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "NestedFlagsOuter" });
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&douter, DDS_DYNAMIC_TYPE_EXT_FINAL), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&douter, DDS_DYNAMIC_MEMBER (dinner, "n")), DDS_RETCODE_OK);
+  assert_dynamic_type_matches_idlc (&douter, &NestedFlagsOuter_desc);
+  dds_dynamic_type_unref (&douter);
+}
+
 static dds_dynamic_type_t enum_holder_create (const char *holder_name, dds_dynamic_type_t denum)
 {
   dds_dynamic_type_t dstruct = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = holder_name });

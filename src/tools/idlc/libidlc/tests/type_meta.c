@@ -574,6 +574,109 @@ CU_Test(idlc_type_meta, array_try_construct_pinned)
 #undef TC_D
 #undef TC_MASK
 
+/* The struct or union named NAME in module M, the first definition of the
+   IDL */
+static const idl_node_t *find_in_module (const idl_pstate_t *pstate, const char *name)
+{
+  const idl_module_t *module = (const idl_module_t *) pstate->root;
+  CU_ASSERT_FATAL (idl_is_module (module));
+  for (const idl_node_t *n = module->definitions; n; n = idl_next (n))
+    if ((idl_is_struct (n) || idl_is_union (n)) && strcmp (idl_identifier (n), name) == 0)
+      return n;
+  CU_FAIL_FATAL ("definition not found");
+  return NULL;
+}
+
+/* The type objects of struct T in module M of IDL, in DTM, with
+   -f legacy-minimal-type-flags if LEGACY */
+static void minimal_type_flags_meta (const char *idl, bool legacy, idl_pstate_t **pstate, struct descriptor *descriptor, struct descriptor_type_meta *dtm)
+{
+  printf ("running test for idl: %s%s\n", idl, legacy ? " (legacy flags)" : "");
+  idl_retcode_t ret = idl_create_pstate (IDL_FLAG_EXTENDED_DATA_TYPES | IDL_FLAG_ANONYMOUS_TYPES | IDL_FLAG_ANNOTATIONS, NULL, pstate);
+  CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
+  (*pstate)->config.legacy_minimal_type_flags = legacy;
+  memset (descriptor, 0, sizeof (*descriptor));
+  ret = generate_test_descriptor (*pstate, idl, descriptor);
+  CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
+  ret = generate_descriptor_type_meta (*pstate, find_in_module (*pstate, "T"), dtm);
+  CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
+}
+
+/* Nestedness and the kind of automatic member ids are in the complete type
+   objects of structs and unions, but not in the minimal ones, unless
+   legacy_minimal_type_flags is set (-f legacy-minimal-type-flags). Member
+   flags are not masked, so the default member of a union keeps IS_DEFAULT.
+   Without the option, a nested type gets the minimal identifiers of the
+   same type without @nested; with it, those of idlc before the option. The
+   values were computed with the type object builder of the Python binding,
+   which keeps the flags, and with that builder changed to keep only the
+   extensibility in minimal struct and union flags. */
+CU_Test(idlc_type_meta, minimal_type_flags_masked)
+{
+  static const char idl_flags[] =
+    "module M {"
+    "  @final @nested @autoid(HASH) struct P { long x; };"
+    "  @final @nested @autoid(HASH) union V switch (long) { case 1: long a; default: short b; };"
+    "  @final struct T { P p; V v; };"
+    "};";
+  const DDS_XTypes_TypeFlag all = DDS_XTypes_IS_FINAL | DDS_XTypes_IS_NESTED | DDS_XTypes_IS_AUTOID_HASH;
+  for (int legacy = 0; legacy <= 1; legacy++) {
+    idl_pstate_t *pstate;
+    struct descriptor descriptor;
+    struct descriptor_type_meta dtm;
+    minimal_type_flags_meta (idl_flags, legacy, &pstate, &descriptor, &dtm);
+    const struct type_meta *p = find_type_meta (&dtm, "M::P");
+    const struct type_meta *v = find_type_meta (&dtm, "M::V");
+    const struct type_meta *t = find_type_meta (&dtm, "M::T");
+    CU_ASSERT_EQ (p->to_minimal->_u.minimal._u.struct_type.struct_flags, legacy ? all : DDS_XTypes_IS_FINAL);
+    CU_ASSERT_EQ (p->to_complete->_u.complete._u.struct_type.struct_flags, all);
+    CU_ASSERT_EQ (v->to_minimal->_u.minimal._u.union_type.union_flags, legacy ? all : DDS_XTypes_IS_FINAL);
+    CU_ASSERT_EQ (v->to_complete->_u.complete._u.union_type.union_flags, all);
+    CU_ASSERT_EQ (t->to_minimal->_u.minimal._u.struct_type.struct_flags, DDS_XTypes_IS_FINAL);
+    CU_ASSERT_EQ (t->to_complete->_u.complete._u.struct_type.struct_flags, DDS_XTypes_IS_FINAL);
+    const DDS_XTypes_MinimalUnionMemberSeq *mseq = &v->to_minimal->_u.minimal._u.union_type.member_seq;
+    CU_ASSERT_EQ_FATAL (mseq->_length, 2);
+    CU_ASSERT_EQ (mseq->_buffer[0].common.member_flags & DDS_XTypes_IS_DEFAULT, 0);
+    CU_ASSERT_NEQ (mseq->_buffer[1].common.member_flags & DDS_XTypes_IS_DEFAULT, 0);
+    descriptor_type_meta_fini (&dtm);
+    descriptor_fini (&descriptor);
+    idl_delete_pstate (pstate);
+  }
+
+  static const struct {
+    const char *idl;
+    bool legacy;
+    uint8_t minimal[14], complete[14];
+  } tests[] = {
+    { "module M { @final @nested struct P { long x; }; @final struct T { P p; }; };", false,
+      { 0x54, 0x6b, 0xfb, 0x94, 0xd6, 0x0f, 0xce, 0x5b, 0x5c, 0x2c, 0x03, 0x64, 0x30, 0x12 },
+      { 0xcf, 0x9f, 0x20, 0xdc, 0x0b, 0xe2, 0xc3, 0xab, 0x06, 0xe6, 0x89, 0xa3, 0x12, 0xf4 } },
+    { "module M { @final @nested struct P { long x; }; @final struct T { P p; }; };", true,
+      { 0x25, 0x4f, 0x8b, 0xa1, 0x37, 0xa4, 0x47, 0x6b, 0x92, 0x3d, 0xfd, 0x1b, 0x56, 0xc6 },
+      { 0xcf, 0x9f, 0x20, 0xdc, 0x0b, 0xe2, 0xc3, 0xab, 0x06, 0xe6, 0x89, 0xa3, 0x12, 0xf4 } },
+    { "module M { @final struct P { long x; }; @final struct T { P p; }; };", false,
+      { 0x54, 0x6b, 0xfb, 0x94, 0xd6, 0x0f, 0xce, 0x5b, 0x5c, 0x2c, 0x03, 0x64, 0x30, 0x12 },
+      { 0x50, 0x4a, 0xfc, 0xc1, 0xff, 0x88, 0xaf, 0x65, 0xec, 0x7d, 0x1c, 0x3c, 0xb7, 0xff } },
+    { "module M { @final struct P { long x; }; @final struct T { P p; }; };", true,
+      { 0x54, 0x6b, 0xfb, 0x94, 0xd6, 0x0f, 0xce, 0x5b, 0x5c, 0x2c, 0x03, 0x64, 0x30, 0x12 },
+      { 0x50, 0x4a, 0xfc, 0xc1, 0xff, 0x88, 0xaf, 0x65, 0xec, 0x7d, 0x1c, 0x3c, 0xb7, 0xff } }
+  };
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++) {
+    idl_pstate_t *pstate;
+    struct descriptor descriptor;
+    struct descriptor_type_meta dtm;
+    minimal_type_flags_meta (tests[i].idl, tests[i].legacy, &pstate, &descriptor, &dtm);
+    const struct type_meta *t = find_type_meta (&dtm, "M::T");
+    CU_ASSERT_EQ_FATAL (t->ti_minimal->_d, DDS_XTypes_EK_MINIMAL);
+    CU_ASSERT_EQ_FATAL (t->ti_complete->_d, DDS_XTypes_EK_COMPLETE);
+    CU_ASSERT_MEMEQ (t->ti_minimal->_u.equivalence_hash, sizeof (tests[i].minimal), tests[i].minimal, sizeof (tests[i].minimal));
+    CU_ASSERT_MEMEQ (t->ti_complete->_u.equivalence_hash, sizeof (tests[i].complete), tests[i].complete, sizeof (tests[i].complete));
+    descriptor_type_meta_fini (&dtm);
+    descriptor_fini (&descriptor);
+    idl_delete_pstate (pstate);
+  }
+}
+
 
 static void xcdr2_ser (const void *obj, const struct dds_cdrstream_desc *desc, dds_ostreamLE_t *os)
 {

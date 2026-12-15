@@ -470,6 +470,23 @@ get_struct_flags(const idl_struct_t *_struct)
   return flags;
 }
 
+/* The struct or union flags in a minimal type object: only the
+   extensibility, which is what TypeFlagMinimalMask in the TypeObject IDL of
+   XTypes 1.3 Annex B selects. Nestedness and the kind of automatic member
+   ids do not affect assignability, and keeping them would give types that
+   differ only in these different minimal type identifiers. The complete
+   type object keeps them. With -f legacy-minimal-type-flags the minimal
+   type object keeps them too, as in idlc before that option existed. The
+   library does the same when it derives a minimal type object from a
+   complete one (ddsi_typewrap.c). */
+static uint16_t
+get_minimal_type_flags(const idl_pstate_t *pstate, uint16_t flags)
+{
+  if (pstate->config.legacy_minimal_type_flags)
+    return flags;
+  return flags & DDS_XTypes_TypeFlagMinimalMask;
+}
+
 static DDS_XTypes_StructMemberFlag
 get_struct_member_flags(const idl_member_t *member)
 {
@@ -1218,8 +1235,9 @@ emit_struct(
     return ret;
 
   if (!revisit) {
-    dtm->stack->to_minimal->_u.minimal._u.struct_type.struct_flags =
-      dtm->stack->to_complete->_u.complete._u.struct_type.struct_flags = get_struct_flags (_struct);
+    const DDS_XTypes_StructTypeFlag flags = get_struct_flags (_struct);
+    dtm->stack->to_minimal->_u.minimal._u.struct_type.struct_flags = get_minimal_type_flags (pstate, flags);
+    dtm->stack->to_complete->_u.complete._u.struct_type.struct_flags = flags;
     /* For a topic, only its top-level type should be visited, not the other (non-related) types in the idl */
     return IDL_VISIT_REVISIT | (node == dtm->walk_root ? IDL_VISIT_DONT_ITERATE : 0);
   }
@@ -1250,8 +1268,9 @@ emit_union(
     return ret;
 
   if (!revisit) {
-    dtm->stack->to_minimal->_u.minimal._u.union_type.union_flags =
-      dtm->stack->to_complete->_u.complete._u.union_type.union_flags = get_union_flags ((const idl_union_t *) node);
+    const DDS_XTypes_UnionTypeFlag flags = get_union_flags ((const idl_union_t *) node);
+    dtm->stack->to_minimal->_u.minimal._u.union_type.union_flags = get_minimal_type_flags (pstate, flags);
+    dtm->stack->to_complete->_u.complete._u.union_type.union_flags = flags;
     if ((ret = get_complete_type_detail (node, &dtm->stack->to_complete->_u.complete._u.union_type.header.detail)) < 0)
       return ret;
     /* For a topic, only its top-level type should be visited, not the other (non-related) types in the idl */

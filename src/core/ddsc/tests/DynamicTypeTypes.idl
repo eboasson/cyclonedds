@@ -131,3 +131,15 @@ struct HashidEmpty {
   @hashid("") long color;
   @id(1) long guard;
 };
+
+// A nested type, whose minimal type object leaves out the nestedness, in a
+// struct that is a topic type
+@final @nested
+struct NestedFlagsInner {
+  long x;
+};
+
+@final
+struct NestedFlagsOuter {
+  NestedFlagsInner n;
+};

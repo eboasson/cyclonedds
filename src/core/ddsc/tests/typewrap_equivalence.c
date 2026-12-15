@@ -25,6 +25,8 @@
 #include "typewrap_common.h"
 #include "XSpaceMinimalEquivalence.h"
 #include "XSpaceMinimalEquivalenceLabels.h"
+#include "XSpaceMinimalEquivalenceFlags.h"
+#include "XSpaceMinimalEquivalenceFlagsLegacy.h"
 
 /* Erased minimal identifiers: the minimal identifiers of types with the
    differences that do not affect strong assignability left out */
@@ -149,11 +151,11 @@ CU_Test (ddsc_typewrap, erased_minimal_id_type_flags, .init = typewrap_init, .fi
   {
     init_assignability_struct (&s[i], (uint8_t) (1 + i), struct_flags[i], 1, &smember);
     refresh_minimal_struct_id (&s[i]);
-    u[i] = (struct ddsi_type) { .refc = 1, .xt = { .kind = DDSI_TYPEID_KIND_COMPLETE, ._d = DDS_XTypes_TK_UNION,
+    /* minimal, as if received, so that the identifier covers the flags */
+    u[i] = (struct ddsi_type) { .refc = 1, .xt = { .kind = DDSI_TYPEID_KIND_MINIMAL, ._d = DDS_XTypes_TK_UNION,
       ._u.union_type = { .flags = struct_flags[i], .disc_type = &integer, .disc_flags = DDS_XTypes_TRY_CONSTRUCT1,
         .members = { .length = 1, .seq = &umember } } } };
     ddsi_xt_get_typeid_impl (&u[i].xt, &u[i].xt.id.x, DDSI_TYPEID_KIND_MINIMAL);
-    u[i].xt.kind = DDSI_TYPEID_KIND_MINIMAL;
   }
   for (uint32_t i = 1; i < N_FLAGS; i++)
   {
@@ -176,13 +178,15 @@ CU_Test (ddsc_typewrap, erased_minimal_id_type_flags, .init = typewrap_init, .fi
     ddsi_typeid_fini_impl (&u[i].xt.id.x);
   }
 
-  /* The same for the generated types, minimal and complete */
+  /* The same for the generated types, minimal and complete, with the flags
+     in the minimal type objects of the first of each pair, as idlc
+     generates them with -f legacy-minimal-type-flags */
   struct me_type on1, on2, oh1, oh2, ou1, ou2;
-  me_type_init (&on1, &MEFlags_ON1_desc);
+  me_type_init (&on1, &MEFlagsLegacy_ON1_desc);
   me_type_init (&on2, &MEFlags_ON2_desc);
-  me_type_init (&oh1, &MEFlags_OH1_desc);
+  me_type_init (&oh1, &MEFlagsLegacy_OH1_desc);
   me_type_init (&oh2, &MEFlags_OH2_desc);
-  me_type_init (&ou1, &MEFlags_OU1_desc);
+  me_type_init (&ou1, &MEFlagsLegacy_OU1_desc);
   me_type_init (&ou2, &MEFlags_OU2_desc);
   const struct me_type *pairs[][2] = { { &on1, &on2 }, { &oh1, &oh2 }, { &ou1, &ou2 } };
   for (size_t i = 0; i < sizeof (pairs) / sizeof (pairs[0]); i++)
@@ -206,8 +210,48 @@ CU_Test (ddsc_typewrap, erased_minimal_id_type_flags, .init = typewrap_init, .fi
   me_type_fini (&ou2);
 }
 
+/* idlc and the library leave nestedness and automatic member ids out of the
+   minimal type objects they derive from a complete definition, so types
+   that differ only in these have the same minimal identifier. The
+   complete identifiers differ. */
+CU_Test (ddsc_typewrap, minimal_ids_without_type_flags, .init = typewrap_init, .fini = typewrap_fini)
+{
+  /* the type with the flag is the first of the pair (H1), or the type of
+     its first member (ON1, OH1, OU1); N1 and UN1 are nested, and so have no
+     topic descriptor */
+  static const struct {
+    const dds_topic_descriptor_t *a, *b;
+    bool in_member;
+  } pairs[] = {
+    { &MEFlags_H1_desc, &MEFlags_H2_desc, false },
+    { &MEFlags_ON1_desc, &MEFlags_ON2_desc, true },
+    { &MEFlags_OH1_desc, &MEFlags_OH2_desc, true },
+    { &MEFlags_OU1_desc, &MEFlags_OU2_desc, true }
+  };
+  for (size_t i = 0; i < sizeof (pairs) / sizeof (pairs[0]); i++)
+  {
+    struct me_type a, b;
+    me_type_init (&a, pairs[i].a);
+    me_type_init (&b, pairs[i].b);
+    CU_ASSERT (literal_equal (a.minimal, b.minimal));
+    CU_ASSERT (!literal_equal (a.complete, b.complete));
+    /* the library derives the same from the complete definition */
+    struct DDS_XTypes_TypeIdentifier emitted;
+    ddsi_xt_get_typeid_impl (a.complete, &emitted, DDSI_TYPEID_KIND_MINIMAL);
+    CU_ASSERT_EQ (ddsi_typeid_compare_impl (&emitted, &b.minimal->id.x), 0);
+    ddsi_typeid_fini_impl (&emitted);
+    /* the complete definition keeps the flag, also in the type library */
+    const struct xt_type *xa = pairs[i].in_member ? me_member (a.complete, 0) : a.complete;
+    const uint16_t flags = (xa->_d == DDS_XTypes_TK_STRUCTURE) ? xa->_u.structure.flags : xa->_u.union_type.flags;
+    CU_ASSERT_NEQ (flags & (DDS_XTypes_IS_NESTED | DDS_XTypes_IS_AUTOID_HASH), 0);
+    me_type_fini (&a);
+    me_type_fini (&b);
+  }
+}
+
 static const dds_topic_descriptor_t *no_erasure_descs[] = {
   /* nothing to erase in these with only the type flags erased */
+  &MEFlags_ON1_desc, &MEFlags_OH1_desc, &MEFlags_H1_desc, &MEFlags_OU1_desc,
   &MEAlias_A2_desc, &MEAlias_AP2_desc, &MEAlias_SQ2_desc, &MEAlias_OAA2_desc, &MEAlias_ARR2_desc,
   &MEAlias_T2_desc, &MEAlias_OT2_desc, &MEAlias_WA_desc, &MEAlias_WB_desc, &MEAlias_OWB_desc,
   &MEAlias_S1_desc, &MEAlias_NS1_desc, &MEAlias_XA_desc, &MEAlias_XB_desc, &MEAlias_OXB_desc,
@@ -306,6 +350,7 @@ CU_Test (ddsc_typewrap, erased_id_hash_identified_collection, .init = typewrap_i
 static const dds_topic_descriptor_t *all_descs[] = {
   &MEFlags_ON1_desc, &MEFlags_ON2_desc, &MEFlags_N2_desc, &MEFlags_OH1_desc, &MEFlags_OH2_desc,
   &MEFlags_H1_desc, &MEFlags_H2_desc, &MEFlags_OU1_desc, &MEFlags_OU2_desc, &MEFlags_UN2_desc,
+  &MEFlagsLegacy_ON1_desc, &MEFlagsLegacy_OH1_desc, &MEFlagsLegacy_H1_desc, &MEFlagsLegacy_OU1_desc,
   &MEAlias_A1_desc, &MEAlias_A2_desc, &MEAlias_AP1_desc, &MEAlias_AP2_desc, &MEAlias_SQ1_desc, &MEAlias_SQ2_desc,
   &MEAlias_OAA1_desc, &MEAlias_OAA2_desc, &MEAlias_ARR1_desc, &MEAlias_ARR2_desc,
   &MEAlias_T1_desc, &MEAlias_T2_desc, &MEAlias_OT1_desc, &MEAlias_OT2_desc,
@@ -571,29 +616,37 @@ CU_Test (ddsc_typewrap, erased_id_missing_definition, .init = typewrap_init, .fi
   }
 }
 
-/* The minimal identifiers that idlc and the library derive for some types,
-   with and without nestedness and automatic member ids, are as those of
-   idlc 11.1. A change in these breaks matching with older versions in
+/* The minimal identifiers that idlc and the library derive for some types
+   are those of idlc 11.1, except for types with nestedness or automatic
+   member ids in a struct or union, which the minimal type objects now leave
+   out. The latter have the identifiers of the same types without these
+   (the values of ON2 and OH2), and with -f legacy-minimal-type-flags those
+   of idlc 11.1. A change in these breaks matching with older versions in
    strict mode, so it should be deliberate. The types contain no recursion
    and no unions with unsorted labels, whose identifiers are expected to
    change for other reasons. */
 struct pinned_id {
   const dds_topic_descriptor_t *desc;
   uint8_t hash[14];
+  bool legacy; /* the library derives another minimal identifier */
 };
 
 CU_Test (ddsc_typewrap, minimal_ids_pinned, .init = typewrap_init, .fini = typewrap_fini)
 {
   static const struct pinned_id pinned[] = {
-    { &MEFlags_ON1_desc, { 0x62, 0x97, 0xd3, 0x8e, 0x55, 0x5d, 0xf6, 0x8f, 0x08, 0xa9, 0xb2, 0x73, 0xa9, 0x66 } },
-    { &MEFlags_ON2_desc, { 0xc0, 0x9d, 0xef, 0xcb, 0xa2, 0xfb, 0x73, 0x90, 0x06, 0x94, 0xf9, 0xf6, 0x5b, 0xe4 } },
-    { &MEFlags_OH1_desc, { 0x0c, 0x6d, 0xd5, 0xfc, 0x59, 0xfa, 0xcb, 0xc6, 0xc8, 0xc6, 0x31, 0x7c, 0xe0, 0x69 } },
-    { &MEFlags_OH2_desc, { 0xee, 0x3b, 0x11, 0x24, 0x54, 0x71, 0x0d, 0x19, 0x05, 0x93, 0xda, 0x3f, 0x00, 0x8b } },
-    { &MEAlias_AP1_desc, { 0x8c, 0xa5, 0xef, 0xee, 0x04, 0x19, 0x25, 0x74, 0x36, 0x0c, 0x88, 0x39, 0xc0, 0xe3 } },
-    { &MEAlias_AP2_desc, { 0x59, 0x4a, 0x49, 0x19, 0xd7, 0x35, 0xfb, 0x45, 0xc9, 0x52, 0xdd, 0x06, 0x5d, 0x4e } },
-    { &MENames_SeqA_desc, { 0xd5, 0xae, 0xb5, 0x44, 0x04, 0x3a, 0x2d, 0x66, 0x07, 0xf9, 0xf5, 0xdc, 0xaf, 0xca } },
-    { &MEMixed_U_desc, { 0x01, 0xf3, 0xf4, 0x69, 0x1a, 0xe9, 0xbf, 0x7e, 0xa6, 0xcc, 0xe3, 0x1b, 0xc2, 0x46 } },
-    { &MEMixed_Flat_desc, { 0x75, 0x00, 0xbb, 0x4f, 0x69, 0xff, 0xcd, 0xdc, 0xd6, 0x7a, 0x27, 0xf0, 0x2b, 0xdd } }
+    { &MEFlags_ON1_desc, { 0xc0, 0x9d, 0xef, 0xcb, 0xa2, 0xfb, 0x73, 0x90, 0x06, 0x94, 0xf9, 0xf6, 0x5b, 0xe4 }, false },
+    { &MEFlags_ON2_desc, { 0xc0, 0x9d, 0xef, 0xcb, 0xa2, 0xfb, 0x73, 0x90, 0x06, 0x94, 0xf9, 0xf6, 0x5b, 0xe4 }, false },
+    { &MEFlags_OH1_desc, { 0xee, 0x3b, 0x11, 0x24, 0x54, 0x71, 0x0d, 0x19, 0x05, 0x93, 0xda, 0x3f, 0x00, 0x8b }, false },
+    { &MEFlags_OH2_desc, { 0xee, 0x3b, 0x11, 0x24, 0x54, 0x71, 0x0d, 0x19, 0x05, 0x93, 0xda, 0x3f, 0x00, 0x8b }, false },
+    { &MEFlagsLegacy_ON1_desc, { 0x62, 0x97, 0xd3, 0x8e, 0x55, 0x5d, 0xf6, 0x8f, 0x08, 0xa9, 0xb2, 0x73, 0xa9, 0x66 }, true },
+    { &MEFlagsLegacy_ON2_desc, { 0xc0, 0x9d, 0xef, 0xcb, 0xa2, 0xfb, 0x73, 0x90, 0x06, 0x94, 0xf9, 0xf6, 0x5b, 0xe4 }, false },
+    { &MEFlagsLegacy_OH1_desc, { 0x0c, 0x6d, 0xd5, 0xfc, 0x59, 0xfa, 0xcb, 0xc6, 0xc8, 0xc6, 0x31, 0x7c, 0xe0, 0x69 }, true },
+    { &MEFlagsLegacy_OH2_desc, { 0xee, 0x3b, 0x11, 0x24, 0x54, 0x71, 0x0d, 0x19, 0x05, 0x93, 0xda, 0x3f, 0x00, 0x8b }, false },
+    { &MEAlias_AP1_desc, { 0x8c, 0xa5, 0xef, 0xee, 0x04, 0x19, 0x25, 0x74, 0x36, 0x0c, 0x88, 0x39, 0xc0, 0xe3 }, false },
+    { &MEAlias_AP2_desc, { 0x59, 0x4a, 0x49, 0x19, 0xd7, 0x35, 0xfb, 0x45, 0xc9, 0x52, 0xdd, 0x06, 0x5d, 0x4e }, false },
+    { &MENames_SeqA_desc, { 0xd5, 0xae, 0xb5, 0x44, 0x04, 0x3a, 0x2d, 0x66, 0x07, 0xf9, 0xf5, 0xdc, 0xaf, 0xca }, false },
+    { &MEMixed_U_desc, { 0x01, 0xf3, 0xf4, 0x69, 0x1a, 0xe9, 0xbf, 0x7e, 0xa6, 0xcc, 0xe3, 0x1b, 0xc2, 0x46 }, false },
+    { &MEMixed_Flat_desc, { 0x75, 0x00, 0xbb, 0x4f, 0x69, 0xff, 0xcd, 0xdc, 0xd6, 0x7a, 0x27, 0xf0, 0x2b, 0xdd }, false }
   };
   for (size_t i = 0; i < sizeof (pinned) / sizeof (pinned[0]); i++)
   {
@@ -603,11 +656,13 @@ CU_Test (ddsc_typewrap, minimal_ids_pinned, .init = typewrap_init, .fini = typew
     CU_ASSERT_EQ_FATAL (published->x._d, DDS_XTypes_EK_MINIMAL);
     CU_ASSERT_EQ (memcmp (published->x._u.equivalence_hash, pinned[i].hash, sizeof (pinned[i].hash)), 0);
 
+    /* The library derives the same from the complete definition, except
+       for code generated with -f legacy-minimal-type-flags */
     struct me_type t;
     me_type_init (&t, pinned[i].desc);
     struct DDS_XTypes_TypeIdentifier emitted;
     ddsi_xt_get_typeid_impl (t.complete, &emitted, DDSI_TYPEID_KIND_MINIMAL);
-    CU_ASSERT_EQ (ddsi_typeid_compare_impl (&emitted, &published->x), 0);
+    CU_ASSERT_EQ (ddsi_typeid_compare_impl (&emitted, &published->x) != 0, pinned[i].legacy);
     ddsi_typeid_fini_impl (&emitted);
     me_type_fini (&t);
     ddsi_typeinfo_free (type_info);
@@ -616,8 +671,14 @@ CU_Test (ddsc_typewrap, minimal_ids_pinned, .init = typewrap_init, .fini = typew
 
 /* Checks whether the topic types of DESC1 and DESC2 are assignable in both
    directions, in the strict and in the relaxed interpretation of strong
-   assignability, and the reason if not */
-static void check_strong_assignability_mode (const dds_topic_descriptor_t *desc1, const dds_topic_descriptor_t *desc2, bool ignore_member_names, bool strict, bool relaxed)
+   assignability, and the reason if not. If LEGACY_FLAGS1, DESC1 has
+   nestedness or automatic member ids in its minimal type objects, which
+   the library leaves out when it derives a minimal identifier from the
+   complete definition of DESC1, so that the strict interpretation accepts
+   the pair where it uses that definition. Endpoint matching does not use
+   a complete definition in the strict interpretation if the minimal
+   identifier derived from it differs from the announced one. */
+static void check_strong_assignability_mode (const dds_topic_descriptor_t *desc1, const dds_topic_descriptor_t *desc2, bool ignore_member_names, bool legacy_flags1, bool strict, bool relaxed)
 {
   struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
   const dds_type_consistency_enforcement_qospolicy_t tce = {
@@ -640,7 +701,8 @@ static void check_strong_assignability_mode (const dds_topic_descriptor_t *desc1
       for (int mode = 0; mode < 2; mode++)
       {
         const enum ddsi_strong_assignability sa = mode ? DDSI_STRONG_ASSIGNABILITY_RELAXED : DDSI_STRONG_ASSIGNABILITY_STRICT;
-        const bool expected = mode ? relaxed : strict;
+        const bool complete1 = (operands[k][0] == t[0].complete || operands[k][1] == t[0].complete);
+        const bool expected = mode ? relaxed : (strict || (legacy_flags1 && complete1));
         struct ddsi_non_assignability_reason reason;
         const bool result = ddsi_xt_is_assignable_from (gv, operands[k][0], operands[k][1], &tce, sa, &reason, DDSI_NONASSIGN_REASON_DETAIL_PATH);
         if (result != expected)
@@ -684,7 +746,10 @@ static void check_strong_assignability_mode (const dds_topic_descriptor_t *desc1
    relaxed interpretation must reject have relaxed false. */
 CU_TheoryDataPoints (ddsc_typewrap, strong_assignability_mode) = {
   CU_DataPoints (const dds_topic_descriptor_t *,
-    /* nestedness and automatic member ids */
+    /* nestedness and automatic member ids, in code generated with
+       -f legacy-minimal-type-flags */
+    &MEFlagsLegacy_ON1_desc, &MEFlagsLegacy_OH1_desc, &MEFlagsLegacy_OU1_desc,
+    /* the same without that option: the minimal identifiers are equal */
     &MEFlags_ON1_desc, &MEFlags_OH1_desc, &MEFlags_OU1_desc,
     /* union labels in another order, labels on the default member */
     &MELabels_S1_desc, &MELabels_Q1_desc, &MELabels_SD1_desc, &MELabels_SR1_desc,
@@ -700,6 +765,7 @@ CU_TheoryDataPoints (ddsc_typewrap, strong_assignability_mode) = {
     &MELabels_S3_desc, &MEAlias_NS1_desc, &MEAlias_NI1_desc, &MEAlias_OXB_desc, &MENames_SeqC_desc, &MEScc_OM_desc),
   CU_DataPoints (const dds_topic_descriptor_t *,
     &MEFlags_ON2_desc, &MEFlags_OH2_desc, &MEFlags_OU2_desc,
+    &MEFlags_ON2_desc, &MEFlags_OH2_desc, &MEFlags_OU2_desc,
     &MELabels_S2_desc, &MELabels_Q2_desc, &MELabels_SD2_desc, &MELabels_SR2_desc,
     &MEAlias_AP2_desc, &MEAlias_SQ2_desc, &MEAlias_OT2_desc, &MEAlias_OWB_desc,
     &MENames_SeqA_desc, &MENames_DirA_desc, &MENames_OUA_desc, &MENames_SeqA_desc, &MENames_DirA_desc,
@@ -707,6 +773,7 @@ CU_TheoryDataPoints (ddsc_typewrap, strong_assignability_mode) = {
     &MEKeys_OK0_desc, &MEKeys_OK0_desc, &MEKeys_OK1_desc, &MEKeys_OKD0_desc, &MEKeys_ORN_desc,
     &MELabels_S1_desc, &MEAlias_AP2_desc, &MEAlias_AP2_desc, &MEAlias_OWB_desc, &MENames_SeqA_desc, &MEScc_ON_desc),
   CU_DataPoints (bool, /* ignore member names */
+    false, false, false,
     false, false, false,
     false, false, false, false,
     false, false, false, false,
@@ -716,6 +783,7 @@ CU_TheoryDataPoints (ddsc_typewrap, strong_assignability_mode) = {
     false, false, false, false, true, false),
   CU_DataPoints (bool, /* accepted in the strict interpretation */
     false, false, false,
+    true, true, true,
     false, false, false, false,
     false, false, false, false,
     false, false, false, false, false,
@@ -723,6 +791,7 @@ CU_TheoryDataPoints (ddsc_typewrap, strong_assignability_mode) = {
     false, false, false, false, false,
     false, false, false, false, false, false),
   CU_DataPoints (bool, /* accepted in the relaxed interpretation */
+    true, true, true,
     true, true, true,
     true, true, true, true,
     true, true, true, true,
@@ -735,7 +804,9 @@ CU_TheoryDataPoints (ddsc_typewrap, strong_assignability_mode) = {
 CU_Theory ((const dds_topic_descriptor_t *desc1, const dds_topic_descriptor_t *desc2, bool ignore_member_names, bool strict, bool relaxed),
     ddsc_typewrap, strong_assignability_mode, .init = typewrap_init, .fini = typewrap_fini)
 {
-  check_strong_assignability_mode (desc1, desc2, ignore_member_names, strict, relaxed);
+  const bool legacy_flags1 =
+    desc1 == &MEFlagsLegacy_ON1_desc || desc1 == &MEFlagsLegacy_OH1_desc || desc1 == &MEFlagsLegacy_OU1_desc;
+  check_strong_assignability_mode (desc1, desc2, ignore_member_names, legacy_flags1, strict, relaxed);
 }
 
 /* Differences that change the type are rejected in both interpretations,
@@ -767,7 +838,7 @@ CU_Test (ddsc_typewrap, strong_assignability_not_erased, .init = typewrap_init, 
   for (size_t i = 0; i < sizeof (pairs) / sizeof (pairs[0]); i++)
   {
     tprintf ("%s, %s, ignore member names %d\n", pairs[i].a->m_typename, pairs[i].b->m_typename, pairs[i].ignore_member_names);
-    check_strong_assignability_mode (pairs[i].a, pairs[i].b, pairs[i].ignore_member_names, false, false);
+    check_strong_assignability_mode (pairs[i].a, pairs[i].b, pairs[i].ignore_member_names, false, false, false);
   }
 }
 
@@ -833,10 +904,11 @@ static struct ddsi_type *add_received_minimal_typeobj (struct ddsi_domaingv *gv,
 }
 
 /* A peer may put nestedness and automatic member ids in its minimal type
-   objects, as Cyclone itself does at the time of writing. A final type with
-   such a flag in a strong position is then assignable from and to the local
-   type without it only in the relaxed interpretation. The peer's type
-   objects are those of the local types with the flag added. */
+   objects, as Cyclone 11.1 and code generated with
+   -f legacy-minimal-type-flags do. A final type with such a flag in a
+   strong position is then assignable from and to the local type without it
+   only in the relaxed interpretation. The peer's type objects are those of
+   the local types with the flag added. */
 CU_Test (ddsc_typewrap, strong_assignability_unmasked_peer_typeobject, .init = typewrap_init, .fini = typewrap_fini)
 {
   struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);

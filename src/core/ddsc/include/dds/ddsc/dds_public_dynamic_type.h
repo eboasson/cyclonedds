@@ -436,6 +436,10 @@ DDS_EXPORT dds_return_t dds_dynamic_type_set_try_construct (dds_dynamic_type_t *
  * @ingroup dynamic_type
  * @component dynamic_type_api
  *
+ * The flag is in the complete type object only: the minimal type object, and
+ * so the minimal type identifier, leaves it out, as it does not affect
+ * assignability.
+ *
  * @param[in,out] type Dynamic Type to set the nested flag for. This can be a structure or union type.
  * @param[in] is_nested Whether the nested flag is set.
  *
@@ -454,6 +458,10 @@ DDS_EXPORT dds_return_t dds_dynamic_type_set_nested (dds_dynamic_type_t *type, b
  * @brief Set the auto-id kind of a Dynamic Type
  * @ingroup dynamic_type
  * @component dynamic_type_api
+ *
+ * The kind is in the complete type object only: the minimal type object, and
+ * so the minimal type identifier, leaves it out, as it does not affect
+ * assignability. The member ids it gives are in both.
  *
  * @param[in,out] type Dynamic Type to set the auto-id kind for. This can be a structure or union type.
  * @param[in] value The auto-id kind, see @ref dds_dynamic_type_autoid.

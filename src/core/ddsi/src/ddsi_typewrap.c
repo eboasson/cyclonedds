@@ -7242,6 +7242,18 @@ static const struct xt_bitflag *xt_bitmask_received_flag (const struct xt_bitmas
   return &b->bitflags.seq[(b->received_order == NULL || sorted) ? n : b->received_order[n]];
 }
 
+/* Whether the struct or union flags of XT go in its minimal type object
+   with only the extensibility. A minimal type object derived from a complete
+   definition leaves out nestedness and the kind of automatic member ids, as
+   idlc does: they do not affect assignability, and the minimal type object
+   only holds what does. A minimal definition keeps the flags it came with,
+   so that it reproduces the identifier it was received or registered with,
+   also from peers and generated code that keep these flags. */
+static bool xt_typeid_gen_mask_type_flags (const struct xt_typeid_gen_context *context, const struct xt_type *xt)
+{
+  return (context->erase & DDSI_XT_ERASE_TYPE_FLAGS) || xt->kind == DDSI_TYPEID_KIND_COMPLETE;
+}
+
 ddsrt_nonnull_all
 static void xt_typeid_gen_emit_typeobject (struct xt_typeid_gen_context *context, const struct xt_type *xt, struct DDS_XTypes_TypeObject *to, ddsi_typeid_kind_t kind)
 {
@@ -7271,7 +7283,7 @@ static void xt_typeid_gen_emit_typeobject (struct xt_typeid_gen_context *context
       {
         struct DDS_XTypes_MinimalStructType *mstruct = &mto->_u.struct_type;
         mstruct->struct_flags = xt->_u.structure.flags;
-        if (context->erase & DDSI_XT_ERASE_TYPE_FLAGS)
+        if (xt_typeid_gen_mask_type_flags (context, xt))
           mstruct->struct_flags &= DDS_XTypes_TypeFlagMinimalMask;
         if (xt->_u.structure.base_type)
           xt_typeid_gen_emit_typeid (context, &xt->_u.structure.base_type->xt, &mstruct->header.base_type, DDSI_TYPEID_KIND_MINIMAL);
@@ -7295,7 +7307,7 @@ static void xt_typeid_gen_emit_typeobject (struct xt_typeid_gen_context *context
       {
         struct DDS_XTypes_MinimalUnionType *munion = &mto->_u.union_type;
         munion->union_flags = xt->_u.union_type.flags;
-        if (context->erase & DDSI_XT_ERASE_TYPE_FLAGS)
+        if (xt_typeid_gen_mask_type_flags (context, xt))
           munion->union_flags &= DDS_XTypes_TypeFlagMinimalMask;
         xt_typeid_gen_emit_typeid (context, &xt->_u.union_type.disc_type->xt, &munion->discriminator.common.type_id, DDSI_TYPEID_KIND_MINIMAL);
         munion->discriminator.common.member_flags = xt->_u.union_type.disc_flags;

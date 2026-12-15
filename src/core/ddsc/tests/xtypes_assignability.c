@@ -53,6 +53,8 @@
 #include "XSpaceTypeConsistencyEnforcement.h"
 #include "XSpaceUnionLabels.h"
 #include "XSpaceMinimalEquivalence.h"
+#include "XSpaceMinimalEquivalenceFlags.h"
+#include "XSpaceMinimalEquivalenceFlagsLegacy.h"
 #include "XSpaceMinimalEquivalenceLabels.h"
 #include "XSpaceNoTypeInfo.h"
 #include "TypeBuilderTypes.h"
@@ -1920,7 +1922,16 @@ CU_Theory ((bool pub_strict, bool sub_strict), ddsc_xtypes_assignability, minima
     bool ignore_member_names;
     enum me_match match;
   } pairs[] = {
-    { &MEFlags_ON1_desc, &MEFlags_ON2_desc, false, ME_RELAXED },
+    /* nestedness and automatic member ids, in code generated with
+       -f legacy-minimal-type-flags against code generated without; without
+       that option on both sides, the minimal identifiers are equal */
+    { &MEFlagsLegacy_ON1_desc, &MEFlags_ON2_desc, false, ME_RELAXED },
+    { &MEFlagsLegacy_OH1_desc, &MEFlags_OH2_desc, false, ME_RELAXED },
+    { &MEFlagsLegacy_OU1_desc, &MEFlags_OU2_desc, false, ME_RELAXED },
+    { &MEFlagsLegacy_ON1_desc, &MEFlags_ON1_desc, false, ME_RELAXED },
+    { &MEFlags_ON1_desc, &MEFlags_ON2_desc, false, ME_ALWAYS },
+    { &MEFlags_OH1_desc, &MEFlags_OH2_desc, false, ME_ALWAYS },
+    { &MEFlags_OU1_desc, &MEFlags_OU2_desc, false, ME_ALWAYS },
     { &MEAlias_AP1_desc, &MEAlias_AP2_desc, false, ME_RELAXED },
     /* recursion through an alias, and a two-type SCC with an alias */
     { &MEAlias_OT1_desc, &MEAlias_OT2_desc, false, ME_RELAXED },
@@ -1980,12 +1991,37 @@ CU_Theory ((bool pub_strict, bool sub_strict), ddsc_xtypes_assignability, minima
   dds_delete_qos (rd_qos);
 }
 
+enum proxy_match {
+  PM_MATCH,        /* matched */
+  PM_INCOMPATIBLE, /* incompatible QoS, not matched */
+  PM_UNDECIDED     /* neither, because a type is needed first */
+};
+
+/* Waits for the outcome of matching READER with a proxy writer */
+static void check_proxy_match_outcome (dds_entity_t reader, enum proxy_match expected)
+{
+  switch (expected)
+  {
+    case PM_MATCH:
+      CU_ASSERT (wait_for_status_count (reader, DDS_SUBSCRIPTION_MATCHED_STATUS, 1, DDS_SECS (5)));
+      break;
+    case PM_INCOMPATIBLE:
+      CU_ASSERT (wait_for_incompatible (reader, true, DDS_SECS (5)));
+      CU_ASSERT (wait_for_status_count (reader, DDS_SUBSCRIPTION_MATCHED_STATUS, 0, 0));
+      break;
+    case PM_UNDECIDED:
+      CU_ASSERT (!wait_for_status_count (reader, DDS_SUBSCRIPTION_MATCHED_STATUS, 1, DDS_MSECS (500)));
+      CU_ASSERT (wait_for_status_count (reader, DDS_REQUESTED_INCOMPATIBLE_QOS_STATUS, 0, 0));
+      break;
+  }
+}
+
 /* Creates a reader of RD_DESC in PP and a proxy writer of WR_DESC from a
    peer described by PPINFO, and checks whether they match. If MINIMAL_UNKNOWN,
    the writer announces a minimal type that is unknown, so that only its
    complete type can be used. The writer's type is known because PP has a
    topic of it. */
-static void check_proxy_writer_match (dds_entity_t pp, const dds_topic_descriptor_t *rd_desc, const dds_topic_descriptor_t *wr_desc, const struct test_proxy_pp_info *ppinfo, bool minimal_unknown, bool match)
+static void check_proxy_writer_match (dds_entity_t pp, const dds_topic_descriptor_t *rd_desc, const dds_topic_descriptor_t *wr_desc, const struct test_proxy_pp_info *ppinfo, bool minimal_unknown, enum proxy_match expected)
 {
   struct ddsi_domaingv *gv = get_domaingv (pp);
   char topic_name[100];
@@ -2008,13 +2044,7 @@ static void check_proxy_writer_match (dds_entity_t pp, const dds_topic_descripto
   gen_test_guid (gv, &pp_guid, DDSI_ENTITYID_PARTICIPANT);
   gen_test_guid (gv, &wr_guid, DDSI_ENTITYID_KIND_WRITER_NO_KEY);
   test_proxy_ep_create (gv, topic_name, ti, true, ppinfo, DDS_RETCODE_OK, &pp_guid, &wr_guid);
-  if (match)
-    CU_ASSERT (wait_for_status_count (reader, DDS_SUBSCRIPTION_MATCHED_STATUS, 1, DDS_SECS (5)));
-  else
-  {
-    CU_ASSERT (wait_for_incompatible (reader, true, DDS_SECS (5)));
-    CU_ASSERT (wait_for_status_count (reader, DDS_SUBSCRIPTION_MATCHED_STATUS, 0, 0));
-  }
+  check_proxy_match_outcome (reader, expected);
   test_proxy_ep_fini (gv, true, &pp_guid, &wr_guid);
   ddsi_typeinfo_fini ((ddsi_typeinfo_t *) ti);
   ddsrt_free (ti);
@@ -2043,7 +2073,7 @@ CU_Test (ddsc_xtypes_assignability, strong_assignability_by_peer)
     { "ADLINK Lite with the relaxed bit", { DDSI_VENDORID_INIT (ADLINK_LITE), true, DDSI_CYCLONE_FL_RELAXED_ASSIGNABILITY }, true }
   };
   const dds_topic_descriptor_t *pairs[][2] = {
-    { &MEAlias_AP1_desc, &MEAlias_AP2_desc }, { &MEFlags_ON2_desc, &MEFlags_ON1_desc }
+    { &MEAlias_AP1_desc, &MEAlias_AP2_desc }, { &MEFlags_ON2_desc, &MEFlagsLegacy_ON1_desc }
   };
   struct assignability_trace trace;
   dds_set_trace_sink (assignability_trace_sink, &trace);
@@ -2061,10 +2091,10 @@ CU_Test (ddsc_xtypes_assignability, strong_assignability_by_peer)
       for (size_t j = 0; j < sizeof (pairs) / sizeof (pairs[0]); j++)
       {
         tprintf ("%s: %s reading %s\n", strict ? "strict" : "relaxed", cases[i].name, pairs[j][0]->m_typename);
-        check_proxy_writer_match (pp, pairs[j][0], pairs[j][1], &cases[i].ppinfo, false, match);
+        check_proxy_writer_match (pp, pairs[j][0], pairs[j][1], &cases[i].ppinfo, false, match ? PM_MATCH : PM_INCOMPATIBLE);
       }
       /* Equal types match regardless */
-      check_proxy_writer_match (pp, &MEAlias_AP1_desc, &MEAlias_AP1_desc, &cases[i].ppinfo, false, true);
+      check_proxy_writer_match (pp, &MEAlias_AP1_desc, &MEAlias_AP1_desc, &cases[i].ppinfo, false, PM_MATCH);
       /* A peer that is not relaxed makes the local side strict as well */
       CU_ASSERT_EQ (ddsrt_atomic_ld32 (&trace.strict) > 0, !match);
       CU_ASSERT_EQ (ddsrt_atomic_ld32 (&trace.relaxed), 0);
@@ -2076,12 +2106,15 @@ CU_Test (ddsc_xtypes_assignability, strong_assignability_by_peer)
 
 /* A peer may provide only a complete type that the local node can use. The
    erased identifiers are the same as those derived from the minimal
-   types, so the relaxed interpretation accepts the same pairs. */
+   types, so the relaxed interpretation accepts the same pairs. The strict
+   one compares the minimal identifiers the peer announced, and these differ
+   from those derived from the complete type: it waits for the minimal type,
+   which this peer does not provide. */
 CU_Test (ddsc_xtypes_assignability, strong_complete_only_operand)
 {
   const struct test_proxy_pp_info ppinfo = { DDSI_VENDORID_INIT (ECLIPSE), true, DDSI_CYCLONE_FL_DISCOVERY_TCE_DISALLOW | DDSI_CYCLONE_FL_RELAXED_ASSIGNABILITY };
   const struct { const dds_topic_descriptor_t *rd, *wr; bool relaxed; } pairs[] = {
-    { &MEFlags_ON1_desc, &MEFlags_ON2_desc, true },
+    { &MEFlagsLegacy_ON1_desc, &MEFlags_ON2_desc, true },
     { &MEAlias_OT1_desc, &MEAlias_OT2_desc, true },
     { &MEAlias_OWB_desc, &MEAlias_OXB_desc, false },
     /* sorted against legacy union labels */
@@ -2094,8 +2127,62 @@ CU_Test (ddsc_xtypes_assignability, strong_complete_only_operand)
     for (size_t i = 0; i < sizeof (pairs) / sizeof (pairs[0]); i++)
     {
       tprintf ("%s: %s reading complete %s\n", strict ? "strict" : "relaxed", pairs[i].rd->m_typename, pairs[i].wr->m_typename);
-      check_proxy_writer_match (pp, pairs[i].rd, pairs[i].wr, &ppinfo, true, pairs[i].relaxed && !strict);
+      check_proxy_writer_match (pp, pairs[i].rd, pairs[i].wr, &ppinfo, true, strict ? PM_UNDECIDED : pairs[i].relaxed ? PM_MATCH : PM_INCOMPATIBLE);
     }
+    CU_ASSERT_EQ (dds_delete (domain), DDS_RETCODE_OK);
+  }
+}
+
+/* A peer running older versions, or code generated with
+   -f legacy-minimal-type-flags, announces the complete type of MEFlags::ON1
+   that local code has, with a minimal type that has nestedness, which is
+   that of MEFlagsLegacy::ON1, as minimal types have no names. The minimal
+   identifier derived from the complete type has no nestedness, so it is
+   that of the local reader. The strict interpretation must not decide on
+   that, as the peer compares its own minimal identifier with the local one
+   and finds them different: it waits for the peer's minimal type, and once
+   that is known, it refuses the pair, as the peer does. The relaxed
+   interpretation accepts it either way. */
+CU_Test (ddsc_xtypes_assignability, strong_complete_only_legacy_flags_peer)
+{
+  const struct test_proxy_pp_info ppinfo = { DDSI_VENDORID_INIT (ECLIPSE), true, DDSI_CYCLONE_FL_DISCOVERY_TCE_DISALLOW | DDSI_CYCLONE_FL_RELAXED_ASSIGNABILITY };
+  for (int strict = 0; strict <= 1; strict++)
+  {
+    dds_entity_t domain;
+    const dds_entity_t pp = create_participant_strictness (DDS_DOMAINID_PUB, strict, &domain);
+    struct ddsi_domaingv *gv = get_domaingv (pp);
+    char topic_name[100];
+    create_unique_topic_name ("ddsc_xtypes_assignability", topic_name, sizeof (topic_name));
+    const dds_entity_t tp_rd = dds_create_topic (pp, &MEFlags_ON1_desc, topic_name, NULL, NULL);
+    CU_ASSERT_GT_FATAL (tp_rd, 0);
+    const dds_entity_t reader = dds_create_reader (pp, tp_rd, NULL, NULL);
+    CU_ASSERT_GT_FATAL (reader, 0);
+
+    DDS_XTypes_TypeInformation *ti, *ti_legacy;
+    typeinfo_deser (&ti, &MEFlags_ON1_desc.type_information);
+    typeinfo_deser (&ti_legacy, &MEFlagsLegacy_ON1_desc.type_information);
+    DDS_XTypes_TypeIdentifierWithDependencies tmp = ti->minimal;
+    ti->minimal = ti_legacy->minimal;
+    ti_legacy->minimal = tmp;
+    CU_ASSERT_NEQ_FATAL (ddsi_typeid_compare_impl (&ti->minimal.typeid_with_size.type_id, &ti_legacy->minimal.typeid_with_size.type_id), 0);
+
+    struct ddsi_guid pp_guid, wr_guid;
+    gen_test_guid (gv, &pp_guid, DDSI_ENTITYID_PARTICIPANT);
+    gen_test_guid (gv, &wr_guid, DDSI_ENTITYID_KIND_WRITER_NO_KEY);
+    tprintf ("%s: MEFlags::ON1 reading MEFlags::ON1 with legacy minimal type\n", strict ? "strict" : "relaxed");
+    test_proxy_ep_create (gv, topic_name, ti, true, &ppinfo, DDS_RETCODE_OK, &pp_guid, &wr_guid);
+    check_proxy_match_outcome (reader, strict ? PM_UNDECIDED : PM_MATCH);
+
+    /* A topic of MEFlagsLegacy::ON1 provides the minimal type of the peer */
+    const dds_entity_t tp_legacy = dds_create_topic (pp, &MEFlagsLegacy_ON1_desc, topic_name, NULL, NULL);
+    CU_ASSERT_GT_FATAL (tp_legacy, 0);
+    check_proxy_match_outcome (reader, strict ? PM_INCOMPATIBLE : PM_MATCH);
+
+    test_proxy_ep_fini (gv, true, &pp_guid, &wr_guid);
+    ddsi_typeinfo_fini ((ddsi_typeinfo_t *) ti);
+    ddsrt_free (ti);
+    ddsi_typeinfo_fini ((ddsi_typeinfo_t *) ti_legacy);
+    ddsrt_free (ti_legacy);
     CU_ASSERT_EQ (dds_delete (domain), DDS_RETCODE_OK);
   }
 }
@@ -2105,7 +2192,10 @@ CU_Test (ddsc_xtypes_assignability, strong_complete_only_operand)
 CU_Test (ddsc_xtypes_assignability, disallow_exact)
 {
   const struct { const dds_topic_descriptor_t *rd, *wr; bool match; } pairs[] = {
-    { &MEFlags_ON1_desc, &MEFlags_ON2_desc, false },
+    /* nestedness with -f legacy-minimal-type-flags against the same type
+       without it, or without nestedness */
+    { &MEFlagsLegacy_ON1_desc, &MEFlags_ON1_desc, false },
+    { &MEFlagsLegacy_ON1_desc, &MEFlags_ON2_desc, false },
     { &MEAlias_A1_desc, &MEAlias_A2_desc, false },
     { &MENames_PA_desc, &MENames_PB_desc, false },
     /* union labels in another order, in a final struct and in a sequence */
@@ -2117,6 +2207,9 @@ CU_Test (ddsc_xtypes_assignability, disallow_exact)
     { &MELabelsSorted_U1_desc, &MELabels_U1_desc, false },
     { &MELabelsSorted_S1_desc, &MELabels_S2_desc, true },
     { &MEFlags_ON1_desc, &MEFlags_ON1_desc, true },
+    /* without the option, nestedness is not in the minimal identifiers */
+    { &MEFlags_ON1_desc, &MEFlags_ON2_desc, true },
+    { &MEFlags_OH1_desc, &MEFlags_OH2_desc, true },
     { &MEAlias_A1_desc, &MEAlias_A1_desc, true },
     { &MENames_PA_desc, &MENames_PA_desc, true }
   };

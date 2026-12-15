@@ -1,0 +1,40 @@
+// Copyright(c) 2026 ZettaScale Technology and others
+//
+// This program and the accompanying materials are made available under the
+// terms of the Eclipse Public License v. 2.0 which is available at
+// http://www.eclipse.org/legal/epl-2.0, or the Eclipse Distribution License
+// v. 1.0 which is available at
+// http://www.eclipse.org/org/documents/edl-v10.php.
+//
+// SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
+
+// Pairs of types that differ only in nestedness or automatic member ids,
+// which the minimal type objects of idlc leave out, so that the types of
+// each pair have the same minimal identifier. CMakeLists.txt also builds a
+// copy of this file as module MEFlagsLegacy with
+// -f legacy-minimal-type-flags, which keeps these flags in the minimal type
+// objects as Cyclone DDS 11.1 does: the types of each pair then have
+// different minimal identifiers, and those of MEFlagsLegacy differ from
+// those of MEFlags. A final type is not delimited, so a final member of a
+// final struct must be strongly assignable.
+
+#ifndef MEFLAGS_MODULE
+#define MEFLAGS_MODULE MEFlags
+#endif
+
+module MEFLAGS_MODULE {
+  @final @nested struct N1 { long x; };
+  @final struct N2 { long x; };
+  @final struct ON1 { N1 n; };
+  @final struct ON2 { N2 n; };
+
+  @final @autoid(HASH) struct H1 { long x; };
+  @final struct H2 { @hashid long x; };
+  @final struct OH1 { H1 h; };
+  @final struct OH2 { H2 h; };
+
+  @final @nested union UN1 switch (long) { case 1: long a; default: short b; };
+  @final union UN2 switch (long) { case 1: long a; default: short b; };
+  @final struct OU1 { UN1 u; };
+  @final struct OU2 { UN2 u; };
+};

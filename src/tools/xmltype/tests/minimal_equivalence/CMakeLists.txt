@@ -17,10 +17,12 @@
 set(types types.xml)
 
 # Automatic hashed member ids against the same ids given explicitly: only
-# the type flags differ
+# the type flags differ, and the minimal type objects leave out the kind of
+# automatic member ids, so the minimal identifiers are equal and the strict
+# interpretation accepts them too
 xmltype_case(minimal_equivalence_autohash_vs_explicit -e values.xml ${types} Equiv::AutoHashSeq/Equiv::ExplicitHashSeq values.xml)
 xmltype_case(minimal_equivalence_explicit_vs_autohash -e values.xml ${types} Equiv::ExplicitHashSeq/Equiv::AutoHashSeq values.xml)
-xmltype_case(minimal_equivalence_autohash_vs_explicit_strict STRICT -q type-consistency ${types} Equiv::AutoHashSeq/Equiv::ExplicitHashSeq)
+xmltype_case(minimal_equivalence_autohash_vs_explicit_strict STRICT -e values.xml ${types} Equiv::AutoHashSeq/Equiv::ExplicitHashSeq values.xml)
 
 # A member type given through an alias against the type itself
 xmltype_case(minimal_equivalence_alias_vs_plain -e values.xml ${types} Equiv::AliasedSeq/Equiv::PlainSeq values.xml)

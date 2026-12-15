@@ -3915,6 +3915,17 @@ bool ddsi_type_resolved (struct ddsi_domaingv *gv, const struct ddsi_type *type,
   return ret;
 }
 
+bool ddsi_type_minimal_id_derives_from_locked (const struct ddsi_type *type_c, const ddsi_typeid_t *type_id_m)
+{
+  assert (type_c->state == DDSI_TYPE_RESOLVED);
+  assert (type_c->xt.kind == DDSI_TYPEID_KIND_COMPLETE);
+  ddsi_typeid_t derived;
+  ddsi_xt_get_typeid_impl (&type_c->xt, &derived.x, DDSI_TYPEID_KIND_MINIMAL);
+  const bool equal = ddsi_typeid_compare (&derived, type_id_m) == 0;
+  ddsi_typeid_fini (&derived);
+  return equal;
+}
+
 static const char *ddsi_non_assignability_code_str (enum ddsi_non_assignability_code code)
 {
   switch (code)
