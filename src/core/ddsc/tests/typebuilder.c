@@ -161,7 +161,11 @@ CU_TheoryDataPoints (ddsc_typebuilder, topic_desc) = {
                  &TypeBuilderAggregateTryConstruct_tu_desc, &TypeBuilderAggregateTryConstruct_tm_desc,
                  &TypeBuilderArrayTryConstruct_t_desc, &TypeBuilderArrayTryConstruct_q_desc,
                  &TypeBuilderArrayTryConstruct_qt_desc, &TypeBuilderArrayTryConstruct_u_desc,
-                 &TypeBuilderArrayTryConstruct_tu_desc, &TypeBuilderArrayTcFlatten_s_desc ),
+                 &TypeBuilderArrayTryConstruct_tu_desc, &TypeBuilderArrayTcFlatten_s_desc,
+                 &TypeBuilderUnionLabelOrder_ul_desc, &TypeBuilderUnionLabelOrder_uu_desc,
+                 &TypeBuilderUnionLabelOrder_us_desc, &TypeBuilderUnionLabelOrder_ue_desc,
+                 &TypeBuilderUnionLabelOrder_uc_desc, &TypeBuilderUnionLabelOrder_uo_desc,
+                 &TypeBuilderUnionLabelOrder_ub_desc, &TypeBuilderUnionLabelOrder_s_desc ),
 };
 #undef D
 

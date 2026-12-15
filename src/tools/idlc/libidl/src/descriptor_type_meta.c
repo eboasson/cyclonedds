@@ -936,47 +936,36 @@ add_struct_member (const idl_pstate_t *pstate, struct descriptor_type_meta *dtm,
 ADD_TO_SEQ(DDS_XTypes_MinimalUnionMember)
 ADD_TO_SEQ(DDS_XTypes_CompleteUnionMember)
 
-/* A type object holds case labels as int32 (XTypes 1.3 Annex B). The labels
-   of unsigned discriminators of up to 32 bits and of bitmasks are the bit
-   pattern of the value, so that every value of a uint32 has a label. Those
-   of other discriminators are the value, which for a 64-bit discriminator
-   must fit an int32, as 1.3 cannot represent a larger label. */
 static idl_retcode_t
 get_union_case_label(const idl_pstate_t *pstate, const idl_type_spec_t *switch_type, const idl_case_label_t *cl, int32_t *label)
 {
-  /* idl_case_label_intvalue does not know wchar values */
-  if (idl_type (switch_type) == IDL_WCHAR) {
-    idl_error (pstate, idl_location (cl), "Case labels of a wchar discriminator are not supported when generating type meta-data");
-    return IDL_RETCODE_OUT_OF_RANGE;
-  }
-  /* The value of a uint64 label of 2^63 or more is negative here */
-  const int64_t val = idl_case_label_intvalue (cl);
+  if (idl_case_label_typeobject_value (switch_type, cl, label))
+    return IDL_RETCODE_OK;
   switch (idl_type (switch_type)) {
     case IDL_OCTET: case IDL_CHAR: case IDL_UINT8:
     case IDL_USHORT: case IDL_UINT16:
     case IDL_ULONG: case IDL_UINT32:
     case IDL_BITMASK:
-      if (val < 0 || val > UINT32_MAX) {
-        idl_error (pstate, idl_location (cl), "Case label value must be in range 0..UINT32_MAX (inclusive) when generating type meta-data");
-        return IDL_RETCODE_OUT_OF_RANGE;
-      }
-      *label = (int32_t) (uint32_t) val;
-      return IDL_RETCODE_OK;
+      idl_error (pstate, idl_location (cl), "Case label value must be in range 0..UINT32_MAX (inclusive) when generating type meta-data");
+      break;
+    case IDL_WCHAR:
+      idl_error (pstate, idl_location (cl), "Case labels of a wchar discriminator are not supported when generating type meta-data");
+      break;
     case IDL_ULLONG: case IDL_UINT64:
-      if (val < 0 || val > INT32_MAX) {
-        idl_error (pstate, idl_location (cl), "Case label value of a 64-bit discriminator must be in range 0..INT32_MAX (inclusive) when generating type meta-data, as XTypes 1.3 type objects cannot represent other values");
-        return IDL_RETCODE_OUT_OF_RANGE;
-      }
-      *label = (int32_t) val;
-      return IDL_RETCODE_OK;
+      idl_error (pstate, idl_location (cl), "Case label value of a 64-bit discriminator must be in range 0..INT32_MAX (inclusive) when generating type meta-data, as XTypes 1.3 type objects cannot represent other values");
+      break;
     default:
-      if (val < INT32_MIN || val > INT32_MAX) {
-        idl_error (pstate, idl_location (cl), "Case label value must be in range INT32_MIN..INT32_MAX (inclusive) when generating type meta-data");
-        return IDL_RETCODE_OUT_OF_RANGE;
-      }
-      *label = (int32_t) val;
-      return IDL_RETCODE_OK;
+      idl_error (pstate, idl_location (cl), "Case label value must be in range INT32_MIN..INT32_MAX (inclusive) when generating type meta-data");
+      break;
   }
+  return IDL_RETCODE_OUT_OF_RANGE;
+}
+
+static int union_case_label_cmp (const void *va, const void *vb)
+{
+  const int32_t a = *((const int32_t *) va);
+  const int32_t b = *((const int32_t *) vb);
+  return (a > b) - (a < b);
 }
 
 static idl_retcode_t
@@ -1026,6 +1015,13 @@ add_union_case(const idl_pstate_t *pstate, struct descriptor_type_meta *dtm, DDS
         m.common.label_seq._buffer[n] = c.common.label_seq._buffer[n] = label;
         n++;
       }
+    }
+    /* XTypes 1.3 Annex B orders the labels of a member by value, the
+       Dynamic Type API sorts them in the same way */
+    if (!pstate->config.legacy_union_label_order)
+    {
+      qsort (m.common.label_seq._buffer, cnt, sizeof (*m.common.label_seq._buffer), union_case_label_cmp);
+      memcpy (c.common.label_seq._buffer, m.common.label_seq._buffer, cnt * sizeof (*c.common.label_seq._buffer));
     }
   }
 

@@ -2580,6 +2580,44 @@ CU_Test (ddsc_dynamic_type, recursive_scc_ids_match_idlc, .init = dynamic_type_i
   dds_dynamic_type_unref (&db);
 }
 
+/* The Dynamic Type API lists the labels of a union case in increasing order
+   of the int32 in the type object, whatever the order in which they are
+   given, and idlc does the same */
+CU_Test (ddsc_dynamic_type, union_labels_sorted_as_idlc, .init = dynamic_type_init, .fini = dynamic_type_fini)
+{
+  static const struct {
+    const char *name;
+    dds_dynamic_type_kind_t disc;
+    int32_t labels[2];
+    const dds_topic_descriptor_t *desc;
+  } tests[] = {
+    { "UnionLabelOrder", DDS_DYNAMIC_INT32, { 3, 1 }, &UnionLabelOrder_desc },
+    { "UnionLabelOrderU32", DDS_DYNAMIC_UINT32, { 1, INT32_MIN }, &UnionLabelOrderU32_desc }
+  };
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    dds_dynamic_type_t dunion = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) {
+      .kind = DDS_DYNAMIC_UNION,
+      .name = tests[i].name,
+      .discriminator_type = DDS_DYNAMIC_TYPE_SPEC_PRIM (tests[i].disc)
+    });
+    CU_ASSERT_EQ_FATAL (dunion.ret, DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&dunion, DDS_DYNAMIC_TYPE_EXT_FINAL), DDS_RETCODE_OK);
+    int32_t labels[2] = { tests[i].labels[0], tests[i].labels[1] };
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&dunion, DDS_DYNAMIC_UNION_MEMBER_PRIM (DDS_DYNAMIC_INT32, "a", 2, labels)), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&dunion, DDS_DYNAMIC_UNION_MEMBER_PRIM (DDS_DYNAMIC_INT16, "b", 1, ((int32_t[]) { 2 }))), DDS_RETCODE_OK);
+    assert_dynamic_type_matches_idlc (&dunion, tests[i].desc);
+
+    const struct ddsi_type *type = get_ddsi_type (&dunion);
+    CU_ASSERT_EQ_FATAL (type->xt._u.union_type.members.seq[0].label_seq._length, 2);
+    const int32_t lo = tests[i].labels[0] < tests[i].labels[1] ? tests[i].labels[0] : tests[i].labels[1];
+    const int32_t hi = tests[i].labels[0] < tests[i].labels[1] ? tests[i].labels[1] : tests[i].labels[0];
+    CU_ASSERT_EQ (type->xt._u.union_type.members.seq[0].label_seq._buffer[0], lo);
+    CU_ASSERT_EQ (type->xt._u.union_type.members.seq[0].label_seq._buffer[1], hi);
+    dds_dynamic_type_unref (&dunion);
+  }
+}
+
 static dds_dynamic_type_t enum_holder_create (const char *holder_name, dds_dynamic_type_t denum)
 {
   dds_dynamic_type_t dstruct = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = holder_name });

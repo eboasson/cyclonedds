@@ -1302,3 +1302,20 @@ module TypeBuilderArrayTcFlatten {
   @final struct s { ea b @try_construct(USE_DEFAULT) [2]; };
   @final struct sw { eaw b[2]; };
 };
+
+// Union cases with labels declared out of order. The type information lists
+// them in increasing order of the 32-bit signed value it holds, which is the
+// bit pattern for an unsigned discriminator, and the ops have them in the
+// same order, as the type builder emits them.
+module TypeBuilderUnionLabelOrder {
+  enum e { E1, E2, E3 };
+  @final struct inner { long x; };
+  @final union ul switch (long) { case 3: case -1: case 1: long a; case 2: short b; };
+  @final union uu switch (unsigned long) { case 5: case 0x80000000: case 1: long a; case 2: short b; };
+  @appendable union us switch (short) { case 2: default: case -3: long a; case 4: case 1: string<4> b; };
+  @mutable union ue switch (e) { case E3: case E1: sequence<long> a; case E2: short b; };
+  @final union uc switch (char) { case 'b': case 'a': long a; case 'c': inner b; };
+  @final union uo switch (octet) { case 200: case 7: long a; case 9: case 8: inner b; };
+  @final union ub switch (boolean) { case TRUE: case FALSE: long a; };
+  @final struct s { ul a; uu b; us c; ue d; uc e; uo f; ub g; };
+};

@@ -121,6 +121,94 @@ CU_Test(idlc_type_meta, union_max_label_value)
   }
 }
 
+/* Type information lists the labels of a union case in increasing order of
+   the int32 that a type object holds for them (XTypes 1.3 Annex B), unless
+   legacy_union_label_order is set, which keeps the declared order. The
+   identifiers with the legacy order are those that this IDL got before the
+   labels were sorted; sorting gives the identifiers of the IDL that declares
+   the labels in sorted order. */
+CU_Test(idlc_type_meta, union_label_order)
+{
+  static const struct {
+    const char *idl;
+    bool legacy;
+    uint32_t n_labels;
+    int32_t labels[3]; /* of the first case */
+    const char *same_ids_as; /* IDL with the same type identifiers */
+    uint8_t minimal[14], complete[14];
+  } tests[] = {
+    { "module UL { @final union U switch (long) { case 3: case 1: long a; case 2: short b; }; };", false, 2, { 1, 3 },
+      "module UL { @final union U switch (long) { case 1: case 3: long a; case 2: short b; }; };",
+      { 0x34, 0x8f, 0x99, 0x01, 0x80, 0x71, 0x6e, 0xc5, 0xea, 0x96, 0xc6, 0x4e, 0xe7, 0x98 },
+      { 0x85, 0x0e, 0xd3, 0xc8, 0xb1, 0x74, 0x3d, 0xe1, 0x40, 0xf6, 0x3d, 0x29, 0xe7, 0x4e } },
+    { "module UL { @final union U switch (long) { case 3: case 1: long a; case 2: short b; }; };", true, 2, { 3, 1 }, NULL,
+      { 0xd1, 0xe9, 0xea, 0x0a, 0x7e, 0xd5, 0x5e, 0x57, 0xc4, 0x80, 0xcd, 0xc7, 0x47, 0x9b },
+      { 0x58, 0xf7, 0xdd, 0x95, 0xf9, 0xcf, 0xed, 0x07, 0x02, 0x4e, 0x1c, 0x01, 0xc9, 0x6a } },
+    /* enumerators by value */
+    { "enum E { A, B, C }; @final union U switch (E) { case B: case A: long a; case C: short b; };", false, 2, { 0, 1 },
+      "enum E { A, B, C }; @final union U switch (E) { case A: case B: long a; case C: short b; };", { 0 }, { 0 } },
+    { "enum E { @value(2) A, @value(1) B }; @final union U switch (E) { case A: case B: long a; };", false, 2, { 1, 2 },
+      "enum E { @value(2) A, @value(1) B }; @final union U switch (E) { case B: case A: long a; };", { 0 }, { 0 } },
+    /* the label of a uint32 is the bit pattern of the value */
+    { "@final union U switch (unsigned long) { case 1: case 0x80000000: long a; };", false, 2, { INT32_MIN, 1 },
+      "@final union U switch (unsigned long) { case 0x80000000: case 1: long a; };", { 0 }, { 0 } },
+    { "@final union U switch (unsigned long) { case 1: case 0x80000000: long a; };", true, 2, { 1, INT32_MIN }, NULL, { 0 }, { 0 } },
+    /* explicit labels of the default member, and three labels */
+    { "@final union U switch (long) { case 2: default: case 1: long a; case 3: short b; };", false, 2, { 1, 2 },
+      "@final union U switch (long) { case 1: case 2: default: long a; case 3: short b; };", { 0 }, { 0 } },
+    { "@final union U switch (char) { case 'c': case 'a': case 'b': long a; };", false, 3, { 'a', 'b', 'c' },
+      "@final union U switch (char) { case 'a': case 'b': case 'c': long a; };", { 0 }, { 0 } }
+  };
+  static const uint8_t no_hash[14] = { 0 };
+  const uint32_t flags = IDL_FLAG_EXTENDED_DATA_TYPES | IDL_FLAG_ANONYMOUS_TYPES | IDL_FLAG_ANNOTATIONS;
+
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++) {
+    printf ("running test for idl: %s%s\n", tests[i].idl, tests[i].legacy ? " (legacy order)" : "");
+    uint8_t ids[2][2][14]; /* minimal and complete hash of each IDL */
+    for (int k = 0; k < 2; k++) {
+      const char *idl = (k == 0) ? tests[i].idl : tests[i].same_ids_as;
+      if (idl == NULL)
+        continue;
+      idl_pstate_t *pstate = NULL;
+      struct descriptor descriptor;
+      struct descriptor_type_meta dtm;
+      idl_retcode_t ret = idl_create_pstate (flags, NULL, &pstate);
+      CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
+      pstate->config.legacy_union_label_order = tests[i].legacy;
+      memset (&descriptor, 0, sizeof (descriptor));
+      ret = generate_test_descriptor (pstate, idl, &descriptor);
+      CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
+      ret = generate_descriptor_type_meta (pstate, descriptor.topic, &dtm);
+      CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
+      if (k == 0) {
+        const DDS_XTypes_MinimalUnionMemberSeq *mseq = &dtm.admin->to_minimal->_u.minimal._u.union_type.member_seq;
+        const DDS_XTypes_CompleteUnionMemberSeq *cseq = &dtm.admin->to_complete->_u.complete._u.union_type.member_seq;
+        CU_ASSERT_EQ_FATAL (mseq->_buffer[0].common.label_seq._length, tests[i].n_labels);
+        CU_ASSERT_EQ_FATAL (cseq->_buffer[0].common.label_seq._length, tests[i].n_labels);
+        for (uint32_t n = 0; n < tests[i].n_labels; n++) {
+          CU_ASSERT_EQ (mseq->_buffer[0].common.label_seq._buffer[n], tests[i].labels[n]);
+          CU_ASSERT_EQ (cseq->_buffer[0].common.label_seq._buffer[n], tests[i].labels[n]);
+        }
+        if (memcmp (tests[i].minimal, no_hash, sizeof (no_hash)) != 0) {
+          CU_ASSERT_EQ (memcmp (dtm.admin->ti_minimal->_u.equivalence_hash, tests[i].minimal, sizeof (tests[i].minimal)), 0);
+          CU_ASSERT_EQ (memcmp (dtm.admin->ti_complete->_u.equivalence_hash, tests[i].complete, sizeof (tests[i].complete)), 0);
+        }
+      }
+      CU_ASSERT_EQ_FATAL (dtm.admin->ti_minimal->_d, DDS_XTypes_EK_MINIMAL);
+      CU_ASSERT_EQ_FATAL (dtm.admin->ti_complete->_d, DDS_XTypes_EK_COMPLETE);
+      memcpy (ids[k][0], dtm.admin->ti_minimal->_u.equivalence_hash, sizeof (ids[k][0]));
+      memcpy (ids[k][1], dtm.admin->ti_complete->_u.equivalence_hash, sizeof (ids[k][1]));
+      descriptor_type_meta_fini (&dtm);
+      descriptor_fini (&descriptor);
+      idl_delete_pstate (pstate);
+    }
+    if (tests[i].same_ids_as) {
+      CU_ASSERT_EQ (memcmp (ids[0][0], ids[1][0], sizeof (ids[0][0])), 0);
+      CU_ASSERT_EQ (memcmp (ids[0][1], ids[1][1], sizeof (ids[0][1])), 0);
+    }
+  }
+}
+
 CU_Test(idlc_type_meta, bitmask_default_extensibility)
 {
 #define BITMASK(annot) annot " bitmask B { bit0 }; @final struct S { B bits; };"

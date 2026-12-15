@@ -38,8 +38,8 @@ static const uint32_t DDS_XTypes_TypeMapping_ops [] =
   DDS_OP_JEQ4 | DDS_OP_TYPE_STU | 78 /* PlainMapSTypeDefn */, 160, offsetof (DDS_XTypes_TypeIdentifier, _u.map_sdefn), 0u,
   DDS_OP_JEQ4 | DDS_OP_TYPE_STU | 92 /* PlainMapLTypeDefn */, 161, offsetof (DDS_XTypes_TypeIdentifier, _u.map_ldefn), 0u,
   DDS_OP_JEQ4 | DDS_OP_TYPE_STU | 106 /* StronglyConnectedComponentId */, 176, offsetof (DDS_XTypes_TypeIdentifier, _u.sc_component_id), 0u,
-  DDS_OP_JEQ4 | DDS_OP_TYPE_ARR | 8, 242, offsetof (DDS_XTypes_TypeIdentifier, _u.equivalence_hash), 0u,
-  DDS_OP_JEQ4 | DDS_OP_TYPE_ARR | 4, 241, offsetof (DDS_XTypes_TypeIdentifier, _u.equivalence_hash), 0u,
+  DDS_OP_JEQ4 | DDS_OP_TYPE_ARR | 8, 241, offsetof (DDS_XTypes_TypeIdentifier, _u.equivalence_hash), 0u,
+  DDS_OP_JEQ4 | DDS_OP_TYPE_ARR | 4, 242, offsetof (DDS_XTypes_TypeIdentifier, _u.equivalence_hash), 0u,
   DDS_OP_ADR | DDS_OP_TYPE_ARR | DDS_OP_SUBTYPE_1BY, 0u, 14u,
   DDS_OP_RTS,
   DDS_OP_RTS,
@@ -106,8 +106,8 @@ static const uint32_t DDS_XTypes_TypeMapping_ops [] =
 
   /* TypeObjectHashId */
   DDS_OP_ADR | DDS_OP_FLAG_MU | DDS_OP_TYPE_UNI | DDS_OP_SUBTYPE_1BY, offsetof (DDS_XTypes_TypeObjectHashId, _d), 2u, (16u << 16u) + 4u,
-  DDS_OP_JEQ4 | DDS_OP_TYPE_ARR | 8, 242, offsetof (DDS_XTypes_TypeObjectHashId, _u.hash), 0u,
-  DDS_OP_JEQ4 | DDS_OP_TYPE_ARR | 4, 241, offsetof (DDS_XTypes_TypeObjectHashId, _u.hash), 0u,
+  DDS_OP_JEQ4 | DDS_OP_TYPE_ARR | 8, 241, offsetof (DDS_XTypes_TypeObjectHashId, _u.hash), 0u,
+  DDS_OP_JEQ4 | DDS_OP_TYPE_ARR | 4, 242, offsetof (DDS_XTypes_TypeObjectHashId, _u.hash), 0u,
   DDS_OP_ADR | DDS_OP_TYPE_ARR | DDS_OP_SUBTYPE_1BY, 0u, 14u,
   DDS_OP_RTS,
   DDS_OP_RTS,

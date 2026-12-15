@@ -739,3 +739,62 @@ CU_Test(idl_union, two_unions_one_enum)
   CU_ASSERT_EQ (ret, IDL_RETCODE_OK);
   idl_delete_pstate(pstate);
 }
+
+/* Type information lists the labels of a case sorted by the int32 that a
+   type object holds for them (XTypes 1.3 Annex B), where earlier versions
+   kept the declared order, so idlc warns once for each case in which the
+   two differ */
+static uint32_t union_label_order_warnings;
+
+static bool count_union_label_order_warning(idl_warning_t warning)
+{
+  if (warning == IDL_WARN_UNION_LABEL_ORDER)
+    union_label_order_warnings++;
+  return false;
+}
+
+CU_Test(idl_union, label_order_warning)
+{
+  static const struct { const char *str; bool legacy; uint32_t warnings; } tests[] = {
+    /* once, also if two topic types use the union */
+    { "union u switch(long) { case 3: case 1: long a; case 2: short b; };\n"
+      "struct s1 { u x; };\n"
+      "struct s2 { u y; };", false, 1 },
+    { "union u switch(long) { case 3: case 1: long a; case 2: short b; };", true, 0 },
+    { "union u switch(long) { case 1: case 3: long a; case 2: short b; };", false, 0 },
+    /* once for each case */
+    { "union u switch(long) { case 3: case 1: long a; case 5: case 4: case 6: short b; };", false, 2 },
+    /* enumerators by value */
+    { "enum e { A, B, C };\n"
+      "union u switch(e) { case B: case A: long a; case C: short b; };", false, 1 },
+    { "enum e { @value(2) A, @value(1) B };\n"
+      "union u switch(e) { case A: case B: long a; };", false, 1 },
+    { "enum e { @value(2) A, @value(1) B };\n"
+      "union u switch(e) { case B: case A: long a; };", false, 0 },
+    /* the label of a uint32 is its bit pattern, so 0x80000000 comes first */
+    { "union u switch(unsigned long) { case 1: case 0x80000000: long a; };", false, 1 },
+    { "union u switch(unsigned long) { case 0x80000000: case 1: long a; };", false, 0 },
+    /* an explicit default label is not in the type information */
+    { "union u switch(long) { case 2: default: case 1: long a; case 3: short b; };", false, 1 },
+    { "union u switch(long) { case 1: default: long a; case 2: short b; };", false, 0 },
+    { "union u switch(long) { case 1: case 2: default: long a; case 0: short b; };", false, 0 },
+    /* labels in separate cases are not reordered */
+    { "union u switch(long) { case 2: long a; case 1: short b; };", false, 0 },
+    /* no type information for wchar labels */
+    { "union u switch(wchar) { case 2: case 1: long a; };", false, 0 }
+  };
+  for (size_t i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {
+    idl_pstate_t *pstate = NULL;
+    idl_retcode_t ret = idl_create_pstate(IDL_FLAG_ANNOTATIONS | IDL_FLAG_EXTENDED_DATA_TYPES, NULL, &pstate);
+    CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
+    CU_ASSERT_NEQ_FATAL (pstate, NULL);
+    pstate->config.legacy_union_label_order = tests[i].legacy;
+    pstate->track_warning = &count_union_label_order_warning;
+    union_label_order_warnings = 0;
+    ret = idl_parse_string(pstate, tests[i].str);
+    CU_ASSERT_EQ (ret, IDL_RETCODE_OK);
+    printf ("%s: %"PRIu32" warnings\n", tests[i].str, union_label_order_warnings);
+    CU_ASSERT_EQ (union_label_order_warnings, tests[i].warnings);
+    idl_delete_pstate(pstate);
+  }
+}

@@ -67,7 +67,8 @@ typedef enum idl_warning {
   IDL_WARN_UNKNOWN_ESCAPE_SEQ,
   IDL_WARN_INHERIT_APPENDABLE,
   IDL_WARN_ENUM_CONSECUTIVE,
-  IDL_WARN_UNSUPPORTED_ANNOTATIONS
+  IDL_WARN_UNSUPPORTED_ANNOTATIONS,
+  IDL_WARN_UNION_LABEL_ORDER
 } idl_warning_t;
 
 typedef bool (*track_warning_fn)(idl_warning_t warning);
@@ -81,6 +82,7 @@ struct idl_pstate {
     int default_extensibility; /**< default extensibility for aggregated types */
     bool default_nested; /**< default nestedness for aggregated types */
     bool legacy_union_member_ids; /**< start sequential union member ids at 0 */
+    bool legacy_union_label_order; /**< keep the declared order of case labels in type information */
   } config;
   track_warning_fn track_warning;
   idl_file_t *paths; /**< normalized paths used in include statements */

@@ -53,6 +53,7 @@
 #include "XSpaceTypeConsistencyEnforcement.h"
 #include "XSpaceUnionLabels.h"
 #include "XSpaceMinimalEquivalence.h"
+#include "XSpaceMinimalEquivalenceLabels.h"
 #include "XSpaceNoTypeInfo.h"
 #include "TypeBuilderTypes.h"
 
@@ -1934,7 +1935,17 @@ CU_Theory ((bool pub_strict, bool sub_strict), ddsc_xtypes_assignability, minima
     /* other types, and two-type SCCs whose names sort in the other order */
     { &MELabels_S3_desc, &MELabels_S1_desc, false, ME_NEVER },
     { &MEAlias_NS1_desc, &MEAlias_AP2_desc, false, ME_NEVER },
-    { &MEScc_OM_desc, &MEScc_ON_desc, false, ME_NEVER }
+    { &MEScc_OM_desc, &MEScc_ON_desc, false, ME_NEVER },
+    /* a final union with labels declared out of order, built with sorted
+       labels and with -f legacy-union-label-order, in a final struct, in a
+       sequence and recursive */
+    { &MELabelsSorted_S1_desc, &MELabels_S1_desc, false, ME_RELAXED },
+    { &MELabelsSorted_Q1_desc, &MELabels_Q1_desc, false, ME_RELAXED },
+    { &MELabelsSorted_SR1_desc, &MELabels_SR1_desc, false, ME_RELAXED },
+    /* as the topic type, where the order does not matter */
+    { &MELabelsSorted_U1_desc, &MELabels_U1_desc, false, ME_ALWAYS },
+    /* sorting gives the identifiers of the union declared in sorted order */
+    { &MELabelsSorted_S1_desc, &MELabels_S2_desc, false, ME_ALWAYS }
   };
   dds_qos_t *rd_qos = dds_create_qos ();
   dds_entity_t pub_domain, sub_domain;
@@ -2072,7 +2083,9 @@ CU_Test (ddsc_xtypes_assignability, strong_complete_only_operand)
   const struct { const dds_topic_descriptor_t *rd, *wr; bool relaxed; } pairs[] = {
     { &MEFlags_ON1_desc, &MEFlags_ON2_desc, true },
     { &MEAlias_OT1_desc, &MEAlias_OT2_desc, true },
-    { &MEAlias_OWB_desc, &MEAlias_OXB_desc, false }
+    { &MEAlias_OWB_desc, &MEAlias_OXB_desc, false },
+    /* sorted against legacy union labels */
+    { &MELabelsSorted_S1_desc, &MELabels_S1_desc, true }
   };
   for (int strict = 0; strict <= 1; strict++)
   {
@@ -2098,6 +2111,11 @@ CU_Test (ddsc_xtypes_assignability, disallow_exact)
     /* union labels in another order, in a final struct and in a sequence */
     { &MELabels_S1_desc, &MELabels_S2_desc, false },
     { &MELabels_Q1_desc, &MELabels_Q2_desc, false },
+    /* sorted against legacy union labels, also as the topic type, and
+       sorted against declared in sorted order */
+    { &MELabelsSorted_S1_desc, &MELabels_S1_desc, false },
+    { &MELabelsSorted_U1_desc, &MELabels_U1_desc, false },
+    { &MELabelsSorted_S1_desc, &MELabels_S2_desc, true },
     { &MEFlags_ON1_desc, &MEFlags_ON1_desc, true },
     { &MEAlias_A1_desc, &MEAlias_A1_desc, true },
     { &MENames_PA_desc, &MENames_PA_desc, true }

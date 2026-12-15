@@ -110,3 +110,17 @@ struct BmRevHolder {
 struct Bm64RevHolder {
     Bm64Rev b;
 };
+
+// Case labels declared out of order, sorted in the type information: by
+// value, and for a uint32 by the bit pattern, so that 0x80000000 is first
+@final
+union UnionLabelOrder switch (long) {
+  case 3: case 1: long a;
+  case 2: short b;
+};
+
+@final
+union UnionLabelOrderU32 switch (unsigned long) {
+  case 1: case 0x80000000: long a;
+  case 2: short b;
+};

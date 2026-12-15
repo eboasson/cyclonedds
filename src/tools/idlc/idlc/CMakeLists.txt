@@ -63,3 +63,33 @@ if(INSTALL_IDLC)
     )
   endif()
 endif()
+
+if(BUILD_TESTING)
+  # The warning for union case labels declared out of order, and the options
+  # that leave it out
+  set(_idl "${CMAKE_CURRENT_SOURCE_DIR}/tests/union_label_order.idl")
+  set(_tests warning no_warning legacy)
+  set(_args_warning "")
+  set(_args_no_warning -Wno-union-label-order)
+  set(_args_legacy -f legacy-union-label-order)
+  if(ENABLE_TYPELIB)
+    list(APPEND _tests no_type_info)
+    set(_args_no_type_info -t)
+  endif()
+  foreach(_test ${_tests})
+    set(_out "${CMAKE_CURRENT_BINARY_DIR}/tests/${_test}")
+    file(MAKE_DIRECTORY "${_out}")
+    add_test(
+      NAME idlc_union_label_order_${_test}
+      COMMAND idlc -Werror ${_args_${_test}} -o "${_out}" "${_idl}")
+  endforeach()
+  set_tests_properties(idlc_union_label_order_warning PROPERTIES WILL_FAIL TRUE)
+  # without -Werror, to check that it is this warning
+  set(_out "${CMAKE_CURRENT_BINARY_DIR}/tests/warning_text")
+  file(MAKE_DIRECTORY "${_out}")
+  add_test(
+    NAME idlc_union_label_order_warning_text
+    COMMAND idlc -o "${_out}" "${_idl}")
+  set_tests_properties(idlc_union_label_order_warning_text PROPERTIES
+    PASS_REGULAR_EXPRESSION "case labels of 'a' in union 'U'.*-f legacy-union-label-order")
+endif()

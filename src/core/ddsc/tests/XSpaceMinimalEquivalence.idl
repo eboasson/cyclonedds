@@ -160,31 +160,17 @@ module MEMixed {
   @appendable struct Flat { U u; sequence<U, 3> us; long arr[2]; string<5> str; };
 };
 
-// Union labels in another order and explicit labels on the default member.
-// The unsorted unions rely on idlc keeping the labels in the order of
-// declaration.
-module MELabels {
+// The unsorted unions of module MELabels in XSpaceMinimalEquivalenceLabels.idl,
+// for which idlc sorts the labels by default. Their minimal identifiers
+// therefore equal those of the unions declared in sorted order, and differ
+// from those of the same declarations built with
+// -f legacy-union-label-order.
+module MELabelsSorted {
   @final union U1 switch (long) { case 3: case 1: long a; case 2: short b; };
-  @final union U2 switch (long) { case 1: case 3: long a; case 2: short b; };
   @final struct S1 { U1 u; };
-  @final struct S2 { U2 u; };
   @appendable struct Q1 { sequence<U1> s; };
-  @appendable struct Q2 { sequence<U2> s; };
-
-  @final union DU1 switch (long) { case 1: default: long a; case 2: short b; };
-  @final union DU2 switch (long) { default: long a; case 2: short b; };
-  @final struct SD1 { DU1 u; };
-  @final struct SD2 { DU2 u; };
-
-  // negative: another set of labels
-  @final union U3 switch (long) { case 1: case 4: long a; case 2: short b; };
-  @final struct S3 { U3 u; };
-
-  // recursive, so a single-type SCC
   @final union R1 switch (long) { case 3: case 1: sequence<R1> s; case 2: long x; };
-  @final union R2 switch (long) { case 1: case 3: sequence<R2> s; case 2: long x; };
   @final struct SR1 { R1 u; };
-  @final struct SR2 { R2 u; };
 };
 
 // Key and must-understand flags on members and discriminators of types

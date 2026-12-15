@@ -24,6 +24,7 @@
 #include "test_util.h"
 #include "typewrap_common.h"
 #include "XSpaceMinimalEquivalence.h"
+#include "XSpaceMinimalEquivalenceLabels.h"
 
 /* Erased minimal identifiers: the minimal identifiers of types with the
    differences that do not affect strong assignability left out */

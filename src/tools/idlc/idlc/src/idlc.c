@@ -66,6 +66,7 @@ static struct {
   int default_extensibility;
   bool default_nested;
   int legacy_union_member_ids;
+  int legacy_union_label_order;
   struct idlc_disable_warning_list disable_warnings;
   bool werror;
   int help;
@@ -353,6 +354,7 @@ static idl_retcode_t idlc_parse(const idl_builtin_annotation_t ** generator_anno
     pstate->config.default_extensibility = config.default_extensibility;
     pstate->config.default_nested = config.default_nested;
     pstate->config.legacy_union_member_ids = config.legacy_union_member_ids != 0;
+    pstate->config.legacy_union_label_order = config.legacy_union_label_order != 0;
     pstate->track_warning = &track_warning;
   }
 
@@ -533,6 +535,8 @@ static int config_warning(const idlc_option_t *opt, const char *arg)
     add_disable_warning(IDL_WARN_ENUM_CONSECUTIVE);
   else if (strcmp(arg, "no-unsupported-annotations") == 0)
     add_disable_warning(IDL_WARN_UNSUPPORTED_ANNOTATIONS);
+  else if (strcmp(arg, "no-union-label-order") == 0)
+    add_disable_warning(IDL_WARN_UNION_LABEL_ORDER);
   else if (strcmp(arg, "error") == 0)
     config.werror = true;
   else
@@ -592,6 +596,13 @@ static const idlc_option_t *compopts[] = {
     "inserting a case other than at the end of an appendable union, is only "
     "supported with the default numbering." },
   &(idlc_option_t){
+    IDLC_FLAG, { .flag = &config.legacy_union_label_order }, 'f', "legacy-union-label-order", "",
+    "Keep the declared order of the labels of a union case in the type "
+    "information, as versions before this option did, instead of sorting "
+    "them by value as XTypes requires. A union with a case whose labels are "
+    "declared out of order gets another type identifier depending on this "
+    "option." },
+  &(idlc_option_t){
     IDLC_FLAG, { .flag = &config.help }, 'h', "", "",
     "Display available options." },
   &(idlc_option_t){
@@ -621,8 +632,8 @@ static const idlc_option_t *compopts[] = {
     IDLC_FUNCTION, { .function = &config_warning }, 'W', "", "<[no-]warning>",
     "Enable or disable warnings. Possible values are: -Wno-implicit-extensibility, "
     "-Wno-extra-token-directive, -Wno-unknown_escape_seq, -Wno-inherit-appendable, "
-    "-Wno-eof-newline, -Wno-enum-consecutive. Use -Werror to make all warnings into "
-    "errors. " },
+    "-Wno-eof-newline, -Wno-enum-consecutive, -Wno-union-label-order. Use -Werror "
+    "to make all warnings into errors. " },
   &(idlc_option_t){
     IDLC_STRING, { .string = &config.output_dir }, 'o', "", "<directory>",
     "Set the output directory for compiled files." },
@@ -693,6 +704,7 @@ int main(int argc, char *argv[])
   config.default_extensibility = IDL_DEFAULT_EXTENSIBILITY_UNDEFINED;
   config.default_nested = false;
   config.legacy_union_member_ids = 0;
+  config.legacy_union_label_order = 0;
   config.disable_warnings.list = NULL;
   config.disable_warnings.size = 0;
   config.disable_warnings.count = 0;
@@ -745,6 +757,15 @@ int main(int argc, char *argv[])
       /* fall through */
     default:
       print_usage(prog, "[OPTIONS] FILE");
+      goto err_parse_opts;
+  }
+
+  /* the order of union case labels only matters in type information */
+#ifdef DDS_HAS_TYPELIB
+  if (config.no_type_info)
+#endif
+  {
+    if (add_disable_warning(IDL_WARN_UNION_LABEL_ORDER))
       goto err_parse_opts;
   }
 

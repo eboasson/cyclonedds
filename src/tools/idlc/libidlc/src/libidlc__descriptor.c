@@ -437,6 +437,51 @@ static uint32_t idl_enum_value_image (uint32_t bit_bound, int32_t value)
   return (uint32_t) value;
 }
 
+static bool is_any_default_case_label(const idl_case_label_t *label)
+{
+  return idl_is_default_case_label(label) || idl_is_implicit_default_case_label(label);
+}
+
+/* Whether the labels of a case go in the ops in increasing order of the
+   value the type information holds for them, as the type information lists
+   them (XTypes 1.3 Annex B) and the type builder emits them: not if the
+   type information keeps the declared order (-f legacy-union-label-order)
+   or cannot hold one of them */
+static bool case_labels_sortable(const idl_pstate_t *pstate, const idl_type_spec_t *disc_type, const idl_case_t *_case)
+{
+  if (pstate->config.legacy_union_label_order)
+    return false;
+  for (const idl_case_label_t *l = _case->labels; l; l = idl_next(l)) {
+    int32_t value;
+    if (!is_any_default_case_label(l) && !idl_case_label_typeobject_value(disc_type, l, &value))
+      return false;
+  }
+  return true;
+}
+
+/* The position of LABEL among the labels of its case other than the default
+   one, sorted by value if SORTED, else in declared order */
+static uint32_t case_label_position(const idl_type_spec_t *disc_type, const idl_case_t *_case, const idl_case_label_t *label, bool sorted)
+{
+  int32_t value = 0;
+  if (sorted)
+    (void) idl_case_label_typeobject_value(disc_type, label, &value);
+  uint32_t pos = 0;
+  for (const idl_case_label_t *l = _case->labels; l; l = idl_next(l)) {
+    if (l == label) {
+      if (!sorted)
+        break;
+    } else if (!is_any_default_case_label(l)) {
+      int32_t v = 0;
+      if (!sorted)
+        pos++;
+      else if (idl_case_label_typeobject_value(disc_type, l, &v) && v < value)
+        pos++;
+    }
+  }
+  return pos;
+}
+
 static idl_retcode_t
 stash_case_label32(
   const idl_pstate_t *pstate, struct instructions *instructions, uint32_t index, const idl_type_spec_t *disc_type, const idl_const_expr_t *const_expr)
@@ -1433,9 +1478,17 @@ emit_case(
     /* The VM treats the final JEQ entry as the default when DEF is set.
        All entries are reserved before emitting the first arm program. */
     const uint32_t arm_off = ctype->instructions.count;
+    const bool sort_labels = case_labels_sortable(pstate, disc_type, _case);
+    const uint32_t first_label = stype->next_label;
     for (label = _case->labels; label; label = idl_next(label)) {
       const bool is_default_label = idl_is_default_case_label(label) || idl_is_implicit_default_case_label(label);
-      const uint32_t label_idx = is_default_label ? stype->labels - 1 : stype->next_label++;
+      uint32_t label_idx;
+      if (is_default_label)
+        label_idx = stype->labels - 1;
+      else {
+        label_idx = first_label + case_label_position(disc_type, _case, label, sort_labels);
+        stype->next_label++;
+      }
       uint32_t off = table_off + label_idx * 4;
       assert(ctype->instructions.table[off].type == RESERVED);
       bool has_size = false;

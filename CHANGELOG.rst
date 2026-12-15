@@ -382,6 +382,25 @@ Limitations on backwards compatibility:
   that has no type information, for example from code generated with
   ``idlc -t``: this version still matches it by type name, but 11.1.0 now
   ignores the endpoint of this version, so the match is on one side only.
+* ``idlc`` now lists the labels of a union case in the type information in
+  increasing order, as XTypes 1.3 Annex B requires and as the Dynamic Type
+  API and XML type libraries already did. It used to keep the order of
+  declaration, so a union with a case such as ``case 3: case 1:``, and
+  every type that contains it, now gets another type identifier, in C and
+  in C++. ``idlc`` warns about such cases (``-Wno-union-label-order``
+  silences it). Cyclone DDS 11.1 and older compare union labels by their
+  order: with such a peer, a final union as the topic type or in a mutable
+  struct matches on one side only, and in a final or appendable struct or a
+  collection it matches on neither side. With ``DISALLOW_TYPE_COERCION``,
+  such a union of any extensibility, and every type that contains it, no
+  longer matches those versions at all. The new option
+  ``-f legacy-union-label-order`` keeps the declared order and the old
+  identifiers until all peers are upgraded. Code generated with and
+  without it matches in this version, except under
+  ``DISALLOW_TYPE_COERCION`` and, in a final or appendable struct or a
+  collection, with ``Compatibility/StrictAssignability``. The Python
+  binding sorts the labels as well, unless the environment variable
+  ``CYCLONEDDS_PYTHON_LEGACY_UNION_LABEL_ORDER`` is set.
 
 Noteworthy bug fixes:
 

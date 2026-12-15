@@ -2280,6 +2280,77 @@ static int compare_label(const void *lhs, const void *rhs)
   }
 }
 
+/* A type object holds case labels as int32 (XTypes 1.3 Annex B). The labels
+   of unsigned discriminators of up to 32 bits and of bitmasks are the bit
+   pattern of the value, so that every value of a uint32 has a label. Those
+   of other discriminators are the value, which for a 64-bit discriminator
+   must fit an int32, as 1.3 cannot represent a larger label. */
+bool idl_case_label_typeobject_value(const idl_type_spec_t *switch_type, const idl_case_label_t *case_label, int32_t *label)
+{
+  /* idl_case_label_intvalue does not know wchar values */
+  if (idl_type(switch_type) == IDL_WCHAR)
+    return false;
+  /* The value of a uint64 label of 2^63 or more is negative here */
+  const int64_t val = idl_case_label_intvalue(case_label);
+  switch (idl_type(switch_type)) {
+    case IDL_OCTET: case IDL_CHAR: case IDL_UINT8:
+    case IDL_USHORT: case IDL_UINT16:
+    case IDL_ULONG: case IDL_UINT32:
+    case IDL_BITMASK:
+      if (val < 0 || val > UINT32_MAX)
+        return false;
+      *label = (int32_t)(uint32_t)val;
+      return true;
+    case IDL_ULLONG: case IDL_UINT64:
+      if (val < 0 || val > INT32_MAX)
+        return false;
+      *label = (int32_t)val;
+      return true;
+    default:
+      if (val < INT32_MIN || val > INT32_MAX)
+        return false;
+      *label = (int32_t)val;
+      return true;
+  }
+}
+
+/* Type information lists the labels of a case in increasing order of the
+   int32 a type object holds (XTypes 1.3 Annex B), where earlier versions
+   kept the declared order. Warn once per case in which the two differ, as
+   the type identifier then differs from what those versions generate. */
+static void warn_union_label_order(idl_pstate_t *pstate, const idl_union_t *node, const idl_case_t *cases)
+{
+  const idl_type_spec_t *switch_type = idl_unalias(node->switch_type_spec->type_spec);
+  if (pstate->config.legacy_union_label_order)
+    return;
+  for (const idl_case_t *c = cases; c; c = idl_next(c)) {
+    bool have_prev = false, sorted = true;
+    int32_t prev = 0;
+    for (const idl_case_label_t *cl = c->labels; cl && sorted; cl = idl_next(cl)) {
+      int32_t label;
+      /* an explicit default label has the value given to the discriminator
+         by default, which is not in the type information */
+      if ((idl_mask(cl) & IDL_DEFAULT_CASE_LABEL) == IDL_DEFAULT_CASE_LABEL)
+        continue;
+      /* type information cannot be generated for such a label anyway */
+      if (!idl_case_label_typeobject_value(switch_type, cl, &label))
+        break;
+      if (have_prev && label < prev)
+        sorted = false;
+      prev = label;
+      have_prev = true;
+    }
+    if (!sorted) {
+      idl_warning(pstate, IDL_WARN_UNION_LABEL_ORDER, idl_location(c),
+        "Type information lists the case labels of '%s' in union '%s' in "
+        "sorted order rather than as declared, which gives the union "
+        "another type identifier than earlier versions of Cyclone DDS; "
+        "in C and C++, -f legacy-union-label-order keeps the declared order",
+        idl_identifier(c->declarator), idl_identifier(node));
+    }
+  }
+}
+
 static void increment_union_label(idl_literal_t *literal, uint64_t allowed_bits)
 {
   switch (idl_type(literal)) {
@@ -2502,6 +2573,7 @@ idl_finalize_union(
   for (idl_case_t *c = node->cases; c; c = idl_next(c))
     c->node.parent = (idl_node_t *)node;
   idl_exit_scope(pstate);
+  warn_union_label_order(pstate, node, cases);
 
   idl_free(labels);
   return IDL_RETCODE_OK;

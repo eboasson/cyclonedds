@@ -600,6 +600,9 @@ IDL_EXPORT bool idl_identifier_is(const void *node, const char *identifier);
 IDL_EXPORT const idl_name_t *idl_name(const void *node);
 IDL_EXPORT bool idl_array_size(const void *node, uint32_t *dims);
 IDL_EXPORT bool idl_multiply_by_array_size(const void *node, uint32_t *dims);
+/* The value a type object holds for a case label of a union with the
+   (unaliased) discriminator type switch_type; false if it cannot hold it */
+IDL_EXPORT bool idl_case_label_typeobject_value(const idl_type_spec_t *switch_type, const idl_case_label_t *case_label, int32_t *label);
 /* try-construct setting of the elements of an array declarator: its own
    annotation if it has one, else that of the member or union case that
    declares it, or DISCARD for a typedef */
