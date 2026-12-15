@@ -416,30 +416,6 @@ check_bitbound(
   return IDL_RETCODE_OK;
 }
 
-static idl_retcode_t
-validate_datarepresentation(
-  const idl_pstate_t* pstate,
-  const bool revisit,
-  const idl_path_t* path,
-  const void* node,
-  void* user_data)
-{
-  (void) revisit;
-  (void) path;
-  (void) user_data;
-
-  assert (idl_is_struct(node) || idl_is_union(node));
-  allowable_data_representations_t val = idl_allowable_data_representations(node);
-  idl_requires_xcdr2_t requires_xcdr2 = idl_is_struct(node) ? ((idl_struct_t *)node)->requires_xcdr2 : ((idl_union_t *)node)->requires_xcdr2;
-  if (requires_xcdr2 == IDL_REQUIRES_XCDR2_TRUE && !(val & IDL_DATAREPRESENTATION_FLAG_XCDR2)) {
-    idl_error(pstate, idl_location(node),
-      "Type requires XCDR2, which is not an allowed data representation");
-    return IDL_RETCODE_SEMANTIC_ERROR;
-  }
-
-  return IDL_RETCODE_OK;
-}
-
 static const char *
 data_representations_string(
   allowable_data_representations_t reps,
@@ -601,15 +577,6 @@ idl_retcode_t idl_parse(idl_pstate_t *pstate)
   if ((ret = idl_set_xcdr2_is_default(pstate->root) != IDL_RETCODE_OK))
     goto err;
 
-  idl_visitor_t visitor;
-  memset(&visitor, 0, sizeof(visitor));
-  visitor.visit = IDL_STRUCT | IDL_UNION;
-  visitor.accept[IDL_ACCEPT_STRUCT] = &validate_datarepresentation;
-  visitor.accept[IDL_ACCEPT_UNION] = &validate_datarepresentation;
-
-  if ((ret = idl_visit(pstate, pstate->root, &visitor, NULL)))
-    goto err;
-
   /* FIXME: combine these validations into a single pass, e.g. by using
      callback functions for node validation */
   if ((ret = set_type_extensibility(pstate)) != IDL_RETCODE_OK)
@@ -623,6 +590,7 @@ idl_retcode_t idl_parse(idl_pstate_t *pstate)
 
   set_nestedness(pstate, pstate->root, pstate->config.default_nested);
 
+  idl_visitor_t visitor;
   memset(&visitor, 0, sizeof(visitor));
   visitor.visit = IDL_STRUCT | IDL_UNION;
   visitor.accept[IDL_ACCEPT_STRUCT] = &validate_data_representations;

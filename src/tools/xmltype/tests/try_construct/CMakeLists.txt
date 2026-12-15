@@ -71,3 +71,10 @@ xmltype_expect_output(try_construct_array_element_flags
 xmltype_expect_failure(try_construct_array_element_tc_trim
   "set_try_construct failed for array element: Bad Parameter"
   -E INT_ELEMENT_TC=trim arrays.xml ArrayTryConstruct::Ints)
+
+# A type that the C binding cannot encode in any data representation makes
+# checking mode report the representation as unavailable.
+foreach(x 1 2)
+  xmltype_expect_unavailable(try_construct_unencodable ${x}
+    -e unencodable_sample.xml unencodable.xml Unencodable::Holder unencodable_sample.xml)
+endforeach()

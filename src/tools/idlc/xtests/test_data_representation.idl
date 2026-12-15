@@ -1,0 +1,67 @@
+// Copyright(c) 2026 ZettaScale Technology and others
+//
+// This program and the accompanying materials are made available under the
+// terms of the Eclipse Public License v. 2.0 which is available at
+// http://www.eclipse.org/legal/epl-2.0, or the Eclipse Distribution License
+// v. 1.0 which is available at
+// http://www.eclipse.org/org/documents/edl-v10.php.
+//
+// SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
+
+#if defined(__IDLC__)
+
+// XCDR1 encodes a mutable union as a parameter list, also inside a final
+// struct, so a type restricted to XCDR1 can contain one
+@mutable @nested
+union test_mu switch (long) {
+  case 1: long a;
+  case 2: string b;
+};
+
+@topic @final @data_representation(XCDR1)
+struct test_data_representation {
+  @key long k;
+  test_mu u1;
+  test_mu u2;
+};
+
+#else
+
+#include <string.h>
+#include "dds/dds.h"
+#include "test_data_representation.h"
+#include "common.h"
+
+const dds_topic_descriptor_t *desc = &test_data_representation_desc;
+
+void init_sample (void *s)
+{
+  test_data_representation *s1 = (test_data_representation *) s;
+  s1->k = 17;
+  s1->u1._d = 2;
+  STRA(s1->u1._u.b, STR16);
+  s1->u2._d = 1;
+  s1->u2._u.a = 123;
+}
+
+int cmp_sample (const void *sa, const void *sb)
+{
+  test_data_representation *a = (test_data_representation *) sa;
+  test_data_representation *b = (test_data_representation *) sb;
+  CMP (a, b, k, 17);
+  CMP (a, b, u1._d, 2);
+  CMPSTR (a, b, u1._u.b, STR16);
+  CMP (a, b, u2._d, 1);
+  CMP (a, b, u2._u.a, 123);
+  return 0;
+}
+
+int cmp_key (const void *sa, const void *sb)
+{
+  test_data_representation *a = (test_data_representation *) sa;
+  test_data_representation *b = (test_data_representation *) sb;
+  CMP (a, b, k, 17);
+  return 0;
+}
+
+#endif

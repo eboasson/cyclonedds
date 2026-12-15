@@ -1,0 +1,99 @@
+// Copyright(c) 2026 ZettaScale Technology and others
+//
+// This program and the accompanying materials are made available under the
+// terms of the Eclipse Public License v. 2.0 which is available at
+// http://www.eclipse.org/legal/epl-2.0, or the Eclipse Distribution License
+// v. 1.0 which is available at
+// http://www.eclipse.org/org/documents/edl-v10.php.
+//
+// SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
+
+// Types that the IDL allows in a data representation that the C binding may
+// or may not support for them. data_representation_cases_expected.h has the
+// restrictions and supported data representations that idlc and the
+// serializer must agree on.
+module DataRepresentationCases {
+  // XCDR1 encodes a mutable union as a parameter list, wherever it is
+  @mutable @nested
+  union MU switch (long) {
+    case 1: long a;
+    case 2: string b;
+  };
+  @final @topic @data_representation(XCDR1)
+  struct HoldMU {
+    MU u;
+  };
+
+  // XCDR1 has no header that delimits an appendable struct, and the C
+  // binding uses XCDR1 for one only where something else delimits it, such
+  // as the end of the sample for the topic type
+  @appendable @nested
+  struct AP {
+    long x;
+  };
+  @final @topic @data_representation(XCDR1)
+  struct HAP {
+    AP a;
+  };
+
+  @final @topic @data_representation(XML)
+  struct XmlOnly {
+    long x;
+  };
+
+  // the appendable topic type itself can be XCDR1, but it restricts the
+  // type that contains it to XCDR1, in which it is then not delimited
+  @appendable @topic @data_representation(XCDR1)
+  struct A {
+    long x;
+  };
+  @final @topic
+  struct O {
+    A a;
+  };
+
+  // reading an unknown value of an appendable enum discriminator with
+  // USE_DEFAULT skips the rest of the union, which needs a bound: nothing
+  // delimits a final union in a sequence or array, and an appendable union
+  // only in XCDR2
+  @appendable
+  enum E { E0, E1 };
+  @final @nested
+  union UF switch (@try_construct(USE_DEFAULT) E) {
+    case E0: long a;
+    case E1: string b;
+  };
+  @appendable @nested
+  union UA switch (@try_construct(USE_DEFAULT) E) {
+    case E0: long a;
+    case E1: string b;
+  };
+  @final @topic
+  struct SE {
+    sequence<UF> s;
+  };
+  @final @topic
+  struct AE {
+    UF a[2];
+  };
+  // the same for a member of a final struct that another member follows,
+  // but not for the last member, which the end of the sample delimits
+  @final @topic
+  struct ME {
+    UF u;
+    long x;
+  };
+  @final @topic
+  struct ML {
+    long x;
+    UF u;
+  };
+  @final @topic
+  struct SEA {
+    sequence<UA> s;
+  };
+  @final @topic @data_representation(XCDR1)
+  struct AEA {
+    UA a[2];
+  };
+};

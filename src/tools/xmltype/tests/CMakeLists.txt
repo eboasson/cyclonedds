@@ -74,6 +74,18 @@ function(xmltype_expect_output name expected)
   xmltype_test_properties(${test})
 endfunction()
 
+set(xmltype_unavailable_script "${CMAKE_CURRENT_SOURCE_DIR}/expect_unavailable.cmake")
+
+# Check that checking mode reports a representation that the type cannot
+# use with exit status 77, which ctest otherwise treats as a skipped test.
+function(xmltype_expect_unavailable name xcdrv)
+  set(test "xmltype_unavailable_${name}_xcdr${xcdrv}")
+  set(command ${CMAKE_CROSSCOMPILING_EMULATOR} "$<TARGET_FILE:xmltype>" -x ${xcdrv} -c 11001 ${ARGN})
+  add_test(NAME ${test} COMMAND "${CMAKE_COMMAND}"
+    "-Dcommand=${command}" "-Ddiagnostic=XCDR${xcdrv} unavailable for" -P "${xmltype_unavailable_script}")
+  xmltype_test_properties(${test})
+endfunction()
+
 add_subdirectory(nested_key)
 add_subdirectory(unions)
 add_subdirectory(variables)

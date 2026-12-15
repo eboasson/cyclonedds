@@ -87,7 +87,11 @@ int main(int argc, char **argv)
   init_desc (&cdrstream_desc);
 
   enum byte_order { LE, BE } test_bo[2] = { LE, BE };
-  const uint32_t supported_representations = dds_stream_supported_data_representations (cdrstream_desc.ops.ops);
+  // only the data representations that the type allows and that the
+  // serializer supports for it can be used, and idlc warns if there are none
+  uint32_t supported_representations = dds_stream_supported_data_representations (cdrstream_desc.ops.ops);
+  if (desc->m_flagset & DDS_TOPIC_RESTRICT_DATA_REPRESENTATION)
+    supported_representations &= desc->restrict_data_representation;
   if (supported_representations == 0)
   {
     printf("type supports no data representations\n");

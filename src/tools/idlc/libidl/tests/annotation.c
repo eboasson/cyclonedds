@@ -980,9 +980,14 @@ CU_Test(idl_annotation, extensibility)
     { IDL_STRUCT, S("@extensibility(MUTABLE)"), IDL_MUTABLE, IDL_RETCODE_OK },
     { IDL_UNION, U("@mutable"), IDL_MUTABLE, IDL_RETCODE_OK },
     { IDL_UNION, U("@extensibility(APPENDABLE)"), IDL_APPENDABLE, IDL_RETCODE_OK },
-    //clashes with datarepresentation
+    //any extensibility can be encoded in any data representation: whether a
+    //language binding supports the combination is up to its generator, and
+    //the order of the annotations does not matter
     { IDL_STRUCT, S("@mutable @data_representation(XCDR1)"), IDL_MUTABLE, IDL_RETCODE_OK },
-    { IDL_UNION, U("@mutable @data_representation(XCDR1)"), IDL_MUTABLE, IDL_RETCODE_SEMANTIC_ERROR },
+    { IDL_UNION, U("@mutable @data_representation(XCDR1)"), IDL_MUTABLE, IDL_RETCODE_OK },
+    { IDL_UNION, U("@data_representation(XCDR1) @mutable"), IDL_MUTABLE, IDL_RETCODE_OK },
+    { IDL_STRUCT, S("@appendable @data_representation(XML)"), IDL_APPENDABLE, IDL_RETCODE_OK },
+    { IDL_STRUCT, S("@data_representation(XML) @appendable"), IDL_APPENDABLE, IDL_RETCODE_OK },
 
     { IDL_BITMASK, BM("@appendable"), IDL_APPENDABLE, IDL_RETCODE_OK },
     { IDL_BITMASK, BM("@mutable"), 0, IDL_RETCODE_SEMANTIC_ERROR },
@@ -1757,17 +1762,22 @@ CU_Test(idl_annotation, data_representation)
     //on unions
     {U("u","4"), IDL_RETCODE_OK, {4} },
     {U("u","XML"), IDL_RETCODE_OK, {XML} },
-    //clashes with extensibility
+    //any extensibility can be encoded in any data representation, at any
+    //depth (whether the language binding supports it is not checked here)
     {"@data_representation(XCDR1) @mutable struct a { long f1; };", IDL_RETCODE_OK, {XCDR1} },
     {"@appendable struct inner { long v; }; @mutable @data_representation(XCDR1) struct topic { inner y; };",
      IDL_RETCODE_OK, {DEFAULT, XCDR1} },
     {"@appendable struct inner { long v; }; @data_representation(XCDR1) @mutable struct topic { inner y; };",
      IDL_RETCODE_OK, {DEFAULT, XCDR1} },
     {"@appendable struct inner { long v; }; @data_representation(XCDR1) @final struct topic { inner y; };",
-     IDL_RETCODE_SEMANTIC_ERROR },
+     IDL_RETCODE_OK, {DEFAULT, XCDR1} },
     {"@appendable struct inner { long v; }; @data_representation(XCDR1) @mutable struct topic { inner y[2]; };",
-     IDL_RETCODE_SEMANTIC_ERROR },
-    {"@data_representation(XCDR1) @mutable union u switch (long) { case 1: long f1; };", IDL_RETCODE_SEMANTIC_ERROR },
+     IDL_RETCODE_OK, {DEFAULT, XCDR1} },
+    {"@data_representation(XCDR1) @mutable union u switch (long) { case 1: long f1; };", IDL_RETCODE_OK, {XCDR1} },
+    {"@mutable union u switch (long) { case 1: long f1; }; @final @data_representation(XCDR1) struct s { u x; };",
+     IDL_RETCODE_OK, {DEFAULT, XCDR1} },
+    {"@appendable @data_representation(XCDR1) struct a { long x; }; @final struct o { a y; };",
+     IDL_RETCODE_OK, {XCDR1, DEFAULT} },
     //default
     {"struct a { long f1; };", IDL_RETCODE_OK, {DEFAULT} },
     {"struct b { long b1; }; struct a : b { long f1; };", IDL_RETCODE_OK, {DEFAULT, DEFAULT} },
@@ -1878,7 +1888,17 @@ CU_Test(idl_annotation, effective_data_representation)
      IDL_RETCODE_SEMANTIC_ERROR },
     // no known data representation
     {"@data_representation(8) struct S { long x; };",
-     IDL_RETCODE_SEMANTIC_ERROR }
+     IDL_RETCODE_SEMANTIC_ERROR },
+    // a binding may not support a representation, which is no concern of
+    // libidl, whatever the order of the annotations
+    {"@appendable @data_representation(XML) struct S { long x; };",
+     IDL_RETCODE_OK, 0, {XML} },
+    {"@data_representation(XML) @appendable struct S { long x; };",
+     IDL_RETCODE_OK, 0, {XML} },
+    {"@mutable union U switch (long) { case 1: long x; }; @final @data_representation(XCDR1) struct S { U u; };",
+     IDL_RETCODE_OK, 0, {DEFAULT, XCDR1} },
+    {"@appendable @data_representation(XCDR1) struct A { long x; }; @final struct O { A a; };",
+     IDL_RETCODE_OK, 1, {XCDR1, XCDR1} }
   };
 
   for (size_t i = 0; i < sizeof(tests)/sizeof(tests[0]); i++) {

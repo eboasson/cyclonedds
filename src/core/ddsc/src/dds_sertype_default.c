@@ -342,6 +342,11 @@ dds_return_t dds_sertype_default_init (const struct dds_domain *domain, struct d
       desc->restrict_data_representation : DDS_DATA_REPRESENTATION_RESTRICT_DEFAULT;
   const uint32_t supported_data_representations = dds_stream_supported_data_representations (desc->m_ops);
   allowed_data_representation &= supported_data_representations;
+  if ((allowed_data_representation & (DDS_DATA_REPRESENTATION_FLAG_XCDR1 | DDS_DATA_REPRESENTATION_FLAG_XCDR2)) == 0)
+  {
+    GVERROR ("type %s: none of its allowed data representations is supported\n", desc->m_typename);
+    return DDS_RETCODE_UNSUPPORTED;
+  }
 
   dds_return_t ret = dds_cdrstream_desc_init_with_nops (&st->type, &dds_cdrstream_default_allocator, desc->m_size, desc->m_align, desc->m_flagset, desc->m_ops, desc->m_nops, desc->m_keys, desc->m_nkeys);
   if (ret != DDS_RETCODE_OK)

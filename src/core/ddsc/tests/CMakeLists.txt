@@ -20,6 +20,7 @@ idlc_generate(TARGET InstanceHandleTypes FILES InstanceHandleTypes.idl WARNINGS 
 idlc_generate(TARGET RWData FILES RWData.idl WARNINGS no-implicit-extensibility)
 idlc_generate(TARGET CreateWriter FILES CreateWriter.idl WARNINGS no-implicit-extensibility)
 idlc_generate(TARGET DataRepresentationTypes FILES DataRepresentationTypes.idl WARNINGS no-implicit-extensibility no-nested-data-representation)
+idlc_generate(TARGET DataRepresentationCases FILES data_representation_cases.idl WARNINGS no-nested-data-representation no-unsupported-data-representation)
 idlc_generate(TARGET MinXcdrVersion FILES MinXcdrVersion.idl)
 idlc_generate(TARGET CdrStreamOptimize FILES CdrStreamOptimize.idl WARNINGS no-implicit-extensibility)
 idlc_generate(TARGET CdrStreamSkipDefault FILES CdrStreamSkipDefault.idl)
@@ -35,7 +36,11 @@ if(ENABLE_TYPELIB)
 endif()
 idlc_generate(TARGET CdrStreamSerDes FILES CdrStreamSerDes.idl ${cdrstream_serdes_options} WARNINGS no-enum-consecutive)
 idlc_generate(TARGET CdrStreamXcdr1Opt FILES CdrStreamXcdr1Opt.idl)
-idlc_generate(TARGET CdrStreamTryconstruct FILES CdrStreamTryconstruct.idl WARNINGS no-trim-typedef-array)
+# CdrStreamTryconstructKeyLeaf::disc has members of a final union with a
+# USE_DEFAULT discriminator that nothing delimits, which the C binding cannot
+# encode in any data representation; the test uses it with the serializer
+# only, never in a topic
+idlc_generate(TARGET CdrStreamTryconstruct FILES CdrStreamTryconstruct.idl WARNINGS no-trim-typedef-array no-unsupported-data-representation)
 idlc_generate(TARGET CdrStreamSignedUnion FILES CdrStreamSignedUnion.idl)
 idlc_generate(TARGET CdrStreamUnionCase FILES CdrStreamUnionCase.idl)
 idlc_generate(TARGET SerdataData FILES SerdataData.idl)
@@ -272,6 +277,7 @@ target_link_libraries(cunit_ddsc PRIVATE
   RWData
   CreateWriter
   DataRepresentationTypes
+  DataRepresentationCases
   MinXcdrVersion
   CdrStreamOptimize
   CdrStreamSkipDefault

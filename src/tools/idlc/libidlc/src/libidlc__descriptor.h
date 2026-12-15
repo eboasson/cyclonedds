@@ -177,6 +177,7 @@ struct descriptor {
   struct key_meta_data *keys; /**< key meta-data */
   uint32_t flags; /**< topic descriptor flag values */
   uint32_t data_representations; /**< restrict data representations for the top-level type and every type it contains */
+  uint32_t supported_data_representations; /**< data representations in which the serializer can encode the type */
   struct stack_type *type_stack;
   struct constructed_type *constructed_types;
   struct instructions key_offsets;
@@ -193,6 +194,12 @@ generate_descriptor_impl(
   const idl_pstate_t *pstate,
   const idl_node_t *topic_node,
   struct descriptor *descriptor);
+
+idl_retcode_t
+descriptor_supported_reprs(
+  const struct descriptor *descriptor,
+  uint32_t offset_value,
+  uint32_t *supported);
 
 idl_retcode_t
 emit_topic_descriptor(

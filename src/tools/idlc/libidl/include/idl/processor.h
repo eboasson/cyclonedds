@@ -71,7 +71,8 @@ typedef enum idl_warning {
   IDL_WARN_UNION_LABEL_ORDER,
   IDL_WARN_HASHID_EMPTY,
   IDL_WARN_TRIM_TYPEDEF_ARRAY,
-  IDL_WARN_NESTED_DATA_REPRESENTATION
+  IDL_WARN_NESTED_DATA_REPRESENTATION,
+  IDL_WARN_UNSUPPORTED_DATA_REPRESENTATION
 } idl_warning_t;
 
 typedef bool (*track_warning_fn)(idl_warning_t warning);

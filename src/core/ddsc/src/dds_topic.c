@@ -425,6 +425,15 @@ dds_entity_t dds_create_topic_impl (
     goto error;
 #endif
 
+  if (((*sertype)->allowed_data_representation & (DDS_DATA_REPRESENTATION_FLAG_XCDR1 | DDS_DATA_REPRESENTATION_FLAG_XCDR2)) == 0)
+  {
+    /* The sertype allows only representations that cannot be used for
+       data, e.g. only XML */
+    DDS_CERROR (&pp->m_entity.m_domain->gv.logconfig, "type %s: none of its allowed data representations is supported\n", (*sertype)->type_name);
+    rc = DDS_RETCODE_UNSUPPORTED;
+    goto error;
+  }
+
   new_qos = dds_create_qos ();
   if (qos)
     ddsi_xqos_mergein_missing (new_qos, qos, DDS_TOPIC_QOS_MASK);
@@ -641,6 +650,14 @@ dds_entity_t dds_create_topic (dds_entity_t participant, const dds_topic_descrip
   uint32_t allowed_repr = descriptor->m_flagset & DDS_TOPIC_RESTRICT_DATA_REPRESENTATION ?
       descriptor->restrict_data_representation : DDS_DATA_REPRESENTATION_RESTRICT_DEFAULT;
   allowed_repr &= dds_stream_supported_data_representations (descriptor->m_ops);
+  if ((allowed_repr & (DDS_DATA_REPRESENTATION_FLAG_XCDR1 | DDS_DATA_REPRESENTATION_FLAG_XCDR2)) == 0)
+  {
+    /* The type allows only representations that the serializer cannot
+       produce for it, e.g. only XML; idlc warns about such types */
+    DDS_CERROR (&ppent->m_domain->gv.logconfig, "type %s: none of its allowed data representations is supported\n", descriptor->m_typename);
+    ret = DDS_RETCODE_UNSUPPORTED;
+    goto err_data_repr;
+  }
   if ((ret = dds_ensure_valid_data_representation (tpqos, allowed_repr, dds_stream_data_types (descriptor->m_ops), DDS_KIND_TOPIC)) != DDS_RETCODE_OK)
     goto err_data_repr;
 

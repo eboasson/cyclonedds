@@ -31,6 +31,7 @@
 #endif
 
 #include "dds/ddsc/dds_opcodes.h"
+#include "dds/cdr/dds_cdrstream.h"
 
 #define TYPE (16)
 #define SUBTYPE (8)
@@ -3746,6 +3747,120 @@ descriptor_fini(struct descriptor *descriptor)
 #endif
 }
 
+/* The word that print_opcodes emits for an instruction, except that member
+   offsets and sizes, which the C compiler computes, are given as
+   offset_value */
+static idl_retcode_t instruction_word(const struct instruction *inst, uint32_t offset_value, uint32_t *word)
+{
+  switch (inst->type) {
+    case OPCODE:
+      *word = inst->data.opcode.code;
+      break;
+    case OFFSET:
+    case MEMBER_SIZE:
+      *word = offset_value;
+      break;
+    case CONSTANT: {
+      const char *value = inst->data.constant.value;
+      if (value == NULL)
+        *word = 0;
+      else if (strcmp(value, "true") == 0)
+        *word = 1;
+      else if (strcmp(value, "false") == 0)
+        *word = 0;
+      else
+        *word = (uint32_t) strtoul(value, NULL, 10);
+      break;
+    }
+    case COUPLE:
+      *word = ((uint32_t) inst->data.couple.high << 16) | inst->data.couple.low;
+      break;
+    case SINGLE:
+      *word = inst->data.single;
+      break;
+    case ELEM_OFFSET:
+      *word = ((uint32_t) (inst->data.inst_offset.inst.high & 0xffffu) << 16) | (uint16_t) inst->data.inst_offset.elem_offs;
+      break;
+    case JEQ_OFFSET:
+      *word = (inst->data.inst_offset.inst.opcode & (DDS_OP_MASK | DDS_OP_TYPE_FLAGS_MASK | DDS_OP_TYPE_MASK)) | (uint16_t) inst->data.inst_offset.elem_offs;
+      break;
+    case MEMBER_OFFSET:
+      *word = (inst->data.inst_offset.inst.opcode & (DDS_OP_MASK | DDS_PLM_FLAGS_MASK)) | (uint16_t) inst->data.inst_offset.addr_offs;
+      break;
+    case BASE_MEMBERS_OFFSET:
+      *word = ((DDS_OP_PLM | (DDS_OP_FLAG_BASE << 16)) & (DDS_OP_MASK | DDS_PLM_FLAGS_MASK)) | (uint16_t) inst->data.inst_offset.elem_offs;
+      break;
+    case KEY_OFFSET:
+      *word = (DDS_OP_KOF & DDS_OP_MASK) | (inst->data.key_offset.len & DDS_KOF_OFFSET_MASK);
+      break;
+    case KEY_OFFSET_VAL:
+      *word = inst->data.key_offset_val.offs;
+      break;
+    case MEMBER_ID:
+      *word = (DDS_OP_MID & DDS_OP_MASK) | ((uint32_t) inst->data.member_id.addr_offs & DDS_KOF_OFFSET_MASK);
+      break;
+    case RESERVED:
+      return IDL_RETCODE_BAD_PARAMETER;
+  }
+  return IDL_RETCODE_OK;
+}
+
+/* The data representations in which the serializer can encode the topic
+   type, as cdrstream determines them from the instructions in the order that
+   print_opcodes emits them. That analysis follows only opcodes, jumps and
+   counts, so the member offsets and sizes, which only the C compiler knows,
+   do not matter and are given as offset_value. */
+idl_retcode_t
+descriptor_supported_reprs(
+  const struct descriptor *descriptor,
+  uint32_t offset_value,
+  uint32_t *supported)
+{
+  const struct instructions *tables[] = { &descriptor->key_offsets, &descriptor->member_ids };
+  uint32_t count = 0, n = 0;
+  uint32_t *ops;
+  idl_retcode_t ret = IDL_RETCODE_OK;
+
+  for (const struct constructed_type *ctype = descriptor->constructed_types; ctype; ctype = ctype->next)
+    count += ctype->instructions.count;
+  for (size_t t = 0; t < sizeof(tables) / sizeof(tables[0]); t++)
+    count += tables[t]->count;
+  if (count == 0)
+    return IDL_RETCODE_BAD_PARAMETER;
+  if (!(ops = idl_calloc(count, sizeof(*ops))))
+    return IDL_RETCODE_NO_MEMORY;
+  for (const struct constructed_type *ctype = descriptor->constructed_types; ctype && ret == IDL_RETCODE_OK; ctype = ctype->next)
+    for (uint32_t i = 0; i < ctype->instructions.count && ret == IDL_RETCODE_OK; i++)
+      ret = instruction_word(&ctype->instructions.table[i], offset_value, &ops[n++]);
+  for (size_t t = 0; t < sizeof(tables) / sizeof(tables[0]); t++)
+    for (uint32_t i = 0; i < tables[t]->count && ret == IDL_RETCODE_OK; i++)
+      ret = instruction_word(&tables[t]->table[i], offset_value, &ops[n++]);
+  if (ret == IDL_RETCODE_OK)
+    *supported = dds_stream_supported_data_representations(ops);
+  idl_free(ops);
+  return ret;
+}
+
+static const char *data_representations_string(uint32_t reps, char *buf, size_t size)
+{
+  static const struct { uint32_t flag; const char *name; } names[] = {
+    { IDL_DATAREPRESENTATION_FLAG_XCDR1, "XCDR1" },
+    { IDL_DATAREPRESENTATION_FLAG_XML, "XML" },
+    { IDL_DATAREPRESENTATION_FLAG_XCDR2, "XCDR2" }
+  };
+  size_t pos = 0;
+  buf[0] = '\0';
+  for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+    if (!(reps & names[i].flag))
+      continue;
+    int n = idl_snprintf(buf + pos, size - pos, "%s%s", pos ? "|" : "", names[i].name);
+    if (n < 0 || (size_t)n >= size - pos)
+      break;
+    pos += (size_t)n;
+  }
+  return pos ? buf : "none";
+}
+
 idl_retcode_t
 generate_descriptor_impl(
   const idl_pstate_t *pstate,
@@ -3828,6 +3943,18 @@ generate_descriptor_impl(
   if (dr != IDL_ALLOWABLE_DATAREPRESENTATION_DEFAULT) {
     descriptor->flags |= DDS_TOPIC_RESTRICT_DATA_REPRESENTATION;
     descriptor->data_representations = dr;
+  }
+  /* the IDL may allow representations, or combinations of a type and a
+     representation, that the C binding does not support: ask the serializer
+     about the instructions it will get */
+  if ((ret = descriptor_supported_reprs(descriptor, 0, &descriptor->supported_data_representations)) != IDL_RETCODE_OK)
+    goto err;
+  if ((dr & descriptor->supported_data_representations & (IDL_DATAREPRESENTATION_FLAG_XCDR1 | IDL_DATAREPRESENTATION_FLAG_XCDR2)) == 0) {
+    char allowed[24];
+    idl_warning(pstate, IDL_WARN_UNSUPPORTED_DATA_REPRESENTATION, idl_location(descriptor->topic),
+      "the C binding cannot encode '%s' in any allowed data representation (%s); creating a topic of this type will fail",
+      idl_identifier(descriptor->topic),
+      data_representations_string(dr == IDL_ALLOWABLE_DATAREPRESENTATION_DEFAULT ? (IDL_DATAREPRESENTATION_FLAG_XCDR1 | IDL_DATAREPRESENTATION_FLAG_XCDR2) : dr, allowed, sizeof(allowed)));
   }
 
 err:

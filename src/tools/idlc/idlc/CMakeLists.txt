@@ -210,3 +210,28 @@ if(BUILD_TESTING)
     EXPECT "data representations of 'Main' narrowed to XCDR2 by 'In'"
     REJECT "'Out'")
 endif()
+
+if(BUILD_TESTING)
+  # The warning for a topic type that the C binding cannot encode in any of
+  # the data representations it allows, and the option that leaves it out
+  set(_idl "${CMAKE_CURRENT_SOURCE_DIR}/tests/unsupported_data_representation.idl")
+  foreach(_test warning no_warning)
+    set(_out "${CMAKE_CURRENT_BINARY_DIR}/tests/unsupported_data_representation_${_test}")
+    file(MAKE_DIRECTORY "${_out}")
+    set(_args -Werror)
+    if(_test STREQUAL "no_warning")
+      list(APPEND _args -Wno-unsupported-data-representation)
+    endif()
+    add_test(
+      NAME idlc_unsupported_data_representation_${_test}
+      COMMAND idlc ${_args} -o "${_out}" "${_idl}")
+  endforeach()
+  set_tests_properties(idlc_unsupported_data_representation_warning PROPERTIES WILL_FAIL TRUE)
+  set(_out "${CMAKE_CURRENT_BINARY_DIR}/tests/unsupported_data_representation_text")
+  file(MAKE_DIRECTORY "${_out}")
+  add_test(
+    NAME idlc_unsupported_data_representation_warning_text
+    COMMAND idlc -o "${_out}" "${_idl}")
+  set_tests_properties(idlc_unsupported_data_representation_warning_text PROPERTIES
+    PASS_REGULAR_EXPRESSION "16:[0-9]+: .*the C binding cannot encode 'XmlOnly' in any allowed data representation \\(XML\\)")
+endif()

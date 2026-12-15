@@ -35,6 +35,7 @@ set(_sources
   test_struct_keys.idl
   test_struct_inherit_mutable_keys.idl
   test_key_seq.idl
+  test_data_representation.idl
 )
 
 set(_includes "${_includes}\\;${CMAKE_CURRENT_SOURCE_DIR}/../../../core/cdr/include")

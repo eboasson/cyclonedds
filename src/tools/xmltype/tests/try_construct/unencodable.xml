@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Reading an unknown value of the appendable enum discriminator with
+     USE_DEFAULT skips the rest of the final union, which nothing delimits in
+     a sequence: the C binding cannot encode Holder in any representation. -->
+<dds>
+  <types>
+    <module name="Unencodable">
+      <enum name="Kind" extensibility="appendable">
+        <enumerator name="A" value="0" defaultLiteral="true"/>
+        <enumerator name="B" value="1"/>
+      </enum>
+      <union name="Choice" extensibility="final">
+        <discriminator type="nonBasic" nonBasicTypeName="Kind" tryConstruct="use_default"/>
+        <case>
+          <caseDiscriminator value="A"/>
+          <member name="a" type="int32"/>
+        </case>
+      </union>
+      <struct name="Holder" extensibility="final">
+        <member name="u" type="nonBasic" nonBasicTypeName="Choice" sequenceMaxLength="-1"/>
+        <member name="x" type="int32"/>
+      </struct>
+    </module>
+  </types>
+</dds>

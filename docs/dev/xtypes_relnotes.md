@@ -416,3 +416,20 @@ they contain restrict to fewer of XCDR1 and XCDR2 than their own annotation
 allows (`-Wno-nested-data-representation` silences it). A restriction that
 leaves only representations the C binding does not support, such as only
 XML, is kept as well, so that creating a topic of such a type fails.
+
+Whether the C binding can encode a topic type in a representation it
+allows is decided by the serializer, from the generated code, both by IDLC
+and at topic creation. Earlier versions of IDLC refused some valid
+combinations of `@data_representation` and extensibility instead, such as
+an XCDR1-only final struct containing a mutable union, which the
+serializer does support; and the outcome could depend on the order of the
+annotations. IDLC now warns about a topic type that the C binding cannot
+encode in any of the representations it allows
+(`-Wno-unsupported-data-representation` silences it, `-Werror` makes it an
+error). Examples are an XCDR1-only final struct with an appendable member,
+which XCDR1 cannot delimit, and a type containing a final union whose
+discriminator is an appendable enum with `@try_construct(USE_DEFAULT)`, as
+the element of a sequence or array or as a member of a final or appendable
+struct that other members follow: reading an unknown discriminator value
+skips the rest of the union, which nothing delimits there. Creating a topic
+of such a type fails with `DDS_RETCODE_UNSUPPORTED` and an error in the log.

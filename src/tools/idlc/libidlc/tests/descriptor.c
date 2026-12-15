@@ -12,12 +12,18 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdbool.h>
+#include <string.h>
+#include <inttypes.h>
 
+#include "dds/ddsrt/misc.h"
 #include "dds/ddsc/dds_opcodes.h"
 #include "idl/string.h"
 #include "libidlc__descriptor.h"
 #include "idlc/generator.h"
 #include "test_common.h"
+#include "data_representation_cases_expected.h"
+#include "compiled_descriptors.h"
+#include "dds/cdr/dds_cdrstream.h"
 
 #include "CUnit/Theory.h"
 
@@ -768,4 +774,216 @@ CU_Test(idlc_descriptor, restrict_effective_mask)
     descriptor_fini (&descriptor);
     idl_delete_pstate (pstate);
   }
+}
+
+/* Whether the C binding can encode a type in a data representation the IDL
+   allows is decided by the serializer, on the instructions idlc generates.
+   The ddsc test data_representation checks the same table on the compiled
+   descriptors. */
+static uint32_t unsupported_data_representation_warnings;
+
+static bool count_data_representation_warnings (idl_warning_t warning)
+{
+  if (warning == IDL_WARN_NESTED_DATA_REPRESENTATION)
+    nested_data_representation_warnings++;
+  else if (warning == IDL_WARN_UNSUPPORTED_DATA_REPRESENTATION)
+    unsupported_data_representation_warnings++;
+  return false;
+}
+
+static char *read_file (const char *path)
+{
+  FILE *fp;
+  char *buf = NULL;
+  long size;
+  DDSRT_WARNING_MSVC_OFF(4996)
+  if ((fp = fopen (path, "rb")) == NULL)
+    return NULL;
+  DDSRT_WARNING_MSVC_ON(4996)
+  if (fseek (fp, 0, SEEK_END) == 0 && (size = ftell (fp)) >= 0 && fseek (fp, 0, SEEK_SET) == 0)
+  {
+    if ((buf = malloc ((size_t) size + 1)) != NULL)
+    {
+      if (fread (buf, 1, (size_t) size, fp) == (size_t) size)
+        buf[size] = '\0';
+      else
+      {
+        free (buf);
+        buf = NULL;
+      }
+    }
+  }
+  fclose (fp);
+  return buf;
+}
+
+static const idl_node_t *find_type (const idl_node_t *list, const char *name)
+{
+  for (; list; list = idl_next (list))
+  {
+    if (idl_is_module (list))
+    {
+      const idl_node_t *n = find_type (((const idl_module_t *) list)->definitions, name);
+      if (n)
+        return n;
+    }
+    else if ((idl_is_struct (list) || idl_is_union (list)) && strcmp (idl_identifier (list), name) == 0)
+      return list;
+  }
+  return NULL;
+}
+
+CU_Test(idlc_descriptor, unencodable_warning)
+{
+  static const struct {
+    const char *name;
+    uint32_t restricted;
+    uint32_t supported;
+    bool unencodable;
+    bool narrowed;
+  } tests[] = {
+#define X(name_, restricted_, supported_, unencodable_, narrowed_) \
+    { #name_, restricted_, supported_, unencodable_, narrowed_ },
+    DATA_REPRESENTATION_CASES (X)
+#undef X
+  };
+
+  char *idl = read_file (DATA_REPRESENTATION_CASES_IDL);
+  CU_ASSERT_NEQ_FATAL (idl, NULL);
+  idl_pstate_t *pstate = NULL;
+  idl_retcode_t ret = idl_create_pstate (IDL_FLAG_ANNOTATIONS, NULL, &pstate);
+  CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
+  pstate->track_warning = &count_data_representation_warnings;
+  nested_data_representation_warnings = 0;
+  unsupported_data_representation_warnings = 0;
+  ret = idl_parse_string (pstate, idl);
+  CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
+
+  /* libidl warns about the topic types that the types they contain restrict
+     further, the C generator about those it cannot encode */
+  uint32_t narrowed = 0;
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+    narrowed += tests[i].narrowed;
+  CU_ASSERT_EQ (nested_data_representation_warnings, narrowed);
+  CU_ASSERT_EQ (unsupported_data_representation_warnings, 0);
+
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    struct descriptor descriptor;
+    const idl_node_t *node = find_type (pstate->root, tests[i].name);
+    printf ("type %s\n", tests[i].name);
+    CU_ASSERT_NEQ_FATAL (node, NULL);
+    unsupported_data_representation_warnings = 0;
+    memset (&descriptor, 0, sizeof (descriptor)); /* static analyzer */
+    ret = generate_descriptor_impl (pstate, node, &descriptor);
+    CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
+    CU_ASSERT_EQ (unsupported_data_representation_warnings, tests[i].unencodable ? 1u : 0u);
+    CU_ASSERT_EQ ((descriptor.flags & DDS_TOPIC_RESTRICT_DATA_REPRESENTATION) != 0, tests[i].restricted != 0);
+    if (tests[i].restricted)
+      CU_ASSERT_EQ (descriptor.data_representations, tests[i].restricted);
+    CU_ASSERT_EQ (descriptor.supported_data_representations, tests[i].supported);
+
+    /* the member offsets and sizes that the C compiler fills in do not
+       affect the outcome */
+    uint32_t supported;
+    ret = descriptor_supported_reprs (&descriptor, 0x1234, &supported);
+    CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
+    CU_ASSERT_EQ (supported, descriptor.supported_data_representations);
+    descriptor_fini (&descriptor);
+  }
+
+  idl_delete_pstate (pstate);
+  free (idl);
+}
+
+static bool no_warnings (idl_warning_t warning)
+{
+  (void) warning;
+  return false;
+}
+
+/* The struct or union with the scoped name NAME ("m::n::t"), in modules
+   that may be reopened */
+static const idl_node_t *find_scoped_type (const idl_node_t *list, const char *name)
+{
+  const char *sep = strstr (name, "::");
+  const size_t len = sep ? (size_t) (sep - name) : strlen (name);
+  for (; list; list = idl_next (list))
+  {
+    if (!(idl_is_module (list) || idl_is_struct (list) || idl_is_union (list)))
+      continue;
+    const char *identifier = idl_identifier (list);
+    if (strlen (identifier) != len || strncmp (identifier, name, len) != 0)
+      continue;
+    if (sep == NULL && !idl_is_module (list))
+      return list;
+    else if (sep != NULL && idl_is_module (list))
+    {
+      const idl_node_t *n = find_scoped_type (((const idl_module_t *) list)->definitions, sep + 2);
+      if (n)
+        return n;
+    }
+  }
+  return NULL;
+}
+
+/* What idlc concludes from the instructions it generates for a topic type,
+   with member offsets and sizes that only the C compiler knows, about the
+   data representations the serializer supports for it, is what the
+   serializer concludes from the descriptor that the C compiler made of the
+   generated code, for every topic type of the IDL files of the ddsc tests
+   that compiled_descriptors.cmake lists. The restriction is the same as
+   well. */
+CU_Test(idlc_descriptor, supported_reprs_compiled)
+{
+  const uint32_t flags = IDL_FLAG_EXTENDED_DATA_TYPES | IDL_FLAG_ANONYMOUS_TYPES | IDL_FLAG_ANNOTATIONS;
+  const char *path = NULL;
+  char *idl = NULL;
+  idl_pstate_t *pstate = NULL;
+  uint32_t count = 0;
+  for (const struct compiled_descriptor *cd = compiled_descriptors; cd->idl; cd++)
+  {
+    idl_retcode_t ret;
+    if (path == NULL || strcmp (path, cd->idl) != 0)
+    {
+      if (pstate)
+        idl_delete_pstate (pstate);
+      free (idl);
+      path = cd->idl;
+      printf ("%s\n", path);
+      idl = read_file (path);
+      CU_ASSERT_NEQ_FATAL (idl, NULL);
+      ret = idl_create_pstate (flags, NULL, &pstate);
+      CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
+      pstate->track_warning = &no_warnings;
+      ret = idl_parse_string (pstate, idl);
+      CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
+    }
+    const idl_node_t *node = find_scoped_type (pstate->root, cd->desc->m_typename);
+    CU_ASSERT_NEQ_FATAL (node, NULL);
+    struct descriptor descriptor;
+    memset (&descriptor, 0, sizeof (descriptor)); /* static analyzer */
+    ret = generate_descriptor_impl (pstate, node, &descriptor);
+    CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
+    const uint32_t supported = dds_stream_supported_data_representations (cd->desc->m_ops);
+    if (descriptor.supported_data_representations != supported)
+      printf ("%s: idlc %"PRIx32" runtime %"PRIx32"\n", cd->desc->m_typename, descriptor.supported_data_representations, supported);
+    CU_ASSERT_EQ (descriptor.supported_data_representations, supported);
+    CU_ASSERT_EQ (descriptor.flags & DDS_TOPIC_RESTRICT_DATA_REPRESENTATION, cd->desc->m_flagset & DDS_TOPIC_RESTRICT_DATA_REPRESENTATION);
+    if ((descriptor.flags & DDS_TOPIC_RESTRICT_DATA_REPRESENTATION) && (cd->desc->m_flagset & DDS_TOPIC_RESTRICT_DATA_REPRESENTATION))
+    {
+      /* the generated code has only the known representations */
+      const uint32_t known = DRC_XCDR1 | DRC_XML | DRC_XCDR2;
+      CU_ASSERT_EQ (descriptor.data_representations & known, cd->desc->restrict_data_representation);
+    }
+    descriptor_fini (&descriptor);
+    count++;
+  }
+  if (pstate)
+    idl_delete_pstate (pstate);
+  free (idl);
+  printf ("%"PRIu32" topic types\n", count);
+  /* the files hold many more, but a mistake in the list must not go
+     unnoticed */
+  CU_ASSERT_GEQ (count, 100);
 }

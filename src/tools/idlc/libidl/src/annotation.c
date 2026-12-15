@@ -329,16 +329,6 @@ annotate_extensibility(
     }
   }
 
-  /* XCDR1 eligibility for a structure or union depends on its member types
-     and framing. validate_datarepresentation checks the complete type. */
-  const allowable_data_representations_t reps = idl_allowable_data_representations(node);
-  const bool check_xcdr1 = (idl_is_struct(node) || idl_is_union(node)) && (reps & IDL_DATAREPRESENTATION_FLAG_XCDR1);
-  if (IDL_FINAL != extensibility && !(reps & IDL_DATAREPRESENTATION_FLAG_XCDR2) && !check_xcdr1) {
-    idl_error(pstate, idl_location(annotation_appl),
-      "Non-final extensibility is incompatible with the allowed data representations");
-    return IDL_RETCODE_SEMANTIC_ERROR;
-  }
-
   *annotationp = annotation_appl;
   *extensibilityp = extensibility;
   return IDL_RETCODE_OK;
@@ -850,11 +840,6 @@ annotate_datarepresentation(
     ((idl_struct_t*)node)->data_representation.annotation = annotation_appl;
     ((idl_struct_t*)node)->data_representation.value = val;
   } else if (idl_is_union(node)) {
-    if (((idl_union_t*)node)->extensibility.value == IDL_MUTABLE && !(val & IDL_DATAREPRESENTATION_FLAG_XCDR2)) {
-      idl_error(pstate, idl_location(annotation_appl),
-        "Datarepresentation does not support XCDR2, but mutable extensibility set.");
-      return IDL_RETCODE_SEMANTIC_ERROR;
-    }
     ((idl_union_t*)node)->data_representation.annotation = annotation_appl;
     ((idl_union_t*)node)->data_representation.value = val;
   } else {

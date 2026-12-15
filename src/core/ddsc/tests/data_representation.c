@@ -15,8 +15,13 @@
 #include "dds/ddsrt/heap.h"
 #include "dds/ddsrt/string.h"
 #include "dds/ddsi/ddsi_xqos.h"
+#include "dds/cdr/dds_cdrstream.h"
 #include "test_util.h"
+#include "dds__entity.h"
+#include "dds__serdata_default.h"
 #include "DataRepresentationTypes.h"
+#include "data_representation_cases.h"
+#include "data_representation_cases_expected.h"
 
 #define DDS_DOMAINID1 0
 #define DDS_DOMAINID2 1
@@ -748,4 +753,185 @@ CU_Test (ddsc_data_representation, sertype_restriction, .init = data_representat
     dds_delete (tps[0]);
     dds_delete (pp);
   }
+}
+
+#define CASE_DESC(n) DataRepresentationCases_ ## n ## _desc
+
+/* The restrictions and supported data representations that idlc determined
+   for data_representation_cases.idl, which the idlc test checks against the
+   same table, hold for the compiled descriptors, and topic creation follows
+   them. A type that the serializer cannot encode in any representation it
+   allows cannot be used, whatever the QoS. */
+CU_Test (ddsc_data_representation, cases, .init = data_representation_init, .fini = data_representation_fini)
+{
+  static const struct {
+    const dds_topic_descriptor_t *desc;
+    uint32_t restricted;
+    uint32_t supported;
+    bool unencodable;
+  } tests[] = {
+#define X(name_, restricted_, supported_, unencodable_, narrowed_) \
+    { &CASE_DESC (name_), restricted_, supported_, unencodable_ },
+    DATA_REPRESENTATION_CASES (X)
+#undef X
+  };
+  static const datarep_qos_exp_t qos_set[] = {
+    { .set = { { -1 }, 0 } },
+    { .set = { { XCDR1 }, 1 } },
+    { .set = { { XCDR2 }, 1 } }
+  };
+
+  for (uint32_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    const dds_topic_descriptor_t *desc = tests[i].desc;
+    tprintf ("%s\n", desc->m_typename);
+    CU_ASSERT_EQ ((desc->m_flagset & DDS_TOPIC_RESTRICT_DATA_REPRESENTATION) != 0, tests[i].restricted != 0);
+    if (tests[i].restricted)
+      CU_ASSERT_EQ (desc->restrict_data_representation, tests[i].restricted);
+    CU_ASSERT_EQ (dds_stream_supported_data_representations (desc->m_ops), tests[i].supported);
+
+    const uint32_t allowed = (tests[i].restricted ? tests[i].restricted : DDS_DATA_REPRESENTATION_RESTRICT_DEFAULT) & tests[i].supported;
+    CU_ASSERT_EQ ((allowed & DDS_DATA_REPRESENTATION_RESTRICT_DEFAULT) == 0, tests[i].unencodable);
+    for (uint32_t q = 0; q < sizeof (qos_set) / sizeof (qos_set[0]); q++)
+    {
+      char topicname[100];
+      create_unique_topic_name ("ddsc_data_representation", topicname, sizeof topicname);
+      dds_qos_t *qos = get_qos (&qos_set[q]);
+      dds_entity_t tp = dds_create_topic (dp1, desc, topicname, qos, NULL);
+      dds_delete_qos (qos);
+      if (tests[i].unencodable)
+        CU_ASSERT_EQ (tp, DDS_RETCODE_UNSUPPORTED);
+      else if (qos_set[q].set.n == 0 || (allowed & (1u << qos_set[q].set.d[0])))
+        CU_ASSERT_GT (tp, 0);
+      else
+        CU_ASSERT_EQ (tp, DDS_RETCODE_BAD_PARAMETER);
+    }
+  }
+}
+
+static bool unsupported_logged;
+
+static void log_unsupported (void *ptr, const dds_log_data_t *data)
+{
+  const char *typename = ptr;
+  if (strstr (data->message, typename) && strstr (data->message, "none of its allowed data representations is supported"))
+    unsupported_logged = true;
+}
+
+/* A type that allows only XML, which the C binding does not support, cannot
+   be used, with an error in the log */
+CU_Test (ddsc_data_representation, unusable_type, .init = data_representation_init, .fini = data_representation_fini)
+{
+  const dds_topic_descriptor_t *desc = &CASE_DESC (XmlOnly);
+  CU_ASSERT_FATAL (desc->m_flagset & DDS_TOPIC_RESTRICT_DATA_REPRESENTATION);
+  CU_ASSERT_EQ_FATAL (desc->restrict_data_representation, DDS_DATA_REPRESENTATION_FLAG_XML);
+
+  static const datarep_qos_exp_t qos_set[] = {
+    { .set = { { -1 }, 0 } },
+    { .set = { { XCDR1 }, 1 } },
+    { .set = { { XCDR2 }, 1 } }
+  };
+  dds_set_log_mask (DDS_LC_ERROR);
+  dds_set_log_sink (&log_unsupported, (void *) desc->m_typename);
+  for (uint32_t q = 0; q < sizeof (qos_set) / sizeof (qos_set[0]); q++)
+  {
+    char topicname[100];
+    create_unique_topic_name ("ddsc_data_representation", topicname, sizeof topicname);
+    dds_qos_t *qos = get_qos (&qos_set[q]);
+    unsupported_logged = false;
+    dds_entity_t tp = dds_create_topic (dp1, desc, topicname, qos, NULL);
+    dds_delete_qos (qos);
+    CU_ASSERT_EQ (tp, DDS_RETCODE_UNSUPPORTED);
+    CU_ASSERT (unsupported_logged);
+  }
+  dds_set_log_sink (NULL, NULL);
+}
+
+/* A sertype is not made for a type that the serializer cannot encode in any
+   representation the type allows, and the topic creation that takes a
+   sertype refuses one that allows none of XCDR1 and XCDR2, also with an
+   error in the log */
+CU_Test (ddsc_data_representation, unusable_sertype, .init = data_representation_init, .fini = data_representation_fini)
+{
+  const dds_topic_descriptor_t *descs[] = { &CASE_DESC (XmlOnly), &CASE_DESC (SE), &CASE_DESC (AE) };
+  struct dds_entity *pp;
+  CU_ASSERT_EQ_FATAL (dds_entity_pin (dp1, &pp), DDS_RETCODE_OK);
+  dds_set_log_mask (DDS_LC_ERROR);
+  for (size_t i = 0; i < sizeof (descs) / sizeof (descs[0]); i++)
+  {
+    dds_set_log_sink (&log_unsupported, (void *) descs[i]->m_typename);
+    unsupported_logged = false;
+    struct dds_sertype_default *st = ddsrt_malloc (sizeof (*st));
+    dds_return_t ret = dds_sertype_default_init (pp->m_domain, st, descs[i], DDS_DATA_REPRESENTATION_XCDR2);
+    CU_ASSERT_EQ (ret, DDS_RETCODE_UNSUPPORTED);
+    CU_ASSERT (unsupported_logged);
+    ddsrt_free (st);
+  }
+
+  const dds_topic_descriptor_t *desc = &DESC (TypeXcdr1_2);
+  struct dds_sertype_default *st = ddsrt_malloc (sizeof (*st));
+  CU_ASSERT_EQ_FATAL (dds_sertype_default_init (pp->m_domain, st, desc, DDS_DATA_REPRESENTATION_XCDR2), DDS_RETCODE_OK);
+  dds_entity_unpin (pp);
+  st->c.allowed_data_representation = DDS_DATA_REPRESENTATION_FLAG_XML;
+  struct ddsi_sertype *sertype = &st->c;
+  char topicname[100];
+  create_unique_topic_name ("ddsc_data_representation", topicname, sizeof topicname);
+  dds_set_log_sink (&log_unsupported, (void *) desc->m_typename);
+  unsupported_logged = false;
+  dds_entity_t tp = dds_create_topic_sertype (dp1, topicname, &sertype, NULL, NULL, NULL);
+  CU_ASSERT_EQ (tp, DDS_RETCODE_UNSUPPORTED);
+  CU_ASSERT (unsupported_logged);
+  ddsi_sertype_unref (sertype);
+  dds_set_log_sink (NULL, NULL);
+}
+
+/* XCDR1 encodes a mutable union as a parameter list, also inside a final
+   struct, so a type restricted to XCDR1 can contain one */
+CU_Test (ddsc_data_representation, mutable_union_xcdr1, .init = data_representation_init, .fini = data_representation_fini)
+{
+  char topicname[100];
+  create_unique_topic_name ("ddsc_data_representation", topicname, sizeof topicname);
+  dds_entity_t tp = dds_create_topic (dp1, &CASE_DESC (HoldMU), topicname, NULL, NULL);
+  CU_ASSERT_GT_FATAL (tp, 0);
+  exp_qos (tp, &(datarep_qos_exp_t) { .exp = { { XCDR1 }, 1 } });
+
+  dds_qos_t *qos = dds_create_qos ();
+  dds_qset_history (qos, DDS_HISTORY_KEEP_ALL, DDS_LENGTH_UNLIMITED);
+  dds_qset_reliability (qos, DDS_RELIABILITY_RELIABLE, DDS_INFINITY);
+  dds_entity_t rd = dds_create_reader (dp1, tp, qos, NULL);
+  CU_ASSERT_GT_FATAL (rd, 0);
+  dds_entity_t wr = dds_create_writer (dp1, tp, qos, NULL);
+  CU_ASSERT_GT_FATAL (wr, 0);
+  dds_delete_qos (qos);
+  exp_qos (wr, &(datarep_qos_exp_t) { .exp = { { XCDR1 }, 1 } });
+  sync_reader_writer (dp1, rd, dp1, wr);
+  CU_ASSERT_EQ_FATAL (dds_set_status_mask (rd, DDS_DATA_AVAILABLE_STATUS), DDS_RETCODE_OK);
+  dds_entity_t ws = dds_create_waitset (dp1);
+  CU_ASSERT_GT_FATAL (ws, 0);
+  CU_ASSERT_EQ_FATAL (dds_waitset_attach (ws, rd, rd), DDS_RETCODE_OK);
+
+  static char str[] = "mutable union in XCDR1";
+  DataRepresentationCases_HoldMU samples[2];
+  samples[0].u._d = 1;
+  samples[0].u._u.a = 123;
+  samples[1].u._d = 2;
+  samples[1].u._u.b = str;
+  for (uint32_t i = 0; i < sizeof (samples) / sizeof (samples[0]); i++)
+  {
+    CU_ASSERT_EQ_FATAL (dds_write (wr, &samples[i]), DDS_RETCODE_OK);
+    dds_attach_t triggered;
+    CU_ASSERT_EQ_FATAL (dds_waitset_wait (ws, &triggered, 1, DDS_SECS (5)), 1);
+    void *rds[1] = { NULL };
+    dds_sample_info_t si;
+    CU_ASSERT_EQ_FATAL (dds_take (rd, rds, &si, 1, 1), 1);
+    CU_ASSERT_FATAL (si.valid_data);
+    const DataRepresentationCases_HoldMU *s = rds[0];
+    CU_ASSERT_EQ (s->u._d, samples[i].u._d);
+    if (samples[i].u._d == 1)
+      CU_ASSERT_EQ (s->u._u.a, samples[i].u._u.a);
+    else
+      CU_ASSERT_STREQ (s->u._u.b, samples[i].u._u.b);
+    dds_return_loan (rd, rds, 1);
+  }
+  dds_delete (ws);
 }

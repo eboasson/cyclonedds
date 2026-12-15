@@ -279,14 +279,16 @@ static bool parse_policy (const char *arg, uint32_t *policy)
 }
 
 /* A local representation restriction prevents endpoint matching altogether.
-   Report it separately only if the failed topic's descriptor confirms it. */
+   Report it separately only if the failed topic's descriptor confirms it:
+   topic creation fails with BAD_PARAMETER if only the requested
+   representation is not available, and with UNSUPPORTED if none is. */
 static dds_entity_t create_pair_topic (dds_entity_t dp, const dds_topic_descriptor_t *desc,
                                        const char *name, const dds_qos_t *qos, int xcdrv, bool checking)
 {
   dds_entity_t topic = dds_create_topic (dp, desc, name, qos, NULL);
   if (topic >= 0)
     return topic;
-  if (checking && xcdrv && topic == DDS_RETCODE_BAD_PARAMETER)
+  if (checking && xcdrv && (topic == DDS_RETCODE_BAD_PARAMETER || topic == DDS_RETCODE_UNSUPPORTED))
   {
     uint32_t allowed = dds_stream_supported_data_representations (desc->m_ops);
     if (desc->m_flagset & DDS_TOPIC_RESTRICT_DATA_REPRESENTATION)

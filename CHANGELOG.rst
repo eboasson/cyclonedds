@@ -495,6 +495,28 @@ Limitations on backwards compatibility:
   code need the matching releases of their code generators, as the Python
   binding otherwise writes such final types in XCDR1 and no longer matches
   rebuilt C readers.
+* Whether the C binding can encode a topic type in a data representation
+  that the type allows is now decided by the serializer on the generated
+  code, by ``idlc`` as well as at topic creation. ``idlc`` refused some valid
+  IDL instead, by rules that depended on the order of the annotations or
+  were wrong for some types: a mutable union that allows only XCDR1, or is
+  contained in a type that does; an appendable struct that allows only
+  XCDR1 and is also a member elsewhere; and ``@data_representation(XML)``
+  before ``@appendable`` or ``@mutable``, which compiled in the other order.
+  These now compile, so that, for example, a topic of an XCDR1-only final
+  struct containing a mutable union can be used. For a topic type that the
+  C binding cannot encode in any representation it allows, ``idlc`` now
+  warns (``-Wno-unsupported-data-representation`` silences it, ``-Werror``
+  makes it an error), and creating the topic fails with
+  ``DDS_RETCODE_UNSUPPORTED`` and an error in the log, whatever the
+  DataRepresentation QoS. Examples are a type that allows only XML and an
+  XCDR1-only final struct with an appendable member, which ``idlc`` either
+  refused or compiled without comment, and a type containing a final union
+  whose discriminator is an appendable enum with
+  ``@try_construct(USE_DEFAULT)``, as the element of a sequence or array or
+  as a member of a final or appendable struct that other members follow,
+  which ``idlc`` compiled without comment though creating a topic of it
+  failed with ``DDS_RETCODE_BAD_PARAMETER``.
 
 Noteworthy bug fixes:
 
