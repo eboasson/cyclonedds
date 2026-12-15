@@ -842,6 +842,12 @@ Noteworthy bug fixes:
   sequence<long> Q2[2]``, now compiles. The topic descriptor used the size
   of a sequence type that is only generated if another member declares
   such a sequence.
+* Topic descriptors built from type information (XML types, the Dynamic
+  Type API, topics built from discovered types) now lay out ``wchar``
+  members and elements as ``wchar_t``, as ``idlc`` and the serializer do.
+  They had the size and alignment of a 16-bit integer, so that the
+  serializer read and wrote beyond these members, and beyond the sample if
+  one was at its end.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

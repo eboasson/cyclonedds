@@ -1164,6 +1164,16 @@ module TypeBuilderTypes {
     @key @id(1) t90_appendable_derived a;
   };
 
+  /* wchar members are a wchar_t in C, as are the elements of a wchar array */
+  @final struct t91_wchar {
+    wchar a;
+    octet b;
+    wchar c[3];
+    long d;
+    wchar e;
+    sequence<wchar> f;
+  };
+
   @nested @final struct EmptyPointee {};
   typedef EmptyPointee EmptyAlias;
   @nested @final struct EmptyRef { @key @external EmptyAlias value; };

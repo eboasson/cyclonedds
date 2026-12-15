@@ -604,8 +604,11 @@ static dds_return_t typebuilder_get_type_layout_impl (struct typebuilder_layout_
       break;
     case DDS_XTypes_TK_INT16:
     case DDS_XTypes_TK_UINT16:
-    case DDS_XTypes_TK_CHAR16:
       result = (struct typebuilder_layout) { sizeof (uint16_t), dds_alignof (uint16_t) };
+      break;
+    case DDS_XTypes_TK_CHAR16:
+      /* a wchar is a wchar_t in C and for the serializer (DDS_OP_VAL_WCHAR) */
+      result = (struct typebuilder_layout) { sizeof (wchar_t), dds_alignof (wchar_t) };
       break;
     case DDS_XTypes_TK_INT32:
     case DDS_XTypes_TK_UINT32:
