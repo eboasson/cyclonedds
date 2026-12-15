@@ -265,3 +265,32 @@ if(BUILD_TESTING)
   set_tests_properties(idlc_unsupported_data_representation_warning_text PROPERTIES
     PASS_REGULAR_EXPRESSION "16:[0-9]+: .*the C binding cannot encode 'XmlOnly' in any allowed data representation \\(XML\\)")
 endif()
+
+if(BUILD_TESTING)
+  # -f legacy-flat-typedef-arrays flattens arrays of typedef'd arrays in the
+  # serializer instructions, and changes nothing else in the generated code,
+  # in particular not the type information
+  set(_check "${CMAKE_CURRENT_SOURCE_DIR}/tests/legacy_flat_typedef_arrays.cmake")
+  set(_ddsc_tests "${CMAKE_CURRENT_SOURCE_DIR}/../../../core/ddsc/tests")
+  set(_idl_idlc "${CMAKE_CURRENT_SOURCE_DIR}/tests/legacy_flat_typedef_arrays.idl")
+  set(_args_idlc -Wno-trim-typedef-array)
+  set(_idl_typebuilder "${_ddsc_tests}/TypeBuilderTypes.idl")
+  set(_args_typebuilder -f derived-keys -Wno-implicit-extensibility -Wno-inherit-appendable -Wno-union-label-order -Wno-trim-typedef-array)
+  set(_idl_typebuilder_legacy "${_ddsc_tests}/TypeBuilderLegacyArrays.idl")
+  set(_args_typebuilder_legacy -Wno-trim-typedef-array)
+  foreach(_test idlc typebuilder typebuilder_legacy)
+    add_test(
+      NAME idlc_legacy_flat_typedef_arrays_${_test}
+      COMMAND "${CMAKE_COMMAND}" "-Didlc=$<TARGET_FILE:idlc>" "-Didl=${_idl_${_test}}"
+        "-Dargs=${_args_${_test}}" "-Dout=${CMAKE_CURRENT_BINARY_DIR}/tests/legacy_flat_typedef_arrays_${_test}"
+        -P "${_check}")
+  endforeach()
+  # the help text describes the option without referring to the run-time
+  # configuration
+  set(_check "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_output.cmake")
+  add_test(
+    NAME idlc_legacy_flat_typedef_arrays_help
+    COMMAND "${CMAKE_COMMAND}" "-Didlc=$<TARGET_FILE:idlc>" "-Dargs=-h"
+      "-Dexpect=-f legacy-flat-typedef-arrays[ \n]+Flatten arrays whose elements are typedef'd arrays"
+      "-Dreject=Compatibility;[Cc]onfiguration" -P "${_check}")
+endif()

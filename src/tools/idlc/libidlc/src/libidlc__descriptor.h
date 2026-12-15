@@ -169,7 +169,17 @@ struct key_meta_data {
   uint32_t key_idx;           /**< index of this key when sorting key fields in definition order */
 };
 
+/* Options of the generation of a topic descriptor, which affect only the
+   instructions */
+struct descriptor_opts {
+  /* flatten arrays whose elements are typedef'd arrays into one array, as
+     Cyclone DDS 11.1 and earlier do, rather than giving each array type an
+     array of its own */
+  bool legacy_flat_typedef_arrays;
+};
+
 struct descriptor {
+  struct descriptor_opts opts;
   const idl_node_t *topic;
   const struct alignment *alignment; /**< alignment of topic type */
   uint32_t n_keys; /**< number of keys in topic */
@@ -193,6 +203,13 @@ generate_descriptor_impl(
   const idl_pstate_t *pstate,
   const idl_node_t *topic_node,
   struct descriptor *descriptor);
+
+idl_retcode_t
+generate_descriptor_impl_opts(
+  const idl_pstate_t *pstate,
+  const idl_node_t *topic_node,
+  struct descriptor *descriptor,
+  const struct descriptor_opts *opts);
 
 idl_retcode_t
 descriptor_supported_reprs(

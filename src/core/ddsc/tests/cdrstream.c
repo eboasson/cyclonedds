@@ -47,6 +47,7 @@
 #include "CdrStreamSignedUnion.h"
 #include "CdrStreamUnionCase.h"
 #include "CdrStreamNestedArrays.h"
+#include "TypeBuilderLegacyArrays.h"
 #include "mem_ser.h"
 
 #define DDS_DOMAINID1 0
@@ -10335,8 +10336,6 @@ CU_Test (ddsc_cdrstream, nested_array_ops_validation)
 #undef NESTED_SEQ_OPS
 #undef NESTED_TC_OPT_OPS
 #undef NESTED_TC_OPS
-#undef NESTED_BYTES_BE
-#undef NESTED_BYTES
 /* idlc generates the ops written by hand above for the same types in IDL,
    with the same key descriptors, so its output has the bytes they check */
 CU_Test (ddsc_cdrstream, nested_array_idlc_ops)
@@ -10368,6 +10367,153 @@ CU_Test (ddsc_cdrstream, nested_array_idlc_ops)
   }
 }
 
+/* With -f legacy-flat-typedef-arrays, idlc flattens an array of typedef'd
+   arrays into one array of the innermost elements, as Cyclone DDS 11.1 and
+   earlier do: the ops of the types of TypeBuilderLegacyArrays.idl are those
+   written by hand above for the flattened form, and those of the
+   multi-dimensional array with the same layout. The XCDR1 bytes are those of
+   the nested form, the XCDR2 bytes those of Cyclone DDS 11.1, which leave
+   out the DHEADERs of the levels. */
+static const uint8_t legacy_aoa_i_xcdr2[] = { NESTED_I32(1), NESTED_I32(2), NESTED_I32(3), NESTED_I32(4), NESTED_I32(5), NESTED_I32(6) };
+static const uint8_t legacy_aoa_s_xcdr2[] = {
+  NESTED_I32(0x32),
+  NESTED_I32(2), 'a',0, 0,0, NESTED_I32(3), 'b','b',0, 0,
+  NESTED_I32(4), 'c','c','c',0, NESTED_I32(5), 'd','d','d','d',0, 0,0,0,
+  NESTED_I32(2), 'e',0, 0,0, NESTED_I32(2), 'f',0
+};
+static const uint8_t legacy_aoa_str_xcdr2[] = {
+  NESTED_I32(0x32),
+  NESTED_I32(2), 'a',0, 0,0, NESTED_I32(3), 'b','b',0, 0,
+  NESTED_I32(4), 'c','c','c',0, NESTED_I32(5), 'd','d','d','d',0, 0,0,0,
+  NESTED_I32(1), 0, 0,0,0, NESTED_I32(2), 'f',0
+};
+static const uint8_t legacy_align_xcdr2[] = { 'c',0,0,0, NESTED_I64(1), NESTED_I64(2), NESTED_I64(3), NESTED_I64(4) };
+static const uint8_t legacy_opt_xcdr2[] = {
+  NESTED_I32(1), NESTED_I32(2), NESTED_I32(3), NESTED_I32(4), NESTED_I32(5), NESTED_I32(6),
+  1,0,0,0, NESTED_I32(99)
+};
+/* length code 4 rather than 5: the length of the member is not a DHEADER */
+static const uint8_t legacy_mut_xcdr2[] = {
+  NESTED_I32(0x28),
+  0,0,0,0x20, NESTED_I32(7),
+  1,0,0,0x40, NESTED_I32(0x18), NESTED_I32(1), NESTED_I32(2), NESTED_I32(3), NESTED_I32(4), NESTED_I32(5), NESTED_I32(6)
+};
+static const uint8_t legacy_key_o_key_xcdr2[] = { 1, 2, 3, 4 };
+
+CU_Test (ddsc_cdrstream, legacy_flat_typedef_arrays)
+{
+  static const TypeBuilderLegacyArrays_aoa_i aoa_i = { { { 1, 2 }, { 3, 4 }, { 5, 6 } } };
+  static const TypeBuilderLegacyArrays_aoa_s aoa_s = { { { "a", "bb" }, { "ccc", "dddd" }, { "e", "f" } } };
+  static const TypeBuilderLegacyArrays_aoa_str aoa_str = { { { "a", "bb" }, { "ccc", "dddd" }, { "", "f" } } };
+  static const TypeBuilderLegacyArrays_align align = { 'c', { { 1, 2 }, { 3, 4 } } };
+  static int32_t z = 99;
+  static const TypeBuilderLegacyArrays_opt opt = { { { 1, 2 }, { 3, 4 }, { 5, 6 } }, &z };
+  static const TypeBuilderLegacyArrays_mut mut = { 7, { { 1, 2 }, { 3, 4 }, { 5, 6 } } };
+  static const TypeBuilderLegacyArrays_key_o key_o = { 7, { { 1, 2 }, { 3, 4 } } };
+  static const struct {
+    const dds_topic_descriptor_t *desc;
+    const uint32_t *flat_ops;
+    uint32_t flat_nops;
+    const void *sample;
+    struct nested_arr_bytes xcdr1, xcdr2;
+  } tests[] = {
+#define T(n) &TypeBuilderLegacyArrays_##n##_desc, nested_##n##_flat_ops, NESTED_NOPS (nested_##n##_flat_ops), &n
+    { T (aoa_i), NESTED_BYTES (nested_aoa_i_xcdr1), NESTED_BYTES (legacy_aoa_i_xcdr2) },
+    { T (aoa_s), NESTED_BYTES (nested_aoa_s_xcdr1), NESTED_BYTES (legacy_aoa_s_xcdr2) },
+    { T (aoa_str), NESTED_BYTES (nested_aoa_str_xcdr1), NESTED_BYTES (legacy_aoa_str_xcdr2) },
+    { T (align), NESTED_BYTES (nested_align_xcdr1), NESTED_BYTES (legacy_align_xcdr2) },
+    { T (opt), NESTED_BYTES (nested_opt_xcdr1), NESTED_BYTES (legacy_opt_xcdr2) },
+    { T (mut), NESTED_BYTES (nested_mut_xcdr1), NESTED_BYTES (legacy_mut_xcdr2) }
+#undef T
+  };
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    const dds_topic_descriptor_t *td = tests[i].desc;
+    tprintf ("%s\n", td->m_typename);
+    CU_ASSERT_EQ_FATAL (td->m_nops, tests[i].flat_nops);
+    CU_ASSERT_MEMEQ (td->m_ops, td->m_nops * sizeof (uint32_t), tests[i].flat_ops, tests[i].flat_nops * sizeof (uint32_t));
+    struct dds_cdrstream_desc desc;
+    CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, td), DDS_RETCODE_OK);
+    for (int v = 1; v <= 2; v++)
+    {
+      const enum dds_cdr_enc_version xcdr_version = (v == 1) ? XCDR1 : XCDR2;
+      const struct nested_arr_bytes *exp = (v == 1) ? &tests[i].xcdr1 : &tests[i].xcdr2;
+      dds_ostreamLE_t osle;
+      dds_ostreamLE_init (&osle, a, 0, xcdr_version);
+      CU_ASSERT_FATAL (dds_stream_write_sampleLE (&osle, a, tests[i].sample, &desc));
+      CU_ASSERT_MEMEQ (osle.x.m_buffer, osle.x.m_index, exp->le, exp->size);
+      dds_ostreamLE_fini (&osle, a);
+
+      /* the bytes are valid for these ops, and reading them gives the sample */
+      dds_ostream_t os;
+      nested_arr_write (&os, &desc, tests[i].sample, xcdr_version);
+      uint32_t act_size;
+      CU_ASSERT_EQ_FATAL (dds_stream_normalize (os.m_buffer, os.m_index, false, xcdr_version, &desc, false, &act_size), DDS_STREAM_NORMALIZE_SUCCESS);
+      CU_ASSERT_EQ (act_size, os.m_index);
+      void *sample = ddsrt_calloc (1, td->m_size);
+      dds_istream_t is;
+      dds_istream_init_well_formed (&is, os.m_index, os.m_buffer, xcdr_version);
+      dds_stream_read_sample (&is, sample, a, &desc);
+      dds_ostream_t os2;
+      nested_arr_write (&os2, &desc, sample, xcdr_version);
+      CU_ASSERT_MEMEQ (os2.m_buffer, os2.m_index, os.m_buffer, os.m_index);
+      dds_ostream_fini (&os2, a);
+      dds_stream_free_sample (sample, a, desc.ops.ops);
+      ddsrt_free (sample);
+      dds_ostream_fini (&os, a);
+    }
+    dds_cdrstream_desc_fini (&desc, a);
+  }
+
+  /* the multi-dimensional arrays with the same layout */
+  CU_ASSERT_EQ_FATAL (TypeBuilderLegacyArrays_md_i_desc.m_nops, TypeBuilderLegacyArrays_aoa_i_desc.m_nops);
+  CU_ASSERT_MEMEQ (TypeBuilderLegacyArrays_md_i_desc.m_ops, TypeBuilderLegacyArrays_md_i_desc.m_nops * sizeof (uint32_t),
+                   TypeBuilderLegacyArrays_aoa_i_desc.m_ops, TypeBuilderLegacyArrays_aoa_i_desc.m_nops * sizeof (uint32_t));
+  CU_ASSERT_EQ_FATAL (TypeBuilderLegacyArrays_md_s_desc.m_nops, TypeBuilderLegacyArrays_aoa_s_desc.m_nops);
+  CU_ASSERT_MEMEQ (TypeBuilderLegacyArrays_md_s_desc.m_ops, TypeBuilderLegacyArrays_md_s_desc.m_nops * sizeof (uint32_t),
+                   TypeBuilderLegacyArrays_aoa_s_desc.m_ops, TypeBuilderLegacyArrays_aoa_s_desc.m_nops * sizeof (uint32_t));
+
+  /* A key that is an array of typedef'd arrays is one array of primitives,
+     as in Cyclone DDS 11.1: it fits in the key hash without a DHEADER, and
+     the KOF refers to the array */
+  static const uint32_t key_i_ops[] = {
+    DDS_OP_ADR | DDS_OP_TYPE_4BY | DDS_OP_FLAG_SGN, offsetof (TypeBuilderLegacyArrays_key_i, v),
+    DDS_OP_ADR | DDS_OP_FLAG_KEY | DDS_OP_TYPE_ARR | DDS_OP_SUBTYPE_4BY | DDS_OP_FLAG_SGN, offsetof (TypeBuilderLegacyArrays_key_i, k), 4u,
+    DDS_OP_RTS,
+    DDS_OP_KOF | 1, 2u
+  };
+  CU_ASSERT_EQ_FATAL (TypeBuilderLegacyArrays_key_i_desc.m_nops, NESTED_NOPS (key_i_ops));
+  CU_ASSERT_MEMEQ (TypeBuilderLegacyArrays_key_i_desc.m_ops, sizeof (key_i_ops), key_i_ops, sizeof (key_i_ops));
+  CU_ASSERT_EQ (TypeBuilderLegacyArrays_key_i_desc.m_keys[0].m_offset, 6);
+  const dds_topic_descriptor_t *key_tds[] = { &TypeBuilderLegacyArrays_key_o_desc, &TypeBuilderLegacyArrays_key_i_desc };
+  for (size_t i = 0; i < sizeof (key_tds) / sizeof (key_tds[0]); i++)
+  {
+    struct dds_cdrstream_desc desc;
+    CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, key_tds[i]), DDS_RETCODE_OK);
+    const uint32_t flags = DDS_TOPIC_FIXED_KEY | DDS_TOPIC_FIXED_KEY_XCDR2 | DDS_TOPIC_FIXED_KEY_XCDR2_KEYHASH;
+    tprintf ("%s: flags %"PRIx32"\n", key_tds[i]->m_typename, desc.flagset);
+    CU_ASSERT_EQ (desc.flagset & flags, flags);
+    CU_ASSERT_EQ (desc.flagset & DDS_TOPIC_KEY_ARRAY_NONPRIM, 0);
+    dds_cdrstream_desc_fini (&desc, a);
+  }
+  struct dds_cdrstream_desc desc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, &TypeBuilderLegacyArrays_key_o_desc), DDS_RETCODE_OK);
+  dds_ostream_t os;
+  nested_arr_write (&os, &desc, &key_o, XCDR2);
+  dds_istream_t is;
+  dds_istream_init_well_formed (&is, os.m_index, os.m_buffer, XCDR2);
+  dds_ostream_t osk;
+  dds_ostream_init (&osk, a, 0, XCDR2);
+  CU_ASSERT_FATAL (dds_stream_extract_key_from_data (&is, &osk, a, &desc));
+  CU_ASSERT_MEMEQ (osk.m_buffer, osk.m_index, legacy_key_o_key_xcdr2, sizeof (legacy_key_o_key_xcdr2));
+  dds_ostream_fini (&osk, a);
+  dds_ostream_fini (&os, a);
+  dds_cdrstream_desc_fini (&desc, a);
+}
+
+#undef NESTED_BYTES_BE
+#undef NESTED_BYTES
 #undef NESTED_I64
 #undef NESTED_I32BE
 #undef NESTED_I32

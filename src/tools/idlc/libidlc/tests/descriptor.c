@@ -705,7 +705,9 @@ static void check_instructions (const struct instructions *ops, const struct exp
 /* An array of a typedef'd array is an array of arrays: one ARR for each
    array type, with an element program for each level, and the C type of
    its direct element as the size of the elements of a level. A
-   multi-dimensional array is one array. */
+   multi-dimensional array is one array. With -f legacy-flat-typedef-arrays,
+   an array of typedef'd arrays is one array of the innermost elements
+   instead, as in Cyclone DDS 11.1 and earlier, also for a key. */
 CU_Test(idlc_descriptor, arrays_of_typedef_arrays)
 {
 #define T "typedef long i2[2]; typedef i2 i2b; typedef i2 i2x3[3]; typedef string<4> s2[2]; " \
@@ -715,65 +717,88 @@ CU_Test(idlc_descriptor, arrays_of_typedef_arrays)
     const char *type; // of which the ops are checked
     struct expected_insn ops[32];
     uint32_t key_insn;
+    struct expected_insn legacy_ops[32];
+    uint32_t legacy_key_insn;
   } tests[] = {
     { T "@topic @final struct t { i2 x[3]; };", "t", {
         E_OP (AOA), E_OFF ("x"), E_SINGLE (3), E_COUPLE (9, 5), E_SIZE ("i2"),
         E_OP (ARR_I32), E_OFF (NULL), E_SINGLE (2),
-        E_OP (DDS_OP_RTS), E_END }, 0 },
+        E_OP (DDS_OP_RTS), E_END }, 0, {
+        E_OP (ARR_I32), E_OFF ("x"), E_SINGLE (6), E_END }, 0 },
     { T "@topic @final struct t { s2 x[3]; };", "t", {
         E_OP (AOA), E_OFF ("x"), E_SINGLE (3), E_COUPLE (11, 5), E_SIZE ("s2"),
         E_OP (ADR_ARR | DDS_OP_SUBTYPE_BST), E_OFF (NULL), E_SINGLE (2), E_SINGLE (0), E_SINGLE (5),
-        E_OP (DDS_OP_RTS), E_END }, 0 },
+        E_OP (DDS_OP_RTS), E_END }, 0, {
+        E_OP (ADR_ARR | DDS_OP_SUBTYPE_BST), E_OFF ("x"), E_SINGLE (6), E_SINGLE (0), E_SINGLE (5), E_END }, 0 },
     // an alias of a typedef'd array names the elements
     { T "@topic @final struct t { i2b x[3]; };", "t", {
         E_OP (AOA), E_OFF ("x"), E_SINGLE (3), E_COUPLE (9, 5), E_SIZE ("i2b"),
         E_OP (ARR_I32), E_OFF (NULL), E_SINGLE (2),
-        E_OP (DDS_OP_RTS), E_END }, 0 },
+        E_OP (DDS_OP_RTS), E_END }, 0, {
+        E_OP (ARR_I32), E_OFF ("x"), E_SINGLE (6), E_END }, 0 },
     // three levels
     { T "@topic @final struct t { i2x3 x[4]; };", "t", {
         E_OP (AOA), E_OFF ("x"), E_SINGLE (4), E_COUPLE (15, 5), E_SIZE ("i2x3"),
         E_OP (AOA), E_OFF (NULL), E_SINGLE (3), E_COUPLE (9, 5), E_SIZE ("i2"),
         E_OP (ARR_I32), E_OFF (NULL), E_SINGLE (2),
-        E_OP (DDS_OP_RTS), E_OP (DDS_OP_RTS), E_END }, 0 },
+        E_OP (DDS_OP_RTS), E_OP (DDS_OP_RTS), E_END }, 0, {
+        E_OP (ARR_I32), E_OFF ("x"), E_SINGLE (24), E_END }, 0 },
     // a multi-dimensional array of a typedef'd array
     { T "@topic @final struct t { i2 x[2][2]; };", "t", {
         E_OP (AOA), E_OFF ("x"), E_SINGLE (4), E_COUPLE (9, 5), E_SIZE ("i2"),
         E_OP (ARR_I32), E_OFF (NULL), E_SINGLE (2),
-        E_OP (DDS_OP_RTS), E_END }, 0 },
+        E_OP (DDS_OP_RTS), E_END }, 0, {
+        E_OP (ARR_I32), E_OFF ("x"), E_SINGLE (8), E_END }, 0 },
     // a member that is a typedef'd array of typedef'd arrays
     { T "@topic @final struct t { i2x3 m; };", "t", {
         E_OP (AOA), E_OFF ("m"), E_SINGLE (3), E_COUPLE (9, 5), E_SIZE ("i2"),
         E_OP (ARR_I32), E_OFF (NULL), E_SINGLE (2),
-        E_OP (DDS_OP_RTS), E_END }, 0 },
+        E_OP (DDS_OP_RTS), E_END }, 0, {
+        E_OP (ARR_I32), E_OFF ("m"), E_SINGLE (6), E_END }, 0 },
+    // a sequence of a typedef'd array nests at the sequence in both modes
     { T "@topic @final struct t { sequence<i2x3> q; };", "t", {
         E_OP (DDS_OP_ADR | DDS_OP_TYPE_SEQ | DDS_OP_SUBTYPE_ARR), E_OFF ("q"), E_SIZE ("i2x3"), E_COUPLE (14, 4),
         E_OP (AOA), E_OFF (NULL), E_SINGLE (3), E_COUPLE (9, 5), E_SIZE ("i2"),
         E_OP (ARR_I32), E_OFF (NULL), E_SINGLE (2),
-        E_OP (DDS_OP_RTS), E_OP (DDS_OP_RTS), E_END }, 0 },
+        E_OP (DDS_OP_RTS), E_OP (DDS_OP_RTS), E_END }, 0, {
+        E_OP (DDS_OP_ADR | DDS_OP_TYPE_SEQ | DDS_OP_SUBTYPE_ARR), E_OFF ("q"), E_SIZE ("i2x3"), E_COUPLE (8, 4),
+        E_OP (ARR_I32), E_OFF (NULL), E_SINGLE (6),
+        E_OP (DDS_OP_RTS), E_END }, 0 },
     { T "@topic @final struct t { q2 x[3]; };", "t", {
         E_OP (AOA), E_OFF ("x"), E_SINGLE (3), E_COUPLE (14, 5), E_SIZE ("q2"),
         E_OP (ADR_ARR | DDS_OP_SUBTYPE_SEQ), E_OFF (NULL), E_SINGLE (2), E_COUPLE (8, 5), E_SIZE ("struct q2"),
         E_OP (DDS_OP_ADR | DDS_OP_TYPE_SEQ | DDS_OP_SUBTYPE_4BY | DDS_OP_FLAG_SGN), E_OFF (NULL),
-        E_OP (DDS_OP_RTS), E_OP (DDS_OP_RTS), E_END }, 0 },
+        E_OP (DDS_OP_RTS), E_OP (DDS_OP_RTS), E_END }, 0, {
+        E_OP (ADR_ARR | DDS_OP_SUBTYPE_SEQ), E_OFF ("x"), E_SINGLE (6), E_COUPLE (8, 5), E_SIZE ("struct q2"),
+        E_OP (DDS_OP_ADR | DDS_OP_TYPE_SEQ | DDS_OP_SUBTYPE_4BY | DDS_OP_FLAG_SGN), E_OFF (NULL),
+        E_OP (DDS_OP_RTS), E_END }, 0 },
     // the inner arrays of a key are part of it; the key points at the outer array
     { T "@topic @final struct t { long v; @key i2 k[2]; };", "t", {
         E_OP (DDS_OP_ADR | DDS_OP_TYPE_4BY | DDS_OP_FLAG_SGN), E_OFF ("v"),
         E_OP (AOA | KEY), E_OFF ("k"), E_SINGLE (2), E_COUPLE (9, 5), E_SIZE ("i2"),
         E_OP (ARR_I32 | KEY), E_OFF (NULL), E_SINGLE (2),
-        E_OP (DDS_OP_RTS), E_END }, 2 },
+        E_OP (DDS_OP_RTS), E_END }, 2, {
+        E_OP (DDS_OP_ADR | DDS_OP_TYPE_4BY | DDS_OP_FLAG_SGN), E_OFF ("v"),
+        E_OP (ARR_I32 | KEY), E_OFF ("k"), E_SINGLE (4), E_END }, 2 },
     { T "@topic @final struct t { @key i2x3 k; };", "t", {
         E_OP (AOA | KEY), E_OFF ("k"), E_SINGLE (3), E_COUPLE (9, 5), E_SIZE ("i2"),
         E_OP (ARR_I32 | KEY), E_OFF (NULL), E_SINGLE (2),
-        E_OP (DDS_OP_RTS), E_END }, 0 },
+        E_OP (DDS_OP_RTS), E_END }, 0, {
+        E_OP (ARR_I32 | KEY), E_OFF ("k"), E_SINGLE (6), E_END }, 0 },
     // the arrays of a key member of a struct that is not part of the topic key
     { T "@nested @final struct n { @key q2 z[2]; long a; }; @topic @final struct t { @key long k; n x; };", "n", {
         E_OP (AOA | KEY), E_OFF ("z"), E_SINGLE (2), E_COUPLE (14, 5), E_SIZE ("q2"),
         E_OP (ADR_ARR | DDS_OP_SUBTYPE_SEQ | KEY), E_OFF (NULL), E_SINGLE (2), E_COUPLE (8, 5), E_SIZE ("struct q2"),
         E_OP (DDS_OP_ADR | DDS_OP_TYPE_SEQ | DDS_OP_SUBTYPE_4BY | DDS_OP_FLAG_SGN | KEY), E_OFF (NULL),
         E_OP (DDS_OP_RTS), E_OP (DDS_OP_RTS),
+        E_OP (DDS_OP_ADR | DDS_OP_TYPE_4BY | DDS_OP_FLAG_SGN), E_OFF ("a"), E_END }, 0, {
+        E_OP (ADR_ARR | DDS_OP_SUBTYPE_SEQ | KEY), E_OFF ("z"), E_SINGLE (4), E_COUPLE (8, 5), E_SIZE ("struct q2"),
+        E_OP (DDS_OP_ADR | DDS_OP_TYPE_SEQ | DDS_OP_SUBTYPE_4BY | DDS_OP_FLAG_SGN | KEY), E_OFF (NULL),
+        E_OP (DDS_OP_RTS),
         E_OP (DDS_OP_ADR | DDS_OP_TYPE_4BY | DDS_OP_FLAG_SGN), E_OFF ("a"), E_END }, 0 },
     // an array that is not an array of arrays
     { T "@topic @final struct t { long x[3][2]; };", "t", {
+        E_OP (ARR_I32), E_OFF ("x"), E_SINGLE (6), E_END }, 0, {
         E_OP (ARR_I32), E_OFF ("x"), E_SINGLE (6), E_END }, 0 }
   };
 #undef T
@@ -781,36 +806,124 @@ CU_Test(idlc_descriptor, arrays_of_typedef_arrays)
                    IDL_FLAG_ANONYMOUS_TYPES |
                    IDL_FLAG_ANNOTATIONS;
   for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++) {
-    idl_pstate_t *pstate = NULL;
-    struct descriptor descriptor;
-    printf ("running test for idl: %s\n", tests[i].idl);
-    CU_ASSERT_EQ_FATAL (idl_create_pstate (flags, NULL, &pstate), IDL_RETCODE_OK);
-    memset (&descriptor, 0, sizeof (descriptor));
-    CU_ASSERT_EQ_FATAL (generate_test_descriptor (pstate, tests[i].idl, &descriptor), IDL_RETCODE_OK);
-    const struct constructed_type *ctype;
-    for (ctype = descriptor.constructed_types; ctype && strcmp (idl_identifier (ctype->node), tests[i].type) != 0; ctype = ctype->next)
-      ;
-    CU_ASSERT_NEQ_FATAL (ctype, NULL);
-    check_instructions (&ctype->instructions, tests[i].ops);
-    if (descriptor.n_keys > 0)
-    {
-      CU_ASSERT_EQ_FATAL (descriptor.n_keys, 1);
-      const struct instruction *kof = &descriptor.key_offsets.table[descriptor.keys[0].inst_offs];
-      CU_ASSERT_EQ_FATAL (kof->type, KEY_OFFSET);
-      CU_ASSERT_EQ_FATAL (kof->data.key_offset.len, 1);
-      CU_ASSERT_EQ_FATAL (kof[1].type, KEY_OFFSET_VAL);
-      CU_ASSERT_EQ (kof[1].data.key_offset_val.offs, tests[i].key_insn);
+    for (int legacy = 0; legacy <= 1; legacy++) {
+      const struct descriptor_opts opts = { .legacy_flat_typedef_arrays = legacy };
+      idl_pstate_t *pstate = NULL;
+      struct descriptor descriptor;
+      printf ("running test for idl%s: %s\n", legacy ? " (legacy)" : "", tests[i].idl);
+      CU_ASSERT_EQ_FATAL (idl_create_pstate (flags, NULL, &pstate), IDL_RETCODE_OK);
+      memset (&descriptor, 0, sizeof (descriptor));
+      CU_ASSERT_EQ_FATAL (generate_test_descriptor_opts (pstate, tests[i].idl, &descriptor, &opts), IDL_RETCODE_OK);
+      const struct constructed_type *ctype;
+      for (ctype = descriptor.constructed_types; ctype && strcmp (idl_identifier (ctype->node), tests[i].type) != 0; ctype = ctype->next)
+        ;
+      CU_ASSERT_NEQ_FATAL (ctype, NULL);
+      check_instructions (&ctype->instructions, legacy ? tests[i].legacy_ops : tests[i].ops);
+      if (descriptor.n_keys > 0)
+      {
+        CU_ASSERT_EQ_FATAL (descriptor.n_keys, 1);
+        const struct instruction *kof = &descriptor.key_offsets.table[descriptor.keys[0].inst_offs];
+        CU_ASSERT_EQ_FATAL (kof->type, KEY_OFFSET);
+        CU_ASSERT_EQ_FATAL (kof->data.key_offset.len, 1);
+        CU_ASSERT_EQ_FATAL (kof[1].type, KEY_OFFSET_VAL);
+        CU_ASSERT_EQ (kof[1].data.key_offset_val.offs, legacy ? tests[i].legacy_key_insn : tests[i].key_insn);
+      }
+      descriptor_fini (&descriptor);
+      idl_delete_pstate (pstate);
     }
-    descriptor_fini (&descriptor);
-    idl_delete_pstate (pstate);
+  }
+}
+
+static void check_same_instructions (const struct instructions *a, const struct instructions *b)
+{
+  CU_ASSERT_EQ_FATAL (a->count, b->count);
+  for (uint32_t n = 0; n < a->count; n++)
+  {
+    const struct instruction *x = &a->table[n], *y = &b->table[n];
+    CU_ASSERT_EQ_FATAL (x->type, y->type);
+    switch (x->type)
+    {
+      case OPCODE:
+        CU_ASSERT_EQ (x->data.opcode.code, y->data.opcode.code);
+        break;
+      case OFFSET:
+        CU_ASSERT_EQ_FATAL (x->data.offset.member == NULL, y->data.offset.member == NULL);
+        if (x->data.offset.member)
+          CU_ASSERT_STREQ (x->data.offset.member, y->data.offset.member);
+        break;
+      case MEMBER_SIZE:
+        CU_ASSERT_STREQ (x->data.size.type, y->data.size.type);
+        break;
+      case COUPLE:
+        CU_ASSERT_EQ (x->data.couple.high, y->data.couple.high);
+        CU_ASSERT_EQ (x->data.couple.low, y->data.couple.low);
+        break;
+      case SINGLE:
+        CU_ASSERT_EQ (x->data.single, y->data.single);
+        break;
+      case KEY_OFFSET:
+        CU_ASSERT_EQ (x->data.key_offset.len, y->data.key_offset.len);
+        break;
+      case KEY_OFFSET_VAL:
+        CU_ASSERT_EQ (x->data.key_offset_val.offs, y->data.key_offset_val.offs);
+        break;
+      default:
+        CU_FAIL ("unexpected instruction type");
+        break;
+    }
+  }
+}
+
+/* With -f legacy-flat-typedef-arrays, an array of typedef'd arrays has the
+   instructions of the multi-dimensional array with the same layout, as in
+   Cyclone DDS 11.1 and earlier, also with a mode for the elements of an
+   inner level */
+CU_Test(idlc_descriptor, legacy_flat_typedef_arrays_multidim)
+{
+#define T "typedef long i2[2]; typedef i2 i2x3[3]; typedef string<4> s2[2]; " \
+          "typedef string<4> s2d @try_construct(USE_DEFAULT) [2]; "
+  static const struct {
+    const char *aoa, *md;
+  } tests[] = {
+    { T "@topic @final struct t { i2 x[3]; };", T "@topic @final struct t { long x[3][2]; };" },
+    { T "@topic @final struct t { i2x3 x[4]; };", T "@topic @final struct t { long x[4][3][2]; };" },
+    { T "@topic @final struct t { i2 x[2][2]; };", T "@topic @final struct t { long x[2][2][2]; };" },
+    { T "@topic @final struct t { s2 x[3]; };", T "@topic @final struct t { string<4> x[3][2]; };" },
+    { T "@topic @final struct t { s2d x[3]; };", T "@topic @final struct t { string<4> x @try_construct(USE_DEFAULT) [3][2]; };" },
+    { T "@topic @final struct t { @key i2 k[3]; };", T "@topic @final struct t { @key long k[3][2]; };" }
+  };
+#undef T
+  const struct descriptor_opts opts = { .legacy_flat_typedef_arrays = true };
+  const uint32_t flags = IDL_FLAG_EXTENDED_DATA_TYPES | IDL_FLAG_ANONYMOUS_TYPES | IDL_FLAG_ANNOTATIONS;
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    idl_pstate_t *pstate_aoa = NULL, *pstate_md = NULL;
+    struct descriptor aoa, md;
+    printf ("running test for idl: %s\n", tests[i].aoa);
+    CU_ASSERT_EQ_FATAL (idl_create_pstate (flags, NULL, &pstate_aoa), IDL_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (idl_create_pstate (flags, NULL, &pstate_md), IDL_RETCODE_OK);
+    memset (&aoa, 0, sizeof (aoa));
+    memset (&md, 0, sizeof (md));
+    CU_ASSERT_EQ_FATAL (generate_test_descriptor_opts (pstate_aoa, tests[i].aoa, &aoa, &opts), IDL_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (generate_test_descriptor_opts (pstate_md, tests[i].md, &md, &opts), IDL_RETCODE_OK);
+    check_same_instructions (&aoa.constructed_types->instructions, &md.constructed_types->instructions);
+    CU_ASSERT_EQ (aoa.flags, md.flags);
+    CU_ASSERT_EQ_FATAL (aoa.n_keys, md.n_keys);
+    check_same_instructions (&aoa.key_offsets, &md.key_offsets);
+    descriptor_fini (&aoa);
+    descriptor_fini (&md);
+    idl_delete_pstate (pstate_aoa);
+    idl_delete_pstate (pstate_md);
   }
 }
 
 /* A union case that is an array of typedef'd arrays has its ops in the
    union, and the size of its elements is that of the typedef'd array, also
-   for an external case */
-CU_Test(idlc_descriptor, union_case_array_of_typedef_arrays)
+   for an external case. With -f legacy-flat-typedef-arrays it is one array,
+   and the external case still has the size of the typedef'd array. */
+static void check_union_case_array_of_typedef_arrays (bool legacy)
 {
+  const struct descriptor_opts opts = { .legacy_flat_typedef_arrays = legacy };
   idl_pstate_t *pstate = NULL;
   struct descriptor descriptor;
   const char *idl =
@@ -818,7 +931,7 @@ CU_Test(idlc_descriptor, union_case_array_of_typedef_arrays)
     "@topic @final union u switch (long) { case 1: i2 a[3]; case 2: @external i2 b[3]; };";
   CU_ASSERT_EQ_FATAL (idl_create_pstate (IDL_FLAG_ANNOTATIONS, NULL, &pstate), IDL_RETCODE_OK);
   memset (&descriptor, 0, sizeof (descriptor));
-  CU_ASSERT_EQ_FATAL (generate_test_descriptor (pstate, idl, &descriptor), IDL_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (generate_test_descriptor_opts (pstate, idl, &descriptor, &opts), IDL_RETCODE_OK);
   const struct instructions *ops = &descriptor.constructed_types->instructions;
   uint32_t jeq = ops->table[3].data.couple.low;
   for (uint32_t c = 0; c < 2; c++, jeq += 4)
@@ -833,19 +946,37 @@ CU_Test(idlc_descriptor, union_case_array_of_typedef_arrays)
     }
     else
     {
+      /* the size of the elements of the array, as in its ops */
       CU_ASSERT_EQ_FATAL (ops->table[jeq + 3].type, MEMBER_SIZE);
-      CU_ASSERT_STREQ (ops->table[jeq + 3].data.size.type, "i2");
+      CU_ASSERT_STREQ (ops->table[jeq + 3].data.size.type, legacy ? "int32_t" : "i2");
     }
     const uint32_t target = jeq + (uint16_t) DDS_OP_JUMP (code);
     const struct expected_insn exp[] = {
       E_OP (AOA), E_OFF (NULL), E_SINGLE (3), E_COUPLE (9, 5), E_SIZE ("i2"),
       E_OP (ARR_I32), E_OFF (NULL), E_SINGLE (2), E_OP (DDS_OP_RTS)
     };
-    for (uint32_t n = 0; n < sizeof (exp) / sizeof (exp[0]); n++)
-      check_instruction (&ops->table[target + n], &exp[n]);
+    const struct expected_insn exp_legacy[] = {
+      E_OP (ARR_I32), E_OFF (NULL), E_SINGLE (6), E_OP (DDS_OP_RTS)
+    };
+    if (legacy)
+    {
+      for (uint32_t n = 0; n < sizeof (exp_legacy) / sizeof (exp_legacy[0]); n++)
+        check_instruction (&ops->table[target + n], &exp_legacy[n]);
+    }
+    else
+    {
+      for (uint32_t n = 0; n < sizeof (exp) / sizeof (exp[0]); n++)
+        check_instruction (&ops->table[target + n], &exp[n]);
+    }
   }
   descriptor_fini (&descriptor);
   idl_delete_pstate (pstate);
+}
+
+CU_Test(idlc_descriptor, union_case_array_of_typedef_arrays)
+{
+  check_union_case_array_of_typedef_arrays (false);
+  check_union_case_array_of_typedef_arrays (true);
 }
 
 #undef KEY

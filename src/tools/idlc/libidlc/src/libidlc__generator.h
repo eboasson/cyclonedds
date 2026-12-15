@@ -34,6 +34,7 @@ struct generator {
     char *export_macro;
     char *guard_macro;
     bool generate_cdrstream_desc;
+    bool legacy_flat_typedef_arrays;
   } config;
 };
 

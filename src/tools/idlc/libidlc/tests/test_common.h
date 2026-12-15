@@ -15,5 +15,6 @@
 #include "libidlc__descriptor.h"
 
 idl_retcode_t generate_test_descriptor (idl_pstate_t *pstate, const char *idl, struct descriptor *descriptor);
+idl_retcode_t generate_test_descriptor_opts (idl_pstate_t *pstate, const char *idl, struct descriptor *descriptor, const struct descriptor_opts *opts);
 
 #endif /* IDLC_TEST_COMMON_H */

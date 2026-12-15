@@ -31,6 +31,7 @@
 const char *export_macro = NULL;
 const char *header_guard_prefix = "DDSC_";
 int generate_cdrstream_desc = 0;
+static int legacy_flat_typedef_arrays = 0;
 
 static idl_retcode_t print_header(FILE *fh, const char *in, const char *out)
 {
@@ -200,6 +201,13 @@ static const idlc_option_t *opts[] = {
     IDLC_STRING, { .string = &header_guard_prefix },
     'f', "header-guard-prefix", "<header guard prefix>",
     "Prefix to use for header inclusion guard macros (default: DDSC_)." },
+  &(idlc_option_t){
+    IDLC_FLAG, { .flag = &legacy_flat_typedef_arrays }, 'f', "legacy-flat-typedef-arrays", "",
+    "Flatten arrays whose elements are typedef'd arrays into one array in "
+    "the serializer instructions, as Cyclone DDS 11.1 and earlier do. Keeps "
+    "XCDR2 compatible with those versions, at the cost of compatibility with "
+    "the XTypes specification, other vendors and types built at run time "
+    "(dynamic types, XML types, Python). Type information is not affected." },
   NULL
 };
 
@@ -240,6 +248,7 @@ generate(const idl_pstate_t *pstate, const idlc_generator_config_t *config)
   if(!(generator.config.guard_macro = create_guard(header_guard_prefix, generator.header.path, pstate->digest)))
     goto err_options;
   generator.config.generate_cdrstream_desc = (generate_cdrstream_desc != 0);
+  generator.config.legacy_flat_typedef_arrays = (legacy_flat_typedef_arrays != 0);
   ret = generate_nosetup(pstate, &generator);
   if(generator.config.guard_macro)
     idl_free(generator.config.guard_macro);

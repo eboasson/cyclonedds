@@ -1,0 +1,57 @@
+// Copyright(c) 2026 ZettaScale Technology and others
+//
+// This program and the accompanying materials are made available under the
+// terms of the Eclipse Public License v. 2.0 which is available at
+// http://www.eclipse.org/legal/epl-2.0, or the Eclipse Distribution License
+// v. 1.0 which is available at
+// http://www.eclipse.org/org/documents/edl-v10.php.
+//
+// SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
+
+// Arrays of typedef'd arrays, compiled with -f legacy-flat-typedef-arrays,
+// which flattens each of them into one array of the innermost elements, as
+// Cyclone DDS 11.1 and earlier do. The types up to skip are those of
+// CdrStreamNestedArrays.idl, which is compiled without the option; md_i and
+// md_s are multi-dimensional arrays with the same layout as aoa_i and aoa_s;
+// the others have the forms of module TypeBuilderNestedArrays in
+// TypeBuilderTypes.idl.
+module TypeBuilderLegacyArrays {
+  typedef sequence<long> q2[2];
+  @final struct sq { sequence<q2> y; };
+
+  typedef long i2[2];
+  typedef octet o2[2];
+  typedef long long l2[2];
+  typedef string<4> s2[2];
+  typedef string p2[2];
+  @final struct aoa_i { i2 x1[3]; };
+  @final struct aoa_s { s2 x1[3]; };
+  @final struct aoa_str { p2 x1[3]; };
+  @final struct align { char c; l2 x[2]; };
+  @final struct opt { i2 x[3]; @optional long z; };
+  @mutable struct mut { long a; i2 x[3]; };
+  @final struct key_o { long v; @key o2 k[2]; };
+  @final struct key_i { long v; @key i2 k[2]; };
+  @final struct skip { s2 s[3]; i2 x[3]; @key long id; };
+
+  @final struct md_i { long x1[3][2]; };
+  @final struct md_s { string<4> x1[3][2]; };
+
+  @appendable enum e { E1, E2, E3 };
+  typedef e ea2[2];
+  typedef i2 i2b;
+  typedef i2 i2x3[3];
+  typedef string<4> s2u @try_construct(USE_DEFAULT) [2];
+  @final struct levels { i2b a[3]; i2x3 b[4]; i2 c[2][2]; i2x3 m; };
+  @final struct seqs { sequence<i2x3> a; q2 b[3]; sequence<s2, 3> c; };
+  @final union u switch (long) { case 1: i2 a[3]; case 2: @external i2 b[3]; case 3: s2 c[2]; };
+  @final struct tu { u x; };
+  @final struct key { @key i2x3 k; long v; };
+  @appendable struct app { char c; i2 a[3]; s2 b[2]; ea2 d[2]; };
+  @final struct tc {
+    s2u f1[3];
+    @try_construct(TRIM) s2 f2[3];
+    @try_construct(USE_DEFAULT) ea2 f3[2];
+    ea2 f4 @try_construct(USE_DEFAULT) [2];
+  };
+};

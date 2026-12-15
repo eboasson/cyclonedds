@@ -1,0 +1,27 @@
+// Copyright(c) 2026 ZettaScale Technology and others
+//
+// This program and the accompanying materials are made available under the
+// terms of the Eclipse Public License v. 2.0 which is available at
+// http://www.eclipse.org/legal/epl-2.0, or the Eclipse Distribution License
+// v. 1.0 which is available at
+// http://www.eclipse.org/org/documents/edl-v10.php.
+//
+// SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
+
+// Arrays of typedef'd arrays in every position, which
+// -f legacy-flat-typedef-arrays flattens in the instructions only
+module M {
+  @final struct s { long a; string<3> b; };
+  typedef long i2[2];
+  typedef string<4> s2[2];
+  typedef s st2 @try_construct(USE_DEFAULT) [2];
+  typedef i2 i2x3[3];
+  typedef sequence<long> q2[2];
+  @final struct aoa { i2 a[3]; s2 b[3]; st2 c[2]; i2x3 d[2]; i2 e[2][2]; i2x3 m; };
+  @final struct seqs { sequence<i2x3> a; q2 b[3]; };
+  @final union u switch (long) { case 1: i2 a[3]; case 2: @external i2 b[3]; };
+  @final struct tu { u x; };
+  @final struct key { long v; @key i2 k[2]; @key s2 l[2]; };
+  @mutable struct mut { i2 a[3]; @optional s2 b[2]; long c; };
+  @final struct tc { @try_construct(TRIM) s2 a[3]; s2 b @try_construct(USE_DEFAULT) [3]; };
+};

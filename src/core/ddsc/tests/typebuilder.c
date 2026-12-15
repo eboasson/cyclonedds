@@ -29,6 +29,8 @@
 #include "CdrStreamParamHeader.h"
 #include "TypeBuilderKeylist.h"
 #include "TypeBuilderTypes.h"
+#include "TypeBuilderLegacyArrays.h"
+#include "CdrStreamNestedArrays.h"
 #include "SerdataData.h"
 #include "CUnit/Test.h"
 #include "test_common.h"
@@ -179,6 +181,55 @@ CU_TheoryDataPoints (ddsc_typebuilder, topic_desc) = {
                  &TypeBuilderUnionLabelOrder_ub_desc, &TypeBuilderUnionLabelOrder_s_desc ),
 };
 #undef D
+
+static void check_minimal_typeinfo_equal (const dds_topic_descriptor_t *a, const dds_topic_descriptor_t *b)
+{
+  ddsi_typeinfo_t *ta = ddsi_typeinfo_deser (a->type_information.data, a->type_information.sz);
+  ddsi_typeinfo_t *tb = ddsi_typeinfo_deser (b->type_information.data, b->type_information.sz);
+  CU_ASSERT_NEQ_FATAL (ta, NULL);
+  CU_ASSERT_NEQ_FATAL (tb, NULL);
+  const DDS_XTypes_TypeIdentifierWithDependencies *ma = &ta->x.minimal, *mb = &tb->x.minimal;
+  CU_ASSERT_EQ (ddsi_typeid_compare_impl (&ma->typeid_with_size.type_id, &mb->typeid_with_size.type_id), 0);
+  CU_ASSERT_EQ (ma->typeid_with_size.typeobject_serialized_size, mb->typeid_with_size.typeobject_serialized_size);
+  CU_ASSERT_EQ (ma->dependent_typeid_count, mb->dependent_typeid_count);
+  CU_ASSERT_EQ_FATAL (ma->dependent_typeids._length, mb->dependent_typeids._length);
+  for (uint32_t n = 0; n < ma->dependent_typeids._length; n++)
+  {
+    CU_ASSERT_EQ (ddsi_typeid_compare_impl (&ma->dependent_typeids._buffer[n].type_id, &mb->dependent_typeids._buffer[n].type_id), 0);
+    CU_ASSERT_EQ (ma->dependent_typeids._buffer[n].typeobject_serialized_size, mb->dependent_typeids._buffer[n].typeobject_serialized_size);
+  }
+  ddsi_typeinfo_fini (ta);
+  ddsrt_free (ta);
+  ddsi_typeinfo_fini (tb);
+  ddsrt_free (tb);
+}
+
+/* idlc -f legacy-flat-typedef-arrays changes only the ops: the types of
+   TypeBuilderLegacyArrays.idl, compiled with it, have the minimal type
+   information of the same types in CdrStreamNestedArrays.idl, compiled
+   without it. The complete type information has the module names in it; the
+   idlc test idlc_legacy_flat_typedef_arrays_* compares that too, byte for
+   byte. */
+CU_Test(ddsc_typebuilder, legacy_flat_typedef_arrays_typeinfo)
+{
+#define T(n, s) { &TypeBuilderLegacyArrays_##n##_desc, &CdrStreamNestedArrays_##n##_desc, s }
+  static const struct {
+    const dds_topic_descriptor_t *legacy, *nested;
+    bool same_ops; // a sequence of a typedef'd array is nested in both
+  } tests[] = {
+    T (sq, true), T (aoa_i, false), T (aoa_s, false), T (aoa_str, false), T (align, false),
+    T (opt, false), T (mut, false), T (key_o, false), T (key_i, false), T (skip, false)
+  };
+#undef T
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    tprintf ("%s\n", tests[i].legacy->m_typename);
+    const bool same_ops = tests[i].legacy->m_nops == tests[i].nested->m_nops &&
+      memcmp (tests[i].legacy->m_ops, tests[i].nested->m_ops, tests[i].legacy->m_nops * sizeof (uint32_t)) == 0;
+    CU_ASSERT_EQ (same_ops, tests[i].same_ops);
+    check_minimal_typeinfo_equal (tests[i].legacy, tests[i].nested);
+  }
+}
 
 CU_Test(ddsc_typebuilder, create_descriptor_error_preserves_output, .init = typebuilder_init, .fini = typebuilder_fini)
 {

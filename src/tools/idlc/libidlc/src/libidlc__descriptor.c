@@ -344,11 +344,6 @@ stash_member_size(
       if (IDL_PRINT(&inst.data.size.type, print_type, type_spec) < 0)
         goto err_type;
     }
-  } else if (array_element_is_array(node, &type_spec)) {
-    /* An array of a typedef'd array is an array of arrays: the size of its
-       elements is that of the typedef, or of an alias of it */
-    if (IDL_PRINT(&inst.data.size.type, print_type, type_spec) < 0)
-      goto err_type;
   } else {
     const idl_type_spec_t *array = NULL;
     bool arr_of_seq = false;
@@ -453,6 +448,28 @@ err_stash:
  idl_free (inst.data.size.type);
 err_type:
   return IDL_RETCODE_NO_MEMORY;
+}
+
+/* The size of the elements of the array that NODE denotes. An array of a
+   typedef'd array is an array of arrays: the size of its elements is that of
+   the typedef, or of an alias of it. When FLATTEN is set, it is flattened
+   into one array of the innermost elements instead. */
+static idl_retcode_t
+stash_array_element_size(
+  const idl_pstate_t *pstate, struct instructions *instructions, uint32_t index, const void *node, bool flatten)
+{
+  const idl_type_spec_t *element;
+  struct instruction inst = { MEMBER_SIZE, { .size = { NULL } } };
+
+  if (flatten || !array_element_is_array(node, &element))
+    return stash_member_size(pstate, instructions, index, node, false);
+  if (IDL_PRINT(&inst.data.size.type, print_type, element) < 0)
+    return IDL_RETCODE_NO_MEMORY;
+  if (stash_instruction(pstate, instructions, index, &inst)) {
+    idl_free(inst.data.size.type);
+    return IDL_RETCODE_NO_MEMORY;
+  }
+  return IDL_RETCODE_OK;
 }
 
 static uint32_t idl_enum_value_image (uint32_t bit_bound, int32_t value)
@@ -735,9 +752,9 @@ static void array_try_construct (idl_try_construct_t position, idl_try_construct
 /* The mode of the elements of array declarator DECLARATOR in the ops. An
    array of typedef'd arrays has an op for each level, each with the element
    mode of its own declarator, so ELEM_TC is DISCARD. When the levels are
-   flattened into one array instead, which leaves no op for the inner arrays,
-   ELEM_TC is the element mode of the enclosing level, which an element mode
-   of DISCARD then takes. */
+   flattened into one array instead (-f legacy-flat-typedef-arrays), which
+   leaves no op for the inner arrays, ELEM_TC is the element mode of the
+   enclosing level, which an element mode of DISCARD then takes. */
 static idl_try_construct_t array_element_try_construct (const idl_declarator_t *declarator, idl_try_construct_t elem_tc)
 {
   const idl_try_construct_t tc = idl_array_element_try_construct (declarator);
@@ -1567,7 +1584,7 @@ emit_case(
            instead, and this is the size of the elements of the array, as
            the type builder gives it */
         if (idl_is_array(_case->declarator) || idl_is_array(type_spec))
-          ret = stash_member_size(pstate, &ctype->instructions, off++, _case->declarator, false);
+          ret = stash_array_element_size(pstate, &ctype->instructions, off++, _case->declarator, descriptor->opts.legacy_flat_typedef_arrays);
         else
           ret = stash_member_size(pstate, &ctype->instructions, off++, node, true);
         if (ret)
@@ -2052,19 +2069,48 @@ emit_array(
   bool simple = false;
   uint32_t dims = 1;
   idl_try_construct_t elem_tc;
+  const bool flatten = descriptor->opts.legacy_flat_typedef_arrays;
 
-  /* One ARR op for each array type: a multi-dimensional array is one array,
-     but an array of a typedef'd array is an array of arrays (XTypes 1.3,
-     7.2.2.4.2 and Table 7), and its elements are serialized as arrays of
-     their own (7.4.3.5), with a DHEADER in XCDR2 unless their elements are
-     primitive. The element is visited as an array of its own then, with the
-     typedef declarator as its node. */
-  const idl_declarator_t *array = idl_is_array(node) ? node : idl_strip(idl_type_spec(node), IDL_STRIP_ALIASES|IDL_STRIP_FORWARD);
-  assert(idl_is_array(array));
-  if (!idl_array_size(array, &dims))
-    return IDL_RETCODE_BAD_PARAMETER;
-  elem_tc = array_element_try_construct(array, IDL_DISCARD);
-  type_spec = idl_strip(idl_type_spec(array), IDL_STRIP_ALIASES|IDL_STRIP_FORWARD);
+  if (!flatten) {
+    /* One ARR op for each array type: a multi-dimensional array is one
+       array, but an array of a typedef'd array is an array of arrays (XTypes
+       1.3, 7.2.2.4.2 and Table 7), and its elements are serialized as arrays
+       of their own (7.4.3.5), with a DHEADER in XCDR2 unless their elements
+       are primitive. The element is visited as an array of its own then,
+       with the typedef declarator as its node. */
+    const idl_declarator_t *array = idl_is_array(node) ? node : idl_strip(idl_type_spec(node), IDL_STRIP_ALIASES|IDL_STRIP_FORWARD);
+    assert(idl_is_array(array));
+    if (!idl_array_size(array, &dims))
+      return IDL_RETCODE_BAD_PARAMETER;
+    elem_tc = array_element_try_construct(array, IDL_DISCARD);
+    type_spec = idl_strip(idl_type_spec(array), IDL_STRIP_ALIASES|IDL_STRIP_FORWARD);
+  } else {
+    /* With -f legacy-flat-typedef-arrays, as Cyclone DDS 11.1 and earlier
+       do: an array of typedef'd arrays is flattened into one array of the
+       innermost elements, the length of which is the product of the lengths
+       of all levels, and these elements get the innermost element mode that
+       is not DISCARD */
+    if (idl_is_array(node)) {
+      if (!idl_array_size(node, &dims))
+        return IDL_RETCODE_BAD_PARAMETER;
+      elem_tc = array_element_try_construct(node, IDL_DISCARD);
+      type_spec = idl_strip(idl_type_spec(node), IDL_STRIP_FORWARD);
+    } else {
+      type_spec = idl_strip(idl_type_spec(node), IDL_STRIP_ALIASES|IDL_STRIP_FORWARD);
+      assert(idl_is_array(type_spec));
+      if (!idl_array_size(type_spec, &dims))
+        return IDL_RETCODE_BAD_PARAMETER;
+      elem_tc = array_element_try_construct(type_spec, IDL_DISCARD);
+      type_spec = idl_type_spec(type_spec);
+    }
+    for (; idl_is_alias(type_spec); type_spec = idl_type_spec(type_spec)) {
+      if (!idl_is_array(type_spec))
+        continue;
+      if (!idl_multiply_by_array_size(type_spec, &dims))
+        return IDL_RETCODE_BAD_PARAMETER;
+      elem_tc = array_element_try_construct(type_spec, elem_tc);
+    }
+  }
 
   simple = (idl_mask(type_spec) & (IDL_BASE_TYPE|IDL_STRING|IDL_WSTRING|IDL_ENUM|IDL_BITMASK)) != 0;
 
@@ -2080,13 +2126,13 @@ emit_array(
       if ((ret = stash_element_offset(pstate, &ctype->instructions, off + 3, type_spec, 5u, addr_offs)))
         return ret;
       /* generate data field [elem-size] */
-      if ((ret = stash_member_size(pstate, &ctype->instructions, off + 4, node, false)))
+      if ((ret = stash_array_element_size(pstate, &ctype->instructions, off + 4, node, flatten)))
         return ret;
     } else {
       if ((ret = stash_couple(pstate, &ctype->instructions, off + 3, (uint16_t)((cnt - off) + 3u), 5u)))
         return ret;
       /* generate data field [elem-size] */
-      if ((ret = stash_member_size(pstate, &ctype->instructions, off + 4, node, false)))
+      if ((ret = stash_array_element_size(pstate, &ctype->instructions, off + 4, node, flatten)))
         return ret;
       /* generate return from subroutine */
       if ((ret = stash_opcode(pstate, &ctype->instructions, nop, DDS_OP_RTS, 0u)))
@@ -2210,6 +2256,8 @@ emit_array(
       return ret;
     array_stype->offset = off;
     array_stype->elem_try_construct = elem_tc;
+    if (flatten)
+      return IDL_VISIT_TYPE_SPEC | IDL_VISIT_UNALIAS_TYPE_SPEC | IDL_VISIT_REVISIT;
     return IDL_VISIT_ARRAY_ELEMENT | IDL_VISIT_REVISIT;
   }
   return IDL_RETCODE_OK;
@@ -3912,6 +3960,17 @@ generate_descriptor_impl(
   const idl_node_t *topic_node,
   struct descriptor *descriptor)
 {
+  static const struct descriptor_opts default_opts = { .legacy_flat_typedef_arrays = false };
+  return generate_descriptor_impl_opts(pstate, topic_node, descriptor, &default_opts);
+}
+
+idl_retcode_t
+generate_descriptor_impl_opts(
+  const idl_pstate_t *pstate,
+  const idl_node_t *topic_node,
+  struct descriptor *descriptor,
+  const struct descriptor_opts *opts)
+{
   idl_retcode_t ret;
   idl_visitor_t visitor;
   struct visited_ctype visited_ctypes = { NULL, NULL };
@@ -3921,6 +3980,7 @@ generate_descriptor_impl(
   assert(idl_is_struct(topic_node) || idl_is_union(topic_node));
 
   memset(descriptor, 0, sizeof(*descriptor));
+  descriptor->opts = *opts;
   descriptor->topic = topic_node;
   descriptor->flags = DDS_TOPIC_KEY_NO_ALLOC;
 
@@ -4025,7 +4085,10 @@ generate_descriptor(
   struct descriptor descriptor;
   uint32_t kof_offs;
 
-  if ((ret = generate_descriptor_impl(pstate, node, &descriptor)) < 0)
+  const struct descriptor_opts opts = {
+    .legacy_flat_typedef_arrays = generator->config.legacy_flat_typedef_arrays
+  };
+  if ((ret = generate_descriptor_impl_opts(pstate, node, &descriptor, &opts)) < 0)
     goto err_gen;
   if (print_opcodes(generator->source.handle, &descriptor, &kof_offs) < 0)
     { ret = IDL_RETCODE_NO_MEMORY; goto err_print; }

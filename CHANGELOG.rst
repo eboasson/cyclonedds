@@ -576,6 +576,16 @@ Limitations on backwards compatibility:
   ``DISCARD`` for the inner ones, an inner element that cannot be
   constructed gives the whole inner array its default value, as the type
   information says, where it used to get the default value itself.
+* ``idlc -f legacy-flat-typedef-arrays`` (CMake: ``idlc_generate(...
+  FEATURES legacy-flat-typedef-arrays)``) keeps the flattened encoding of
+  arrays of typedef'd arrays in generated C, for XCDR2 compatibility with
+  Cyclone DDS 11.1 and earlier, at the cost of compatibility with other
+  implementations and with types built at run time (XML types, the Dynamic
+  Type API, topics built from discovered types, Python). Type information,
+  the C types and the keys do not change. It applies to every topic
+  descriptor that one invocation of ``idlc`` generates; use it for all of a
+  system's IDL or for none. It is only for interoperating with Cyclone DDS
+  11.1 and earlier, and will be deprecated in the next major release.
 
 Noteworthy bug fixes:
 

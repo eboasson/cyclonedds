@@ -35,6 +35,12 @@ static idl_node_t * get_topic_node(idl_pstate_t *pstate, void *list)
 
 idl_retcode_t generate_test_descriptor (idl_pstate_t *pstate, const char *idl, struct descriptor *descriptor)
 {
+  static const struct descriptor_opts default_opts = { .legacy_flat_typedef_arrays = false };
+  return generate_test_descriptor_opts (pstate, idl, descriptor, &default_opts);
+}
+
+idl_retcode_t generate_test_descriptor_opts (idl_pstate_t *pstate, const char *idl, struct descriptor *descriptor, const struct descriptor_opts *opts)
+{
   idl_retcode_t ret = idl_parse_string(pstate, idl);
   if (ret != IDL_RETCODE_OK)
     return ret;
@@ -42,7 +48,7 @@ idl_retcode_t generate_test_descriptor (idl_pstate_t *pstate, const char *idl, s
   idl_node_t *topic = get_topic_node (pstate, pstate->root);
   CU_ASSERT_NEQ_FATAL (topic, NULL);
 
-  if ((ret = generate_descriptor_impl(pstate, topic, descriptor)) != IDL_RETCODE_OK)
+  if ((ret = generate_descriptor_impl_opts(pstate, topic, descriptor, opts)) != IDL_RETCODE_OK)
     return ret;
   CU_ASSERT_NEQ_FATAL (descriptor, NULL);
   return ret;

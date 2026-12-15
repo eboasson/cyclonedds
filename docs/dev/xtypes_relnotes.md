@@ -437,6 +437,14 @@ run time, or with other implementations, while the endpoints match. XCDR1
 has no DHEADERs and is not affected, but the key hash of such keys changes
 with the XCDR2 serialization.
 
+`idlc -f legacy-flat-typedef-arrays` (CMake: `FEATURES
+legacy-flat-typedef-arrays`) generates C topic descriptors that serialize
+these arrays as versions up to 11.1 do, for XCDR2 compatibility with them.
+It changes only the serializer instructions of the topic descriptors of that
+invocation, not the type information, the C types or the keys, so it should
+be used for all IDL of a system or for none. Types built at run time use the
+encoding of the specification.
+
 The data representations that `@data_representation` allows for a type, or
 for its module, also restrict every type that contains it, at any depth, as
 an object is encoded together with the objects it contains.
