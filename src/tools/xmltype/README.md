@@ -152,6 +152,7 @@ and received values. Use the exit status in scripts.
 | Option | Effect |
 |---|---|
 | `-x N` | Select XCDR1 (`1`) or XCDR2 (`2`). Omitting the option or giving `0` leaves the choice to Cyclone. |
+| `-L` | Build the topic descriptors with `DDS_TOPIC_DESCRIPTOR_LEGACY_FLAT_TYPEDEF_ARRAYS`, which flattens an array of typedef'd arrays into one array as Cyclone DDS 11.1 and earlier do. In XCDR2 the flattened array has at most one DHEADER, rather than one for the outer array and one for each inner array whose elements are not primitive. XCDR1 does not change. |
 | `-c BITS` | Set the five type-consistency flags described below. The policy kind is `ALLOW_TYPE_COERCION`. |
 | `-i ID` | Select the DDS domain. The default is `DDS_DOMAIN_DEFAULT`. |
 | `-P NAME` | Select a partition for the endpoints. The default is the DDS default partition. |

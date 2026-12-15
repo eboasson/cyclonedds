@@ -580,12 +580,25 @@ Limitations on backwards compatibility:
   FEATURES legacy-flat-typedef-arrays)``) keeps the flattened encoding of
   arrays of typedef'd arrays in generated C, for XCDR2 compatibility with
   Cyclone DDS 11.1 and earlier, at the cost of compatibility with other
-  implementations and with types built at run time (XML types, the Dynamic
-  Type API, topics built from discovered types, Python). Type information,
-  the C types and the keys do not change. It applies to every topic
-  descriptor that one invocation of ``idlc`` generates; use it for all of a
-  system's IDL or for none. It is only for interoperating with Cyclone DDS
-  11.1 and earlier, and will be deprecated in the next major release.
+  implementations and with types built at run time: topics built from
+  discovered types and Python always use the new encoding, and so do XML
+  types and the Dynamic Type API unless their topic descriptors are built
+  with ``DDS_TOPIC_DESCRIPTOR_LEGACY_FLAT_TYPEDEF_ARRAYS``. Type
+  information, the C types and the keys do not change. It applies to every
+  topic descriptor that one invocation of ``idlc`` generates; use it for all
+  of a system's IDL or for none. It is only for interoperating with Cyclone
+  DDS 11.1 and earlier, and will be deprecated in the next major release.
+* ``dds_create_topic_descriptor_with_flags`` builds a topic descriptor from
+  type information as ``dds_create_topic_descriptor`` does, which is the
+  same with flags 0. With ``DDS_TOPIC_DESCRIPTOR_LEGACY_FLAT_TYPEDEF_ARRAYS``
+  it flattens arrays of typedef'd arrays as Cyclone DDS 11.1 and earlier do,
+  giving the same serializer instructions as ``idlc -f
+  legacy-flat-typedef-arrays``, for XCDR2 compatibility with those versions
+  of types built at run time from XML or with the Dynamic Type API. Unknown
+  flags are refused. The ``xmltype`` tool sets the flag with ``-L``. The
+  Python binding has no such option. Like the ``idlc`` option, it is only
+  for interoperating with Cyclone DDS 11.1 and earlier, and will be
+  deprecated in the next major release.
 
 Noteworthy bug fixes:
 

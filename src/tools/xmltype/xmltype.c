@@ -402,6 +402,8 @@ OPTIONS:\n\
 -x 0|1|2       force default (0) or XCDR version N\n\
 -i ID          use domain ID\n\
 -I             check instance identity across writes (same label = same instance)\n\
+-L             flatten arrays of typedef'd arrays into one array, as Cyclone DDS 11.1\n\
+               and earlier do, changing the XCDR2 representation\n\
 -M             also print minimal type object\n\
 -P P           use partition instead of default\n\
 -R             use binary data without input validation\n\
@@ -430,12 +432,13 @@ int main (int argc, char **argv)
   dds_domainid_t domainid = DDS_DOMAIN_DEFAULT;
   bool print_min_typeobj = false;
   uint32_t print_cdr_level = 0;
+  uint32_t descriptor_flags = 0;
   for (;;)
   {
     /* Stop getopt at operands even on systems that normally reorder argv.
        An assignment can be followed by more options. A consumed -- ends both. */
     const int before = optind;
-    const int opt = getopt (argc, argv, "+c:CEd:e:f:i:IMP:q:Rs:T:x:");
+    const int opt = getopt (argc, argv, "+c:CEd:e:f:i:ILMP:q:Rs:T:x:");
     if (opt == EOF)
     {
       if (vars && optind == before && optind < argc && is_assignment (argv[optind]))
@@ -486,6 +489,9 @@ int main (int argc, char **argv)
         break;
       case 'I':
         check_identity = true;
+        break;
+      case 'L':
+        descriptor_flags |= DDS_TOPIC_DESCRIPTOR_LEGACY_FLAT_TYPEDEF_ARRAYS;
         break;
       case 'M':
         print_min_typeobj = true;
@@ -625,9 +631,9 @@ int main (int argc, char **argv)
       }
 
       if (wrtype) {
-        rc = dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, dp, wrtype->typeinfo, 0, &wrdescriptor);
+        rc = dds_create_topic_descriptor_with_flags (DDS_FIND_SCOPE_LOCAL_DOMAIN, dp, wrtype->typeinfo, 0, descriptor_flags, &wrdescriptor);
         if (rc != 0)
-          exitfmt ("dds_create_topic_descriptor: %s\n", dds_strretcode (rc));
+          exitfmt ("dds_create_topic_descriptor_with_flags: %s\n", dds_strretcode (rc));
         if (!(wrtp = create_pair_topic (dp, wrdescriptor, topicname, tpqos, xcdrv, checking)))
           goto release_pair_qos;
         wr = dds_create_writer (dp, wrtp, epqos, NULL);
@@ -638,9 +644,9 @@ int main (int argc, char **argv)
           exitfmt ("dds_set_status_mask: %s\n", dds_strretcode (rc));
       }
       if (rdtype) {
-        rc = dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, dp, rdtype->typeinfo, 0, &rddescriptor);
+        rc = dds_create_topic_descriptor_with_flags (DDS_FIND_SCOPE_LOCAL_DOMAIN, dp, rdtype->typeinfo, 0, descriptor_flags, &rddescriptor);
         if (rc != 0)
-          exitfmt ("dds_create_topic_descriptor: %s\n", dds_strretcode (rc));
+          exitfmt ("dds_create_topic_descriptor_with_flags: %s\n", dds_strretcode (rc));
         if (!(rdtp = create_pair_topic (dp, rddescriptor, topicname, tpqos, xcdrv, checking)))
           goto release_pair_qos;
         rd = dds_create_reader (dp, rdtp, epqos, NULL);

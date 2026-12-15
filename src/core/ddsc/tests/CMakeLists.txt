@@ -61,6 +61,20 @@ if(ENABLE_TYPELIB)
     DEFINES MEFLAGS_MODULE=MEFlagsLegacy FEATURES legacy-minimal-type-flags WARNINGS no-implicit-extensibility)
   idlc_generate(TARGET XSpaceNoTypeInfo FILES XSpaceNoTypeInfo.idl NO_TYPE_INFO WARNINGS no-implicit-extensibility)
   idlc_generate(TARGET TypeBuilderTypes FILES TypeBuilderTypes.idl FEATURES derived-keys WARNINGS no-implicit-extensibility no-inherit-appendable no-union-label-order no-trim-typedef-array)
+  # The types of TypeBuilderTypes.idl with -f legacy-flat-typedef-arrays,
+  # with Legacy appended to the module names, to compare with the type
+  # builder with DDS_TOPIC_DESCRIPTOR_LEGACY_FLAT_TYPEDEF_ARRAYS
+  configure_file(TypeBuilderTypes.idl TypeBuilderTypesLegacy.idl COPYONLY)
+  set(_tb_modules TypeBuilderTypes TypeBuilderTrim TypeBuilderAggregateTryConstruct TypeBuilderArrayTryConstruct
+    TypeBuilderArrayTcNested TypeBuilderNestedCollectionKey TypeBuilderNestedArrays TypeBuilderUnionLabelOrder
+    TypeBuilderDerivedKeys TypeBuilderExternalArrayCases)
+  set(_tb_defines "")
+  foreach(_m ${_tb_modules})
+    list(APPEND _tb_defines "${_m}=${_m}Legacy")
+  endforeach()
+  idlc_generate(TARGET TypeBuilderTypesLegacy FILES ${CMAKE_CURRENT_BINARY_DIR}/TypeBuilderTypesLegacy.idl
+    DEFINES ${_tb_defines} FEATURES derived-keys legacy-flat-typedef-arrays
+    WARNINGS no-implicit-extensibility no-inherit-appendable no-union-label-order no-trim-typedef-array)
   idlc_generate(TARGET TypeBuilderKeylist FILES TypeBuilderKeylist.idl FEATURES keylist)
   idlc_generate(TARGET DerivedKeys FILES DerivedKeys.idl WARNINGS no-inherit-appendable)
   idlc_generate(TARGET DerivedKeysKeylist FILES DerivedKeysKeylist.idl FEATURES keylist derived-keys WARNINGS no-inherit-appendable)
@@ -314,7 +328,7 @@ target_link_libraries(cunit_ddsc PRIVATE
 
 if(ENABLE_TYPELIB)
   target_link_libraries(cunit_ddsc PRIVATE
-  XSpace XSpaceLegacyLabels XSpaceLegacyFlags XSpaceNoTypeInfo TypeBuilderTypes TypeBuilderKeylist DerivedKeys DerivedKeysKeylist DerivedKeysPragma DynamicTypeTypes)
+  XSpace XSpaceLegacyLabels XSpaceLegacyFlags XSpaceNoTypeInfo TypeBuilderTypes TypeBuilderTypesLegacy TypeBuilderKeylist DerivedKeys DerivedKeysKeylist DerivedKeysPragma DynamicTypeTypes)
 endif()
 
 # Setup environment for config-tests

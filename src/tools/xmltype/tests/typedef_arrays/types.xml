@@ -1,0 +1,14 @@
+<dds>
+  <types>
+    <module name="TypedefArrays">
+      <typedef name="I2" type="int32" arrayDimensions="2"/>
+      <typedef name="S2" type="string" stringMaxLength="4" arrayDimensions="2"/>
+      <struct name="aoa_i" extensibility="final">
+        <member name="x1" type="nonBasic" nonBasicTypeName="TypedefArrays::I2" arrayDimensions="3"/>
+      </struct>
+      <struct name="aoa_s" extensibility="final">
+        <member name="x1" type="nonBasic" nonBasicTypeName="TypedefArrays::S2" arrayDimensions="3"/>
+      </struct>
+    </module>
+  </types>
+</dds>

@@ -206,8 +206,9 @@ static const idlc_option_t *opts[] = {
     "Flatten arrays whose elements are typedef'd arrays into one array in "
     "the serializer instructions, as Cyclone DDS 11.1 and earlier do. Keeps "
     "XCDR2 compatible with those versions, at the cost of compatibility with "
-    "the XTypes specification, other vendors and types built at run time "
-    "(dynamic types, XML types, Python). Type information is not affected." },
+    "the XTypes specification, other vendors and, by default, types built at "
+    "run time (dynamic types, XML types, Python). Type information is not "
+    "affected." },
   NULL
 };
 

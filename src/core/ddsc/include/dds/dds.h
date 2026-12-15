@@ -1206,6 +1206,61 @@ DDS_EXPORT dds_return_t
 dds_create_topic_descriptor (dds_find_scope_t scope, dds_entity_t participant, const dds_typeinfo_t *type_info, dds_duration_t timeout, dds_topic_descriptor_t **descriptor);
 
 /**
+ * @defgroup topic_descriptor_flags (Topic descriptor flags)
+ * @ingroup topic
+ * Flags for @ref dds_create_topic_descriptor_with_flags.
+ * @{
+ */
+/**
+ * Flatten every array whose element type is an array, such as an array of
+ * a typedef'd array, into one array of the innermost elements in the
+ * serializer instructions, as Cyclone DDS 11.1 and earlier, and IDLC with
+ * `-f legacy-flat-typedef-arrays`, do. This keeps the XCDR2 representation
+ * of such arrays compatible with those versions, at the cost of
+ * compatibility with the DDS-XTypes specification and other
+ * implementations, which give every level of such an array a DHEADER of its
+ * own unless its elements are primitive. The type information and the
+ * XCDR1 representation are not affected.
+ */
+#define DDS_TOPIC_DESCRIPTOR_LEGACY_FLAT_TYPEDEF_ARRAYS (1u << 0)
+/** The flags that @ref dds_create_topic_descriptor_with_flags accepts */
+#define DDS_TOPIC_DESCRIPTOR_FLAGS_MASK DDS_TOPIC_DESCRIPTOR_LEGACY_FLAT_TYPEDEF_ARRAYS
+/** @} */
+
+/**
+ * @brief Builds a topic descriptor from a complete type and its dependencies,
+ * with flags.
+ * @ingroup topic
+ * @component topic
+ *
+ * Does what @ref dds_create_topic_descriptor does, which is the same as this
+ * function with flags 0, and in addition applies the flags.
+ *
+ * @param[in] scope DDS_FIND_SCOPE_LOCAL_DOMAIN waits for local type information.
+ *            DDS_FIND_SCOPE_GLOBAL may request missing types from other participants
+ *            and requires DDS_HAS_TYPE_DISCOVERY.
+ * @param[in] participant Participant whose domain supplies the type library.
+ * @param[in] type_info Type information containing the complete type identifier.
+ * @param[in] timeout Maximum wait in nanoseconds. Zero polls and DDS_INFINITY waits indefinitely.
+ * @param[in] flags A combination of the flags in @ref topic_descriptor_flags, e.g.
+ *            DDS_TOPIC_DESCRIPTOR_LEGACY_FLAT_TYPEDEF_ARRAYS.
+ * @param[out] descriptor Receives the allocated descriptor on success. On error,
+ *             `*descriptor` is unchanged. Free the result with @ref dds_delete_topic_descriptor.
+ *
+ * @retval DDS_RETCODE_OK The descriptor is ready to use.
+ * @retval DDS_RETCODE_BAD_PARAMETER Invalid scope, participant, type identifier,
+ *         negative timeout, unknown flags, or null type information or output pointer.
+ * @retval DDS_RETCODE_PRECONDITION_NOT_MET The library is uninitialized, the type
+ *         identifier is unknown in the domain, or a type request could not be issued.
+ * @retval DDS_RETCODE_TIMEOUT The known type or a dependency is still unresolved.
+ * @retval DDS_RETCODE_OUT_OF_RESOURCES Descriptor allocation failed.
+ * @retval DDS_RETCODE_UNSUPPORTED The build lacks DDS_HAS_TYPELIB or the type
+ *         uses a feature unsupported by the descriptor builder.
+ */
+DDS_EXPORT dds_return_t
+dds_create_topic_descriptor_with_flags (dds_find_scope_t scope, dds_entity_t participant, const dds_typeinfo_t *type_info, dds_duration_t timeout, uint32_t flags, dds_topic_descriptor_t **descriptor);
+
+/**
  * @brief Frees a descriptor returned by @ref dds_create_topic_descriptor.
  * @ingroup topic
  * @component topic

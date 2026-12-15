@@ -303,6 +303,9 @@ struct typebuilder_data
   struct typebuilder_key *keys;
   struct typebuilder_enum_use *enum_uses;
   struct typebuilder_layout_cache layouts;
+  /* flatten arrays of typedef'd arrays into one array, as Cyclone DDS 11.1
+     and earlier do (DDS_TOPIC_DESCRIPTOR_LEGACY_FLAT_TYPEDEF_ARRAYS) */
+  bool flat_typedef_arrays;
 };
 
 struct visited_aggrtype {
@@ -989,12 +992,39 @@ static dds_return_t typebuilder_add_type_metadata (struct typebuilder_data *tbd,
          of their own, and their own DHEADER in XCDR2 unless their elements
          are primitive (7.4.3.5). */
       uint32_t bound = 1;
-      for (uint32_t n = 0; n < type->xt._u.array.bounds._length; n++)
-        bound *= type->xt._u.array.bounds._buffer[n];
-      const struct ddsi_type *el_type = type->xt._u.array.c.element_type;
-      enum typebuilder_try_construct elem_tc = typebuilder_tc_for (type->xt._u.array.c.element_flags, el_type, DDSI_XT_TC_ELEMENT);
-      if (tc == TYPEBUILDER_TC_TRIM && elem_tc == TYPEBUILDER_TC_DISCARD)
-        elem_tc = TYPEBUILDER_TC_TRIM;
+      const struct ddsi_type *el_type;
+      enum typebuilder_try_construct elem_tc;
+      if (!tbd->flat_typedef_arrays)
+      {
+        for (uint32_t n = 0; n < type->xt._u.array.bounds._length; n++)
+          bound *= type->xt._u.array.bounds._buffer[n];
+        el_type = type->xt._u.array.c.element_type;
+        elem_tc = typebuilder_tc_for (type->xt._u.array.c.element_flags, el_type, DDSI_XT_TC_ELEMENT);
+        if (tc == TYPEBUILDER_TC_TRIM && elem_tc == TYPEBUILDER_TC_DISCARD)
+          elem_tc = TYPEBUILDER_TC_TRIM;
+      }
+      else
+      {
+        /* As Cyclone DDS 11.1 and earlier, and idlc with
+           -f legacy-flat-typedef-arrays: an array of arrays is flattened
+           into one array of the innermost elements, the length of which is
+           the product of the bounds of all levels, and these elements get
+           the innermost element mode that is not DISCARD */
+        elem_tc = (tc == TYPEBUILDER_TC_TRIM) ? TYPEBUILDER_TC_TRIM : TYPEBUILDER_TC_DISCARD;
+        const struct ddsi_type *arr_type = type;
+        while (true)
+        {
+          for (uint32_t n = 0; n < arr_type->xt._u.array.bounds._length; n++)
+            bound *= arr_type->xt._u.array.bounds._buffer[n];
+          el_type = type_unalias (arr_type->xt._u.array.c.element_type);
+          const enum typebuilder_try_construct el_tc = typebuilder_tc_for (arr_type->xt._u.array.c.element_flags, el_type, DDSI_XT_TC_ELEMENT);
+          if (el_tc != TYPEBUILDER_TC_DISCARD)
+            elem_tc = el_tc;
+          if (el_type->xt._d != DDS_XTypes_TK_ARRAY)
+            break;
+          arr_type = el_type;
+        }
+      }
 
       tb_type->type_code = DDS_OP_VAL_ARR;
       tb_type->args.collection_args.bound = bound;
@@ -2785,14 +2815,23 @@ err:
 
 dds_return_t ddsi_topic_descriptor_from_type (struct ddsi_domaingv *gv, dds_topic_descriptor_t *desc, const struct ddsi_type *type)
 {
+  return ddsi_topic_descriptor_from_type_with_flags (gv, desc, type, 0);
+}
+
+dds_return_t ddsi_topic_descriptor_from_type_with_flags (struct ddsi_domaingv *gv, dds_topic_descriptor_t *desc, const struct ddsi_type *type, uint32_t flags)
+{
   assert (gv);
   assert (desc);
   assert (type);
+
+  if (flags & ~DDS_TOPIC_DESCRIPTOR_FLAGS_MASK)
+    return DDS_RETCODE_BAD_PARAMETER;
 
   dds_return_t ret;
   struct typebuilder_data *tbd;
   if (!(tbd = typebuilder_data_new (gv, type)))
     return DDS_RETCODE_OUT_OF_RESOURCES;
+  tbd->flat_typedef_arrays = (flags & DDS_TOPIC_DESCRIPTOR_LEGACY_FLAT_TYPEDEF_ARRAYS) != 0;
 
   /* Because the top-level type and all its dependencies are resolved, and the caller
      of this function should have a reference to the top-level ddsi_type, we can access

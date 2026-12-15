@@ -8,6 +8,10 @@
 //
 // SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
 
+// This file is also compiled with -f legacy-flat-typedef-arrays, with the
+// module names renamed: list every module of this file in _tb_modules in
+// CMakeLists.txt, or the two compilations define the same symbols.
+
 module TypeBuilderTypes {
 
   enum en { E1, E2 };

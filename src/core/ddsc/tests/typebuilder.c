@@ -14,6 +14,7 @@
 #include "config_env.h"
 
 #include "dds/ddsc/dds_opcodes.h"
+#include "dds/cdr/dds_cdrstream.h"
 #include "dds/ddsrt/align.h"
 #include "dds/ddsrt/heap.h"
 #include "dds/ddsrt/string.h"
@@ -29,6 +30,7 @@
 #include "CdrStreamParamHeader.h"
 #include "TypeBuilderKeylist.h"
 #include "TypeBuilderTypes.h"
+#include "TypeBuilderTypesLegacy.h"
 #include "TypeBuilderLegacyArrays.h"
 #include "CdrStreamNestedArrays.h"
 #include "SerdataData.h"
@@ -231,6 +233,212 @@ CU_Test(ddsc_typebuilder, legacy_flat_typedef_arrays_typeinfo)
   }
 }
 
+/* A descriptor from type information, with and without
+   DDS_TOPIC_DESCRIPTOR_LEGACY_FLAT_TYPEDEF_ARRAYS */
+static dds_topic_descriptor_t *descriptor_with_flags (const dds_topic_descriptor_t *idlc_desc, uint32_t flags)
+{
+  dds_typeinfo_t *type_info = ddsi_typeinfo_deser (idlc_desc->type_information.data, idlc_desc->type_information.sz);
+  CU_ASSERT_NEQ_FATAL (type_info, NULL);
+  dds_topic_descriptor_t *desc;
+  CU_ASSERT_EQ_FATAL (dds_create_topic_descriptor_with_flags (DDS_FIND_SCOPE_LOCAL_DOMAIN, g_participant, type_info, 0, flags, &desc), DDS_RETCODE_OK);
+  dds_free_typeinfo (type_info);
+  return desc;
+}
+
+static bool same_ops (const dds_topic_descriptor_t *a, const dds_topic_descriptor_t *b)
+{
+  return a->m_nops == b->m_nops && memcmp (a->m_ops, b->m_ops, a->m_nops * sizeof (*a->m_ops)) == 0;
+}
+
+/* Flags 0 is dds_create_topic_descriptor, the flag gives the ops of idlc
+   with -f legacy-flat-typedef-arrays, and unknown flags are refused */
+CU_Test(ddsc_typebuilder, create_descriptor_with_flags, .init = typebuilder_init, .fini = typebuilder_fini)
+{
+  const dds_topic_descriptor_t *idlc_desc = &CdrStreamNestedArrays_aoa_s_desc;
+  dds_entity_t topic = dds_create_topic (g_participant, idlc_desc, "TypebuilderWithFlags", NULL, NULL);
+  CU_ASSERT_GT_FATAL (topic, 0);
+  dds_typeinfo_t *type_info = ddsi_typeinfo_deser (idlc_desc->type_information.data, idlc_desc->type_information.sz);
+  CU_ASSERT_NEQ_FATAL (type_info, NULL);
+
+  dds_topic_descriptor_t *plain, *zero, *legacy;
+  CU_ASSERT_EQ_FATAL (dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, g_participant, type_info, 0, &plain), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_create_topic_descriptor_with_flags (DDS_FIND_SCOPE_LOCAL_DOMAIN, g_participant, type_info, 0, 0, &zero), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_create_topic_descriptor_with_flags (DDS_FIND_SCOPE_LOCAL_DOMAIN, g_participant, type_info, 0, DDS_TOPIC_DESCRIPTOR_LEGACY_FLAT_TYPEDEF_ARRAYS, &legacy), DDS_RETCODE_OK);
+  CU_ASSERT (same_ops (plain, idlc_desc));
+  CU_ASSERT (same_ops (zero, idlc_desc));
+  CU_ASSERT (same_ops (legacy, &TypeBuilderLegacyArrays_aoa_s_desc));
+  CU_ASSERT (!same_ops (legacy, idlc_desc));
+  CU_ASSERT_EQ (legacy->m_size, idlc_desc->m_size);
+  CU_ASSERT_EQ (legacy->type_information.sz, idlc_desc->type_information.sz);
+  CU_ASSERT_MEMEQ (legacy->type_information.data, legacy->type_information.sz, idlc_desc->type_information.data, idlc_desc->type_information.sz);
+  dds_delete_topic_descriptor (plain);
+  dds_delete_topic_descriptor (zero);
+  dds_delete_topic_descriptor (legacy);
+
+  dds_topic_descriptor_t original = TypeBuilderTypes_t1_desc;
+  dds_topic_descriptor_t *desc = &original;
+  CU_ASSERT_EQ (dds_create_topic_descriptor_with_flags (DDS_FIND_SCOPE_LOCAL_DOMAIN, g_participant, type_info, 0, DDS_TOPIC_DESCRIPTOR_LEGACY_FLAT_TYPEDEF_ARRAYS << 1, &desc), DDS_RETCODE_BAD_PARAMETER);
+  CU_ASSERT_EQ (desc, &original);
+  CU_ASSERT_EQ (dds_create_topic_descriptor_with_flags (DDS_FIND_SCOPE_LOCAL_DOMAIN, g_participant, type_info, 0, ~DDS_TOPIC_DESCRIPTOR_FLAGS_MASK, &desc), DDS_RETCODE_BAD_PARAMETER);
+  CU_ASSERT_EQ (desc, &original);
+
+  struct ddsi_type *type;
+  topic_type_ref (topic, &type);
+  dds_topic_descriptor_t generated = { 0 };
+  CU_ASSERT_EQ (ddsi_topic_descriptor_from_type_with_flags (gv_from_topic (topic), &generated, type, DDS_TOPIC_DESCRIPTOR_LEGACY_FLAT_TYPEDEF_ARRAYS << 1), DDS_RETCODE_BAD_PARAMETER);
+  topic_type_unref (topic, type);
+
+  dds_free_typeinfo (type_info);
+  CU_ASSERT_EQ_FATAL (dds_delete (topic), DDS_RETCODE_OK);
+}
+
+/* With the flag, the XCDR2 bytes are those of Cyclone DDS 11.1, which leave
+   out the DHEADERs of the levels; XCDR1 is the same either way */
+CU_Test(ddsc_typebuilder, legacy_flat_typedef_arrays_bytes, .init = typebuilder_init, .fini = typebuilder_fini)
+{
+#define I32(v) (v),0,0,0
+  static const uint8_t aoa_i_legacy[] = { I32(1), I32(2), I32(3), I32(4), I32(5), I32(6) };
+  static const uint8_t aoa_i_nested[] = { I32(0x18), I32(1), I32(2), I32(3), I32(4), I32(5), I32(6) };
+  static const uint8_t aoa_s_legacy[] = {
+    I32(0x32),
+    I32(2), 'a',0, 0,0, I32(3), 'b','b',0, 0, I32(4), 'c','c','c',0, I32(5), 'd','d','d','d',0, 0,0,0,
+    I32(2), 'e',0, 0,0, I32(2), 'f',0
+  };
+  static const uint8_t aoa_s_nested[] = {
+    I32(0x3e),
+    I32(0x0f), I32(2), 'a',0, 0,0, I32(3), 'b','b',0, 0,
+    I32(0x11), I32(4), 'c','c','c',0, I32(5), 'd','d','d','d',0, 0,0,0,
+    I32(0x0e), I32(2), 'e',0, 0,0, I32(2), 'f',0
+  };
+#undef I32
+  static const CdrStreamNestedArrays_aoa_i aoa_i = { { { 1, 2 }, { 3, 4 }, { 5, 6 } } };
+  static const CdrStreamNestedArrays_aoa_s aoa_s = { { { "a", "bb" }, { "ccc", "dddd" }, { "e", "f" } } };
+  static const struct {
+    const dds_topic_descriptor_t *idlc_desc;
+    const void *sample;
+    const uint8_t *legacy, *nested;
+    size_t legacy_size, nested_size;
+  } tests[] = {
+    { &CdrStreamNestedArrays_aoa_i_desc, &aoa_i, aoa_i_legacy, aoa_i_nested, sizeof (aoa_i_legacy), sizeof (aoa_i_nested) },
+    { &CdrStreamNestedArrays_aoa_s_desc, &aoa_s, aoa_s_legacy, aoa_s_nested, sizeof (aoa_s_legacy), sizeof (aoa_s_nested) }
+  };
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    tprintf ("%s\n", tests[i].idlc_desc->m_typename);
+    dds_entity_t topic = dds_create_topic (g_participant, tests[i].idlc_desc, "TypebuilderLegacyBytes", NULL, NULL);
+    CU_ASSERT_GT_FATAL (topic, 0);
+    dds_topic_descriptor_t *descs[2] = { descriptor_with_flags (tests[i].idlc_desc, 0), descriptor_with_flags (tests[i].idlc_desc, DDS_TOPIC_DESCRIPTOR_LEGACY_FLAT_TYPEDEF_ARRAYS) };
+    dds_ostreamLE_t xcdr1[2];
+    for (int legacy = 0; legacy <= 1; legacy++)
+    {
+      struct dds_cdrstream_desc desc;
+      CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, descs[legacy]), DDS_RETCODE_OK);
+      dds_ostreamLE_t os;
+      dds_ostreamLE_init (&os, a, 0, DDSI_RTPS_CDR_ENC_VERSION_2);
+      CU_ASSERT_FATAL (dds_stream_write_sampleLE (&os, a, tests[i].sample, &desc));
+      if (legacy)
+        CU_ASSERT_MEMEQ (os.x.m_buffer, os.x.m_index, tests[i].legacy, tests[i].legacy_size);
+      else
+        CU_ASSERT_MEMEQ (os.x.m_buffer, os.x.m_index, tests[i].nested, tests[i].nested_size);
+      dds_ostreamLE_fini (&os, a);
+      dds_ostreamLE_init (&xcdr1[legacy], a, 0, DDSI_RTPS_CDR_ENC_VERSION_1);
+      CU_ASSERT_FATAL (dds_stream_write_sampleLE (&xcdr1[legacy], a, tests[i].sample, &desc));
+      dds_cdrstream_desc_fini (&desc, a);
+    }
+    CU_ASSERT_MEMEQ (xcdr1[0].x.m_buffer, xcdr1[0].x.m_index, xcdr1[1].x.m_buffer, xcdr1[1].x.m_index);
+    for (int legacy = 0; legacy <= 1; legacy++)
+    {
+      dds_ostreamLE_fini (&xcdr1[legacy], a);
+      dds_delete_topic_descriptor (descs[legacy]);
+    }
+    CU_ASSERT_EQ_FATAL (dds_delete (topic), DDS_RETCODE_OK);
+  }
+}
+
+/* TypeBuilderLegacyArrays::aoa_s made with the Dynamic Type API, which has
+   the type information of the type made by idlc */
+static dds_typeinfo_t *legacy_aoa_s_dynamic_typeinfo (dds_dynamic_type_t *t)
+{
+  dds_dynamic_type_t str = dds_dynamic_type_create (g_participant, (dds_dynamic_type_descriptor_t) {
+    .kind = DDS_DYNAMIC_STRING8, .name = "str", .bounds = (uint32_t[]) { 4 }, .num_bounds = 1 });
+  dds_dynamic_type_t inner = dds_dynamic_type_create (g_participant, (dds_dynamic_type_descriptor_t) {
+    .kind = DDS_DYNAMIC_ARRAY, .name = "inner", .element_type = DDS_DYNAMIC_TYPE_SPEC (str), .bounds = (uint32_t[]) { 2 }, .num_bounds = 1 });
+  dds_dynamic_type_t s2 = dds_dynamic_type_create (g_participant, (dds_dynamic_type_descriptor_t) {
+    .kind = DDS_DYNAMIC_ALIAS, .name = "TypeBuilderLegacyArrays::s2", .base_type = DDS_DYNAMIC_TYPE_SPEC (inner) });
+  dds_dynamic_type_t outer = dds_dynamic_type_create (g_participant, (dds_dynamic_type_descriptor_t) {
+    .kind = DDS_DYNAMIC_ARRAY, .name = "outer", .element_type = DDS_DYNAMIC_TYPE_SPEC (s2), .bounds = (uint32_t[]) { 3 }, .num_bounds = 1 });
+  *t = dds_dynamic_type_create (g_participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "TypeBuilderLegacyArrays::aoa_s" });
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (t, DDS_DYNAMIC_TYPE_EXT_FINAL), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (t, DDS_DYNAMIC_MEMBER_ID (outer, "x1", 0)), DDS_RETCODE_OK);
+  dds_typeinfo_t *type_info;
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_register (t, &type_info), DDS_RETCODE_OK);
+  ddsi_typeinfo_t *idlc_ti = ddsi_typeinfo_deser (TypeBuilderLegacyArrays_aoa_s_desc.type_information.data, TypeBuilderLegacyArrays_aoa_s_desc.type_information.sz);
+  CU_ASSERT_NEQ_FATAL (idlc_ti, NULL);
+  CU_ASSERT_EQ (ddsi_typeid_compare (ddsi_typeinfo_complete_typeid ((const ddsi_typeinfo_t *) type_info), ddsi_typeinfo_complete_typeid (idlc_ti)), 0);
+  ddsi_typeinfo_fini (idlc_ti);
+  ddsrt_free (idlc_ti);
+  return type_info;
+}
+
+/* A writer of a type built with the Dynamic Type API and a descriptor with
+   the flag interoperates in XCDR2 with a reader of the same type generated
+   by idlc with -f legacy-flat-typedef-arrays; without the flag, the reader
+   drops the data */
+CU_Test(ddsc_typebuilder, legacy_flat_typedef_arrays_interop, .init = typebuilder_init, .fini = typebuilder_fini)
+{
+  static const TypeBuilderLegacyArrays_aoa_s sample = { { { "a", "bb" }, { "ccc", "dddd" }, { "e", "f" } } };
+  dds_dynamic_type_t dtype;
+  dds_typeinfo_t *type_info = legacy_aoa_s_dynamic_typeinfo (&dtype);
+  for (int legacy = 1; legacy >= 0; legacy--)
+  {
+    char topic_name[100];
+    tprintf ("%s flag\n", legacy ? "with" : "without");
+    create_unique_topic_name ("ddsc_typebuilder", topic_name, sizeof (topic_name));
+    dds_topic_descriptor_t *desc;
+    CU_ASSERT_EQ_FATAL (dds_create_topic_descriptor_with_flags (DDS_FIND_SCOPE_LOCAL_DOMAIN, g_participant, type_info, 0,
+      legacy ? DDS_TOPIC_DESCRIPTOR_LEGACY_FLAT_TYPEDEF_ARRAYS : 0, &desc), DDS_RETCODE_OK);
+    CU_ASSERT_EQ (same_ops (desc, &TypeBuilderLegacyArrays_aoa_s_desc), legacy);
+    const dds_entity_t wr_topic = dds_create_topic (g_participant, desc, topic_name, NULL, NULL);
+    CU_ASSERT_GT_FATAL (wr_topic, 0);
+    const dds_entity_t rd_topic = dds_create_topic (g_participant, &TypeBuilderLegacyArrays_aoa_s_desc, topic_name, NULL, NULL);
+    CU_ASSERT_GT_FATAL (rd_topic, 0);
+    dds_qos_t *qos = dds_create_qos ();
+    dds_qset_reliability (qos, DDS_RELIABILITY_RELIABLE, DDS_INFINITY);
+    dds_qset_data_representation (qos, 1, (dds_data_representation_id_t[]) { DDS_DATA_REPRESENTATION_XCDR2 });
+    const dds_entity_t wr = dds_create_writer (g_participant, wr_topic, qos, NULL);
+    CU_ASSERT_GT_FATAL (wr, 0);
+    const dds_entity_t rd = dds_create_reader (g_participant, rd_topic, qos, NULL);
+    CU_ASSERT_GT_FATAL (rd, 0);
+    dds_delete_qos (qos);
+    dds_publication_matched_status_t pm;
+    CU_ASSERT_EQ_FATAL (dds_get_publication_matched_status (wr, &pm), DDS_RETCODE_OK);
+    CU_ASSERT_EQ (pm.current_count, 1);
+
+    CU_ASSERT_EQ_FATAL (dds_write (wr, &sample), DDS_RETCODE_OK);
+    void *ptrs[1] = { NULL };
+    dds_sample_info_t si;
+    const dds_return_t n = dds_take (rd, ptrs, &si, 1, 1);
+    CU_ASSERT_EQ_FATAL (n, legacy ? 1 : 0);
+    if (n > 0)
+    {
+      const TypeBuilderLegacyArrays_aoa_s *s = ptrs[0];
+      CU_ASSERT (si.valid_data);
+      for (int j = 0; j < 3; j++)
+        for (int k = 0; k < 2; k++)
+          CU_ASSERT_STREQ (s->x1[j][k], sample.x1[j][k]);
+      dds_return_loan (rd, ptrs, n);
+    }
+    CU_ASSERT_EQ_FATAL (dds_delete (rd), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_delete (wr), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_delete (rd_topic), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_delete (wr_topic), DDS_RETCODE_OK);
+    dds_delete_topic_descriptor (desc);
+  }
+  dds_free_typeinfo (type_info);
+  dds_dynamic_type_unref (&dtype);
+}
+
 CU_Test(ddsc_typebuilder, create_descriptor_error_preserves_output, .init = typebuilder_init, .fini = typebuilder_fini)
 {
   dds_topic_descriptor_t original = TypeBuilderTypes_t1_desc;
@@ -283,7 +491,7 @@ CU_Test(ddsc_typebuilder, union_key_rule_matrix)
   assert_key_names (&TypeBuilderTypes_t73_desc, 1, t73_keys);
 }
 
-static void check_topic_desc (const dds_topic_descriptor_t *desc)
+static void check_topic_desc_flags (const dds_topic_descriptor_t *desc, uint32_t flags)
 {
   char topic_name[100];
   dds_return_t ret;
@@ -300,7 +508,7 @@ static void check_topic_desc (const dds_topic_descriptor_t *desc)
   // generate a topic descriptor
   topic_type_ref (topic, &type);
   generated_desc = dds_alloc (sizeof (*generated_desc));
-  ret = ddsi_topic_descriptor_from_type (gv_from_topic (topic), generated_desc, type);
+  ret = ddsi_topic_descriptor_from_type_with_flags (gv_from_topic (topic), generated_desc, type, flags);
   CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
 
   // check
@@ -366,9 +574,80 @@ static void check_topic_desc (const dds_topic_descriptor_t *desc)
   tprintf ("\n");
 }
 
+static void check_topic_desc (const dds_topic_descriptor_t *desc)
+{
+  check_topic_desc_flags (desc, 0);
+}
+
 CU_Theory((const dds_topic_descriptor_t *desc), ddsc_typebuilder, topic_desc, .init = typebuilder_init, .fini = typebuilder_fini)
 {
   check_topic_desc (desc);
+}
+
+/* With DDS_TOPIC_DESCRIPTOR_LEGACY_FLAT_TYPEDEF_ARRAYS the type builder
+   flattens arrays of typedef'd arrays as idlc does with
+   -f legacy-flat-typedef-arrays, and as both did in Cyclone DDS 11.1 and
+   earlier: the same datapoints as topic_desc, with the types of
+   TypeBuilderTypes.idl compiled with that option (with Legacy appended to
+   the module names), and those of TypeBuilderLegacyArrays.idl. The others
+   have no arrays of arrays. The ops of an external array union case differ
+   from those of idlc 11.1 in the size in the JEQ4 instruction, which the
+   deserializer does not use: idlc now gives the size of the innermost
+   elements of the flattened array there, as the type builder always did. */
+#define D(n) TypeBuilderTypesLegacy_ ## n ## _desc
+CU_TheoryDataPoints (ddsc_typebuilder, legacy_flat_topic_desc) = {
+  CU_DataPoints (const dds_topic_descriptor_t *,
+                 &D(t1), &D(t2), &D(t3), &D(t4), &D(t5), &D(t6), &D(t7), &D(t8),
+                 &D(t9), &D(t10), &D(t11), &D(t12), &D(t13), &D(t14), &D(t15), &D(t16),
+                 &D(t17), &D(t18), &D(t19), &D(t20), &D(t21), &D(t22), &D(t23), &D(t24),
+                 &D(t25), &D(t26), &D(t27), &D(t28), &D(t29), &D(t30), &D(t31), &D(t32),
+                 &D(t33), &D(t34), &D(t35), &D(t36), &D(t37), &D(t38), /* TODO &D(t39), */
+                 &D(t40), &D(t41), &D(t42), &D(t43), &D(t44), &D(t45), &D(t46), &D(t47),
+                 &D(t48), &D(t49), &D(t50), &D(t51), &D(t52), &D(t53), &D(t54), &D(t55),
+                 &D(t56), &D(t57), &D(t58), &D(t59), &D(t60), &D(t61), &D(t62),
+                 &D(t63), &D(t64), &D(t65), &D(t66), &D(t67), &D(t68), &D(t69),
+                 &D(t70), &D(t71), &D(t72), &D(t73), &D(t74), &D(t83), &D(t84), &D(t85_reader), &D(t86), &D(t88_enums),
+                 &D(EmptyExternal), &SerdataKeyStringBounded_desc, &SerdataEmptyExternalFinal_desc, &SerdataOnlyEmptyExternal_desc,
+                 &CdrStreamKeySize_shared_union_key_desc, &CdrStreamKeySize_shared_union_key_offsets_desc,
+                 &CdrStreamMutable_newer_desc, &CdrStreamMutable_declared_desc,
+                 &TypeBuilderKeylist_selected_first_desc, &TypeBuilderKeylist_ordinary_first_desc,
+                 &TypeBuilderTrimLegacy_unbounded_desc,
+                 &TypeBuilderAggregateTryConstructLegacy_t_desc, &TypeBuilderAggregateTryConstructLegacy_cu_desc,
+                 &TypeBuilderAggregateTryConstructLegacy_tu_desc, &TypeBuilderAggregateTryConstructLegacy_tm_desc,
+                 &TypeBuilderArrayTryConstructLegacy_t_desc, &TypeBuilderArrayTryConstructLegacy_q_desc,
+                 &TypeBuilderArrayTryConstructLegacy_qt_desc, &TypeBuilderArrayTryConstructLegacy_u_desc,
+                 &TypeBuilderArrayTryConstructLegacy_tu_desc, &TypeBuilderArrayTryConstructLegacy_ut_desc,
+                 &TypeBuilderArrayTcNestedLegacy_s_desc,
+                 &TypeBuilderNestedCollectionKeyLegacy_inner_desc, &TypeBuilderNestedCollectionKeyLegacy_t_desc,
+                 &TypeBuilderNestedCollectionKeyLegacy_tk_desc,
+                 &TypeBuilderNestedArraysLegacy_aoa_desc, &TypeBuilderNestedArraysLegacy_levels_desc,
+                 &TypeBuilderNestedArraysLegacy_seqs_desc, &TypeBuilderNestedArraysLegacy_tu_desc,
+                 &TypeBuilderNestedArraysLegacy_key_desc, &TypeBuilderNestedArraysLegacy_keyarr_desc,
+                 &TypeBuilderNestedArraysLegacy_inner_desc, &TypeBuilderNestedArraysLegacy_nonkey_desc,
+                 &TypeBuilderNestedArraysLegacy_opt_desc, &TypeBuilderNestedArraysLegacy_app_desc,
+                 &TypeBuilderNestedArraysLegacy_mut_desc, &TypeBuilderNestedArraysLegacy_md_desc,
+                 &TypeBuilderNestedArraysLegacy_tc_desc,
+                 &TypeBuilderExternalArrayCasesLegacy_t_desc,
+                 &TypeBuilderUnionLabelOrderLegacy_ul_desc, &TypeBuilderUnionLabelOrderLegacy_uu_desc,
+                 &TypeBuilderUnionLabelOrderLegacy_us_desc, &TypeBuilderUnionLabelOrderLegacy_ue_desc,
+                 &TypeBuilderUnionLabelOrderLegacy_uc_desc, &TypeBuilderUnionLabelOrderLegacy_uo_desc,
+                 &TypeBuilderUnionLabelOrderLegacy_ub_desc, &TypeBuilderUnionLabelOrderLegacy_s_desc,
+                 &TypeBuilderLegacyArrays_sq_desc, &TypeBuilderLegacyArrays_aoa_i_desc,
+                 &TypeBuilderLegacyArrays_aoa_s_desc, &TypeBuilderLegacyArrays_aoa_str_desc,
+                 &TypeBuilderLegacyArrays_align_desc, &TypeBuilderLegacyArrays_opt_desc,
+                 &TypeBuilderLegacyArrays_mut_desc, &TypeBuilderLegacyArrays_key_o_desc,
+                 &TypeBuilderLegacyArrays_key_i_desc, &TypeBuilderLegacyArrays_skip_desc,
+                 &TypeBuilderLegacyArrays_md_i_desc, &TypeBuilderLegacyArrays_md_s_desc,
+                 &TypeBuilderLegacyArrays_levels_desc, &TypeBuilderLegacyArrays_seqs_desc,
+                 &TypeBuilderLegacyArrays_u_desc, &TypeBuilderLegacyArrays_tu_desc,
+                 &TypeBuilderLegacyArrays_key_desc, &TypeBuilderLegacyArrays_app_desc,
+                 &TypeBuilderLegacyArrays_tc_desc ),
+};
+#undef D
+
+CU_Theory((const dds_topic_descriptor_t *desc), ddsc_typebuilder, legacy_flat_topic_desc, .init = typebuilder_init, .fini = typebuilder_fini)
+{
+  check_topic_desc_flags (desc, DDS_TOPIC_DESCRIPTOR_LEGACY_FLAT_TYPEDEF_ARRAYS);
 }
 
 /* Key members declared in a derived struct need -f derived-keys in idlc and

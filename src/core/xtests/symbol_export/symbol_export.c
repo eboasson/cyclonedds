@@ -178,6 +178,7 @@ int main (int argc, char **argv)
   dds_find_topic (0, 1, ptr, ptr, 0);
   dds_find_topic_scoped (0, 1, ptr, 0);
   dds_create_topic_descriptor (0, 1, ptr, 0, ptr);
+  dds_create_topic_descriptor_with_flags (0, 1, ptr, 0, 0, ptr);
   dds_delete_topic_descriptor (ptr);
   dds_get_name (1, ptr, 0);
   dds_get_type_name (1, ptr, 0);
@@ -801,6 +802,7 @@ int main (int argc, char **argv)
 #ifdef DDS_HAS_TYPELIB
   // ddsi/ddsi_typebuilder.h
   ddsi_topic_descriptor_from_type (ptr, ptr2, ptr3);
+  ddsi_topic_descriptor_from_type_with_flags (ptr, ptr2, ptr3, 0);
   ddsi_topic_descriptor_fini (ptr);
 #endif
 

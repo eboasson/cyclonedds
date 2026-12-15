@@ -443,7 +443,12 @@ these arrays as versions up to 11.1 do, for XCDR2 compatibility with them.
 It changes only the serializer instructions of the topic descriptors of that
 invocation, not the type information, the C types or the keys, so it should
 be used for all IDL of a system or for none. Types built at run time use the
-encoding of the specification.
+encoding of the specification, unless their topic descriptor is built with
+`dds_create_topic_descriptor_with_flags` and the flag
+`DDS_TOPIC_DESCRIPTOR_LEGACY_FLAT_TYPEDEF_ARRAYS`, which gives the same
+serializer instructions as the `idlc` option. Topics that Cyclone creates
+itself from discovered types, such as with `dds_find_topic`, and the Python
+binding always use the encoding of the specification.
 
 The data representations that `@data_representation` allows for a type, or
 for its module, also restrict every type that contains it, at any depth, as
