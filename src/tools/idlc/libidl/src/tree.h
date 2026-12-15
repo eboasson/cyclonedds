@@ -309,4 +309,28 @@ idl_retcode_t
 idl_set_xcdr2_is_default(
   void *node);
 
+/* The data representations allowed for a type and for the types reachable
+   from it (see idl_effective_data_representations) */
+typedef struct idl_reachable_data_representations {
+  /* allowed for the type itself */
+  allowable_data_representations_t own;
+  /* allowed for the type and every type reachable from it, or, if none
+     remains, for the types up to and including emptied_by */
+  allowable_data_representations_t effective;
+  /* if some representation remains: first reachable type that excludes
+     one of XCDR1 and XCDR2 that the type allows itself and that does not
+     remain, or NULL if there is none; only these two representations
+     change what a topic of the type can use */
+  const void *narrowed_by;
+  /* reachable type that does not allow any of the representations that
+     remain, and those that remained, or NULL and 0 */
+  const void *emptied_by;
+  allowable_data_representations_t remaining;
+} idl_reachable_data_representations_t;
+
+idl_retcode_t
+idl_reachable_data_representations(
+  const void *node,
+  idl_reachable_data_representations_t *reps);
+
 #endif /* TREE_H */

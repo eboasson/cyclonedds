@@ -1780,6 +1780,135 @@ CU_Test(idl_annotation, data_representation)
   }
 }
 
+/* An object of a type is encoded in one data representation together with
+   the objects it contains (XTypes 1.3, 7.3.1.2.1.15), so a type allows only
+   the representations that the types reachable from it allow as well */
+typedef struct effective_rep_test {
+  const char *s;
+  idl_retcode_t ret;
+  uint32_t warnings;
+  allowable_data_representations_t reps[4]; /* structs and unions, in declaration order */
+  size_t i;
+} effective_rep_test_t;
+
+static uint32_t nested_data_representation_warnings;
+
+static bool count_nested_data_representation_warning(idl_warning_t warning)
+{
+  if (warning == IDL_WARN_NESTED_DATA_REPRESENTATION)
+    nested_data_representation_warnings++;
+  return false;
+}
+
+static idl_retcode_t
+test_effective_rep(
+  const idl_pstate_t* pstate,
+  const bool revisit,
+  const idl_path_t* path,
+  const void* node,
+  void* user_data)
+{
+  (void) pstate;
+  (void) revisit;
+  (void) path;
+
+  effective_rep_test_t *test = (effective_rep_test_t*)user_data;
+  CU_ASSERT_FATAL (test->i < sizeof (test->reps) / sizeof (test->reps[0]));
+  allowable_data_representations_t
+    effective = idl_effective_data_representations(node),
+    expected = test->reps[test->i++];
+  printf ("  %s: %"PRIx32" (expected %"PRIx32")\n", idl_identifier(node), effective, expected);
+  CU_ASSERT_EQ (expected, effective);
+  return IDL_RETCODE_OK;
+}
+
+CU_Test(idl_annotation, effective_data_representation)
+{
+  static const effective_rep_test_t tests[] = {
+    // a member type narrows the topic type, which gets a warning
+    {"@final @data_representation(XCDR2) struct In { long x; }; @final struct Out { In i; };",
+     IDL_RETCODE_OK, 1, {XCDR2, XCDR2} },
+    // no warning for a nested type, nor for a type that only allows what
+    // its members allow
+    {"@nested @data_representation(XCDR2) struct In { long x; }; @nested struct Mid { In i; }; @data_representation(XCDR2) struct Out { Mid m; };",
+     IDL_RETCODE_OK, 0, {XCDR2, XCDR2, XCDR2} },
+    {"struct In { long x; }; struct Out { In i; };",
+     IDL_RETCODE_OK, 0, {DEFAULT, DEFAULT} },
+    // through the module of the member type
+    {"@data_representation(XCDR2) module m { struct In { long x; }; }; struct Out { m::In i; };",
+     IDL_RETCODE_OK, 1, {XCDR2, XCDR2} },
+    // through aliases, arrays and sequences
+    {"@data_representation(XCDR2) struct In { long x; }; typedef In A; typedef A B[2]; typedef sequence<B> C; struct Out { C c; };",
+     IDL_RETCODE_OK, 1, {XCDR2, XCDR2} },
+    {"@data_representation(XML|XCDR2) struct In { long x; }; struct Out { sequence<In> s; };",
+     IDL_RETCODE_OK, 1, {XML | XCDR2, XML | XCDR2} },
+    // without a warning, as only XML is lost, which does not change what a
+    // topic of the type does
+    {"@data_representation(XCDR1|XCDR2) struct In { long x; }; struct Out { In a[3]; };",
+     IDL_RETCODE_OK, 0, {XCDR1 | XCDR2, XCDR1 | XCDR2} },
+    {"@data_representation(XCDR2) struct In { long x; }; @data_representation(XCDR2|XML) struct Out { In i; };",
+     IDL_RETCODE_OK, 0, {XCDR2, XCDR2} },
+    // one member loses only XML, the other XCDR1
+    {"@data_representation(XCDR1|XCDR2) struct P { long x; }; @data_representation(XCDR2) struct Q { long x; }; struct Out { P p; Q q; };",
+     IDL_RETCODE_OK, 1, {XCDR1 | XCDR2, XCDR2, XCDR2} },
+    // through a union case, and the module of the enum of a discriminator
+    {"@data_representation(XCDR1) struct In { long x; }; union U switch (long) { case 1: In i; };",
+     IDL_RETCODE_OK, 1, {XCDR1, XCDR1} },
+    {"@data_representation(XCDR2) module m { enum E { E0, E1 }; }; union U switch (m::E) { case m::E0: long x; };",
+     IDL_RETCODE_OK, 1, {XCDR2} },
+    // through a base type
+    {"@data_representation(XCDR2) struct B { long x; }; struct D : B { long y; };",
+     IDL_RETCODE_OK, 1, {XCDR2, XCDR2} },
+    // through a forward declaration of a type defined later
+    {"struct In; struct Out { sequence<In> s; }; @data_representation(XCDR2) struct In { long x; };",
+     IDL_RETCODE_OK, 1, {XCDR2, XCDR2} },
+    // the types of a cycle all allow the same, whichever is the topic, with
+    // a warning for A, which loses XCDR1, but not for B, which loses XML
+    {"struct B; @data_representation(XCDR1|XCDR2) struct A { sequence<B> b; }; @data_representation(XCDR2|XML) struct B { sequence<A> a; };",
+     IDL_RETCODE_OK, 1, {XCDR2, XCDR2} },
+    // the type itself allows only XCDR1, its member only XCDR2
+    {"@data_representation(XCDR2) struct In { long x; }; @data_representation(XCDR1) struct Out { In i; };",
+     IDL_RETCODE_SEMANTIC_ERROR },
+    {"@data_representation(XCDR2) struct In { long x; }; @data_representation(XCDR1) union U switch (long) { case 1: In i; };",
+     IDL_RETCODE_SEMANTIC_ERROR },
+    // two members that allow different representations each
+    {"@data_representation(XCDR1|XCDR2) struct A { long x; }; @data_representation(XCDR2|XML) struct B { long x; }; @data_representation(XCDR1|XML) struct C { A a; B b; };",
+     IDL_RETCODE_SEMANTIC_ERROR },
+    {"@data_representation(XCDR1) struct A { long x; }; @data_representation(XCDR2) struct B { long x; }; struct C { A a; B b; };",
+     IDL_RETCODE_SEMANTIC_ERROR },
+    // no known data representation
+    {"@data_representation(8) struct S { long x; };",
+     IDL_RETCODE_SEMANTIC_ERROR }
+  };
+
+  for (size_t i = 0; i < sizeof(tests)/sizeof(tests[0]); i++) {
+    effective_rep_test_t test = tests[i];
+    idl_pstate_t *pstate = NULL;
+    printf ("%s\n", test.s);
+    idl_retcode_t ret = idl_create_pstate(IDL_FLAG_ANNOTATIONS, NULL, &pstate);
+    CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
+    pstate->config.default_extensibility = IDL_FINAL;
+    pstate->track_warning = &count_nested_data_representation_warning;
+    nested_data_representation_warnings = 0;
+    ret = idl_parse_string(pstate, test.s);
+    CU_ASSERT_EQ (ret, test.ret);
+    if (ret == IDL_RETCODE_OK) {
+      CU_ASSERT_EQ (nested_data_representation_warnings, test.warnings);
+      idl_visitor_t visitor;
+      memset(&visitor, 0, sizeof(visitor));
+      visitor.visit = IDL_STRUCT | IDL_UNION;
+      visitor.accept[IDL_ACCEPT_STRUCT] = &test_effective_rep;
+      visitor.accept[IDL_ACCEPT_UNION] = &test_effective_rep;
+      (void) idl_visit(pstate, pstate->root, &visitor, &test);
+      size_t n = 0;
+      while (n < sizeof (test.reps) / sizeof (test.reps[0]) && test.reps[n] != 0)
+        n++;
+      CU_ASSERT_EQ (test.i, n);
+    }
+    idl_delete_pstate(pstate);
+  }
+}
+
 #undef U
 #undef S
 #undef M

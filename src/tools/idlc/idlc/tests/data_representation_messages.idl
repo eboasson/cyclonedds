@@ -1,0 +1,46 @@
+// Copyright(c) 2026 ZettaScale Technology and others
+//
+// This program and the accompanying materials are made available under the
+// terms of the Eclipse Public License v. 2.0 which is available at
+// http://www.eclipse.org/legal/epl-2.0, or the Eclipse Distribution License
+// v. 1.0 which is available at
+// http://www.eclipse.org/org/documents/edl-v10.php.
+//
+// SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
+
+// Types for the texts of the diagnostics about data representations, one
+// case per macro, as an error ends the compilation
+
+#if defined(NARROWED)
+// P removes only XML, which does not change what a topic of the type can
+// use, Q removes XCDR1
+@final @nested @data_representation(XCDR1|XCDR2) struct P { long x; };
+@final @nested @data_representation(XCDR2) struct Q { long x; };
+@final struct PQ { P p; Q q; };
+@final struct OnlyP { P p; };
+@final @data_representation(XCDR2|XML) struct OnlyQ { Q q; };
+
+#elif defined(MEMBER)
+@final @nested @data_representation(XCDR2) struct In { long x; };
+@final @data_representation(XCDR1) struct Out { In i; };
+
+#elif defined(MEMBERS)
+@final @nested @data_representation(XCDR1|XCDR2) struct A { long x; };
+@final @nested @data_representation(XCDR2|XML) struct B { long x; };
+@final @data_representation(XCDR1|XML) struct C { A a; B b; };
+
+#elif defined(UNKNOWN)
+@final @data_representation(8) struct S { long x; };
+
+#elif defined(KEYLIST)
+// with -f keylist only a struct with a keylist is a topic type
+@data_representation(XCDR2) module m { struct In { long x; }; };
+struct Topic { long k; m::In i; };
+#pragma keylist Topic k
+struct NotTopic { long k; m::In i; };
+
+#elif defined(INCLUDE)
+// the warning is for the types in this file, not for Out in the included one
+#include "nested_data_representation.idl"
+@final struct Main { In i; };
+#endif

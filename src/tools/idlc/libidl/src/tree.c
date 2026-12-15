@@ -1035,6 +1035,174 @@ allowable_data_representations_t idl_allowable_data_representations(const void *
     idl_data_representation_value(node) : idl_allowable_data_representations(idl_parent(node));
 }
 
+/* Set of visited nodes for a walk over the types reachable from a type,
+   using open addressing on the node addresses. */
+struct reachable_set {
+  const void **nodes;
+  size_t size, count;
+};
+
+static size_t reachable_set_slot(const struct reachable_set *set, const void *node)
+{
+  /* size is a power of two */
+  size_t i = ((uintptr_t)node >> 4) * (size_t)0x9e3779b1u;
+  i &= set->size - 1;
+  while (set->nodes[i] != NULL && set->nodes[i] != node)
+    i = (i + 1) & (set->size - 1);
+  return i;
+}
+
+static idl_retcode_t reachable_set_add(struct reachable_set *set, const void *node, bool *added)
+{
+  if (2 * (set->count + 1) > set->size) {
+    struct reachable_set grown = { NULL, set->size ? 2 * set->size : 32, set->count };
+    if (!(grown.nodes = idl_calloc(grown.size, sizeof(*grown.nodes))))
+      return IDL_RETCODE_NO_MEMORY;
+    for (size_t i = 0; i < set->size; i++)
+      if (set->nodes[i] != NULL)
+        grown.nodes[reachable_set_slot(&grown, set->nodes[i])] = set->nodes[i];
+    idl_free(set->nodes);
+    *set = grown;
+  }
+  size_t i = reachable_set_slot(set, node);
+  if ((*added = (set->nodes[i] == NULL))) {
+    set->nodes[i] = node;
+    set->count++;
+  }
+  return IDL_RETCODE_OK;
+}
+
+typedef bool (*reachable_visit_t)(const void *node, void *arg);
+
+struct reachable_walk {
+  struct reachable_set visited;
+  reachable_visit_t visit;
+  void *arg;
+  bool stop;
+};
+
+/* Calls walk->visit once for every struct, union, enum and bitmask reachable
+   from NODE, depth-first in declaration order, until it returns false.
+   The edges are those of the type itself, not of its scope: an alias to its
+   type (an alias itself is not visited), a sequence to its element type, a forward declaration to its
+   definition, a struct to its base and the types of its members, and a union
+   to its discriminator type and the types of its cases. */
+static idl_retcode_t walk_reachable_type(struct reachable_walk *walk, const void *node)
+{
+  idl_retcode_t ret;
+  bool added;
+
+  while (node != NULL && (idl_is_alias(node) || idl_is_forward(node) || idl_is_sequence(node)))
+    node = idl_type_spec(node);
+  /* a forward declaration without a definition has no type */
+  if (node == NULL || !(idl_is_struct(node) || idl_is_union(node) || idl_is_enum(node) || idl_is_bitmask(node)))
+    return IDL_RETCODE_OK;
+  if ((ret = reachable_set_add(&walk->visited, node, &added)) != IDL_RETCODE_OK || !added)
+    return ret;
+  if (!walk->visit(node, walk->arg)) {
+    walk->stop = true;
+    return IDL_RETCODE_OK;
+  }
+
+  if (idl_is_struct(node)) {
+    const idl_struct_t *_struct = node;
+    const idl_member_t *member;
+    if (_struct->inherit_spec && (ret = walk_reachable_type(walk, _struct->inherit_spec->base)) != IDL_RETCODE_OK)
+      return ret;
+    IDL_FOREACH(member, _struct->members) {
+      if (walk->stop)
+        break;
+      if ((ret = walk_reachable_type(walk, member->type_spec)) != IDL_RETCODE_OK)
+        return ret;
+    }
+  } else if (idl_is_union(node)) {
+    const idl_union_t *_union = node;
+    const idl_case_t *_case;
+    if ((ret = walk_reachable_type(walk, _union->switch_type_spec->type_spec)) != IDL_RETCODE_OK)
+      return ret;
+    IDL_FOREACH(_case, _union->cases) {
+      if (walk->stop)
+        break;
+      if ((ret = walk_reachable_type(walk, _case->type_spec)) != IDL_RETCODE_OK)
+        return ret;
+    }
+  }
+  return IDL_RETCODE_OK;
+}
+
+static idl_retcode_t walk_reachable(const void *root, reachable_visit_t visit, void *arg)
+{
+  struct reachable_walk walk = { { NULL, 0, 0 }, visit, arg, false };
+  idl_retcode_t ret = walk_reachable_type(&walk, root);
+  idl_free(walk.visited.nodes);
+  return ret;
+}
+
+#define KNOWN_DATA_REPRESENTATIONS \
+  (IDL_DATAREPRESENTATION_FLAG_XCDR1 | IDL_DATAREPRESENTATION_FLAG_XML | IDL_DATAREPRESENTATION_FLAG_XCDR2)
+#define XCDR_DATA_REPRESENTATIONS \
+  (IDL_DATAREPRESENTATION_FLAG_XCDR1 | IDL_DATAREPRESENTATION_FLAG_XCDR2)
+
+static bool reachable_data_representations_visit(const void *node, void *varg)
+{
+  idl_reachable_data_representations_t *reps = varg;
+  const allowable_data_representations_t allowed = idl_allowable_data_representations(node);
+  if ((reps->effective & allowed & KNOWN_DATA_REPRESENTATIONS) == 0) {
+    reps->emptied_by = node;
+    reps->remaining = reps->effective & KNOWN_DATA_REPRESENTATIONS;
+    reps->effective &= allowed;
+    return false;
+  }
+  reps->effective &= allowed;
+  return true;
+}
+
+struct narrowed_by_arg {
+  allowable_data_representations_t lost;
+  const void *node;
+};
+
+static bool narrowed_by_visit(const void *node, void *varg)
+{
+  struct narrowed_by_arg *arg = varg;
+  if ((idl_allowable_data_representations(node) & arg->lost) != arg->lost) {
+    arg->node = node;
+    return false;
+  }
+  return true;
+}
+
+idl_retcode_t idl_reachable_data_representations(const void *node, idl_reachable_data_representations_t *reps)
+{
+  idl_retcode_t ret;
+  reps->own = idl_allowable_data_representations(idl_strip(node, 0));
+  reps->effective = IDL_ALLOWABLE_DATAREPRESENTATION_DEFAULT;
+  reps->narrowed_by = NULL;
+  reps->emptied_by = NULL;
+  reps->remaining = 0;
+  if ((ret = walk_reachable(node, &reachable_data_representations_visit, reps)) != IDL_RETCODE_OK)
+    return ret;
+  /* Only XCDR1 and XCDR2 change what a topic of the type does, name the
+     first reachable type that excludes one that the type allows itself but
+     that does not remain */
+  struct narrowed_by_arg arg = { reps->own & ~reps->effective & XCDR_DATA_REPRESENTATIONS, NULL };
+  if (reps->emptied_by == NULL && arg.lost != 0) {
+    if ((ret = walk_reachable(node, &narrowed_by_visit, &arg)) != IDL_RETCODE_OK)
+      return ret;
+    assert(arg.node != NULL);
+    reps->narrowed_by = arg.node;
+  }
+  return IDL_RETCODE_OK;
+}
+
+allowable_data_representations_t idl_effective_data_representations(const void *node)
+{
+  idl_reachable_data_representations_t reps;
+  if (idl_reachable_data_representations(node, &reps) != IDL_RETCODE_OK)
+    return 0;
+  return reps.effective;
+}
+
 bool idl_is_sequence(const void *ptr)
 {
   idl_mask_t mask;

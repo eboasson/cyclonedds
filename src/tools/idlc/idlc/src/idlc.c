@@ -357,6 +357,10 @@ static idl_retcode_t idlc_parse(const idl_builtin_annotation_t ** generator_anno
     pstate->config.legacy_union_member_ids = config.legacy_union_member_ids != 0;
     pstate->config.legacy_union_label_order = config.legacy_union_label_order != 0;
     pstate->config.legacy_minimal_type_flags = config.legacy_minimal_type_flags != 0;
+    /* libidl decides which types are topics while parsing, for the
+       warnings about them */
+    if (config.keylist)
+      pstate->config.flags |= IDL_FLAG_KEYLIST;
     pstate->track_warning = &track_warning;
   }
 
@@ -543,6 +547,8 @@ static int config_warning(const idlc_option_t *opt, const char *arg)
     add_disable_warning(IDL_WARN_HASHID_EMPTY);
   else if (strcmp(arg, "no-trim-typedef-array") == 0)
     add_disable_warning(IDL_WARN_TRIM_TYPEDEF_ARRAY);
+  else if (strcmp(arg, "no-nested-data-representation") == 0)
+    add_disable_warning(IDL_WARN_NESTED_DATA_REPRESENTATION);
   else if (strcmp(arg, "error") == 0)
     config.werror = true;
   else
@@ -646,8 +652,8 @@ static const idlc_option_t *compopts[] = {
     "Enable or disable warnings. Possible values are: -Wno-implicit-extensibility, "
     "-Wno-extra-token-directive, -Wno-unknown_escape_seq, -Wno-inherit-appendable, "
     "-Wno-unsupported-annotations, -Wno-enum-consecutive, -Wno-union-label-order, "
-    "-Wno-hashid-empty, -Wno-trim-typedef-array. Use -Werror to make all "
-    "warnings into errors. " },
+    "-Wno-hashid-empty, -Wno-trim-typedef-array, -Wno-nested-data-representation. "
+    "Use -Werror to make all warnings into errors. " },
   &(idlc_option_t){
     IDLC_STRING, { .string = &config.output_dir }, 'o', "", "<directory>",
     "Set the output directory for compiled files." },

@@ -176,7 +176,7 @@ struct descriptor {
   uint32_t n_keys; /**< number of keys in topic */
   struct key_meta_data *keys; /**< key meta-data */
   uint32_t flags; /**< topic descriptor flag values */
-  uint32_t data_representations; /**< restrict data representations for top-level type */
+  uint32_t data_representations; /**< restrict data representations for the top-level type and every type it contains */
   struct stack_type *type_stack;
   struct constructed_type *constructed_types;
   struct instructions key_offsets;

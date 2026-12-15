@@ -127,7 +127,7 @@ module DataRepresentationTypes {
 
   @final @topic @data_representation(XCDR2)
   struct TypeXcdrNestedA {
-    TypeXcdrA1 f1;
+    TypeAppendable f1;
   };
 
   @final @topic @data_representation(XCDR1)
@@ -143,6 +143,17 @@ module DataRepresentationTypes {
   @appendable @topic @data_representation(XCDR1 | XCDR2)
   struct TypeXcdrA1_2 {
     long f1;
+  };
+
+  @final @nested @data_representation(XCDR2)
+  struct TypeXcdr2Inner {
+    long f1;
+  };
+
+  // restricted to XCDR2 by the type of its member
+  @final @topic
+  struct TypeXcdrNested2 {
+    TypeXcdr2Inner f1;
   };
 
 };

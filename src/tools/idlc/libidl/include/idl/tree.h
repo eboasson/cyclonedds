@@ -618,6 +618,16 @@ IDL_EXPORT const idl_literal_t *idl_default_value(const void *node);
 IDL_EXPORT bool idl_requires_xcdr2(const void *node);
 IDL_EXPORT bool idl_xcdr2_is_default(const void *node);
 IDL_EXPORT allowable_data_representations_t idl_allowable_data_representations(const void *node);
+/* data representations in which an object of the type can be encoded: the
+   intersection of idl_allowable_data_representations over the type, its
+   base, the types of its members, cases and discriminator, the element types
+   of sequences and arrays, and the types aliases and forward declarations
+   refer to, at every depth, for encoding an object encodes the objects it
+   contains in the same representation (XTypes 1.3, 7.3.1.2.1.15). An alias
+   adds what the type it names allows, but not the annotation of the module
+   that declares the alias: its objects are objects of the type it names.
+   0 if out of memory, which is the only case for a type libidl accepted. */
+IDL_EXPORT allowable_data_representations_t idl_effective_data_representations(const void *node);
 IDL_EXPORT uint32_t idl_enum_max_value(const void *node);
 
 /* navigation */

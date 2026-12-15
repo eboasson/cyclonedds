@@ -201,8 +201,8 @@ typedef struct dds_topic_descriptor
   struct dds_type_meta_ser type_information;  /**< XCDR2 serialized TypeInformation, only present if flag DDS_TOPIC_XTYPES_METADATA is set. */
   struct dds_type_meta_ser type_mapping;      /**< XCDR2 serialized TypeMapping: maps type-id to type object and minimal to complete type id,
                                                    only present if flag DDS_TOPIC_XTYPES_METADATA is set. */
-  const uint32_t restrict_data_representation; /**< restrictions on the data representations allowed for the top-level type for this topic,
-                                           only present if flag DDS_TOPIC_RESTRICT_DATA_REPRESENTATION. */
+  const uint32_t restrict_data_representation; /**< restrictions on the data representations allowed for the top-level type for this topic
+                                           and every type it contains, only present if flag DDS_TOPIC_RESTRICT_DATA_REPRESENTATION. */
 }
 dds_topic_descriptor_t;
 

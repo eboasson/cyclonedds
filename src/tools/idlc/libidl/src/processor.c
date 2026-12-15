@@ -440,6 +440,98 @@ validate_datarepresentation(
   return IDL_RETCODE_OK;
 }
 
+static const char *
+data_representations_string(
+  allowable_data_representations_t reps,
+  char *buf,
+  size_t size)
+{
+  static const struct { allowable_data_representations_t flag; const char *name; } names[] = {
+    { IDL_DATAREPRESENTATION_FLAG_XCDR1, "XCDR1" },
+    { IDL_DATAREPRESENTATION_FLAG_XML, "XML" },
+    { IDL_DATAREPRESENTATION_FLAG_XCDR2, "XCDR2" }
+  };
+  size_t pos = 0;
+  buf[0] = '\0';
+  for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+    if (!(reps & names[i].flag))
+      continue;
+    int n = idl_snprintf(buf + pos, size - pos, "%s%s", pos ? "|" : "", names[i].name);
+    if (n < 0 || (size_t)n >= size - pos)
+      break;
+    pos += (size_t)n;
+  }
+  return pos ? buf : "none";
+}
+
+/* Generators emit code only for the types in the file given to idlc, not
+   for those in the files it includes */
+static bool in_main_source(const idl_pstate_t *pstate, const void *node)
+{
+  const idl_source_t *source = idl_location(node)->first.source;
+  if (pstate->sources == NULL || source == NULL)
+    return true;
+  return strcmp(source->path->name, pstate->sources->path->name) == 0;
+}
+
+/* An object of a type is encoded in one data representation together with
+   all objects it contains, so the representations allowed for it are those
+   that all reachable types allow. If there are none, the type cannot be used
+   at all; this does not depend on the language binding. */
+static idl_retcode_t
+validate_data_representations(
+  const idl_pstate_t *pstate,
+  const bool revisit,
+  const idl_path_t *path,
+  const void *node,
+  void *user_data)
+{
+  idl_retcode_t ret;
+  idl_reachable_data_representations_t reps;
+  char own[24], effective[24], remaining[24], other[24];
+
+  (void) revisit;
+  (void) path;
+  (void) user_data;
+
+  assert (idl_is_struct(node) || idl_is_union(node));
+  if ((ret = idl_reachable_data_representations(node, &reps)) != IDL_RETCODE_OK)
+    return ret;
+  if (reps.emptied_by == node) {
+    idl_error(pstate, idl_location(node),
+      "no data representation can encode '%s': it allows none of XCDR1, XML and XCDR2",
+      idl_identifier(node));
+    return IDL_RETCODE_SEMANTIC_ERROR;
+  } else if (reps.emptied_by != NULL) {
+    const allowable_data_representations_t known = IDL_DATAREPRESENTATION_FLAG_XCDR1 | IDL_DATAREPRESENTATION_FLAG_XML | IDL_DATAREPRESENTATION_FLAG_XCDR2;
+    (void) data_representations_string(reps.own, own, sizeof(own));
+    (void) data_representations_string(idl_allowable_data_representations(reps.emptied_by), other, sizeof(other));
+    if (reps.remaining == (reps.own & known)) {
+      idl_error(pstate, idl_location(node),
+        "no data representation can encode '%s': it allows %s and '%s' allows %s",
+        idl_identifier(node), own, idl_identifier(reps.emptied_by), other);
+    } else {
+      (void) data_representations_string(reps.remaining, remaining, sizeof(remaining));
+      idl_error(pstate, idl_location(node),
+        "no data representation can encode '%s': it allows %s, the types it contains leave %s and '%s' allows %s",
+        idl_identifier(node), own, remaining, idl_identifier(reps.emptied_by), other);
+    }
+    return IDL_RETCODE_SEMANTIC_ERROR;
+  }
+
+  /* Earlier versions applied the type's own representations to a topic of
+     the type, warn where the types it contains make that a smaller set of
+     XCDR versions, once, for the file for which code is generated */
+  const bool keylist = (pstate->config.flags & IDL_FLAG_KEYLIST) || pstate->keylists;
+  if (reps.narrowed_by != NULL && idl_is_topic(node, keylist) && in_main_source(pstate, node)) {
+    (void) data_representations_string(reps.effective, effective, sizeof(effective));
+    idl_warning(pstate, IDL_WARN_NESTED_DATA_REPRESENTATION, idl_location(node),
+      "data representations of '%s' narrowed to %s by '%s'; endpoints built with earlier idlc versions may no longer match",
+      idl_identifier(node), effective, idl_identifier(reps.narrowed_by));
+  }
+  return IDL_RETCODE_OK;
+}
+
 static idl_retcode_t validate_bitbound(idl_pstate_t *pstate)
 {
   idl_visitor_t visitor;
@@ -530,6 +622,13 @@ idl_retcode_t idl_parse(idl_pstate_t *pstate)
     goto err;
 
   set_nestedness(pstate, pstate->root, pstate->config.default_nested);
+
+  memset(&visitor, 0, sizeof(visitor));
+  visitor.visit = IDL_STRUCT | IDL_UNION;
+  visitor.accept[IDL_ACCEPT_STRUCT] = &validate_data_representations;
+  visitor.accept[IDL_ACCEPT_UNION] = &validate_data_representations;
+  if ((ret = idl_visit(pstate, pstate->root, &visitor, NULL)))
+    goto err;
 
   if (pstate->keylists) {
     if ((ret = idl_validate_keylists(pstate)) != IDL_RETCODE_OK)

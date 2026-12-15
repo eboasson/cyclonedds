@@ -3538,18 +3538,23 @@ static int print_descriptor(FILE *fp, struct descriptor *descriptor, bool type_i
   if (descriptor->flags & DDS_TOPIC_RESTRICT_DATA_REPRESENTATION) {
     if (idl_fprintf(fp, ",\n  .restrict_data_representation = ") < 0)
       return -1;
+    static const struct { uint32_t flag; const char *term; } terms[] = {
+      { IDL_DATAREPRESENTATION_FLAG_XCDR1, "(1u << DDS_DATA_REPRESENTATION_XCDR1)" },
+      { IDL_DATAREPRESENTATION_FLAG_XML, "(1u << DDS_DATA_REPRESENTATION_XML)" },
+      { IDL_DATAREPRESENTATION_FLAG_XCDR2, "(1u << DDS_DATA_REPRESENTATION_XCDR2)" }
+    };
     bool first = true;
-    if (descriptor->data_representations & IDL_DATAREPRESENTATION_FLAG_XCDR1) {
-      if (idl_fprintf(fp, "(1u << DDS_DATA_REPRESENTATION_XCDR1)") < 0)
+    for (size_t i = 0; i < sizeof (terms) / sizeof (terms[0]); i++) {
+      if (!(descriptor->data_representations & terms[i].flag))
+        continue;
+      if (idl_fprintf(fp, "%s%s", first ? "" : " | ", terms[i].term) < 0)
         return -1;
       first = false;
     }
-    if (descriptor->data_representations & IDL_DATAREPRESENTATION_FLAG_XCDR2) {
-      if (!first && idl_fprintf(fp, " | ") < 0)
-        return -1;
-      if (idl_fprintf(fp, "(1u << DDS_DATA_REPRESENTATION_XCDR2)") < 0)
-        return -1;
-    }
+    /* libidl refuses a type without any known data representation, but this
+       keeps the generated code valid */
+    if (first && idl_fprintf(fp, "0u") < 0)
+      return -1;
   }
 
   if (idl_fprintf(fp, "\n};\n\n") < 0)
@@ -3810,9 +3815,17 @@ generate_descriptor_impl(
     goto err;
   free_ctype_enummetas (descriptor->enum_metadata);
   descriptor->enum_metadata = NULL;
-  /* set data representation restriction flag and mask (ignore unsupported data representations) */
-  allowable_data_representations_t dr = idl_allowable_data_representations(descriptor->topic);
-  if (dr != IDL_ALLOWABLE_DATAREPRESENTATION_DEFAULT && (dr & (IDL_DATAREPRESENTATION_FLAG_XCDR1 | IDL_DATAREPRESENTATION_FLAG_XCDR2))) {
+  /* restrict the data representations to those that the topic type and
+     every type it contains allow, also if that leaves none that the
+     serializer supports */
+  allowable_data_representations_t dr = idl_effective_data_representations(descriptor->topic);
+  if (dr == 0) {
+    /* libidl refuses a type for which no representation remains, so this
+       only happens if it runs out of memory */
+    ret = IDL_RETCODE_NO_MEMORY;
+    goto err;
+  }
+  if (dr != IDL_ALLOWABLE_DATAREPRESENTATION_DEFAULT) {
     descriptor->flags |= DDS_TOPIC_RESTRICT_DATA_REPRESENTATION;
     descriptor->data_representations = dr;
   }

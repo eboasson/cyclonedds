@@ -655,6 +655,7 @@ CU_Test(ddsc_data_representation, qos_annotation, .init = data_representation_in
     { &DESC(TypeXcdrA1_2),       { { X_, true,  X2_1 }, { X1, true,  X1 }, { X2, true,  X2 }, { X1_2, true,  X1_2 } } },
     { &DESC(TypeXcdrNestedA),    { { X_, true,  X2 },   { X1, false, X_ }, { X2, true,  X2 }, { X1_2, false, X_   } } },
     { &DESC(TypeXcdrOptNestedA), { { X_, true,  X1 },   { X1, true,  X1 }, { X2, false, X_ }, { X1_2, false, X_   } } },
+    { &DESC(TypeXcdrNested2),    { { X_, true,  X2 },   { X1, false, X_ }, { X2, true,  X2 }, { X1_2, false, X_   } } },
   };
 #undef X_
 #undef X1
@@ -682,6 +683,20 @@ CU_Test(ddsc_data_representation, qos_annotation, .init = data_representation_in
     printf ("\n");
     fflush (stdout);
   }
+
+  /* A type that contains an XCDR2-only type is restricted to XCDR2, so that
+     a writer cannot use XCDR1 */
+  create_unique_topic_name ("ddsc_data_representation", topicname, sizeof topicname);
+  dds_entity_t tp = dds_create_topic (dp1, &DESC(TypeXcdrNested2), topicname, NULL, NULL);
+  CU_ASSERT_GT_FATAL (tp, 0);
+  dds_qos_t *qos_wr = dds_create_qos ();
+  dds_qset_data_representation (qos_wr, 1, (dds_data_representation_id_t[]) { XCDR1 });
+  dds_entity_t wr = dds_create_writer (dp1, tp, qos_wr, NULL);
+  CU_ASSERT_EQ (wr, DDS_RETCODE_BAD_PARAMETER);
+  dds_delete_qos (qos_wr);
+  wr = dds_create_writer (dp1, tp, NULL, NULL);
+  CU_ASSERT_GT_FATAL (wr, 0);
+  exp_qos (wr, &(datarep_qos_exp_t) { .exp = { { XCDR2 }, 1 } });
 }
 
 /* Two descriptors of the same type that differ only in the data

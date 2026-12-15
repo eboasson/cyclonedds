@@ -469,6 +469,32 @@ Limitations on backwards compatibility:
   elements (``-Wno-trim-typedef-array`` silences it). Put it in the typedef
   instead: ``typedef string<4> SA @try_construct(TRIM) [2];``. The Python
   binding never publishes ``TRIM``, and C++ follows ``idlc``.
+* ``@data_representation`` on a type, or on its module, now also restricts
+  every type that contains it, through a base, member, union case,
+  discriminator, sequence, array or typedef, at any depth, as an object is
+  encoded together with the objects it contains (XTypes 1.3
+  7.3.1.2.1.15). ``idlc`` used only the annotation of the topic type itself
+  and its modules. Once C code is regenerated, the endpoints of a topic
+  whose type contains a restricted type offer only the representations
+  that remain, for example only XCDR2 for a final struct with a member of
+  an XCDR2-only type. Type identifiers do not change, but matching with
+  older applications does: readers built from regenerated code no longer
+  match older writers that use an excluded representation, such as XCDR1,
+  the default of older writers for final types, and older readers match
+  rebuilt writers only if their DataRepresentation QoS allows a remaining
+  representation. To mix rebuilt and older applications, rebuild all of
+  them, let the contained type allow the representation, or give the older
+  writers a DataRepresentation QoS with XCDR2. ``idlc`` warns about topic
+  types that lose XCDR1 or XCDR2 this way
+  (``-Wno-nested-data-representation`` silences it), and refuses a type for
+  which no data representation remains, or that allows none of XCDR1, XML
+  and XCDR2. Generated C code now also restricts a topic type that allows
+  only representations the C binding does not support, such as only XML,
+  so that creating the topic fails, where older applications use XCDR:
+  allow XCDR2 in the annotation to keep using such a topic. C++ and Python
+  code need the matching releases of their code generators, as the Python
+  binding otherwise writes such final types in XCDR1 and no longer matches
+  rebuilt C readers.
 
 Noteworthy bug fixes:
 

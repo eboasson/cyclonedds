@@ -152,3 +152,61 @@ if(BUILD_TESTING)
   set_tests_properties(idlc_trim_typedef_array_warning_redundant PROPERTIES
     PASS_REGULAR_EXPRESSION "22:3: .*typedef'd array 'SAT'.*already sets it")
 endif()
+
+if(BUILD_TESTING)
+  # The warning for a topic type that a type it contains restricts to fewer
+  # data representations than it allows itself, and the option that leaves
+  # it out
+  set(_idl "${CMAKE_CURRENT_SOURCE_DIR}/tests/nested_data_representation.idl")
+  foreach(_test warning no_warning)
+    set(_out "${CMAKE_CURRENT_BINARY_DIR}/tests/nested_data_representation_${_test}")
+    file(MAKE_DIRECTORY "${_out}")
+    set(_args -Werror)
+    if(_test STREQUAL "no_warning")
+      list(APPEND _args -Wno-nested-data-representation)
+    endif()
+    add_test(
+      NAME idlc_nested_data_representation_${_test}
+      COMMAND idlc ${_args} -o "${_out}" "${_idl}")
+  endforeach()
+  set_tests_properties(idlc_nested_data_representation_warning PROPERTIES WILL_FAIL TRUE)
+  set(_out "${CMAKE_CURRENT_BINARY_DIR}/tests/nested_data_representation_text")
+  file(MAKE_DIRECTORY "${_out}")
+  add_test(
+    NAME idlc_nested_data_representation_warning_text
+    COMMAND idlc -o "${_out}" "${_idl}")
+  set_tests_properties(idlc_nested_data_representation_warning_text PROPERTIES
+    PASS_REGULAR_EXPRESSION "data representations of 'Out' narrowed to XCDR2 by 'In'")
+
+  # The texts of the diagnostics about data representations, which name the
+  # types involved, and the types and files the warning is given for. FAIL
+  # means idlc must fail, EXPECT and REJECT are regular expressions that its
+  # output must and must not match.
+  set(_check "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_output.cmake")
+  set(_idl "${CMAKE_CURRENT_SOURCE_DIR}/tests/data_representation_messages.idl")
+  function(idlc_data_representation_message name)
+    cmake_parse_arguments(CHECK "FAIL" "" "ARGS;EXPECT;REJECT" ${ARGN})
+    set(_out "${CMAKE_CURRENT_BINARY_DIR}/tests/data_representation_${name}")
+    file(MAKE_DIRECTORY "${_out}")
+    add_test(
+      NAME idlc_data_representation_${name}
+      COMMAND "${CMAKE_COMMAND}" "-Didlc=$<TARGET_FILE:idlc>"
+        "-Dargs=-o;${_out};${CHECK_ARGS};${_idl}" "-Dfail=${CHECK_FAIL}"
+        "-Dexpect=${CHECK_EXPECT}" "-Dreject=${CHECK_REJECT}" -P "${_check}")
+  endfunction()
+  idlc_data_representation_message(narrowed_by ARGS -DNARROWED
+    EXPECT "data representations of 'PQ' narrowed to XCDR2 by 'Q'"
+    REJECT "by 'P'" "'OnlyP'" "'OnlyQ'")
+  idlc_data_representation_message(emptied_by_member FAIL ARGS -DMEMBER
+    EXPECT "no data representation can encode 'Out': it allows XCDR1 and 'In' allows XCDR2")
+  idlc_data_representation_message(emptied_by_members FAIL ARGS -DMEMBERS
+    EXPECT "no data representation can encode 'C': it allows XCDR1[|]XML, the types it contains leave XCDR1 and 'B' allows XML[|]XCDR2")
+  idlc_data_representation_message(no_known FAIL ARGS -DUNKNOWN
+    EXPECT "no data representation can encode 'S': it allows none of XCDR1, XML and XCDR2")
+  idlc_data_representation_message(keylist ARGS -DKEYLIST -f keylist
+    EXPECT "data representations of 'Topic' narrowed to XCDR2 by 'In'"
+    REJECT "'NotTopic'")
+  idlc_data_representation_message(include ARGS -DINCLUDE
+    EXPECT "data representations of 'Main' narrowed to XCDR2 by 'In'"
+    REJECT "'Out'")
+endif()

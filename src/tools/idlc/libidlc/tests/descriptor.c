@@ -700,3 +700,72 @@ CU_Test(idlc_descriptor, keys_inheritance)
   }
 }
 #undef TEST_MAX_KEYS
+
+/* A topic type allows only the data representations that every type it
+   contains allows, and idlc warns when that is fewer than the type allows
+   itself, as earlier versions used the type's own representations */
+static uint32_t nested_data_representation_warnings;
+
+static bool count_nested_data_representation_warning (idl_warning_t warning)
+{
+  if (warning == IDL_WARN_NESTED_DATA_REPRESENTATION)
+    nested_data_representation_warnings++;
+  return false;
+}
+
+CU_Test(idlc_descriptor, restrict_effective_mask)
+{
+#define XCDR1 IDL_DATAREPRESENTATION_FLAG_XCDR1
+#define XML IDL_DATAREPRESENTATION_FLAG_XML
+#define XCDR2 IDL_DATAREPRESENTATION_FLAG_XCDR2
+  static const struct {
+    const char *idl;
+    bool restricted;
+    uint32_t data_representations;
+    uint32_t warnings;
+  } tests[] = {
+    { "@final struct Out { long x; };", false, 0, 0 },
+    { "@final @data_representation(XCDR1) struct Out { long x; };", true, XCDR1, 0 },
+    /* the restriction of a member type applies to the topic */
+    { "@final @nested @data_representation(XCDR2) struct In { long x; }; @final struct Out { In i; };", true, XCDR2, 1 },
+    /* no warning if only XML is lost, which does not change what a topic of
+       the type does */
+    { "@final @nested @data_representation(XCDR1|XCDR2) struct In { long x; }; @final @data_representation(XCDR2|XML) struct Out { In i; };", true, XCDR2, 0 },
+    { "@final @nested @data_representation(XCDR1|XCDR2) struct In { long x; }; @final struct Out { In i; };", true, XCDR1 | XCDR2, 0 },
+    { "@data_representation(XCDR2) module m { @final @nested struct In { long x; }; }; @final struct Out { sequence<m::In> s; };", true, XCDR2, 1 },
+    { "@final @nested @data_representation(XCDR2) struct In { long x; }; @final union Out switch (long) { case 1: In i; };", true, XCDR2, 1 },
+    { "@final @nested @data_representation(XCDR2) struct In { long x; }; @final @data_representation(XCDR2) struct Out { In i; };", true, XCDR2, 0 },
+    /* also when no remaining representation is one that the C binding
+       supports, or none is a known one: the topic then cannot be used */
+    { "@final @data_representation(XML) struct Out { long x; };", true, XML, 0 },
+    { "@appendable @data_representation(XML) struct Out { long x; };", true, XML, 0 },
+    { "@final @nested @data_representation(XML) struct In { long x; }; @final struct Out { In i; };", true, XML, 1 },
+    { "@final @data_representation(XCDR1|0xfffffff8) struct Out { long x; };", true, XCDR1 | 0xfffffff8, 0 }
+  };
+#undef XCDR1
+#undef XML
+#undef XCDR2
+
+  uint32_t flags = IDL_FLAG_EXTENDED_DATA_TYPES |
+                   IDL_FLAG_ANONYMOUS_TYPES |
+                   IDL_FLAG_ANNOTATIONS;
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++) {
+    idl_pstate_t *pstate = NULL;
+    struct descriptor descriptor;
+
+    printf ("running test for idl: %s\n", tests[i].idl);
+    idl_retcode_t ret = idl_create_pstate (flags, NULL, &pstate);
+    CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
+    pstate->track_warning = &count_nested_data_representation_warning;
+    nested_data_representation_warnings = 0;
+    memset (&descriptor, 0, sizeof (descriptor)); /* static analyzer */
+    ret = generate_test_descriptor (pstate, tests[i].idl, &descriptor);
+    CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
+    CU_ASSERT_EQ (nested_data_representation_warnings, tests[i].warnings);
+    CU_ASSERT_EQ ((descriptor.flags & DDS_TOPIC_RESTRICT_DATA_REPRESENTATION) != 0, tests[i].restricted);
+    if (tests[i].restricted)
+      CU_ASSERT_EQ (descriptor.data_representations, tests[i].data_representations);
+    descriptor_fini (&descriptor);
+    idl_delete_pstate (pstate);
+  }
+}
