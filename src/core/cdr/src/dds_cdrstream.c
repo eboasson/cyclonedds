@@ -1511,10 +1511,15 @@ static bool aggregate_tryconstruct_valid (uint32_t insn, bool for_subtype)
   return tc == TC_DISCARD || tc == TC_USE_DEFAULT;
 }
 
-/* See aggregate_tryconstruct_valid; INSN is the ADR of a sequence or array */
+/* See aggregate_tryconstruct_valid; INSN is the ADR of a sequence or array.
+   The elements of a sequence or array of arrays have an op of their own,
+   which holds their try-construct mode as TYPE_TC, so SUBTYPE_TC on INSN has
+   no meaning. Neither idlc nor the type builder emits it. */
 static bool aggregate_elements_tryconstruct_valid (uint32_t insn)
 {
   const enum dds_stream_typecode subtype = DDS_OP_SUBTYPE (insn);
+  if (subtype == DDS_SOP_VAL_ARR)
+    return tryconstruct_mode (insn, true) == TC_DISCARD;
   if (subtype != DDS_SOP_VAL_STU && subtype != DDS_SOP_VAL_UNI)
     return true;
   return aggregate_tryconstruct_valid (insn, true);
@@ -1616,6 +1621,15 @@ static const uint32_t *dds_stream_get_ops_info_arr (const uint32_t *ops, uint32_
       }
       const uint32_t jmp = DDS_OP_ADR_JMP (ops[3]);
       const uint32_t *jsr_ops = ops + DDS_OP_ADR_JSR (ops[3]);
+      /* The inner array of a key array of arrays is part of the key, and its
+         op must say so: otherwise only the DHEADER of the outer array would
+         be serialized as key. An array of sequences is not checked, because
+         idlc has emitted key arrays of sequences without it. */
+      if (subtype == DDS_SOP_VAL_ARR && (insn & DDS_OP_FLAG_KEY) && !(jsr_ops[0] & DDS_OP_FLAG_KEY))
+      {
+        info->ops_valid = false;
+        break;
+      }
       if (ops + 5 > info->ops_end)
         info->ops_end = ops + 5;
       bool recursive = DDS_OP_ADR_JSR (ops[3]) <= 0;

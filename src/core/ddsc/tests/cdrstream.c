@@ -9548,3 +9548,795 @@ CU_Test (ddsc_cdrstream, tryconstruct_ops_validation)
     CU_ASSERT_EQ (tc_validate_patched_ops (tests[i].desc, tests[i].op, tests[i].type, tests[i].subtype, tests[i].tc_mask, tests[i].tc), tests[i].ret);
   }
 }
+
+/* Arrays whose element type is an array, as an array of a typedef'd array in
+   IDL (typedef long I2[2]; struct S { I2 x1[3]; }). An alias is serialized as
+   the type it names (XTypes 1.3 7.4.3.5), and an array is not a primitive
+   type, so in XCDR2 the outer array has a DHEADER, and so has every inner
+   array whose own elements are not primitive. The ops have one ARR per array
+   type: the outer one has subtype ARR and its element program is the ARR of
+   the inner array, at offset 0. XCDR1 has no DHEADERs, and the bytes are those
+   of a single array of all elements. */
+typedef int32_t nested_I2[2];
+typedef uint8_t nested_O2[2];
+typedef int64_t nested_L2[2];
+typedef char nested_S2[2][5];
+typedef char nested_S9[2][9];
+typedef char *nested_P2[2];
+
+#define NESTED_NOPS(ops) ((uint32_t) (sizeof (ops) / sizeof ((ops)[0])))
+
+typedef struct nested_aoa_i { nested_I2 x1[3]; } nested_aoa_i;
+static const uint32_t nested_aoa_i_ops[] = {
+  DDS_OP_ADR | DDS_OP_TYPE_ARR | DDS_OP_SUBTYPE_ARR, offsetof (nested_aoa_i, x1), 3u, (9u << 16) + 5u, sizeof (nested_I2),
+  DDS_OP_ADR | DDS_OP_TYPE_ARR | DDS_OP_SUBTYPE_4BY | DDS_OP_FLAG_SGN, 0u, 2u,
+  DDS_OP_RTS,
+  DDS_OP_RTS
+};
+static const uint32_t nested_aoa_i_flat_ops[] = {
+  DDS_OP_ADR | DDS_OP_TYPE_ARR | DDS_OP_SUBTYPE_4BY | DDS_OP_FLAG_SGN, offsetof (nested_aoa_i, x1), 6u,
+  DDS_OP_RTS
+};
+
+typedef struct nested_aoa_s { nested_S2 x1[3]; } nested_aoa_s;
+static const uint32_t nested_aoa_s_ops[] = {
+  DDS_OP_ADR | DDS_OP_TYPE_ARR | DDS_OP_SUBTYPE_ARR, offsetof (nested_aoa_s, x1), 3u, (11u << 16) + 5u, sizeof (nested_S2),
+  DDS_OP_ADR | DDS_OP_TYPE_ARR | DDS_OP_SUBTYPE_BST, 0u, 2u, 0u, 5u,
+  DDS_OP_RTS,
+  DDS_OP_RTS
+};
+static const uint32_t nested_aoa_s_flat_ops[] = {
+  DDS_OP_ADR | DDS_OP_TYPE_ARR | DDS_OP_SUBTYPE_BST, offsetof (nested_aoa_s, x1), 6u, 0u, 5u,
+  DDS_OP_RTS
+};
+
+typedef struct nested_aoa_str { nested_P2 x1[3]; } nested_aoa_str;
+static const uint32_t nested_aoa_str_ops[] = {
+  DDS_OP_ADR | DDS_OP_TYPE_ARR | DDS_OP_SUBTYPE_ARR, offsetof (nested_aoa_str, x1), 3u, (9u << 16) + 5u, sizeof (nested_P2),
+  DDS_OP_ADR | DDS_OP_TYPE_ARR | DDS_OP_SUBTYPE_STR, 0u, 2u,
+  DDS_OP_RTS,
+  DDS_OP_RTS
+};
+static const uint32_t nested_aoa_str_flat_ops[] = {
+  DDS_OP_ADR | DDS_OP_TYPE_ARR | DDS_OP_SUBTYPE_STR, offsetof (nested_aoa_str, x1), 6u,
+  DDS_OP_RTS
+};
+
+/* 8-byte elements after a char: XCDR1 aligns them to 8, XCDR2 to 4 */
+typedef struct nested_align { char c; nested_L2 x[2]; } nested_align;
+static const uint32_t nested_align_ops[] = {
+  DDS_OP_ADR | DDS_OP_TYPE_1BY | DDS_OP_FLAG_SGN, offsetof (nested_align, c),
+  DDS_OP_ADR | DDS_OP_TYPE_ARR | DDS_OP_SUBTYPE_ARR, offsetof (nested_align, x), 2u, (9u << 16) + 5u, sizeof (nested_L2),
+  DDS_OP_ADR | DDS_OP_TYPE_ARR | DDS_OP_SUBTYPE_8BY | DDS_OP_FLAG_SGN, 0u, 2u,
+  DDS_OP_RTS,
+  DDS_OP_RTS
+};
+static const uint32_t nested_align_flat_ops[] = {
+  DDS_OP_ADR | DDS_OP_TYPE_1BY | DDS_OP_FLAG_SGN, offsetof (nested_align, c),
+  DDS_OP_ADR | DDS_OP_TYPE_ARR | DDS_OP_SUBTYPE_8BY | DDS_OP_FLAG_SGN, offsetof (nested_align, x), 4u,
+  DDS_OP_RTS
+};
+
+/* An optional member after a nested one in a final struct: in XCDR1 its
+   member header takes the member id from the member id table, which refers
+   to the op of the member by its index, and the nested ops shift that index */
+typedef struct nested_opt { nested_I2 x[3]; int32_t *z; } nested_opt;
+static const uint32_t nested_opt_ops[] = {
+  DDS_OP_ADR | DDS_OP_TYPE_ARR | DDS_OP_SUBTYPE_ARR, offsetof (nested_opt, x), 3u, (9u << 16) + 5u, sizeof (nested_I2),
+  DDS_OP_ADR | DDS_OP_TYPE_ARR | DDS_OP_SUBTYPE_4BY | DDS_OP_FLAG_SGN, 0u, 2u,
+  DDS_OP_RTS,
+  DDS_OP_ADR | DDS_OP_FLAG_OPT | DDS_OP_FLAG_EXT | DDS_OP_TYPE_4BY | DDS_OP_FLAG_SGN, offsetof (nested_opt, z),
+  DDS_OP_RTS,
+  DDS_OP_MID | 9, 1u,
+  DDS_OP_RTS
+};
+static const uint32_t nested_opt_flat_ops[] = {
+  DDS_OP_ADR | DDS_OP_TYPE_ARR | DDS_OP_SUBTYPE_4BY | DDS_OP_FLAG_SGN, offsetof (nested_opt, x), 6u,
+  DDS_OP_ADR | DDS_OP_FLAG_OPT | DDS_OP_FLAG_EXT | DDS_OP_TYPE_4BY | DDS_OP_FLAG_SGN, offsetof (nested_opt, z),
+  DDS_OP_RTS,
+  DDS_OP_MID | 3, 1u,
+  DDS_OP_RTS
+};
+
+/* In a mutable struct, the DHEADER of the outer array doubles as the length
+   of the member in XCDR2, length code 5 in its EMHEADER */
+typedef struct nested_mut { int32_t a; nested_I2 x[3]; } nested_mut;
+static const uint32_t nested_mut_ops[] = {
+  DDS_OP_PLC,
+  DDS_OP_PLM | 5, 0u,
+  DDS_OP_PLM | 6, 1u,
+  DDS_OP_RTS,
+  DDS_OP_ADR | DDS_OP_TYPE_4BY | DDS_OP_FLAG_SGN, offsetof (nested_mut, a),
+  DDS_OP_RTS,
+  DDS_OP_ADR | DDS_OP_TYPE_ARR | DDS_OP_SUBTYPE_ARR, offsetof (nested_mut, x), 3u, (9u << 16) + 5u, sizeof (nested_I2),
+  DDS_OP_ADR | DDS_OP_TYPE_ARR | DDS_OP_SUBTYPE_4BY | DDS_OP_FLAG_SGN, 0u, 2u,
+  DDS_OP_RTS,
+  DDS_OP_RTS
+};
+static const uint32_t nested_mut_flat_ops[] = {
+  DDS_OP_PLC,
+  DDS_OP_PLM | 5, 0u,
+  DDS_OP_PLM | 6, 1u,
+  DDS_OP_RTS,
+  DDS_OP_ADR | DDS_OP_TYPE_4BY | DDS_OP_FLAG_SGN, offsetof (nested_mut, a),
+  DDS_OP_RTS,
+  DDS_OP_ADR | DDS_OP_TYPE_ARR | DDS_OP_SUBTYPE_4BY | DDS_OP_FLAG_SGN, offsetof (nested_mut, x), 6u,
+  DDS_OP_RTS
+};
+
+#define NESTED_I32(v) (v),0,0,0
+#define NESTED_I32BE(v) 0,0,0,(v)
+#define NESTED_I64(v) (v),0,0,0,0,0,0,0
+
+static const uint8_t nested_aoa_i_xcdr1[] = { NESTED_I32(1), NESTED_I32(2), NESTED_I32(3), NESTED_I32(4), NESTED_I32(5), NESTED_I32(6) };
+static const uint8_t nested_aoa_i_xcdr1_be[] = { NESTED_I32BE(1), NESTED_I32BE(2), NESTED_I32BE(3), NESTED_I32BE(4), NESTED_I32BE(5), NESTED_I32BE(6) };
+static const uint8_t nested_aoa_i_xcdr2[] = { NESTED_I32(0x18), NESTED_I32(1), NESTED_I32(2), NESTED_I32(3), NESTED_I32(4), NESTED_I32(5), NESTED_I32(6) };
+static const uint8_t nested_aoa_i_xcdr2_be[] = { NESTED_I32BE(0x18), NESTED_I32BE(1), NESTED_I32BE(2), NESTED_I32BE(3), NESTED_I32BE(4), NESTED_I32BE(5), NESTED_I32BE(6) };
+
+#define NESTED_AOA_S_XCDR1(I32) \
+  I32(2), 'a',0, 0,0, I32(3), 'b','b',0, 0, \
+  I32(4), 'c','c','c',0, I32(5), 'd','d','d','d',0, 0,0,0, \
+  I32(2), 'e',0, 0,0, I32(2), 'f',0
+#define NESTED_AOA_S_XCDR2(I32) \
+  I32(0x3e), \
+  I32(0x0f), I32(2), 'a',0, 0,0, I32(3), 'b','b',0, 0, \
+  I32(0x11), I32(4), 'c','c','c',0, I32(5), 'd','d','d','d',0, 0,0,0, \
+  I32(0x0e), I32(2), 'e',0, 0,0, I32(2), 'f',0
+static const uint8_t nested_aoa_s_xcdr1[] = { NESTED_AOA_S_XCDR1 (NESTED_I32) };
+static const uint8_t nested_aoa_s_xcdr1_be[] = { NESTED_AOA_S_XCDR1 (NESTED_I32BE) };
+static const uint8_t nested_aoa_s_xcdr2[] = { NESTED_AOA_S_XCDR2 (NESTED_I32) };
+static const uint8_t nested_aoa_s_xcdr2_be[] = { NESTED_AOA_S_XCDR2 (NESTED_I32BE) };
+#undef NESTED_AOA_S_XCDR1
+#undef NESTED_AOA_S_XCDR2
+
+static const uint8_t nested_aoa_str_xcdr1[] = {
+  NESTED_I32(2), 'a',0, 0,0, NESTED_I32(3), 'b','b',0, 0,
+  NESTED_I32(4), 'c','c','c',0, NESTED_I32(5), 'd','d','d','d',0, 0,0,0,
+  NESTED_I32(1), 0, 0,0,0, NESTED_I32(2), 'f',0
+};
+static const uint8_t nested_aoa_str_xcdr2[] = {
+  NESTED_I32(0x3e),
+  NESTED_I32(0x0f), NESTED_I32(2), 'a',0, 0,0, NESTED_I32(3), 'b','b',0, 0,
+  NESTED_I32(0x11), NESTED_I32(4), 'c','c','c',0, NESTED_I32(5), 'd','d','d','d',0, 0,0,0,
+  NESTED_I32(0x0e), NESTED_I32(1), 0, 0,0,0, NESTED_I32(2), 'f',0
+};
+static const uint8_t nested_align_xcdr1[] = { 'c',0,0,0, 0,0,0,0, NESTED_I64(1), NESTED_I64(2), NESTED_I64(3), NESTED_I64(4) };
+static const uint8_t nested_align_xcdr2[] = { 'c',0,0,0, NESTED_I32(0x20), NESTED_I64(1), NESTED_I64(2), NESTED_I64(3), NESTED_I64(4) };
+/* XCDR1: an extended parameter header (PID_EXTENDED, must understand) with
+   member id 1 and length 4 */
+static const uint8_t nested_opt_xcdr1[] = {
+  NESTED_I32(1), NESTED_I32(2), NESTED_I32(3), NESTED_I32(4), NESTED_I32(5), NESTED_I32(6),
+  0x01,0x7f,8,0, NESTED_I32(1), NESTED_I32(4), NESTED_I32(99)
+};
+static const uint8_t nested_opt_xcdr2[] = {
+  NESTED_I32(0x18), NESTED_I32(1), NESTED_I32(2), NESTED_I32(3), NESTED_I32(4), NESTED_I32(5), NESTED_I32(6),
+  1,0,0,0, NESTED_I32(99)
+};
+static const uint8_t nested_mut_xcdr1[] = {
+  0x01,0x7f,8,0, NESTED_I32(0), NESTED_I32(4), NESTED_I32(7),
+  0x01,0x7f,8,0, NESTED_I32(1), NESTED_I32(0x18), NESTED_I32(1), NESTED_I32(2), NESTED_I32(3), NESTED_I32(4), NESTED_I32(5), NESTED_I32(6),
+  0x02,0x7f,0,0
+};
+static const uint8_t nested_mut_xcdr2[] = {
+  NESTED_I32(0x28),
+  0,0,0,0x20, NESTED_I32(7),
+  1,0,0,0x50, NESTED_I32(0x18), NESTED_I32(1), NESTED_I32(2), NESTED_I32(3), NESTED_I32(4), NESTED_I32(5), NESTED_I32(6)
+};
+
+struct nested_arr_bytes {
+  const uint8_t *le, *be; // be may be null
+  uint32_t size;
+};
+#define NESTED_BYTES(n) { n, NULL, (uint32_t) sizeof (n) }
+#define NESTED_BYTES_BE(n) { n, n##_be, (uint32_t) sizeof (n) }
+
+struct nested_arr_case {
+  const char *what;
+  const uint32_t *ops, *flat_ops;
+  uint32_t nops, flat_nops;
+  uint32_t size;
+  const void *sample;
+  struct nested_arr_bytes xcdr1, xcdr2;
+  const char *print1, *print2; // print2 null: the same as print1
+};
+
+static void nested_arr_desc_init (struct dds_cdrstream_desc *desc, const uint32_t *ops, uint32_t nops, uint32_t size, const dds_key_descriptor_t *keys, uint32_t nkeys)
+{
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_init_with_nops (desc, &dds_cdrstream_default_allocator, size, 8, 0, ops, nops, keys, nkeys), DDS_RETCODE_OK);
+}
+
+/* Writes SAMPLE with DESC in native byte order, returns the bytes in OS */
+static void nested_arr_write (dds_ostream_t *os, const struct dds_cdrstream_desc *desc, const void *sample, enum dds_cdr_enc_version xcdr_version)
+{
+  dds_ostream_init (os, &dds_cdrstream_default_allocator, 0, xcdr_version);
+  CU_ASSERT_FATAL (dds_stream_write_sample (os, &dds_cdrstream_default_allocator, sample, desc));
+}
+
+static void nested_arr_check_case (const struct nested_arr_case *c)
+{
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  struct dds_cdrstream_desc desc, flat_desc;
+  nested_arr_desc_init (&desc, c->ops, c->nops, c->size, NULL, 0);
+  if (c->flat_ops)
+    nested_arr_desc_init (&flat_desc, c->flat_ops, c->flat_nops, c->size, NULL, 0);
+  for (int v = 1; v <= 2; v++)
+  {
+    const enum dds_cdr_enc_version xcdr_version = (v == 1) ? XCDR1 : XCDR2;
+    const struct nested_arr_bytes *exp = (v == 1) ? &c->xcdr1 : &c->xcdr2;
+    tprintf ("%s xcdr%d\n", c->what, v);
+
+    dds_ostreamLE_t osle;
+    dds_ostreamLE_init (&osle, a, 0, xcdr_version);
+    CU_ASSERT_FATAL (dds_stream_write_sampleLE (&osle, a, c->sample, &desc));
+    CU_ASSERT_MEMEQ (osle.x.m_buffer, osle.x.m_index, exp->le, exp->size);
+    dds_ostreamLE_fini (&osle, a);
+
+    dds_ostream_t os;
+    nested_arr_write (&os, &desc, c->sample, xcdr_version);
+    CU_ASSERT_EQ (os.m_index, exp->size);
+    CU_ASSERT_EQ (dds_stream_getsize_sample (c->sample, &desc, xcdr_version), exp->size);
+#if DDSRT_ENDIAN == DDSRT_LITTLE_ENDIAN
+    CU_ASSERT_MEMEQ (os.m_buffer, os.m_index, exp->le, exp->size);
+#endif
+
+    /* Big-endian, then normalized to native byte order */
+    dds_ostreamBE_t osbe;
+    dds_ostreamBE_init (&osbe, a, 0, xcdr_version);
+    CU_ASSERT_FATAL (dds_stream_write_sampleBE (&osbe, a, c->sample, &desc));
+    CU_ASSERT_EQ (osbe.x.m_index, exp->size);
+    if (exp->be)
+      CU_ASSERT_MEMEQ (osbe.x.m_buffer, osbe.x.m_index, exp->be, exp->size);
+    uint32_t act_size;
+    CU_ASSERT_EQ (dds_stream_normalize (osbe.x.m_buffer, osbe.x.m_index, DDSRT_ENDIAN == DDSRT_LITTLE_ENDIAN, xcdr_version, &desc, false, &act_size), DDS_STREAM_NORMALIZE_SUCCESS);
+    CU_ASSERT_EQ (act_size, exp->size);
+    CU_ASSERT_MEMEQ (osbe.x.m_buffer, act_size, os.m_buffer, os.m_index);
+    dds_ostreamBE_fini (&osbe, a);
+
+    /* XCDR1 has no DHEADERs: the same as a single array of all elements */
+    if (v == 1 && c->flat_ops)
+    {
+      dds_ostream_t osf;
+      nested_arr_write (&osf, &flat_desc, c->sample, xcdr_version);
+      CU_ASSERT_MEMEQ (osf.m_buffer, osf.m_index, os.m_buffer, os.m_index);
+      dds_ostream_fini (&osf, a);
+    }
+
+    CU_ASSERT_EQ (dds_stream_normalize (os.m_buffer, os.m_index, false, xcdr_version, &desc, false, &act_size), DDS_STREAM_NORMALIZE_SUCCESS);
+    CU_ASSERT_EQ (act_size, os.m_index);
+
+    /* Reading into an empty sample and again into the filled one gives the
+       written values, which writing them again shows */
+    void *sample = ddsrt_calloc (1, c->size);
+    for (int i = 0; i < 2; i++)
+    {
+      dds_istream_t is;
+      dds_istream_init_well_formed (&is, os.m_index, os.m_buffer, xcdr_version);
+      dds_stream_read_sample (&is, sample, a, &desc);
+      CU_ASSERT_EQ (is.m_index, os.m_index);
+      dds_ostream_t os2;
+      nested_arr_write (&os2, &desc, sample, xcdr_version);
+      CU_ASSERT_MEMEQ (os2.m_buffer, os2.m_index, os.m_buffer, os.m_index);
+      dds_ostream_fini (&os2, a);
+    }
+    dds_stream_free_sample (sample, a, desc.ops.ops);
+    ddsrt_free (sample);
+
+    dds_istream_t is;
+    dds_istream_init_well_formed (&is, os.m_index, os.m_buffer, xcdr_version);
+    char buf[1024];
+    (void) dds_stream_print_sample (&is, &desc, buf, sizeof (buf));
+    tprintf ("print: %s\n", buf);
+    CU_ASSERT_STREQ (buf, (v == 2 && c->print2) ? c->print2 : c->print1);
+    dds_ostream_fini (&os, a);
+  }
+  if (c->flat_ops)
+    dds_cdrstream_desc_fini (&flat_desc, a);
+  dds_cdrstream_desc_fini (&desc, a);
+}
+
+CU_Test (ddsc_cdrstream, nested_array_bytes)
+{
+  static const nested_aoa_i aoa_i = { { { 1, 2 }, { 3, 4 }, { 5, 6 } } };
+  static const nested_aoa_s aoa_s = { { { "a", "bb" }, { "ccc", "dddd" }, { "e", "f" } } };
+  static const nested_aoa_str aoa_str = { { { "a", "bb" }, { "ccc", "dddd" }, { "", "f" } } };
+  static const nested_align align = { 'c', { { 1, 2 }, { 3, 4 } } };
+  static int32_t z = 99;
+  static const nested_opt opt = { { { 1, 2 }, { 3, 4 }, { 5, 6 } }, &z };
+  static const nested_mut mut = { 7, { { 1, 2 }, { 3, 4 }, { 5, 6 } } };
+#define C(n) nested_##n##_ops, nested_##n##_flat_ops, NESTED_NOPS (nested_##n##_ops), NESTED_NOPS (nested_##n##_flat_ops), (uint32_t) sizeof (n), &n
+  static const struct nested_arr_case cases[] = {
+    { "aoa_i", C(aoa_i), NESTED_BYTES_BE (nested_aoa_i_xcdr1), NESTED_BYTES_BE (nested_aoa_i_xcdr2), "{{{1,2},{3,4},{5,6}}}" },
+    { "aoa_s", C(aoa_s), NESTED_BYTES_BE (nested_aoa_s_xcdr1), NESTED_BYTES_BE (nested_aoa_s_xcdr2), "{{{\"a\",\"bb\"},{\"ccc\",\"dddd\"},{\"e\",\"f\"}}}" },
+    { "aoa_str", C(aoa_str), NESTED_BYTES (nested_aoa_str_xcdr1), NESTED_BYTES (nested_aoa_str_xcdr2), "{{{\"a\",\"bb\"},{\"ccc\",\"dddd\"},{\"\",\"f\"}}}" },
+    { "align", C(align), NESTED_BYTES (nested_align_xcdr1), NESTED_BYTES (nested_align_xcdr2), "{99,{{1,2},{3,4}}}" },
+    { "opt", C(opt), NESTED_BYTES (nested_opt_xcdr1), NESTED_BYTES (nested_opt_xcdr2), "{{{1,2},{3,4},{5,6}},99}" },
+    { "mut", C(mut), NESTED_BYTES (nested_mut_xcdr1), NESTED_BYTES (nested_mut_xcdr2), "{{7}{{{1,2},{3,4},{5,6}}}}", "{pl:40,lc:2,m:0,{7},lc:5,m:1,{{{1,2},{3,4},{5,6}}}}" }
+  };
+#undef C
+  for (size_t i = 0; i < sizeof (cases) / sizeof (cases[0]); i++)
+    nested_arr_check_case (&cases[i]);
+}
+
+/* The XCDR2 payloads RTI Connext 7.7.0 wrote for aoa_i and aoa_s, with their
+   encapsulation header (DELIMITED_CDR2_LE, aoa_s with 2 padding bytes) */
+static const uint8_t nested_connext_aoa_i[] = {
+  0x00,0x07,0x00,0x00, 0x18,0x00,0x00,0x00, 0x01,0x00,0x00,0x00, 0x02,0x00,0x00,0x00,
+  0x03,0x00,0x00,0x00, 0x04,0x00,0x00,0x00, 0x05,0x00,0x00,0x00, 0x06,0x00,0x00,0x00
+};
+static const uint8_t nested_connext_aoa_s[] = {
+  0x00,0x07,0x00,0x02, 0x3e,0x00,0x00,0x00, 0x0f,0x00,0x00,0x00, 0x02,0x00,0x00,0x00,
+  0x61,0x00,0x00,0x00, 0x03,0x00,0x00,0x00, 0x62,0x62,0x00,0x00, 0x11,0x00,0x00,0x00,
+  0x04,0x00,0x00,0x00, 0x63,0x63,0x63,0x00, 0x05,0x00,0x00,0x00, 0x64,0x64,0x64,0x64,
+  0x00,0x00,0x00,0x00, 0x0e,0x00,0x00,0x00, 0x02,0x00,0x00,0x00, 0x65,0x00,0x00,0x00,
+  0x02,0x00,0x00,0x00, 0x66,0x00,0x00,0x00
+};
+
+CU_Test (ddsc_cdrstream, nested_array_connext_payload)
+{
+  static const nested_aoa_i aoa_i = { { { 1, 2 }, { 3, 4 }, { 5, 6 } } };
+  static const nested_aoa_s aoa_s = { { { "a", "bb" }, { "ccc", "dddd" }, { "e", "f" } } };
+  static const struct {
+    const char *what;
+    const uint32_t *ops;
+    uint32_t nops, size;
+    const void *sample;
+    const uint8_t *payload;
+    uint32_t payload_size;
+  } tests[] = {
+    { "aoa_i", nested_aoa_i_ops, NESTED_NOPS (nested_aoa_i_ops), (uint32_t) sizeof (aoa_i), &aoa_i, nested_connext_aoa_i, (uint32_t) sizeof (nested_connext_aoa_i) },
+    { "aoa_s", nested_aoa_s_ops, NESTED_NOPS (nested_aoa_s_ops), (uint32_t) sizeof (aoa_s), &aoa_s, nested_connext_aoa_s, (uint32_t) sizeof (nested_connext_aoa_s) }
+  };
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    tprintf ("%s\n", tests[i].what);
+    struct dds_cdrstream_desc desc;
+    nested_arr_desc_init (&desc, tests[i].ops, tests[i].nops, tests[i].size, NULL, 0);
+    const uint32_t padding = tests[i].payload[3] & 3;
+    const uint32_t size = tests[i].payload_size - 4 - padding;
+    ALIGNED_CDR_BUFFER (cdr, 128);
+    CU_ASSERT_FATAL (size <= sizeof (cdr.data));
+    memcpy (cdr.data, tests[i].payload + 4, size);
+
+    /* Cyclone writes the same bytes */
+    dds_ostreamLE_t osle;
+    dds_ostreamLE_init (&osle, a, 0, XCDR2);
+    CU_ASSERT_FATAL (dds_stream_write_sampleLE (&osle, a, tests[i].sample, &desc));
+    CU_ASSERT_MEMEQ (osle.x.m_buffer, osle.x.m_index, cdr.data, size);
+    dds_ostreamLE_fini (&osle, a);
+
+    /* and reads them as the values Connext wrote */
+    uint32_t act_size;
+    CU_ASSERT_EQ_FATAL (dds_stream_normalize (cdr.data, size, DDSRT_ENDIAN != DDSRT_LITTLE_ENDIAN, XCDR2, &desc, false, &act_size), DDS_STREAM_NORMALIZE_SUCCESS);
+    CU_ASSERT_EQ (act_size, size);
+    void *sample = ddsrt_calloc (1, tests[i].size);
+    dds_istream_t is;
+    dds_istream_init_well_formed (&is, act_size, cdr.data, XCDR2);
+    dds_stream_read_sample (&is, sample, a, &desc);
+    CU_ASSERT_EQ (is.m_index, act_size);
+    CU_ASSERT_MEMEQ (sample, tests[i].size, tests[i].sample, tests[i].size);
+    dds_stream_free_sample (sample, a, desc.ops.ops);
+    ddsrt_free (sample);
+    dds_cdrstream_desc_fini (&desc, a);
+  }
+}
+
+/* A key array of arrays: FLAG_KEY is on the ADR of the outer and of the inner
+   array, and the KOF refers to the outer one. In XCDR2, and so in the key hash,
+   the outer array has a DHEADER. An array of arrays in the key makes it take
+   the paths that walk the type (DDS_TOPIC_KEY_ARRAY_NONPRIM). */
+typedef struct nested_key_o { int32_t v; nested_O2 k[2]; } nested_key_o;
+static const uint32_t nested_key_o_ops[] = {
+  DDS_OP_ADR | DDS_OP_TYPE_4BY | DDS_OP_FLAG_SGN, offsetof (nested_key_o, v),
+  DDS_OP_ADR | DDS_OP_FLAG_KEY | DDS_OP_TYPE_ARR | DDS_OP_SUBTYPE_ARR, offsetof (nested_key_o, k), 2u, (9u << 16) + 5u, sizeof (nested_O2),
+  DDS_OP_ADR | DDS_OP_FLAG_KEY | DDS_OP_TYPE_ARR | DDS_OP_SUBTYPE_1BY, 0u, 2u,
+  DDS_OP_RTS,
+  DDS_OP_RTS,
+  DDS_OP_KOF | 1, 2u
+};
+typedef struct nested_key_i { int32_t v; nested_I2 k[2]; } nested_key_i;
+static const uint32_t nested_key_i_ops[] = {
+  DDS_OP_ADR | DDS_OP_TYPE_4BY | DDS_OP_FLAG_SGN, offsetof (nested_key_i, v),
+  DDS_OP_ADR | DDS_OP_FLAG_KEY | DDS_OP_TYPE_ARR | DDS_OP_SUBTYPE_ARR, offsetof (nested_key_i, k), 2u, (9u << 16) + 5u, sizeof (nested_I2),
+  DDS_OP_ADR | DDS_OP_FLAG_KEY | DDS_OP_TYPE_ARR | DDS_OP_SUBTYPE_4BY | DDS_OP_FLAG_SGN, 0u, 2u,
+  DDS_OP_RTS,
+  DDS_OP_RTS,
+  DDS_OP_KOF | 1, 2u
+};
+static const dds_key_descriptor_t nested_key_keys[] = { { "k", 12, 0 } };
+
+static const uint8_t nested_key_o_xcdr1[] = { 1, 2, 3, 4 };
+static const uint8_t nested_key_o_xcdr2[] = { NESTED_I32(4), 1, 2, 3, 4 };
+static const uint8_t nested_key_o_keyhash[] = { NESTED_I32BE(4), 1, 2, 3, 4 };
+static const uint8_t nested_key_i_xcdr1[] = { NESTED_I32(1), NESTED_I32(2), NESTED_I32(3), NESTED_I32(4) };
+static const uint8_t nested_key_i_xcdr2[] = { NESTED_I32(0x10), NESTED_I32(1), NESTED_I32(2), NESTED_I32(3), NESTED_I32(4) };
+static const uint8_t nested_key_i_keyhash[] = { NESTED_I32BE(0x10), NESTED_I32BE(1), NESTED_I32BE(2), NESTED_I32BE(3), NESTED_I32BE(4) };
+
+CU_Test (ddsc_cdrstream, nested_array_key)
+{
+  static const nested_key_o key_o = { 7, { { 1, 2 }, { 3, 4 } } };
+  static const nested_key_i key_i = { 7, { { 1, 2 }, { 3, 4 } } };
+  static const struct {
+    const char *what;
+    const uint32_t *ops;
+    uint32_t nops, size;
+    const void *sample;
+    size_t key_offset, key_size; // of k in the sample
+    struct nested_arr_bytes xcdr1, xcdr2, keyhash; // the key, LE, and the key hash input
+    uint32_t flags_set, flags_clear;
+  } tests[] = {
+    /* 8 bytes in XCDR2 still fit in a key hash */
+    { "O2 k[2]", nested_key_o_ops, NESTED_NOPS (nested_key_o_ops), (uint32_t) sizeof (key_o), &key_o, offsetof (nested_key_o, k), sizeof (key_o.k),
+      NESTED_BYTES (nested_key_o_xcdr1), NESTED_BYTES (nested_key_o_xcdr2), NESTED_BYTES (nested_key_o_keyhash),
+      DDS_TOPIC_KEY_ARRAY_NONPRIM | DDS_TOPIC_FIXED_KEY | DDS_TOPIC_FIXED_KEY_XCDR2 | DDS_TOPIC_FIXED_KEY_XCDR2_KEYHASH, 0 },
+    /* 16 bytes in XCDR1 do, but 20 in XCDR2 don't, so the key hash is an MD5
+       hash and an XCDR2 key needs an allocated buffer */
+    { "I2 k[2]", nested_key_i_ops, NESTED_NOPS (nested_key_i_ops), (uint32_t) sizeof (key_i), &key_i, offsetof (nested_key_i, k), sizeof (key_i.k),
+      NESTED_BYTES (nested_key_i_xcdr1), NESTED_BYTES (nested_key_i_xcdr2), NESTED_BYTES (nested_key_i_keyhash),
+      DDS_TOPIC_KEY_ARRAY_NONPRIM | DDS_TOPIC_FIXED_KEY, DDS_TOPIC_FIXED_KEY_XCDR2 | DDS_TOPIC_FIXED_KEY_XCDR2_KEYHASH }
+  };
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    struct dds_cdrstream_desc desc;
+    nested_arr_desc_init (&desc, tests[i].ops, tests[i].nops, tests[i].size, nested_key_keys, 1);
+    tprintf ("%s: flags %"PRIx32"\n", tests[i].what, desc.flagset);
+    CU_ASSERT_EQ (desc.flagset & tests[i].flags_set, tests[i].flags_set);
+    CU_ASSERT_EQ (desc.flagset & tests[i].flags_clear, 0);
+    /* The KOF refers to the outer array */
+    CU_ASSERT_EQ_FATAL (desc.keys.nkeys, 1);
+    CU_ASSERT_EQ (desc.ops.ops[desc.keys.keys[0].ops_offs], DDS_OP_KOF | 1);
+    CU_ASSERT_EQ (desc.ops.ops[desc.keys.keys[0].ops_offs + 1], 2);
+
+    for (int v = 1; v <= 2; v++)
+    {
+      const enum dds_cdr_enc_version xcdr_version = (v == 1) ? XCDR1 : XCDR2;
+      const struct nested_arr_bytes *exp = (v == 1) ? &tests[i].xcdr1 : &tests[i].xcdr2;
+      tprintf ("%s xcdr%d\n", tests[i].what, v);
+      dds_ostream_t os;
+      nested_arr_write (&os, &desc, tests[i].sample, xcdr_version);
+
+      /* The key from the data, from the sample and its size */
+      dds_istream_t is;
+      dds_istream_init_well_formed (&is, os.m_index, os.m_buffer, xcdr_version);
+      dds_ostream_t osk;
+      dds_ostream_init (&osk, a, 0, xcdr_version);
+      CU_ASSERT_FATAL (dds_stream_extract_key_from_data (&is, &osk, a, &desc));
+      CU_ASSERT_EQ (osk.m_index, exp->size);
+#if DDSRT_ENDIAN == DDSRT_LITTLE_ENDIAN
+      CU_ASSERT_MEMEQ (osk.m_buffer, osk.m_index, exp->le, exp->size);
+#endif
+      dds_ostream_t osk2;
+      dds_ostream_init (&osk2, a, 0, xcdr_version);
+      CU_ASSERT_FATAL (dds_stream_write_key (&osk2, DDS_CDR_KEY_SERIALIZATION_SAMPLE, a, tests[i].sample, &desc));
+      CU_ASSERT_MEMEQ (osk2.m_buffer, osk2.m_index, osk.m_buffer, osk.m_index);
+      dds_ostream_fini (&osk2, a);
+      CU_ASSERT_EQ (dds_stream_getsize_key (tests[i].sample, &desc, xcdr_version), exp->size);
+
+      uint32_t act_size;
+      CU_ASSERT_EQ (dds_stream_normalize (osk.m_buffer, osk.m_index, false, xcdr_version, &desc, true, &act_size), DDS_STREAM_NORMALIZE_SUCCESS);
+      CU_ASSERT_EQ (act_size, osk.m_index);
+
+      /* Reading the key */
+      void *sample = ddsrt_calloc (1, tests[i].size);
+      dds_istream_init_well_formed (&is, osk.m_index, osk.m_buffer, xcdr_version);
+      CU_ASSERT (dds_stream_read_key (&is, sample, a, &desc));
+      CU_ASSERT_MEMEQ ((char *) sample + tests[i].key_offset, tests[i].key_size, (const char *) tests[i].sample + tests[i].key_offset, tests[i].key_size);
+      dds_stream_free_sample (sample, a, desc.ops.ops);
+      ddsrt_free (sample);
+
+      /* From a key to an XCDR2 key */
+      dds_istream_init_well_formed (&is, osk.m_index, osk.m_buffer, xcdr_version);
+      dds_ostream_t os2;
+      dds_ostream_init (&os2, a, 0, XCDR2);
+      CU_ASSERT (dds_stream_extract_key_from_key (&is, &os2, DDS_CDR_KEY_SERIALIZATION_SAMPLE, a, &desc));
+      CU_ASSERT_EQ (os2.m_index, tests[i].xcdr2.size);
+#if DDSRT_ENDIAN == DDSRT_LITTLE_ENDIAN
+      CU_ASSERT_MEMEQ (os2.m_buffer, os2.m_index, tests[i].xcdr2.le, tests[i].xcdr2.size);
+#endif
+      dds_ostream_fini (&os2, a);
+
+      /* The key hash input, from a key and from the sample */
+      dds_istream_init_well_formed (&is, osk.m_index, osk.m_buffer, xcdr_version);
+      dds_ostreamBE_t osbe;
+      dds_ostreamBE_init (&osbe, a, 0, XCDR2);
+      CU_ASSERT (dds_stream_extract_keyBE_from_key (&is, &osbe, DDS_CDR_KEY_SERIALIZATION_KEYHASH, a, &desc));
+      CU_ASSERT_MEMEQ (osbe.x.m_buffer, osbe.x.m_index, tests[i].keyhash.le, tests[i].keyhash.size);
+      dds_ostreamBE_fini (&osbe, a);
+      dds_ostreamBE_init (&osbe, a, 0, XCDR2);
+      CU_ASSERT (dds_stream_write_keyBE (&osbe, DDS_CDR_KEY_SERIALIZATION_KEYHASH, a, tests[i].sample, &desc));
+      CU_ASSERT_MEMEQ (osbe.x.m_buffer, osbe.x.m_index, tests[i].keyhash.le, tests[i].keyhash.size);
+      dds_ostreamBE_fini (&osbe, a);
+
+      char buf[256];
+      dds_istream_init_well_formed (&is, osk.m_index, osk.m_buffer, xcdr_version);
+      (void) dds_stream_print_key (&is, &desc, buf, sizeof (buf));
+      tprintf ("print: %s\n", buf);
+      dds_ostream_fini (&osk, a);
+      dds_ostream_fini (&os, a);
+    }
+
+    /* A key hash that holds the key gives it back */
+    if (desc.flagset & DDS_TOPIC_FIXED_KEY_XCDR2_KEYHASH)
+    {
+      unsigned char keyhash[DDS_FIXED_KEY_MAX_SIZE] = { 0 };
+      memcpy (keyhash, tests[i].keyhash.le, tests[i].keyhash.size);
+      void *sample = ddsrt_calloc (1, tests[i].size);
+      CU_ASSERT (dds_stream_read_keyhash (keyhash, sample, a, &desc, DDS_STREAM_NORMALIZE_FLAG_NONE));
+      CU_ASSERT_MEMEQ ((char *) sample + tests[i].key_offset, tests[i].key_size, (const char *) tests[i].sample + tests[i].key_offset, tests[i].key_size);
+      dds_stream_free_sample (sample, a, desc.ops.ops);
+      ddsrt_free (sample);
+    }
+    dds_cdrstream_desc_fini (&desc, a);
+  }
+}
+
+/* Extracting a key that follows arrays of arrays from the data skips them,
+   with the key list of the descriptor rather than by reading the sample */
+typedef struct nested_skip { nested_S2 s[3]; nested_I2 x[3]; int32_t id; } nested_skip;
+static const uint32_t nested_skip_ops[] = {
+  DDS_OP_ADR | DDS_OP_TYPE_ARR | DDS_OP_SUBTYPE_ARR, offsetof (nested_skip, s), 3u, (11u << 16) + 5u, sizeof (nested_S2),
+  DDS_OP_ADR | DDS_OP_TYPE_ARR | DDS_OP_SUBTYPE_BST, 0u, 2u, 0u, 5u,
+  DDS_OP_RTS,
+  DDS_OP_ADR | DDS_OP_TYPE_ARR | DDS_OP_SUBTYPE_ARR, offsetof (nested_skip, x), 3u, (9u << 16) + 5u, sizeof (nested_I2),
+  DDS_OP_ADR | DDS_OP_TYPE_ARR | DDS_OP_SUBTYPE_4BY | DDS_OP_FLAG_SGN, 0u, 2u,
+  DDS_OP_RTS,
+  DDS_OP_ADR | DDS_OP_FLAG_KEY | DDS_OP_TYPE_4BY | DDS_OP_FLAG_SGN, offsetof (nested_skip, id),
+  DDS_OP_RTS,
+  DDS_OP_KOF | 1, 20u
+};
+static const dds_key_descriptor_t nested_skip_keys[] = { { "id", 23, 0 } };
+
+CU_Test (ddsc_cdrstream, nested_array_skip)
+{
+  static const nested_skip sample = { { { "a", "bb" }, { "ccc", "dddd" }, { "e", "f" } }, { { 1, 2 }, { 3, 4 }, { 5, 6 } }, 42 };
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  struct dds_cdrstream_desc desc;
+  nested_arr_desc_init (&desc, nested_skip_ops, NESTED_NOPS (nested_skip_ops), sizeof (sample), nested_skip_keys, 1);
+  CU_ASSERT_EQ (desc.flagset & (DDS_TOPIC_KEY_APPENDABLE | DDS_TOPIC_KEY_MUTABLE | DDS_TOPIC_KEY_SEQUENCE | DDS_TOPIC_KEY_ARRAY_NONPRIM | DDS_TOPIC_KEY_UNION), 0);
+  for (int v = 1; v <= 2; v++)
+  {
+    const enum dds_cdr_enc_version xcdr_version = (v == 1) ? XCDR1 : XCDR2;
+    dds_ostream_t os;
+    nested_arr_write (&os, &desc, &sample, xcdr_version);
+    dds_istream_t is;
+    dds_istream_init_well_formed (&is, os.m_index, os.m_buffer, xcdr_version);
+    dds_ostream_t osk;
+    dds_ostream_init (&osk, a, 0, xcdr_version);
+    CU_ASSERT (dds_stream_extract_key_from_data (&is, &osk, a, &desc));
+    CU_ASSERT_EQ (is.m_index, os.m_index);
+    int32_t id;
+    CU_ASSERT_EQ_FATAL (osk.m_index, sizeof (id));
+    memcpy (&id, osk.m_buffer, sizeof (id));
+    CU_ASSERT_EQ (id, 42);
+    dds_ostream_fini (&osk, a);
+    dds_ostream_fini (&os, a);
+  }
+  dds_cdrstream_desc_fini (&desc, a);
+}
+
+/* Try-construct per level of an array of arrays of strings: the mode of the
+   member on the outer ARR as TYPE_TC, that of the outer array's elements on
+   the inner ARR as TYPE_TC, and that of the inner array's elements on the
+   inner ARR as SUBTYPE_TC. A string too long for the reader in x1[1][0] then
+   discards the sample, or gives the value at that level its default. */
+typedef struct nested_tcw { nested_S9 x1[3]; } nested_tcw;
+static const uint32_t nested_tcw_ops[] = {
+  DDS_OP_ADR | DDS_OP_TYPE_ARR | DDS_OP_SUBTYPE_ARR, offsetof (nested_tcw, x1), 3u, (11u << 16) + 5u, sizeof (nested_S9),
+  DDS_OP_ADR | DDS_OP_TYPE_ARR | DDS_OP_SUBTYPE_BST, 0u, 2u, 0u, 9u,
+  DDS_OP_RTS,
+  DDS_OP_RTS
+};
+typedef struct nested_tcow { nested_S9 (*x1)[3]; } nested_tcow;
+static const uint32_t nested_tcow_ops[] = {
+  DDS_OP_ADR | DDS_OP_FLAG_OPT | DDS_OP_FLAG_EXT | DDS_OP_TYPE_ARR | DDS_OP_SUBTYPE_ARR, offsetof (nested_tcow, x1), 3u, (11u << 16) + 5u, sizeof (nested_S9),
+  DDS_OP_ADR | DDS_OP_TYPE_ARR | DDS_OP_SUBTYPE_BST, 0u, 2u, 0u, 9u,
+  DDS_OP_RTS,
+  DDS_OP_RTS,
+  DDS_OP_MID | 0, 0u,
+  DDS_OP_RTS
+};
+typedef struct nested_tcor { nested_S2 (*x1)[3]; } nested_tcor;
+
+#define NESTED_TC_OPS(outer_, inner_) { \
+  DDS_OP_ADR | DDS_OP_TYPE_ARR | DDS_OP_SUBTYPE_ARR | (outer_), offsetof (nested_aoa_s, x1), 3u, (11u << 16) + 5u, sizeof (nested_S2), \
+  DDS_OP_ADR | DDS_OP_TYPE_ARR | DDS_OP_SUBTYPE_BST | (inner_), 0u, 2u, 0u, 5u, \
+  DDS_OP_RTS, \
+  DDS_OP_RTS }
+#define NESTED_TC_OPT_OPS(outer_, inner_) { \
+  DDS_OP_ADR | DDS_OP_FLAG_OPT | DDS_OP_FLAG_EXT | DDS_OP_TYPE_ARR | DDS_OP_SUBTYPE_ARR | (outer_), offsetof (nested_tcor, x1), 3u, (11u << 16) + 5u, sizeof (nested_S2), \
+  DDS_OP_ADR | DDS_OP_TYPE_ARR | DDS_OP_SUBTYPE_BST | (inner_), 0u, 2u, 0u, 5u, \
+  DDS_OP_RTS, \
+  DDS_OP_RTS, \
+  DDS_OP_MID | 0, 0u, \
+  DDS_OP_RTS }
+
+static void nested_tc_check_strings (const nested_S2 *r, const char *exp[3][2])
+{
+  for (int i = 0; i < 3; i++)
+    for (int j = 0; j < 2; j++)
+      CU_ASSERT_STREQ (r[i][j], exp[i][j]);
+}
+
+CU_Test (ddsc_cdrstream, nested_array_tryconstruct)
+{
+  static const uint32_t ops_discard[] = NESTED_TC_OPS (0, 0);
+  static const uint32_t ops_inner_def[] = NESTED_TC_OPS (0, DDS_OP_FLAG_TYPE_TC_DEF);
+  static const uint32_t ops_elem_def[] = NESTED_TC_OPS (0, DDS_OP_FLAG_SUBTYPE_TC_DEF);
+  static const uint32_t ops_elem_trim[] = NESTED_TC_OPS (0, DDS_OP_FLAG_SUBTYPE_TC_TRIM);
+  static const uint32_t ops_member_def[] = NESTED_TC_OPS (DDS_OP_FLAG_TYPE_TC_DEF, 0);
+  static const uint32_t ops_member_inner_def[] = NESTED_TC_OPS (DDS_OP_FLAG_TYPE_TC_DEF, DDS_OP_FLAG_TYPE_TC_DEF);
+  static const uint32_t ops_opt_def[] = NESTED_TC_OPT_OPS (DDS_OP_FLAG_TYPE_TC_DEF, 0);
+  static const char *r_inner_def[3][2] = { { "a", "b" }, { "", "" }, { "e", "f" } };
+  static const char *r_elem_def[3][2] = { { "a", "b" }, { "", "d" }, { "e", "f" } };
+  static const char *r_elem_trim[3][2] = { { "a", "b" }, { "tool", "d" }, { "e", "f" } };
+  static const char *r_member_def[3][2] = { { "", "" }, { "", "" }, { "", "" } };
+  static nested_S9 w_x1[3] = { { "a", "b" }, { "toolong", "d" }, { "e", "f" } };
+  static const nested_tcw w = { { { "a", "b" }, { "toolong", "d" }, { "e", "f" } } };
+  static const nested_tcow wopt = { &w_x1 };
+  static const struct {
+    const char *what;
+    const uint32_t *wops, *rops;
+    uint32_t wnops, rnops, wsize, rsize;
+    const void *w;
+    enum dds_stream_normalize_result res;
+    const char *(*exp)[2]; // the strings that are read, null for an absent optional member
+  } tests[] = {
+#define T(w_, r_) nested_##w_##_ops, r_, NESTED_NOPS (nested_##w_##_ops), NESTED_NOPS (r_)
+    { "discard", T(tcw, ops_discard), sizeof (nested_tcw), sizeof (nested_aoa_s), &w, DDS_STREAM_NORMALIZE_DISCARD, NULL },
+    { "outer elements use_default", T(tcw, ops_inner_def), sizeof (nested_tcw), sizeof (nested_aoa_s), &w, DDS_STREAM_NORMALIZE_SUCCESS, r_inner_def },
+    { "inner elements use_default", T(tcw, ops_elem_def), sizeof (nested_tcw), sizeof (nested_aoa_s), &w, DDS_STREAM_NORMALIZE_SUCCESS, r_elem_def },
+    { "inner elements trim", T(tcw, ops_elem_trim), sizeof (nested_tcw), sizeof (nested_aoa_s), &w, DDS_STREAM_NORMALIZE_SUCCESS, r_elem_trim },
+    { "member use_default", T(tcw, ops_member_def), sizeof (nested_tcw), sizeof (nested_aoa_s), &w, DDS_STREAM_NORMALIZE_SUCCESS, r_member_def },
+    { "member and outer elements use_default", T(tcw, ops_member_inner_def), sizeof (nested_tcw), sizeof (nested_aoa_s), &w, DDS_STREAM_NORMALIZE_SUCCESS, r_inner_def },
+    { "optional member use_default", T(tcow, ops_opt_def), sizeof (nested_tcow), sizeof (nested_tcor), &wopt, DDS_STREAM_NORMALIZE_SUCCESS, NULL }
+#undef T
+  };
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    struct dds_cdrstream_desc wdesc, rdesc;
+    nested_arr_desc_init (&wdesc, tests[i].wops, tests[i].wnops, tests[i].wsize, NULL, 0);
+    nested_arr_desc_init (&rdesc, tests[i].rops, tests[i].rnops, tests[i].rsize, NULL, 0);
+    for (int v = 1; v <= 2; v++)
+    {
+      const enum dds_cdr_enc_version xcdr_version = (v == 1) ? XCDR1 : XCDR2;
+      for (int big_endian = 0; big_endian <= 1; big_endian++)
+      {
+        tprintf ("%s xcdr%d big_endian %d\n", tests[i].what, v, big_endian);
+        dds_ostream_t os;
+        if (big_endian)
+        {
+          dds_ostreamBE_t osbe;
+          dds_ostreamBE_init (&osbe, a, 0, xcdr_version);
+          CU_ASSERT_FATAL (dds_stream_write_sampleBE (&osbe, a, tests[i].w, &wdesc));
+          os = osbe.x;
+        }
+        else
+        {
+          nested_arr_write (&os, &wdesc, tests[i].w, xcdr_version);
+        }
+        const bool bswap = big_endian && DDSRT_ENDIAN == DDSRT_LITTLE_ENDIAN;
+        uint32_t size;
+        contain_check_counts (true);
+        const enum dds_stream_normalize_result res = dds_stream_normalize (os.m_buffer, os.m_index, bswap, xcdr_version, &rdesc, false, &size);
+        CU_ASSERT_EQ (res, tests[i].res);
+        if (res == DDS_STREAM_NORMALIZE_SUCCESS)
+        {
+          void *r = ddsrt_calloc (1, tests[i].rsize);
+          dds_istream_t is;
+          dds_istream_init_well_formed (&is, size, os.m_buffer, xcdr_version);
+          dds_stream_read_sample (&is, r, a, &rdesc);
+          CU_ASSERT_EQ (is.m_index, size);
+          contain_check_counts (false);
+          if (tests[i].exp)
+            nested_tc_check_strings (((const nested_aoa_s *) r)->x1, tests[i].exp);
+          else
+            CU_ASSERT (((const nested_tcor *) r)->x1 == NULL);
+          dds_stream_free_sample (r, a, rdesc.ops.ops);
+          ddsrt_free (r);
+        }
+        dds_ostream_fini (&os, a);
+      }
+    }
+    dds_cdrstream_desc_fini (&rdesc, a);
+    dds_cdrstream_desc_fini (&wdesc, a);
+  }
+}
+
+/* The descriptor validation rejects what has no meaning for an array of
+   arrays or a sequence of arrays: SUBTYPE_TC, because the element has an op
+   of its own for its try-construct mode, and a key array of arrays whose
+   inner array is not marked as key, because the key would then consist of
+   the DHEADER of the outer array alone. A key array of sequences without the
+   flag on the sequence remains valid, because idlc has generated such ops. */
+#define NESTED_SEQ_OPS(flags_) { \
+  DDS_OP_ADR | DDS_OP_TYPE_SEQ | DDS_OP_SUBTYPE_ARR | (flags_), 0u, sizeof (nested_I2), (8u << 16) + 4u, \
+  DDS_OP_ADR | DDS_OP_TYPE_ARR | DDS_OP_SUBTYPE_4BY | DDS_OP_FLAG_SGN, 0u, 2u, \
+  DDS_OP_RTS, \
+  DDS_OP_RTS }
+#define NESTED_BSQ_OPS(flags_) { \
+  DDS_OP_ADR | DDS_OP_TYPE_BSQ | DDS_OP_SUBTYPE_ARR | (flags_), 0u, sizeof (nested_I2), 4u, (9u << 16) + 5u, \
+  DDS_OP_ADR | DDS_OP_TYPE_ARR | DDS_OP_SUBTYPE_4BY | DDS_OP_FLAG_SGN, 0u, 2u, \
+  DDS_OP_RTS, \
+  DDS_OP_RTS }
+#define NESTED_KEY_OPS(inner_) { \
+  DDS_OP_ADR | DDS_OP_TYPE_4BY | DDS_OP_FLAG_SGN, offsetof (nested_key_o, v), \
+  DDS_OP_ADR | DDS_OP_FLAG_KEY | DDS_OP_TYPE_ARR | DDS_OP_SUBTYPE_ARR, offsetof (nested_key_o, k), 2u, (9u << 16) + 5u, sizeof (nested_O2), \
+  DDS_OP_ADR | DDS_OP_TYPE_ARR | DDS_OP_SUBTYPE_1BY | (inner_), 0u, 2u, \
+  DDS_OP_RTS, \
+  DDS_OP_RTS, \
+  DDS_OP_KOF | 1, 2u }
+typedef struct nested_key_q { dds_sequence_t z[2]; } nested_key_q;
+#define NESTED_KEY_SEQ_OPS(inner_) { \
+  DDS_OP_ADR | DDS_OP_FLAG_KEY | DDS_OP_TYPE_ARR | DDS_OP_SUBTYPE_SEQ, offsetof (nested_key_q, z), 2u, (8u << 16) + 5u, sizeof (dds_sequence_t), \
+  DDS_OP_ADR | DDS_OP_TYPE_SEQ | DDS_OP_SUBTYPE_4BY | DDS_OP_FLAG_SGN | (inner_), 0u, \
+  DDS_OP_RTS, \
+  DDS_OP_RTS, \
+  DDS_OP_KOF | 1, 0u }
+
+CU_Test (ddsc_cdrstream, nested_array_ops_validation)
+{
+  static const uint32_t arr_discard[] = NESTED_TC_OPS (0, 0);
+  static const uint32_t arr_subtype_def[] = NESTED_TC_OPS (DDS_OP_FLAG_SUBTYPE_TC_DEF, 0);
+  static const uint32_t arr_subtype_trim[] = NESTED_TC_OPS (DDS_OP_FLAG_SUBTYPE_TC_TRIM, 0);
+  static const uint32_t arr_subtype_reject[] = NESTED_TC_OPS (DDS_OP_FLAG_SUBTYPE_TC_DEF | DDS_OP_FLAG_SUBTYPE_TC_TRIM, 0);
+  static const uint32_t arr_levels[] = NESTED_TC_OPS (DDS_OP_FLAG_TYPE_TC_DEF, DDS_OP_FLAG_TYPE_TC_DEF | DDS_OP_FLAG_SUBTYPE_TC_TRIM);
+  static const uint32_t seq_discard[] = NESTED_SEQ_OPS (0);
+  static const uint32_t seq_use_default[] = NESTED_SEQ_OPS (DDS_OP_FLAG_TYPE_TC_DEF);
+  static const uint32_t seq_subtype_def[] = NESTED_SEQ_OPS (DDS_OP_FLAG_SUBTYPE_TC_DEF);
+  static const uint32_t bsq_trim[] = NESTED_BSQ_OPS (DDS_OP_FLAG_TYPE_TC_TRIM);
+  static const uint32_t bsq_subtype_trim[] = NESTED_BSQ_OPS (DDS_OP_FLAG_SUBTYPE_TC_TRIM);
+  static const uint32_t key_inner_key[] = NESTED_KEY_OPS (DDS_OP_FLAG_KEY);
+  static const uint32_t key_inner_nokey[] = NESTED_KEY_OPS (0);
+  static const uint32_t key_seq_inner_key[] = NESTED_KEY_SEQ_OPS (DDS_OP_FLAG_KEY);
+  static const uint32_t key_seq_inner_nokey[] = NESTED_KEY_SEQ_OPS (0);
+  static const dds_key_descriptor_t key_seq_keys[] = { { "z", 9, 0 } };
+  static const struct {
+    const char *what;
+    const uint32_t *ops;
+    uint32_t nops, size;
+    const dds_key_descriptor_t *keys;
+    uint32_t nkeys;
+    dds_return_t ret;
+  } tests[] = {
+#define O(ops_, size_) ops_, NESTED_NOPS (ops_), (uint32_t) sizeof (size_)
+    { "array of arrays", O(arr_discard, nested_aoa_s), NULL, 0, DDS_RETCODE_OK },
+    { "array of arrays, subtype use_default", O(arr_subtype_def, nested_aoa_s), NULL, 0, DDS_RETCODE_BAD_PARAMETER },
+    { "array of arrays, subtype trim", O(arr_subtype_trim, nested_aoa_s), NULL, 0, DDS_RETCODE_BAD_PARAMETER },
+    { "array of arrays, subtype reject", O(arr_subtype_reject, nested_aoa_s), NULL, 0, DDS_RETCODE_BAD_PARAMETER },
+    { "array of arrays, mode per level", O(arr_levels, nested_aoa_s), NULL, 0, DDS_RETCODE_OK },
+    { "sequence of arrays", O(seq_discard, dds_sequence_t), NULL, 0, DDS_RETCODE_OK },
+    { "sequence of arrays, use_default", O(seq_use_default, dds_sequence_t), NULL, 0, DDS_RETCODE_OK },
+    { "sequence of arrays, subtype use_default", O(seq_subtype_def, dds_sequence_t), NULL, 0, DDS_RETCODE_BAD_PARAMETER },
+    { "bounded sequence of arrays, trim", O(bsq_trim, dds_sequence_t), NULL, 0, DDS_RETCODE_OK },
+    { "bounded sequence of arrays, subtype trim", O(bsq_subtype_trim, dds_sequence_t), NULL, 0, DDS_RETCODE_BAD_PARAMETER },
+    { "key array of arrays", O(key_inner_key, nested_key_o), nested_key_keys, 1, DDS_RETCODE_OK },
+    { "key array of arrays, inner array not key", O(key_inner_nokey, nested_key_o), nested_key_keys, 1, DDS_RETCODE_BAD_PARAMETER },
+    { "key array of sequences", O(key_seq_inner_key, nested_key_q), key_seq_keys, 1, DDS_RETCODE_OK },
+    { "key array of sequences, sequence not key", O(key_seq_inner_nokey, nested_key_q), key_seq_keys, 1, DDS_RETCODE_OK }
+#undef O
+  };
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    tprintf ("%s\n", tests[i].what);
+    struct dds_cdrstream_desc desc;
+    const dds_return_t ret = dds_cdrstream_desc_init_with_nops (&desc, &dds_cdrstream_default_allocator, tests[i].size, 8, 0, tests[i].ops, tests[i].nops, tests[i].keys, tests[i].nkeys);
+    CU_ASSERT_EQ (ret, tests[i].ret);
+    if (ret == DDS_RETCODE_OK)
+      dds_cdrstream_desc_fini (&desc, &dds_cdrstream_default_allocator);
+  }
+}
+
+#undef NESTED_KEY_SEQ_OPS
+#undef NESTED_KEY_OPS
+#undef NESTED_BSQ_OPS
+#undef NESTED_SEQ_OPS
+#undef NESTED_TC_OPT_OPS
+#undef NESTED_TC_OPS
+#undef NESTED_BYTES_BE
+#undef NESTED_BYTES
+#undef NESTED_I64
+#undef NESTED_I32BE
+#undef NESTED_I32
+#undef NESTED_NOPS

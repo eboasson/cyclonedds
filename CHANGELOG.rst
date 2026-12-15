@@ -791,6 +791,13 @@ Noteworthy bug fixes:
   because ``idlc`` versions generated them differently, no longer share
   one sertype. Debug builds aborted on an assertion, and release builds
   applied the restriction of the first such topic to the others.
+* Topic descriptors with an array of arrays in the key whose inner array is
+  not marked as key are now rejected. The key used to consist of the
+  ``DHEADER`` of the outer array alone, so that samples of different
+  instances could have the same key. Topic descriptors with an element
+  try-construct setting on a sequence or array of arrays, which has no
+  meaning there, are rejected too. Neither ``idlc`` nor the topic
+  descriptor builder generates these.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------
