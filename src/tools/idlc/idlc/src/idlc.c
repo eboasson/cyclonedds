@@ -645,7 +645,7 @@ static const idlc_option_t *compopts[] = {
     IDLC_FUNCTION, { .function = &config_warning }, 'W', "", "<[no-]warning>",
     "Enable or disable warnings. Possible values are: -Wno-implicit-extensibility, "
     "-Wno-extra-token-directive, -Wno-unknown_escape_seq, -Wno-inherit-appendable, "
-    "-Wno-eof-newline, -Wno-enum-consecutive, -Wno-union-label-order, "
+    "-Wno-unsupported-annotations, -Wno-enum-consecutive, -Wno-union-label-order, "
     "-Wno-hashid-empty, -Wno-trim-typedef-array. Use -Werror to make all "
     "warnings into errors. " },
   &(idlc_option_t){
