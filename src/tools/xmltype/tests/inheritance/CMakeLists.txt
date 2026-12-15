@@ -52,9 +52,6 @@ function(inheritance_derived_keys ext)
     A dk-member.xml A dk-member-base.xml B dk-member-key.xml A dk-member.xml)
   xmltype_case(inheritance_derived_keys_${ext}_sequence ${dk} DerivedKeys::Sequence
     A dk-sequence.xml A dk-sequence-base.xml B dk-sequence-key.xml A dk-sequence.xml)
-  if(ARGC GREATER 1)
-    return()
-  endif()
   xmltype_case(inheritance_derived_keys_${ext}_base_first ${dk} DerivedKeys::BaseFirst
     A dk-base-first.xml A dk-base-first-base.xml B dk-base-first-x.xml C dk-base-first-key.xml A dk-base-first.xml)
   xmltype_case(inheritance_derived_keys_${ext}_base_last ${dk} DerivedKeys::BaseLast
@@ -67,6 +64,4 @@ endfunction()
 
 inheritance_derived_keys(final)
 inheritance_derived_keys(appendable)
-# In a mutable struct, a base that is also a key elsewhere needs a flag in
-# the descriptor that keeps it out of the key of the derived struct
-inheritance_derived_keys(mutable NO_SHARED_BASE)
+inheritance_derived_keys(mutable)

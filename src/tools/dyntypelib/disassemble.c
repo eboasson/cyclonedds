@@ -123,7 +123,9 @@ static void print_plm_flags (uint32_t insn)
     print_one_flag (&need_sep, "BASE");
   if (flags & DDS_PLM_FLAG_IMPLICIT_KEY)
     print_one_flag (&need_sep, "IMPLICIT_KEY");
-  flags &= ~(DDS_OP_FLAG_BASE | DDS_PLM_FLAG_IMPLICIT_KEY);
+  if (flags & DDS_PLM_FLAG_BASE_NOT_KEY)
+    print_one_flag (&need_sep, "BASE_NOT_KEY");
+  flags &= ~(DDS_OP_FLAG_BASE | DDS_PLM_FLAG_IMPLICIT_KEY | DDS_PLM_FLAG_BASE_NOT_KEY);
   if (flags)
   {
     print_sep (&need_sep);

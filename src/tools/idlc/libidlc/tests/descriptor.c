@@ -746,28 +746,24 @@ CU_Test(idlc_descriptor, keys_derived_keylist)
 #define TD "@$ @nested struct TD : TB { octet k; long d; }; "
 #define FLAT_TB "@$ @nested struct TB { long a; octet b; }; "
 #define FLAT_TD "@$ @nested struct TD { long a; octet b; @key octet k; long d; }; "
-  /* shared_base: the keyless base is also a key elsewhere in the topic
-     type, which a mutable struct can only express with a flag in its
-     descriptor */
   static const struct {
-    bool shared_base;
     const char *derived, *flat;
   } tests[] = {
-    { false, TB "@$ struct TD : TB { octet k; long d; };\n#pragma keylist TD k\n",
+    { TB "@$ struct TD : TB { octet k; long d; };\n#pragma keylist TD k\n",
       "@$ struct TD { long a; octet b; @key octet k; long d; };" },
-    { false, TB TD "@$ struct TO { octet p; TD o; long long q; };\n#pragma keylist TO o.k\n",
+    { TB TD "@$ struct TO { octet p; TD o; long long q; };\n#pragma keylist TO o.k\n",
       FLAT_TD "@$ struct TO { octet p; @key TD o; long long q; };" },
-    { true, TB TD "@$ struct TO { octet p; @key TB x; TD o; };\n#pragma keylist TO o.k\n",
+    { TB TD "@$ struct TO { octet p; @key TB x; TD o; };\n#pragma keylist TO o.k\n",
       FLAT_TB FLAT_TD "@$ struct TO { octet p; @key TB x; @key TD o; };" },
-    { true, TB TD "@$ struct TO { octet p; TD o; @key TB x; };\n#pragma keylist TO o.k\n",
+    { TB TD "@$ struct TO { octet p; TD o; @key TB x; };\n#pragma keylist TO o.k\n",
       FLAT_TB FLAT_TD "@$ struct TO { octet p; @key TD o; @key TB x; };" },
-    { true, TB "@$ @nested struct TE : TB { short e; }; " TD "@$ struct TO { octet p; @key TE y; TD o; };\n#pragma keylist TO o.k\n",
+    { TB "@$ @nested struct TE : TB { short e; }; " TD "@$ struct TO { octet p; @key TE y; TD o; };\n#pragma keylist TO o.k\n",
       "@$ @nested struct TE { long a; octet b; short e; }; " FLAT_TD "@$ struct TO { octet p; @key TE y; @key TD o; };" },
-    { false, "@$ @nested struct TB { @key @id(10) long a; @id(11) octet b; }; @$ @nested struct TD : TB { @id(5) octet k; @id(6) long d; }; "
+    { "@$ @nested struct TB { @key @id(10) long a; @id(11) octet b; }; @$ @nested struct TD : TB { @id(5) octet k; @id(6) long d; }; "
       "@$ struct TO { octet p; TD o; long long q; };\n#pragma keylist TO o.k\n",
       "@$ @nested struct TD { @key @id(10) long a; @id(11) octet b; @key @id(5) octet k; @id(6) long d; }; @$ struct TO { octet p; @key TD o; long long q; };" },
     /* an optional member of a keyless base is not in the key */
-    { false, "@$ @nested struct TB { @optional long a; octet b; }; " TD "@$ struct TO { octet p; TD o; long long q; };\n#pragma keylist TO o.k\n",
+    { "@$ @nested struct TB { @optional long a; octet b; }; " TD "@$ struct TO { octet p; TD o; long long q; };\n#pragma keylist TO o.k\n",
       "@$ @nested struct TD { @optional long a; octet b; @key octet k; long d; }; @$ struct TO { octet p; @key TD o; long long q; };" }
   };
 #undef FLAT_TD
@@ -778,8 +774,6 @@ CU_Test(idlc_descriptor, keys_derived_keylist)
   const uint32_t flags = IDL_FLAG_EXTENDED_DATA_TYPES | IDL_FLAG_ANONYMOUS_TYPES | IDL_FLAG_ANNOTATIONS;
   for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++) {
     for (size_t e = 0; e < sizeof (extensibility) / sizeof (extensibility[0]); e++) {
-      if (tests[i].shared_base && strcmp (extensibility[e], "mutable") == 0)
-        continue;
       char idl[2][1024];
       expand_extensibility (idl[0], sizeof (idl[0]), tests[i].derived, extensibility[e]);
       expand_extensibility (idl[1], sizeof (idl[1]), tests[i].flat, extensibility[e]);

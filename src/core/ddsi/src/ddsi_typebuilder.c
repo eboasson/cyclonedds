@@ -1554,7 +1554,7 @@ static bool aggrtype_has_key (const struct typebuilder_aggregated_type *tb_aggrt
   return tb_aggrtype && (tb_aggrtype->has_explicit_key || (tb_aggrtype->base_type && aggrtype_has_key (tb_aggrtype->base_type->args.external_type_args.external_type.type)));
 }
 
-static dds_return_t get_ops_struct (const struct typebuilder_struct *tb_struct, struct typebuilder_type *tb_base_type, uint16_t extensibility, uint32_t parent_insn_offs, struct typebuilder_ops *ops)
+static dds_return_t get_ops_struct (const struct typebuilder_struct *tb_struct, struct typebuilder_type *tb_base_type, bool has_explicit_key, uint16_t extensibility, uint32_t parent_insn_offs, struct typebuilder_ops *ops)
 {
   dds_return_t ret = DDS_RETCODE_OK;
   if (extensibility == DDS_XTypes_IS_MUTABLE)
@@ -1572,7 +1572,11 @@ static dds_return_t get_ops_struct (const struct typebuilder_struct *tb_struct, 
   {
     if (tb_base_type)
     {
-      PUSH_ARG (DDS_OP_PLM | (DDS_OP_FLAG_BASE << 16));  // offset of basetype is added after adding members
+      /* The instructions of a keyless base are shared, and its members have
+         key flags if it is a key elsewhere, but they are not part of the key
+         of a struct that declares one */
+      const bool base_not_key = has_explicit_key && !aggrtype_has_key (tb_base_type->args.external_type_args.external_type.type);
+      PUSH_ARG (DDS_OP_PLM | ((DDS_OP_FLAG_BASE | (base_not_key ? DDS_PLM_FLAG_BASE_NOT_KEY : 0u)) << 16));  // offset of basetype is added after adding members
       PUSH_ARG (0);
     }
     for (uint32_t m = 0; m < tb_struct->n_members; m++)
@@ -1786,7 +1790,7 @@ static dds_return_t get_ops_aggrtype (struct typebuilder_aggregated_type *tb_agg
   switch (tb_aggrtype->kind)
   {
     case DDS_XTypes_TK_STRUCTURE:
-      if ((ret = get_ops_struct (&tb_aggrtype->detail._struct, tb_aggrtype->base_type, tb_aggrtype->extensibility, tb_aggrtype->insn_offs, ops)) != DDS_RETCODE_OK)
+      if ((ret = get_ops_struct (&tb_aggrtype->detail._struct, tb_aggrtype->base_type, tb_aggrtype->has_explicit_key, tb_aggrtype->extensibility, tb_aggrtype->insn_offs, ops)) != DDS_RETCODE_OK)
         return ret;
       break;
     case DDS_XTypes_TK_UNION:
@@ -1870,7 +1874,7 @@ static void resolve_ops_offsets_struct (const struct typebuilder_aggregated_type
     {
       const uint32_t plm_insn_idx = tb_aggrtype->insn_offs + 1;
       assert (DDS_OP (ops->ops[plm_insn_idx]) == DDS_OP_PLM);
-      assert (DDS_PLM_FLAGS (ops->ops[plm_insn_idx]) == DDS_OP_FLAG_BASE);
+      assert ((DDS_PLM_FLAGS (ops->ops[plm_insn_idx]) & ~DDS_PLM_FLAG_BASE_NOT_KEY) == DDS_OP_FLAG_BASE);
       OR_OP (plm_insn_idx, (uint16_t) (tb_aggrtype->base_type->args.external_type_args.external_type.type->insn_offs - plm_insn_idx));
     }
     for (uint32_t m = 0; m < tb_struct->n_members; m++)
@@ -2174,17 +2178,14 @@ static dds_return_t get_keys_aggrtype (struct typebuilder_data *tbd, struct type
   dds_return_t ret = DDS_RETCODE_UNSUPPORTED;
 
   /* A keyless base of a struct that declares a key contributes nothing,
-     even if its members are implicit keys along another path. The program
-     of a mutable struct follows the key flags of the members of its base
-     whatever the struct declares, so its keys must as well. */
-  const bool mut = tb_aggrtype->extensibility == DDS_XTypes_IS_MUTABLE;
-  if (tb_aggrtype->base_type && (tb_aggrtype->detail._struct.base_is_key || mut))
+     even if its members are implicit keys along another path */
+  if (tb_aggrtype->base_type && tb_aggrtype->detail._struct.base_is_key)
   {
     struct typebuilder_key_path *base_path;
+    const bool mut = tb_aggrtype->extensibility == DDS_XTypes_IS_MUTABLE;
     if ((ret = extend_path (&base_path, path, mut ? NULL : STRUCT_BASE_MEMBER_NAME, NULL, mut ? KEY_PATH_PART_INHERIT_MUTABLE : KEY_PATH_PART_INHERIT)) != DDS_RETCODE_OK)
       return ret;
-    ret = get_keys_aggrtype (tbd, base_path, tb_aggrtype->base_type->args.external_type_args.external_type.type,
-      parent_is_key && tb_aggrtype->detail._struct.base_is_key);
+    ret = get_keys_aggrtype (tbd, base_path, tb_aggrtype->base_type->args.external_type_args.external_type.type, parent_is_key);
     path_free (base_path);
     if (ret != DDS_RETCODE_OK)
       return ret;

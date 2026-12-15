@@ -235,6 +235,16 @@ extern "C" {
  */
 #define DDS_PLM_FLAG_IMPLICIT_KEY (1u << 0)
 
+/**
+ * @ingroup serialization
+ * @brief The members of the base are not part of the key (only with DDS_OP_FLAG_BASE).
+ * Set when a mutable struct declares a key and its base types have none. The
+ * instructions of the base are shared, and its members may have key flags because
+ * the base is a key elsewhere in the topic type. A library that ignores the flag
+ * makes the members of the base part of the key.
+ */
+#define DDS_PLM_FLAG_BASE_NOT_KEY (1u << 1)
+
 #define DDS_OP_RTS  (0x00 << 24)
 #define DDS_OP_ADR  (0x01 << 24)
 #define DDS_OP_JSR  (0x02 << 24)
@@ -432,6 +442,8 @@ enum dds_stream_opcode {
          f           = flags:
                        - jump to base type (DDS_OP_FLAG_BASE)
                        - member is a key only within an enclosing key (DDS_PLM_FLAG_IMPLICIT_KEY)
+                       - with DDS_OP_FLAG_BASE: the members of the base are not
+                         part of the key (DDS_PLM_FLAG_BASE_NOT_KEY)
          [elem-insn] = (signed 16 bits) offset to instruction for element, from start of insn
                         when FLAG_BASE is set, this is the offset of the PLM list of the base type
          [member id] = id for this member (0 in case FLAG_BASE is set)

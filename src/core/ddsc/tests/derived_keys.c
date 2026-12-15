@@ -101,7 +101,7 @@ struct dk_types { uint32_t n; struct dk_struct s[4]; };
 struct dk_scenario {
   const char *name;
   int nleaves;
-  bool needs_base_flag; /* the base is also a key elsewhere in the topic type */
+  bool keyless_base; /* TD derives from a keyless base */
   struct dk_types types;
   const dds_topic_descriptor_t *flat[DK_NEXT];
   void (*fill[DK_NEXT]) (void *vs, int vary);
@@ -115,11 +115,11 @@ struct dk_scenario {
   { &DerivedKeysKeylist_Final_##scenario##_##topic##_desc, &DerivedKeysKeylist_Appendable_##scenario##_##topic##_desc, &DerivedKeysKeylist_Mutable_##scenario##_##topic##_desc }
 
 static const struct dk_scenario dk_scenarios[] = {
-  { "top", 4, false, { 2, { DK_TB, DK_TD (0) } },
+  { "top", 4, true, { 2, { DK_TB, DK_TD (0) } },
     DK_DESCS (top, TD), DK_KEYLIST (top, TD) },
-  { "member", 6, false, { 3, { DK_TB, DK_TD (0), DK_TO (1, DK_STRUCT) } },
+  { "member", 6, true, { 3, { DK_TB, DK_TD (0), DK_TO (1, DK_STRUCT) } },
     DK_DESCS (member, TO), DK_KEYLIST (member, TO) },
-  { "seq", 10, false, { 3, { DK_TB, DK_TD (0), DK_TO (1, DK_SEQ) } },
+  { "seq", 10, true, { 3, { DK_TB, DK_TD (0), DK_TO (1, DK_SEQ) } },
     DK_DESCS (seq, TO), { NULL, NULL, NULL } },
   { "base_first", 7, true, { 3, { DK_TB, DK_TD (0),
       { "TO", -1, 3, { { "p", DK_OCTET, -1, false, 0 }, { "x", DK_STRUCT, 0, true, 1 }, { "o", DK_STRUCT, 1, true, 2 } } } } },
@@ -147,12 +147,19 @@ static const struct dk_scenario dk_scenarios[] = {
 #undef DK_TD
 #undef DK_TB
 
-/* Mutable types in which the keyless base is also a key elsewhere need a
-   flag in the descriptor that says the base is outside the key of the
-   derived struct */
-static bool dk_skip (const struct dk_scenario *sc, enum dk_ext ext)
+/* The number of PLM instructions that say that the members of the base are
+   not part of the key: those of a mutable struct with a key of its own and a
+   keyless base */
+static uint32_t dk_count_base_not_key (const dds_topic_descriptor_t *desc)
 {
-  return sc->needs_base_flag && ext == DK_MUTABLE;
+  uint32_t n = 0;
+  for (uint32_t i = 0; i < desc->m_nops; i++)
+  {
+    const uint32_t insn = desc->m_ops[i];
+    if (DDS_OP (insn) == DDS_OP_PLM && (DDS_PLM_FLAGS (insn) & DDS_OP_FLAG_BASE) && (DDS_PLM_FLAGS (insn) & DDS_PLM_FLAG_BASE_NOT_KEY))
+      n++;
+  }
+  return n;
 }
 
 static const struct dds_cdrstream_allocator *dk_alloc = &dds_cdrstream_default_allocator;
@@ -460,6 +467,7 @@ static void dk_check_instances (const dds_topic_descriptor_t *derived, const dds
 
 static void dk_check (const dds_topic_descriptor_t *derived, const struct dk_scenario *sc, enum dk_ext ext)
 {
+  CU_ASSERT_EQ (dk_count_base_not_key (derived), (ext == DK_MUTABLE && sc->keyless_base) ? 1u : 0u);
   dk_check_key_descriptors (derived, sc->flat[ext]);
   dk_check_serialization (derived, sc->flat[ext], sc->fill[ext], sc->nleaves);
   dk_check_instances (derived, sc->flat[ext], sc->fill[ext], sc->nleaves);
@@ -482,7 +490,7 @@ CU_Test (ddsc_derived_keys, keylist, .init = derived_keys_init, .fini = derived_
     const struct dk_scenario *sc = &dk_scenarios[s];
     for (enum dk_ext ext = DK_FINAL; ext < DK_NEXT; ext++)
     {
-      if (sc->keylist[ext] == NULL || dk_skip (sc, ext))
+      if (sc->keylist[ext] == NULL)
         continue;
       const dds_topic_descriptor_t *idlc = sc->keylist[ext];
       tprintf ("%s %s: idlc\n", sc->name, dk_ext_names[ext]);
@@ -560,8 +568,6 @@ CU_Test (ddsc_derived_keys, dynamic, .init = derived_keys_init, .fini = derived_
     const struct dk_scenario *sc = &dk_scenarios[s];
     for (enum dk_ext ext = DK_FINAL; ext < DK_NEXT; ext++)
     {
-      if (dk_skip (sc, ext))
-        continue;
       tprintf ("%s %s: dynamic type\n", sc->name, dk_ext_names[ext]);
       char prefix[100];
       (void) snprintf (prefix, sizeof (prefix), "DerivedKeysDynamic::%s::%s", dk_ext_names[ext], sc->name);

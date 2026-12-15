@@ -280,11 +280,11 @@ stash_mutable_member_offset(
 
 static idl_retcode_t
 stash_base_members_offset(
-  const idl_pstate_t *pstate, struct instructions *instructions, uint32_t index, const idl_node_t *node)
+  const idl_pstate_t *pstate, struct instructions *instructions, uint32_t index, uint32_t opcode, const idl_node_t *node)
 {
   /* Use index (which is a position in the mutable types parameter list) as the addr_offs to calculate
      the relative offset for the target type */
-  struct instruction inst = { BASE_MEMBERS_OFFSET, { .inst_offset = { .node = node, .addr_offs = (int16_t)index, .elem_offs = 0 } } };
+  struct instruction inst = { BASE_MEMBERS_OFFSET, { .inst_offset = { .node = node, .inst.opcode = opcode, .addr_offs = (int16_t)index, .elem_offs = 0 } } };
   return stash_instruction(pstate, instructions, index, &inst);
 }
 
@@ -1145,7 +1145,12 @@ add_mutable_member_base(
   idl_retcode_t ret;
   assert(idl_is_extensible(ctype->node, IDL_MUTABLE));
   const uint32_t insert_offset = ctype->pl_offset;
-  if ((ret = stash_base_members_offset(pstate, &ctype->instructions, ctype->pl_offset++, base_ctype->node)))
+  /* The instructions of a keyless base are shared, and its members have key
+     flags if it is a key elsewhere, but they are not part of the key of a
+     struct that declares one */
+  const bool base_not_key = !idl_is_keyless(ctype->node, false) && idl_is_keyless(base_ctype->node, false);
+  const uint32_t opcode = DDS_OP_PLM | ((DDS_OP_FLAG_BASE | (base_not_key ? DDS_PLM_FLAG_BASE_NOT_KEY : 0u)) << 16);
+  if ((ret = stash_base_members_offset(pstate, &ctype->instructions, ctype->pl_offset++, opcode, base_ctype->node)))
     return ret;
   if ((ret = stash_single(pstate, &ctype->instructions, ctype->pl_offset++, 0u)))
     return ret;
@@ -2439,6 +2444,8 @@ static int print_opcode(FILE *fp, const struct instruction *inst)
       vec[len++] = " | (DDS_OP_FLAG_BASE << 16)";
     if (DDS_PLM_FLAGS(inst->data.opcode.code) & DDS_PLM_FLAG_IMPLICIT_KEY)
       vec[len++] = " | (DDS_PLM_FLAG_IMPLICIT_KEY << 16)";
+    if (DDS_PLM_FLAGS(inst->data.opcode.code) & DDS_PLM_FLAG_BASE_NOT_KEY)
+      vec[len++] = " | (DDS_PLM_FLAG_BASE_NOT_KEY << 16)";
   }
 
   if (opcode == DDS_OP_ADR || opcode == DDS_OP_JEQ4) {
@@ -2713,7 +2720,7 @@ static int print_opcodes(FILE *fp, const struct descriptor *descriptor, uint32_t
         }
         case BASE_MEMBERS_OFFSET:
         {
-          const struct instruction inst_op = { OPCODE, { .opcode = { .code = ((DDS_OP_PLM | (DDS_OP_FLAG_BASE << 16)) & (DDS_OP_MASK | DDS_PLM_FLAGS_MASK)) | (uint16_t)inst->data.inst_offset.elem_offs } } };
+          const struct instruction inst_op = { OPCODE, { .opcode = { .code = (inst->data.inst_offset.inst.opcode & (DDS_OP_MASK | DDS_PLM_FLAGS_MASK)) | (uint16_t)inst->data.inst_offset.elem_offs } } };
           if (fputs(sep, fp) < 0 || print_opcode(fp, &inst_op) < 0 || idl_fprintf(fp, " /* %s */", idl_identifier(inst->data.inst_offset.node)) < 0)
             return -1;
           brk = op + 2;
@@ -3005,9 +3012,11 @@ static idl_retcode_t get_ctype_keys(const idl_pstate_t *pstate, struct descripto
         /* All members of a base are part of the key if this struct is keyless
            and itself a key, else only the key members of a base that declares
            a key. The members of a keyless base of a struct that declares a key
-           can only have key flags on behalf of another key member, which the
-           program of a mutable struct follows as well. */
+           can only have key flags on behalf of another key member, and the
+           instruction has DDS_PLM_FLAG_BASE_NOT_KEY. */
         const bool base_has_key = !idl_is_keyless(cbasetype->node, false);
+        if (!implicit_struct && !base_has_key)
+          break;
         /* Get the offset that will be used for ops in the basetype (calculated by adding the base-type offset
            to the current PLM instruction offset, which is within its ctype). The offset in this list is the
            offset of the key field in the base type. */
@@ -3789,7 +3798,7 @@ static idl_retcode_t instruction_word(const struct instruction *inst, uint32_t o
       *word = (inst->data.inst_offset.inst.opcode & (DDS_OP_MASK | DDS_PLM_FLAGS_MASK)) | (uint16_t) inst->data.inst_offset.addr_offs;
       break;
     case BASE_MEMBERS_OFFSET:
-      *word = ((DDS_OP_PLM | (DDS_OP_FLAG_BASE << 16)) & (DDS_OP_MASK | DDS_PLM_FLAGS_MASK)) | (uint16_t) inst->data.inst_offset.elem_offs;
+      *word = (inst->data.inst_offset.inst.opcode & (DDS_OP_MASK | DDS_PLM_FLAGS_MASK)) | (uint16_t) inst->data.inst_offset.elem_offs;
       break;
     case KEY_OFFSET:
       *word = (DDS_OP_KOF & DDS_OP_MASK) | (inst->data.key_offset.len & DDS_KOF_OFFSET_MASK);

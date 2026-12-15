@@ -978,6 +978,15 @@ static inline bool op_type_optional (const uint32_t insn)
   return (flags & DDS_OP_FLAG_OPT);
 }
 
+/* Whether the members of the base that a PLM with DDS_OP_FLAG_BASE names take
+   part in a traversal of this kind: always for data, and for a key unless the
+   base is outside the key of the struct. Its instructions are shared, so its
+   members may have key flags because it is a key elsewhere. */
+static inline bool plm_base_selected (const uint32_t plm_flags, const enum cdr_data_kind cdr_kind)
+{
+  return cdr_kind == CDR_KIND_DATA || !(plm_flags & DDS_PLM_FLAG_BASE_NOT_KEY);
+}
+
 static inline bool op_type_base (const uint32_t insn)
 {
   uint32_t opflags = DDS_OP_FLAGS (insn);
@@ -1117,6 +1126,19 @@ static inline struct construct_ctx construct_ctx_enter_adr (struct construct_ctx
 static inline struct construct_ctx construct_ctx_enter_arm (struct construct_ctx c, const enum cdr_data_kind kind, const uint32_t uni_insn)
 {
   if (kind == CDR_KIND_DATA && !c.outside_key && construct_ctx_key_flag (uni_insn))
+  {
+    c.outside_key = true;
+    c.in_key = false;
+  }
+  return c;
+}
+
+/* The context for the members of the base that a PLM with DDS_OP_FLAG_BASE and
+   flags PLM_FLAGS names, in data of kind KIND. A base outside the key of the
+   struct excludes everything in it, like a struct member that is not a key. */
+static inline struct construct_ctx construct_ctx_enter_base (struct construct_ctx c, const enum cdr_data_kind kind, const uint32_t plm_flags)
+{
+  if (kind == CDR_KIND_DATA && (plm_flags & DDS_PLM_FLAG_BASE_NOT_KEY))
   {
     c.outside_key = true;
     c.in_key = false;
@@ -3444,7 +3466,7 @@ static const uint32_t *dds_stream_getsize_pl_memberlist (struct getsize_state *s
         {
           assert (plm_ops[0] == DDS_OP_PLC);
           plm_ops++; /* skip PLC op to go to first PLM for the base type */
-          if (!dds_stream_getsize_pl_memberlist (st, data, plm_ops))
+          if (plm_base_selected (flags, st->cdr_kind) && !dds_stream_getsize_pl_memberlist (st, data, plm_ops))
             return NULL;
         }
         else if (is_member_present (data, plm_ops))
@@ -4887,7 +4909,7 @@ static bool dds_stream_read_pl_member (dds_istream_t *is, char * restrict data, 
     {
       assert (DDS_OP (plm_ops[0]) == DDS_OP_PLC);
       plm_ops++; /* skip PLC to go to first PLM from base type */
-      found = dds_stream_read_pl_member (is, data, allocator, mid_table, m_id, plm_ops, cdr_kind, sample_state, ctx);
+      found = plm_base_selected (flags, cdr_kind) && dds_stream_read_pl_member (is, data, allocator, mid_table, m_id, plm_ops, cdr_kind, sample_state, construct_ctx_enter_base (ctx, cdr_kind, flags));
     }
     else if (ops[ops_csr + 1] == m_id)
     {
@@ -7245,8 +7267,13 @@ static bool dds_stream_pl_required_mask (const struct normalize_state *st, const
     if (DDS_PLM_FLAGS (insn) & DDS_OP_FLAG_BASE)
     {
       assert (DDS_OP (plm_ops[0]) == DDS_OP_PLC);
-      if (!dds_stream_pl_required_mask (st, plm_ops + 1, slot, missing))
-        return false;
+      if (plm_base_selected (DDS_PLM_FLAGS (insn), st->cdr_kind))
+      {
+        struct normalize_state base_x;
+        const struct normalize_state *base_st = normalize_state_with_ctx (st, &base_x, construct_ctx_enter_base (normalize_construct_ctx (st), st->cdr_kind, DDS_PLM_FLAGS (insn)));
+        if (!dds_stream_pl_required_mask (base_st, plm_ops + 1, slot, missing))
+          return false;
+      }
     }
     else
     {
@@ -7275,7 +7302,12 @@ static enum normalize_pl_member_result dds_stream_normalize_pl_member (struct no
     {
       assert (DDS_OP (plm_ops[0]) == DDS_OP_PLC);
       plm_ops++; /* skip PLC to go to first PLM from base type */
-      result = dds_stream_normalize_pl_member (st, off, m_id, plm_ops, slot, missing, seen);
+      if (plm_base_selected (flags, st->cdr_kind))
+      {
+        struct normalize_state base_x;
+        const struct normalize_state *base_st = normalize_state_with_ctx (st, &base_x, construct_ctx_enter_base (normalize_construct_ctx (st), st->cdr_kind, flags));
+        result = dds_stream_normalize_pl_member (base_st, off, m_id, plm_ops, slot, missing, seen);
+      }
     }
     else if (ops[ops_csr + 1] == m_id)
     {
@@ -8063,7 +8095,8 @@ static const uint32_t *dds_stream_free_sample_plc (char * restrict addr, const s
         if (flags & DDS_OP_FLAG_BASE)
         {
           assert (DDS_OP (plm_ops[0]) == DDS_OP_PLC);
-          (void) dds_stream_free_sample_plc (addr, allocator, plm_ops + 1, cdr_kind, scope);
+          if (plm_base_selected (flags, cdr_kind))
+            (void) dds_stream_free_sample_plc (addr, allocator, plm_ops + 1, cdr_kind, scope);
         }
         else
           stream_free_sample (addr, allocator, plm_ops, cdr_kind, CDR_FIELDS);
@@ -8801,7 +8834,8 @@ static void materialize_key_externals (const uint32_t *ops, char *sample, const 
         ops++;
         break;
       case DDS_SOP_PLM:
-        materialize_key_externals (ops + DDS_OP_ADR_PLM (*ops), sample, allocator);
+        if (plm_base_selected (DDS_PLM_FLAGS (*ops), CDR_KIND_KEY))
+          materialize_key_externals (ops + DDS_OP_ADR_PLM (*ops), sample, allocator);
         ops += 2;
         break;
       case DDS_SOP_JSR:
@@ -9581,7 +9615,8 @@ static bool prtf_plm (char **buf, size_t *bufsize, dds_istream_t *is, uint32_t m
     {
       assert (DDS_OP (plm_ops[0]) == DDS_OP_PLC);
       plm_ops++; /* skip PLC to go to first PLM from base type */
-      cont = prtf_plm (buf, bufsize, is, m_id, plm_ops, cdr_kind, found);
+      if (plm_base_selected (flags, cdr_kind))
+        cont = prtf_plm (buf, bufsize, is, m_id, plm_ops, cdr_kind, found);
     }
     else if (ops[ops_csr + 1] == m_id)
     {
@@ -10227,7 +10262,7 @@ static const uint32_t *dds_stream_key_size_pl_memberlist (const uint32_t *ops, s
         {
           assert (plm_ops[0] == DDS_OP_PLC);
           plm_ops++; /* skip PLC op to go to first PLM for the base type */
-          if (!dds_stream_key_size_pl_memberlist (plm_ops, k))
+          if (plm_base_selected (flags, CDR_KIND_KEY) && !dds_stream_key_size_pl_memberlist (plm_ops, k))
             return NULL;
         }
         else
@@ -10560,13 +10595,14 @@ static const uint32_t *collect_keyholder_members (struct keyholder_members *fiel
     uint32_t id = 0;
     if (DDS_OP (*ops) == DDS_OP_PLM)
     {
-      const bool is_base = (DDS_PLM_FLAGS (*ops) & DDS_OP_FLAG_BASE) != 0;
+      const uint32_t plm_flags = DDS_PLM_FLAGS (*ops);
+      const bool is_base = (plm_flags & DDS_OP_FLAG_BASE) != 0;
       op = ops + DDS_OP_ADR_PLM (*ops);
       id = ops[1];
       ops += 2;
       if (is_base)
       {
-        if (!collect_keyholder_members (fields, op, base_offset))
+        if (plm_base_selected (plm_flags, CDR_KIND_KEY) && !collect_keyholder_members (fields, op, base_offset))
           return NULL;
         continue;
       }

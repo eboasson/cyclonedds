@@ -531,6 +531,15 @@ Limitations on backwards compatibility:
   instances of the final ones differently: upgrade all nodes together.
   An optional member in such a base is no longer refused by ``idlc`` and no
   longer makes a type from discovery invalid.
+* The same holds now for mutable types in which such a keyless base is also
+  a key elsewhere in the topic type. Their descriptors mark the base of the
+  derived struct with ``DDS_PLM_FLAG_BASE_NOT_KEY``, which ``idlc`` and the
+  descriptor builder set for every mutable struct that declares a key over
+  a keyless base, and the serializer leaves the members of such a base out
+  of key data, key sizes and the key hash. Regenerate C topic descriptors of
+  these types; for types built from type information (XML, the Dynamic Type
+  API, Python), upgrade all nodes together, as their type identifiers do not
+  change. An older library ignores the flag and keeps the wrong key.
 
 Noteworthy bug fixes:
 
