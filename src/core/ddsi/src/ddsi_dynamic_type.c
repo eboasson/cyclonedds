@@ -1406,6 +1406,16 @@ static uint32_t dynamic_type_member_hashid_for (const char *hash_member_name, co
   return ddsi_dynamic_type_member_hashid ((hash_member_name && *hash_member_name) ? hash_member_name : member_name);
 }
 
+/* Records the @hashid annotation in the complete type object, as idlc does:
+   with the name it was given, the empty string if none */
+static void dynamic_type_member_set_hashid_annotation (struct xt_member_detail *detail, const char *hash_member_name)
+{
+  if (detail->annotations.ann_builtin == NULL)
+    detail->annotations.ann_builtin = ddsrt_calloc (1, sizeof (*detail->annotations.ann_builtin));
+  ddsrt_free (detail->annotations.ann_builtin->hash_id);
+  detail->annotations.ann_builtin->hash_id = ddsrt_strdup (hash_member_name ? hash_member_name : "");
+}
+
 dds_return_t ddsi_dynamic_type_member_set_hashid (struct ddsi_type *type, uint32_t member_id, const char *hash_member_name)
 {
   assert (type->state == DDSI_TYPE_CONSTRUCTING);
@@ -1425,6 +1435,7 @@ dds_return_t ddsi_dynamic_type_member_set_hashid (struct ddsi_type *type, uint32
         if (n != member_index && members->seq[n].id == id)
           return DDS_RETCODE_BAD_PARAMETER;
       members->seq[member_index].id = id;
+      dynamic_type_member_set_hashid_annotation (&members->seq[member_index].detail, hash_member_name);
     }
   }
   else
@@ -1444,6 +1455,7 @@ dds_return_t ddsi_dynamic_type_member_set_hashid (struct ddsi_type *type, uint32
         if (n != member_index && members->seq[n].id == id)
           return DDS_RETCODE_BAD_PARAMETER;
       members->seq[member_index].id = id;
+      dynamic_type_member_set_hashid_annotation (&members->seq[member_index].detail, hash_member_name);
     }
   }
   return ret;

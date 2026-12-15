@@ -627,7 +627,8 @@ DDS_EXPORT dds_return_t dds_dynamic_member_set_external (dds_dynamic_type_t *typ
  * `@hashid`. If hash_member_name is NULL or the empty string, it is the hash of
  * the name of the member itself, as for `@hashid` without a parameter or with
  * the empty string (XTypes 1.3 section 7.3.1.2.1.1). Earlier versions hashed the
- * empty string as such, giving member ID 0x098c1dd4.
+ * empty string as such, giving member ID 0x098c1dd4. The complete type object
+ * has the annotation with hash_member_name, or the empty string if it is NULL.
  *
  * @param[in,out] type Dynamic Type that contains the member to set the flag and hash-name for (must be a structure or union type
  * with automatic member IDs set to DDS_DYNAMIC_TYPE_AUTOID_HASH).

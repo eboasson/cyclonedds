@@ -689,6 +689,12 @@ Noteworthy bug fixes:
 * ``idlc`` no longer aborts on an assertion when it generates type
   information for a union with a ``wchar`` discriminator; it reports that
   type information for such labels is not supported.
+* ``dds_dynamic_member_set_hashid``, and so ``hashid`` in XML type
+  libraries, now records the ``@hashid`` annotation in the complete type
+  object, as ``idlc`` does, so that such a type has the complete type
+  identifier of the same type from ``idlc``. This changes the complete
+  type identifiers of such dynamic and XML types; the minimal ones, and so
+  matching, are not affected.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

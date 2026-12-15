@@ -2639,13 +2639,15 @@ CU_Test (ddsc_dynamic_type, hashid_empty_and_self, .init = dynamic_type_init, .f
     CU_ASSERT_EQ (type->xt._u.structure.members.seq[0].id, color_id);
     CU_ASSERT_EQ (type->xt._u.structure.members.seq[1].id, 1);
 
-    /* the minimal type is that of idlc; the complete one is not, because
-       the Dynamic Type API does not record the hashid annotation */
+    /* the minimal type is that of idlc, and so is the complete one, which
+       has the hashid annotation, unless it names the member, which idlc
+       does not do for this type */
     dds_typeinfo_t *type_info;
     CU_ASSERT_EQ_FATAL (dds_dynamic_type_register (&dstruct, &type_info), DDS_RETCODE_OK);
     ddsi_typeinfo_t *ti = ddsi_typeinfo_deser (HashidEmpty_desc.type_information.data, HashidEmpty_desc.type_information.sz);
     CU_ASSERT_NEQ_FATAL (ti, NULL);
     CU_ASSERT_EQ (ddsi_typeid_compare (ddsi_typeinfo_minimal_typeid ((struct ddsi_typeinfo *) type_info), ddsi_typeinfo_minimal_typeid (ti)), 0);
+    CU_ASSERT_EQ (ddsi_typeid_compare (ddsi_typeinfo_complete_typeid ((struct ddsi_typeinfo *) type_info), ddsi_typeinfo_complete_typeid (ti)) == 0, hashids[i] == NULL || *hashids[i] == '\0');
     ddsi_typeinfo_fini (ti);
     ddsrt_free (ti);
     dds_free_typeinfo (type_info);
