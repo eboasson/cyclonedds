@@ -3,11 +3,42 @@
     <module name="TypedefArrays">
       <typedef name="I2" type="int32" arrayDimensions="2"/>
       <typedef name="S2" type="string" stringMaxLength="4" arrayDimensions="2"/>
+      <typedef name="I2A" type="nonBasic" nonBasicTypeName="TypedefArrays::I2"/>
       <struct name="aoa_i" extensibility="final">
         <member name="x1" type="nonBasic" nonBasicTypeName="TypedefArrays::I2" arrayDimensions="3"/>
       </struct>
       <struct name="aoa_s" extensibility="final">
         <member name="x1" type="nonBasic" nonBasicTypeName="TypedefArrays::S2" arrayDimensions="3"/>
+      </struct>
+      <struct name="aoaa_i" extensibility="final">
+        <member name="x1" type="nonBasic" nonBasicTypeName="TypedefArrays::I2A" arrayDimensions="3"/>
+      </struct>
+      <struct name="md_i" extensibility="final">
+        <member name="x1" type="int32" arrayDimensions="3,2"/>
+      </struct>
+      <struct name="md_s" extensibility="final">
+        <member name="x1" type="string" stringMaxLength="4" arrayDimensions="3,2"/>
+      </struct>
+      <struct name="seq_s" extensibility="final">
+        <member name="x1" type="nonBasic" nonBasicTypeName="TypedefArrays::S2" sequenceMaxLength="3"/>
+      </struct>
+      <union name="uni" extensibility="final">
+        <discriminator type="int32"/>
+        <case>
+          <caseDiscriminator value="1"/>
+          <member name="a" type="nonBasic" nonBasicTypeName="TypedefArrays::I2" arrayDimensions="3"/>
+        </case>
+        <case>
+          <caseDiscriminator value="2"/>
+          <member name="b" type="nonBasic" nonBasicTypeName="TypedefArrays::S2" arrayDimensions="3"/>
+        </case>
+      </union>
+      <struct name="uni_t" extensibility="final">
+        <member name="u" type="nonBasic" nonBasicTypeName="TypedefArrays::uni"/>
+      </struct>
+      <struct name="key_s" extensibility="final">
+        <member name="k" key="true" type="nonBasic" nonBasicTypeName="TypedefArrays::S2" arrayDimensions="3"/>
+        <member name="v" type="int32"/>
       </struct>
     </module>
   </types>
