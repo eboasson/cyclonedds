@@ -944,6 +944,11 @@ ADD_TO_SEQ(DDS_XTypes_CompleteUnionMember)
 static idl_retcode_t
 get_union_case_label(const idl_pstate_t *pstate, const idl_type_spec_t *switch_type, const idl_case_label_t *cl, int32_t *label)
 {
+  /* idl_case_label_intvalue does not know wchar values */
+  if (idl_type (switch_type) == IDL_WCHAR) {
+    idl_error (pstate, idl_location (cl), "Case labels of a wchar discriminator are not supported when generating type meta-data");
+    return IDL_RETCODE_OUT_OF_RANGE;
+  }
   /* The value of a uint64 label of 2^63 or more is negative here */
   const int64_t val = idl_case_label_intvalue (cl);
   switch (idl_type (switch_type)) {

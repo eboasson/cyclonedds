@@ -599,6 +599,9 @@ Noteworthy bug fixes:
 * Traces, and the type information comment that ``idlc`` puts in generated
   C code, now show the identifier of a recursive type with its kind, index,
   component length and hash. They showed a truncated string of zeros.
+* ``idlc`` no longer aborts on an assertion when it generates type
+  information for a union with a ``wchar`` discriminator; it reports that
+  type information for such labels is not supported.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------
