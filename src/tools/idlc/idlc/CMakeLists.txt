@@ -93,3 +93,27 @@ if(BUILD_TESTING)
   set_tests_properties(idlc_union_label_order_warning_text PROPERTIES
     PASS_REGULAR_EXPRESSION "case labels of 'a' in union 'U'.*-f legacy-union-label-order")
 endif()
+
+if(BUILD_TESTING)
+  # The warning for @hashid(""), and the option that leaves it out
+  set(_idl "${CMAKE_CURRENT_SOURCE_DIR}/tests/hashid_empty.idl")
+  foreach(_test warning no_warning)
+    set(_out "${CMAKE_CURRENT_BINARY_DIR}/tests/hashid_empty_${_test}")
+    file(MAKE_DIRECTORY "${_out}")
+    set(_args -Werror)
+    if(_test STREQUAL "no_warning")
+      list(APPEND _args -Wno-hashid-empty)
+    endif()
+    add_test(
+      NAME idlc_hashid_empty_${_test}
+      COMMAND idlc ${_args} -o "${_out}" "${_idl}")
+  endforeach()
+  set_tests_properties(idlc_hashid_empty_warning PROPERTIES WILL_FAIL TRUE)
+  set(_out "${CMAKE_CURRENT_BINARY_DIR}/tests/hashid_empty_text")
+  file(MAKE_DIRECTORY "${_out}")
+  add_test(
+    NAME idlc_hashid_empty_warning_text
+    COMMAND idlc -o "${_out}" "${_idl}")
+  set_tests_properties(idlc_hashid_empty_warning_text PROPERTIES
+    PASS_REGULAR_EXPRESSION "member id of 'color' is the hash of its name")
+endif()

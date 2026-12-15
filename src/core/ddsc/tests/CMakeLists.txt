@@ -50,7 +50,7 @@ if(ENABLE_TYPELIB)
   idlc_generate(TARGET XSpaceNoTypeInfo FILES XSpaceNoTypeInfo.idl NO_TYPE_INFO WARNINGS no-implicit-extensibility)
   idlc_generate(TARGET TypeBuilderTypes FILES TypeBuilderTypes.idl WARNINGS no-implicit-extensibility no-inherit-appendable no-union-label-order)
   idlc_generate(TARGET TypeBuilderKeylist FILES TypeBuilderKeylist.idl FEATURES keylist)
-  idlc_generate(TARGET DynamicTypeTypes FILES DynamicTypeTypes.idl WARNINGS no-union-label-order)
+  idlc_generate(TARGET DynamicTypeTypes FILES DynamicTypeTypes.idl WARNINGS no-union-label-order no-hashid-empty)
 endif()
 
 set(ddsc_test_sources

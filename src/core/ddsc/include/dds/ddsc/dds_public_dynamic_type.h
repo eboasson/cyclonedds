@@ -615,19 +615,27 @@ DDS_EXPORT dds_return_t dds_dynamic_member_set_external (dds_dynamic_type_t *typ
  * @ingroup dynamic_type
  * @component dynamic_type_api
  *
- * @param[in,out] type Dynamic Type that contains the member to set the flag and hash-name for (must be a structure or union type).
+ * The member ID becomes the hash of hash_member_name, as for the IDL annotation
+ * `@hashid`. If hash_member_name is NULL or the empty string, it is the hash of
+ * the name of the member itself, as for `@hashid` without a parameter or with
+ * the empty string (XTypes 1.3 section 7.3.1.2.1.1). Earlier versions hashed the
+ * empty string as such, giving member ID 0x098c1dd4.
+ *
+ * @param[in,out] type Dynamic Type that contains the member to set the flag and hash-name for (must be a structure or union type
+ * with automatic member IDs set to DDS_DYNAMIC_TYPE_AUTOID_HASH).
  * @param[in] member_id The ID of the member to set the flag and hash-name for. DDS_DYNAMIC_MEMBER_ID_AUTO selects
  * the most recently added member.
- * @param[in] hash_member_name The hash-name that should be used for calculating the member ID.
+ * @param[in] hash_member_name The hash-name that should be used for calculating the member ID, or NULL or the empty
+ * string for the name of the member.
  *
  * @return dds_return_t Return code. In case of an error, the return code field in the provided type is also set to this value.
  *
  * @retval DDS_RETCODE_OK
  *            The flag is updated successfully.
  * @retval DDS_RETCODE_BAD_PARAMETER
- *            One or more of the provided parameters are invalid.
+ *            One or more of the provided parameters are invalid, or another member already has the resulting ID.
  * @retval DDS_RETCODE_PRECONDITION_NOT_MET
- *            The provided type is not in the CONSTRUCTING state.
+ *            The provided type is not in the CONSTRUCTING state, or does not have hashed automatic member IDs.
  */
 DDS_EXPORT dds_return_t dds_dynamic_member_set_hashid (dds_dynamic_type_t *type, uint32_t member_id, const char *hash_member_name);
 

@@ -124,3 +124,10 @@ union UnionLabelOrderU32 switch (unsigned long) {
   case 1: case 0x80000000: long a;
   case 2: short b;
 };
+
+// @hashid with the empty string gives the hash of the member name
+@mutable @autoid(HASH)
+struct HashidEmpty {
+  @hashid("") long color;
+  @id(1) long guard;
+};

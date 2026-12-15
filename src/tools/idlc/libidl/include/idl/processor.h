@@ -68,7 +68,8 @@ typedef enum idl_warning {
   IDL_WARN_INHERIT_APPENDABLE,
   IDL_WARN_ENUM_CONSECUTIVE,
   IDL_WARN_UNSUPPORTED_ANNOTATIONS,
-  IDL_WARN_UNION_LABEL_ORDER
+  IDL_WARN_UNION_LABEL_ORDER,
+  IDL_WARN_HASHID_EMPTY
 } idl_warning_t;
 
 typedef bool (*track_warning_fn)(idl_warning_t warning);

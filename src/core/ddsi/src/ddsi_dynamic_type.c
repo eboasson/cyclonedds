@@ -1399,24 +1399,32 @@ dds_return_t ddsi_dynamic_type_member_set_must_understand (struct ddsi_type *typ
   return set_struct_member_flag (type, member_id, is_must_understand, DDS_XTypes_IS_MUST_UNDERSTAND);
 }
 
+/* Without a name or with the empty string, the member id is the hash of
+   the member name (XTypes 1.3 7.3.1.2.1.1) */
+static uint32_t dynamic_type_member_hashid_for (const char *hash_member_name, const char *member_name)
+{
+  return ddsi_dynamic_type_member_hashid ((hash_member_name && *hash_member_name) ? hash_member_name : member_name);
+}
+
 dds_return_t ddsi_dynamic_type_member_set_hashid (struct ddsi_type *type, uint32_t member_id, const char *hash_member_name)
 {
   assert (type->state == DDSI_TYPE_CONSTRUCTING);
   assert (type->xt._d == DDS_XTypes_TK_STRUCTURE || type->xt._d == DDS_XTypes_TK_UNION);
   dds_return_t ret;
   uint32_t member_index;
-  uint32_t id = ddsi_dynamic_type_member_hashid (hash_member_name);
   if (type->xt._d == DDS_XTypes_TK_STRUCTURE)
   {
     if (!(type->xt._u.structure.flags & DDS_XTypes_IS_AUTOID_HASH))
       return DDS_RETCODE_PRECONDITION_NOT_MET;
     if ((ret = find_struct_member (type, member_id, &member_index)) == DDS_RETCODE_OK)
     {
-      for (uint32_t n = 0; n < type->xt._u.structure.members.length; n++)
-        if (type->xt._u.structure.members.seq[n].id == id)
+      struct xt_struct_member_seq *members = &type->xt._u.structure.members;
+      const uint32_t id = dynamic_type_member_hashid_for (hash_member_name, members->seq[member_index].detail.name);
+      /* the member may already have this id, with automatic hashed ids */
+      for (uint32_t n = 0; n < members->length; n++)
+        if (n != member_index && members->seq[n].id == id)
           return DDS_RETCODE_BAD_PARAMETER;
-
-      type->xt._u.structure.members.seq[member_index].id = id;
+      members->seq[member_index].id = id;
     }
   }
   else
@@ -1428,12 +1436,14 @@ dds_return_t ddsi_dynamic_type_member_set_hashid (struct ddsi_type *type, uint32
     {
       if (selection != DYNAMIC_UNION_MEMBER_CASE)
         return DDS_RETCODE_BAD_PARAMETER;
+      struct xt_union_member_seq *members = &type->xt._u.union_type.members;
+      const uint32_t id = dynamic_type_member_hashid_for (hash_member_name, members->seq[member_index].detail.name);
       if ((type->xt._u.union_type.flags & DDS_XTypes_IS_MUTABLE) && id == 0)
         return DDS_RETCODE_BAD_PARAMETER;
-      for (uint32_t n = 0; n < type->xt._u.union_type.members.length; n++)
-        if (type->xt._u.union_type.members.seq[n].id == id)
+      for (uint32_t n = 0; n < members->length; n++)
+        if (n != member_index && members->seq[n].id == id)
           return DDS_RETCODE_BAD_PARAMETER;
-      type->xt._u.union_type.members.seq[member_index].id = id;
+      members->seq[member_index].id = id;
     }
   }
   return ret;

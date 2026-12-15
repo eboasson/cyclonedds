@@ -2618,6 +2618,66 @@ CU_Test (ddsc_dynamic_type, union_labels_sorted_as_idlc, .init = dynamic_type_in
   }
 }
 
+/* A hashid that is NULL or the empty string gives the hash of the member
+   name (XTypes 1.3 7.3.1.2.1.1), and setting the id that a member already
+   has, as happens with automatic hashed ids, is no collision */
+CU_Test (ddsc_dynamic_type, hashid_empty_and_self, .init = dynamic_type_init, .fini = dynamic_type_fini)
+{
+  const uint32_t color_id = ddsi_dynamic_type_member_hashid ("color");
+  CU_ASSERT_EQ_FATAL (color_id, 0x0fa5dd70);
+  const char *hashids[] = { "", NULL, "color" };
+  for (size_t i = 0; i < sizeof (hashids) / sizeof (hashids[0]); i++)
+  {
+    dds_dynamic_type_t dstruct = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "HashidEmpty" });
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&dstruct, DDS_DYNAMIC_TYPE_EXT_MUTABLE), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_autoid (&dstruct, DDS_DYNAMIC_TYPE_AUTOID_HASH), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&dstruct, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_INT32, "color")), DDS_RETCODE_OK);
+    CU_ASSERT_EQ (dds_dynamic_member_set_hashid (&dstruct, DDS_DYNAMIC_MEMBER_ID_AUTO, hashids[i]), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&dstruct, DDS_DYNAMIC_MEMBER_ID_PRIM (DDS_DYNAMIC_INT32, "guard", 1)), DDS_RETCODE_OK);
+    const struct ddsi_type *type = get_ddsi_type (&dstruct);
+    CU_ASSERT_EQ_FATAL (type->xt._u.structure.members.length, 2);
+    CU_ASSERT_EQ (type->xt._u.structure.members.seq[0].id, color_id);
+    CU_ASSERT_EQ (type->xt._u.structure.members.seq[1].id, 1);
+
+    /* the minimal type is that of idlc; the complete one is not, because
+       the Dynamic Type API does not record the hashid annotation */
+    dds_typeinfo_t *type_info;
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_register (&dstruct, &type_info), DDS_RETCODE_OK);
+    ddsi_typeinfo_t *ti = ddsi_typeinfo_deser (HashidEmpty_desc.type_information.data, HashidEmpty_desc.type_information.sz);
+    CU_ASSERT_NEQ_FATAL (ti, NULL);
+    CU_ASSERT_EQ (ddsi_typeid_compare (ddsi_typeinfo_minimal_typeid ((struct ddsi_typeinfo *) type_info), ddsi_typeinfo_minimal_typeid (ti)), 0);
+    ddsi_typeinfo_fini (ti);
+    ddsrt_free (ti);
+    dds_free_typeinfo (type_info);
+    dds_dynamic_type_unref (&dstruct);
+  }
+
+  /* the id of another member is still a collision */
+  dds_dynamic_type_t dstruct = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "HashidCollision" });
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_autoid (&dstruct, DDS_DYNAMIC_TYPE_AUTOID_HASH), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&dstruct, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_INT32, "color")), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&dstruct, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_INT32, "x")), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (dds_dynamic_member_set_hashid (&dstruct, DDS_DYNAMIC_MEMBER_ID_AUTO, "color"), DDS_RETCODE_BAD_PARAMETER);
+  dds_dynamic_type_unref (&dstruct);
+
+  /* the same for a union case */
+  for (size_t i = 0; i < sizeof (hashids) / sizeof (hashids[0]); i++)
+  {
+    dds_dynamic_type_t dunion = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) {
+      .kind = DDS_DYNAMIC_UNION,
+      .name = "u",
+      .discriminator_type = DDS_DYNAMIC_TYPE_SPEC_PRIM (DDS_DYNAMIC_INT32)
+    });
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_autoid (&dunion, DDS_DYNAMIC_TYPE_AUTOID_HASH), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&dunion, DDS_DYNAMIC_UNION_MEMBER_PRIM (DDS_DYNAMIC_INT32, "color", 1, ((int32_t[]) { 1 }))), DDS_RETCODE_OK);
+    CU_ASSERT_EQ (dds_dynamic_member_set_hashid (&dunion, DDS_DYNAMIC_MEMBER_ID_AUTO, hashids[i]), DDS_RETCODE_OK);
+    const struct ddsi_type *type = get_ddsi_type (&dunion);
+    CU_ASSERT_EQ_FATAL (type->xt._u.union_type.members.length, 1);
+    CU_ASSERT_EQ (type->xt._u.union_type.members.seq[0].id, color_id);
+    dds_dynamic_type_unref (&dunion);
+  }
+}
+
 static dds_dynamic_type_t enum_holder_create (const char *holder_name, dds_dynamic_type_t denum)
 {
   dds_dynamic_type_t dstruct = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = holder_name });

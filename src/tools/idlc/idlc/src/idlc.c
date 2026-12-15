@@ -537,6 +537,8 @@ static int config_warning(const idlc_option_t *opt, const char *arg)
     add_disable_warning(IDL_WARN_UNSUPPORTED_ANNOTATIONS);
   else if (strcmp(arg, "no-union-label-order") == 0)
     add_disable_warning(IDL_WARN_UNION_LABEL_ORDER);
+  else if (strcmp(arg, "no-hashid-empty") == 0)
+    add_disable_warning(IDL_WARN_HASHID_EMPTY);
   else if (strcmp(arg, "error") == 0)
     config.werror = true;
   else
@@ -632,8 +634,8 @@ static const idlc_option_t *compopts[] = {
     IDLC_FUNCTION, { .function = &config_warning }, 'W', "", "<[no-]warning>",
     "Enable or disable warnings. Possible values are: -Wno-implicit-extensibility, "
     "-Wno-extra-token-directive, -Wno-unknown_escape_seq, -Wno-inherit-appendable, "
-    "-Wno-eof-newline, -Wno-enum-consecutive, -Wno-union-label-order. Use -Werror "
-    "to make all warnings into errors. " },
+    "-Wno-eof-newline, -Wno-enum-consecutive, -Wno-union-label-order, "
+    "-Wno-hashid-empty. Use -Werror to make all warnings into errors. " },
   &(idlc_option_t){
     IDLC_STRING, { .string = &config.output_dir }, 'o', "", "<directory>",
     "Set the output directory for compiled files." },

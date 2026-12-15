@@ -9,6 +9,8 @@
 // SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
 
 #include <assert.h>
+#include <inttypes.h>
+#include <stdio.h>
 
 #include "hashid.h"
 #include "tree.h"
@@ -768,10 +770,57 @@ CU_Test(idl_annotation, hashid)
      "case 0: char c;\n"
      "default: long l;\n"
      "};",                                                  IDL_RETCODE_SEMANTIC_ERROR, {0},              {0},          {0}},                         // hashid on union
+    // the empty string is the default and also gives the hash of the member name
+    {"struct s { @hashid(\"\") char c; };",                 IDL_RETCODE_OK,             {IDL_SEQUENTIAL}, {true},       {0x00088a4au}},               // @hashid with the empty string on member
+    {"struct s { @hashid(\"\") @hashid char c; };",         IDL_RETCODE_OK,             {IDL_SEQUENTIAL}, {true},       {0x00088a4au}},               // the empty string and no parameter are the same
+    {"union u switch(long) {\n"
+     "case 0: @hashid(\"\") char c;\n"
+     "default: @hashid(\"\") long l;\n"
+     "};",                                                  IDL_RETCODE_OK,             {IDL_SEQUENTIAL}, {true, true}, {0x00088a4au, 0x0e5eb92du}},  // @hashid with the empty string on union branches
+    {"@autoid(HASH) struct s { @hashid(\"\") long color; };", IDL_RETCODE_OK,           {IDL_HASH},       {true},       {0x0fa5dd70u}},               // the id the member has anyway
+    {"@autoid(HASH) struct s { @hashid(\"color\") long color; };", IDL_RETCODE_OK,      {IDL_HASH},       {true},       {0x0fa5dd70u}},               // the same, named explicitly
   };
 
   for (size_t i = 0; i < sizeof(tests)/sizeof(id_test_t); i++)
     test_id(tests[i]);
+}
+
+/* @hashid with the empty string gives the hash of the member name, where
+   earlier versions hashed the empty string, so idlc warns about it */
+static uint32_t hashid_empty_warnings;
+
+static bool count_hashid_empty_warning(idl_warning_t warning)
+{
+  if (warning == IDL_WARN_HASHID_EMPTY)
+    hashid_empty_warnings++;
+  return false;
+}
+
+CU_Test(idl_annotation, hashid_empty_warning)
+{
+  static const struct { const char *str; uint32_t warnings; } tests[] = {
+    { "struct s { @hashid(\"\") char c; };", 1 },
+    { "struct s { @hashid(\"\") char c; @hashid(\"\") char d; };", 2 },
+    { "union u switch(long) { case 0: @hashid(\"\") char c; };", 1 },
+    /* the first of equal applications is used, which here has no parameter
+       and so gives the id that earlier versions gave */
+    { "struct s { @hashid(\"\") @hashid char c; };", 1 },
+    { "struct s { @hashid @hashid(\"\") char c; };", 0 },
+    { "struct s { @hashid char c; };", 0 },
+    { "struct s { @hashid(\"x\") char c; };", 0 }
+  };
+  for (size_t i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {
+    idl_pstate_t *pstate = NULL;
+    idl_retcode_t ret = idl_create_pstate(IDL_FLAG_ANNOTATIONS, NULL, &pstate);
+    CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
+    pstate->track_warning = &count_hashid_empty_warning;
+    hashid_empty_warnings = 0;
+    ret = idl_parse_string(pstate, tests[i].str);
+    CU_ASSERT_EQ (ret, IDL_RETCODE_OK);
+    printf ("%s: %"PRIu32" warnings\n", tests[i].str, hashid_empty_warnings);
+    CU_ASSERT_EQ (hashid_empty_warnings, tests[i].warnings);
+    idl_delete_pstate(pstate);
+  }
 }
 
 CU_Test(idl_annotation, autoid_struct)

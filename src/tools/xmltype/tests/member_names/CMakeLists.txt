@@ -17,3 +17,12 @@ xmltype_expect_failure(member_names_grandparent "grandparent.xml:7: add_member f
   grandparent.xml Names::D/Names::D)
 xmltype_expect_failure(member_names_discriminator "discriminator.xml:7: add_member failed"
   discriminator.xml Names::S/Names::S)
+
+# An empty hashid gives the hash of the member name, also where that is the
+# member's own automatic id. The reader names the member's id explicitly.
+# A reader with the id that earlier versions gave the member, the hash of
+# the empty string, has a member with the same name and another id, which
+# is not assignable.
+xmltype_case(member_names_hashid_empty -e hashid_sample.xml hashid.xml Hash::Empty/Hash::ByName hashid_sample.xml)
+xmltype_case(member_names_hashid_self -e hashid_sample.xml hashid.xml Hash::Self/Hash::ByName hashid_sample.xml)
+xmltype_case(member_names_hashid_empty_old_id -q type-consistency hashid.xml Hash::Empty/Hash::Old)
