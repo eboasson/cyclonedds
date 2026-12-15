@@ -160,6 +160,20 @@ the ordinary rules apply. Remote types with such structs are accepted and
 matched whatever the setting. The check needs the type information of the
 topic: topics of types without it (generated with `idlc -t`, a custom
 sertype without it, or a build without the type library) are not checked.
+
+IDLC refuses such key members, given with `@key` or with `#pragma keylist`,
+unless given `-f derived-keys`, for every language it generates code for.
+The option only accepts the IDL: the topics still need
+`Compatibility/AllowDerivedKeys` at run time. `#pragma keylist` naming
+only members of the base of a derived struct remains accepted without it.
+
+`#pragma keylist` makes the member declaration that it names a key, which
+differs from the struct with the members of its bases inlined in two ways.
+Naming one of several declarators of a member (`long x, y;`) makes all of
+them keys. A keylist for a derived struct that names a member of its base
+makes that member a key of the base itself, and so of every other struct
+derived from it and wherever the base is used. A derived struct with such a
+keylist needs a base of its own.
 [DDS-XTypes 1.3, §7.2.2.4.5](https://www.omg.org/spec/DDS-XTypes/1.3/PDF#page=63)
 
 ## Must-understand members

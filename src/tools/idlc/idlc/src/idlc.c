@@ -68,6 +68,7 @@ static struct {
   int legacy_union_member_ids;
   int legacy_union_label_order;
   int legacy_minimal_type_flags;
+  int derived_keys;
   struct idlc_disable_warning_list disable_warnings;
   bool werror;
   int help;
@@ -361,6 +362,8 @@ static idl_retcode_t idlc_parse(const idl_builtin_annotation_t ** generator_anno
        warnings about them */
     if (config.keylist)
       pstate->config.flags |= IDL_FLAG_KEYLIST;
+    if (config.derived_keys)
+      pstate->config.flags |= IDL_FLAG_DERIVED_KEYS;
     pstate->track_warning = &track_warning;
   }
 
@@ -624,6 +627,13 @@ static const idlc_option_t *compopts[] = {
     "another minimal type identifier depending on this option, and so does "
     "every type that contains it." },
   &(idlc_option_t){
+    IDLC_FLAG, { .flag = &config.derived_keys }, 'f', "derived-keys", "",
+    "Accept key members declared in a struct that derives from another, "
+    "through @key or #pragma keylist, as XTypes 1.4 Beta 1 does. XTypes 1.3 "
+    "does not allow them. The key of such a struct is that of the struct with "
+    "the members of its bases inlined, and the struct is not assignable to "
+    "its base as the topic type or in the key." },
+  &(idlc_option_t){
     IDLC_FLAG, { .flag = &config.help }, 'h', "", "",
     "Display available options." },
   &(idlc_option_t){
@@ -729,6 +739,7 @@ int main(int argc, char *argv[])
   config.legacy_union_member_ids = 0;
   config.legacy_union_label_order = 0;
   config.legacy_minimal_type_flags = 0;
+  config.derived_keys = 0;
   config.disable_warnings.list = NULL;
   config.disable_warnings.size = 0;
   config.disable_warnings.count = 0;

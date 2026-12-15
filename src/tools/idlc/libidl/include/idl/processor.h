@@ -39,6 +39,8 @@
 #define IDL_FLAG_ANONYMOUS_TYPES (1u<<3)
 /* enable building block annotations */
 #define IDL_FLAG_ANNOTATIONS (1u<<4)
+/* accept key members declared in a derived struct (XTypes 1.4 Beta 1) */
+#define IDL_FLAG_DERIVED_KEYS (1u<<5)
 /* flag used by idlc to indicate end-of-buffer (private) */
 #define IDL_WRITE (1u<<31)
 

@@ -736,16 +736,57 @@ static void expand_extensibility (char *dst, size_t size, const char *src, const
   dst[i] = 0;
 }
 
-/* A derived struct with a key member of its own, here through #pragma
-   keylist, has the key of the struct with the members of its bases inlined.
-   Its bases may be keyless and also be a key elsewhere in the topic type,
-   in which case their members are keys only there. */
-CU_Test(idlc_descriptor, keys_derived_keylist)
+/* A derived struct with a key member of its own has the key of the struct
+   with the members of its bases inlined. Its bases may be keyless and also
+   be a key elsewhere in the topic type, in which case their members are keys
+   only there. Such key members need -f derived-keys. */
+static void check_derived_keys (const char *derived, const char *flat, bool keylist)
 {
+  static const char *extensibility[] = { "final", "appendable", "mutable" };
+  const uint32_t flags = IDL_FLAG_EXTENDED_DATA_TYPES | IDL_FLAG_ANONYMOUS_TYPES | IDL_FLAG_ANNOTATIONS;
+  for (size_t e = 0; e < sizeof (extensibility) / sizeof (extensibility[0]); e++) {
+    char idl[2][1024];
+    expand_extensibility (idl[0], sizeof (idl[0]), derived, extensibility[e]);
+    expand_extensibility (idl[1], sizeof (idl[1]), flat, extensibility[e]);
+    struct descriptor descriptor[2];
+    idl_pstate_t *pstate[2];
+
+    /* refused without -f derived-keys */
+    printf ("running test for idl without -f derived-keys: %s\n", idl[0]);
+    CU_ASSERT_EQ_FATAL (idl_create_pstate (flags | (keylist ? IDL_FLAG_KEYLIST : 0), NULL, &pstate[0]), IDL_RETCODE_OK);
+    CU_ASSERT_EQ (idl_parse_string (pstate[0], idl[0]), IDL_RETCODE_SEMANTIC_ERROR);
+    idl_delete_pstate (pstate[0]);
+
+    for (int k = 0; k < 2; k++) {
+      printf ("running test for idl: %s\n", idl[k]);
+      CU_ASSERT_EQ_FATAL (idl_create_pstate (flags | (k == 0 && keylist ? IDL_FLAG_KEYLIST : 0), NULL, &pstate[k]), IDL_RETCODE_OK);
+      pstate[k]->config.flags |= IDL_FLAG_DERIVED_KEYS;
+      memset (&descriptor[k], 0, sizeof (descriptor[k])); /* static analyzer */
+      CU_ASSERT_EQ_FATAL (generate_test_descriptor (pstate[k], idl[k], &descriptor[k]), IDL_RETCODE_OK);
+    }
+    CU_ASSERT_EQ_FATAL (descriptor[0].n_keys, descriptor[1].n_keys);
+    for (uint32_t k = 0; k < descriptor[1].n_keys; k++) {
+      char name[2][64];
+      strip_parent (name[0], sizeof (name[0]), descriptor[0].keys[k].name);
+      strip_parent (name[1], sizeof (name[1]), descriptor[1].keys[k].name);
+      CU_ASSERT_STREQ (name[0], name[1]);
+      CU_ASSERT_EQ (descriptor[0].keys[k].key_idx, descriptor[1].keys[k].key_idx);
+    }
+    for (int k = 0; k < 2; k++) {
+      descriptor_fini (&descriptor[k]);
+      idl_delete_pstate (pstate[k]);
+    }
+  }
+}
+
 #define TB "@$ @nested struct TB { long a; octet b; }; "
-#define TD "@$ @nested struct TD : TB { octet k; long d; }; "
 #define FLAT_TB "@$ @nested struct TB { long a; octet b; }; "
 #define FLAT_TD "@$ @nested struct TD { long a; octet b; @key octet k; long d; }; "
+
+/* Through #pragma keylist */
+CU_Test(idlc_descriptor, keys_derived_keylist)
+{
+#define TD "@$ @nested struct TD : TB { octet k; long d; }; "
   static const struct {
     const char *derived, *flat;
   } tests[] = {
@@ -766,40 +807,54 @@ CU_Test(idlc_descriptor, keys_derived_keylist)
     { "@$ @nested struct TB { @optional long a; octet b; }; " TD "@$ struct TO { octet p; TD o; long long q; };\n#pragma keylist TO o.k\n",
       "@$ @nested struct TD { @optional long a; octet b; @key octet k; long d; }; @$ struct TO { octet p; @key TD o; long long q; };" }
   };
+#undef TD
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+    check_derived_keys (tests[i].derived, tests[i].flat, true);
+}
+
+/* Through @key, also in the positions #pragma keylist cannot express */
+CU_Test(idlc_descriptor, keys_derived)
+{
+#define TD "@$ @nested struct TD : TB { @key octet k; long d; }; "
+  static const struct {
+    const char *derived, *flat;
+  } tests[] = {
+    { TB "@$ struct TD : TB { @key octet k; long d; };",
+      "@$ struct TD { long a; octet b; @key octet k; long d; };" },
+    { TB TD "@$ struct TO { octet p; @key TD o; long long q; };",
+      FLAT_TD "@$ struct TO { octet p; @key TD o; long long q; };" },
+    { TB TD "@$ struct TO { octet p; @key sequence<TD> o; long long q; };",
+      FLAT_TD "@$ struct TO { octet p; @key sequence<TD> o; long long q; };" },
+    { TB TD "@$ struct TO { octet p; @key TB x; @key TD o; };",
+      FLAT_TB FLAT_TD "@$ struct TO { octet p; @key TB x; @key TD o; };" },
+    { TB TD "@$ struct TO { octet p; @key TD o; @key TB x; };",
+      FLAT_TB FLAT_TD "@$ struct TO { octet p; @key TD o; @key TB x; };" },
+    { TB "@$ struct TD : TB { @key TB x; long d; };",
+      FLAT_TB "@$ struct TD { long a; octet b; @key TB x; long d; };" },
+    { TB "@$ @nested struct TE : TB { short e; }; " TD "@$ struct TO { octet p; @key TE y; @key TD o; };",
+      "@$ @nested struct TE { long a; octet b; short e; }; " FLAT_TD "@$ struct TO { octet p; @key TE y; @key TD o; };" },
+    { "@$ @nested struct TB { @key @id(10) long a; @id(11) octet b; }; @$ struct TD : TB { @key @id(5) octet k; @id(6) long d; };",
+      "@$ struct TD { @key @id(10) long a; @id(11) octet b; @key @id(5) octet k; @id(6) long d; };" },
+    { "@$ @nested struct TB { @key @id(10) long a; @id(11) octet b; }; @$ @nested struct TD : TB { @key @id(5) octet k; @id(6) long d; }; "
+      "@$ struct TO { octet p; @key TD o; long long q; };",
+      "@$ @nested struct TD { @key @id(10) long a; @id(11) octet b; @key @id(5) octet k; @id(6) long d; }; @$ struct TO { octet p; @key TD o; long long q; };" },
+    /* three levels, with the key in the middle and at the top */
+    { TB TD "@$ struct TC : TD { short c; };",
+      "@$ struct TC { long a; octet b; @key octet k; long d; short c; };" },
+    { TB "@$ @nested struct TD : TB { octet k; long d; }; @$ struct TC : TD { @key short c; };",
+      "@$ struct TC { long a; octet b; octet k; long d; @key short c; };" },
+    /* an optional member of a keyless base is not in the key */
+    { "@$ @nested struct TB { @optional long a; octet b; }; " TD "@$ struct TO { octet p; @key TD o; long long q; };",
+      "@$ @nested struct TD { @optional long a; octet b; @key octet k; long d; }; @$ struct TO { octet p; @key TD o; long long q; };" }
+  };
+#undef TD
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+    check_derived_keys (tests[i].derived, tests[i].flat, false);
+}
+
 #undef FLAT_TD
 #undef FLAT_TB
-#undef TD
 #undef TB
-  static const char *extensibility[] = { "final", "appendable", "mutable" };
-  const uint32_t flags = IDL_FLAG_EXTENDED_DATA_TYPES | IDL_FLAG_ANONYMOUS_TYPES | IDL_FLAG_ANNOTATIONS;
-  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++) {
-    for (size_t e = 0; e < sizeof (extensibility) / sizeof (extensibility[0]); e++) {
-      char idl[2][1024];
-      expand_extensibility (idl[0], sizeof (idl[0]), tests[i].derived, extensibility[e]);
-      expand_extensibility (idl[1], sizeof (idl[1]), tests[i].flat, extensibility[e]);
-      struct descriptor descriptor[2];
-      idl_pstate_t *pstate[2];
-      for (int k = 0; k < 2; k++) {
-        printf ("running test for idl: %s\n", idl[k]);
-        CU_ASSERT_EQ_FATAL (idl_create_pstate (flags | (k == 0 ? IDL_FLAG_KEYLIST : 0), NULL, &pstate[k]), IDL_RETCODE_OK);
-        memset (&descriptor[k], 0, sizeof (descriptor[k])); /* static analyzer */
-        CU_ASSERT_EQ_FATAL (generate_test_descriptor (pstate[k], idl[k], &descriptor[k]), IDL_RETCODE_OK);
-      }
-      CU_ASSERT_EQ_FATAL (descriptor[0].n_keys, descriptor[1].n_keys);
-      for (uint32_t k = 0; k < descriptor[1].n_keys; k++) {
-        char name[2][64];
-        strip_parent (name[0], sizeof (name[0]), descriptor[0].keys[k].name);
-        strip_parent (name[1], sizeof (name[1]), descriptor[1].keys[k].name);
-        CU_ASSERT_STREQ (name[0], name[1]);
-        CU_ASSERT_EQ (descriptor[0].keys[k].key_idx, descriptor[1].keys[k].key_idx);
-      }
-      for (int k = 0; k < 2; k++) {
-        descriptor_fini (&descriptor[k]);
-        idl_delete_pstate (pstate[k]);
-      }
-    }
-  }
-}
 
 /* A topic type allows only the data representations that every type it
    contains allows, and idlc warns when that is fewer than the type allows
@@ -1050,6 +1105,7 @@ CU_Test(idlc_descriptor, supported_reprs_compiled)
       ret = idl_create_pstate (flags, NULL, &pstate);
       CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
       pstate->track_warning = &no_warnings;
+      pstate->config.flags |= IDL_FLAG_DERIVED_KEYS; /* as the files are compiled */
       ret = idl_parse_string (pstate, idl);
       CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
     }

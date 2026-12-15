@@ -222,7 +222,7 @@ CU_Test(ddsc_typebuilder, union_key_rule_matrix)
   assert_key_names (&TypeBuilderTypes_t73_desc, 1, t73_keys);
 }
 
-CU_Theory((const dds_topic_descriptor_t *desc), ddsc_typebuilder, topic_desc, .init = typebuilder_init, .fini = typebuilder_fini)
+static void check_topic_desc (const dds_topic_descriptor_t *desc)
 {
   char topic_name[100];
   dds_return_t ret;
@@ -304,6 +304,151 @@ CU_Theory((const dds_topic_descriptor_t *desc), ddsc_typebuilder, topic_desc, .i
   topic_type_unref (topic, type);
   tprintf ("\n");
 }
+
+CU_Theory((const dds_topic_descriptor_t *desc), ddsc_typebuilder, topic_desc, .init = typebuilder_init, .fini = typebuilder_fini)
+{
+  check_topic_desc (desc);
+}
+
+/* Key members declared in a derived struct need -f derived-keys in idlc and
+   Compatibility/AllowDerivedKeys to create a topic. The type builder gives
+   the same descriptor as idlc, and both have the key of the type with the
+   members of the bases inlined. */
+static dds_entity_t g_derived_keys_domain = 0;
+
+static void typebuilder_derived_keys_init (void)
+{
+  g_derived_keys_domain = test_create_domain_from_env (0, "<Compatibility><AllowDerivedKeys>true</AllowDerivedKeys></Compatibility>");
+  CU_ASSERT_GT_FATAL (g_derived_keys_domain, 0);
+  typebuilder_init ();
+}
+
+static void typebuilder_derived_keys_fini (void)
+{
+  CU_ASSERT_EQ (dds_delete (g_derived_keys_domain), DDS_RETCODE_OK);
+}
+
+#define D(n) TypeBuilderDerivedKeys_ ## n ## _desc
+CU_TheoryDataPoints (ddsc_typebuilder, derived_keys_topic_desc) = {
+  CU_DataPoints (const dds_topic_descriptor_t *,
+                 &D(t1), &D(t2), &D(t3), &D(t4), &D(t5), &D(t6), &D(t7), &D(t8), &D(t9), &D(t10),
+                 &D(t11), &D(t12), &D(t13), &D(t14), &D(t15), &D(t16), &D(t17), &D(t18), &D(t19), &D(t20)),
+};
+
+CU_Theory((const dds_topic_descriptor_t *desc), ddsc_typebuilder, derived_keys_topic_desc, .init = typebuilder_derived_keys_init, .fini = typebuilder_derived_keys_fini)
+{
+  check_topic_desc (desc);
+}
+
+/* Key names without the "parent." that final and appendable derived structs
+   have for the members of their bases */
+static void strip_parent (char *dst, size_t size, const char *src)
+{
+  size_t i = 0;
+  while (*src && i + 1 < size)
+  {
+    if (strncmp (src, "parent.", 7) == 0)
+      src += 7;
+    else
+      dst[i++] = *src++;
+  }
+  dst[i] = 0;
+}
+
+CU_Test(ddsc_typebuilder, derived_keys_flattened, .init = typebuilder_derived_keys_init, .fini = typebuilder_derived_keys_fini)
+{
+  static const TypeBuilderDerivedKeys_flat f3_elems[2] = {
+    { .a = 1, .b = 2, .k = 3, .d = 4 }, { .a = 5, .b = 6, .k = 7, .d = 8 }
+  };
+  static const TypeBuilderDerivedKeys_f1 f1 = { .a = 1, .b = 2, .k = 3, .d = 4 };
+  static const TypeBuilderDerivedKeys_f2 f2 = { .p = 1, .o = { .a = 2, .b = 3, .k = 4, .d = 5 }, .q = 6 };
+  static const TypeBuilderDerivedKeys_f3 f3 = { .p = 1, .o = { ._maximum = 2, ._length = 2, ._buffer = (TypeBuilderDerivedKeys_flat *) f3_elems, ._release = false }, .q = 9 };
+  static const TypeBuilderDerivedKeys_f4 f4 = { .p = 1, .x = { .a = 2, .b = 3 }, .o = { .a = 4, .b = 5, .k = 6, .d = 7 } };
+  static const TypeBuilderDerivedKeys_f5 f5 = { .p = 1, .o = { .a = 2, .b = 3, .k = 4, .d = 5 }, .x = { .a = 6, .b = 7 } };
+  static const TypeBuilderDerivedKeys_f6 f6 = { .a = 1, .b = 2, .x = { .a = 3, .b = 4 }, .d = 5 };
+  static const TypeBuilderDerivedKeys_f7 f7 = { .p = 1, .y = { .a = 2, .b = 3, .e = 4 }, .o = { .a = 5, .b = 6, .k = 7, .d = 8 } };
+  static const TypeBuilderDerivedKeys_f8 f8 = { .o = { .a = 1, .b = 2, .k = 3, .d = 4 }, .q = 5 };
+  static const TypeBuilderDerivedKeys_f9 f9 = { .o = { .a = 1, .b = 2, .k = 3, .d = 4 }, .q = 5 };
+  static const TypeBuilderDerivedKeys_f10 f10 = { .a = 1, .b = 2, .k = 3, .d = 4 };
+  static const TypeBuilderDerivedKeys_aflat f11_elems[2] = {
+    { .a = 1, .b = 2, .k = 3, .d = 4 }, { .a = 5, .b = 6, .k = 7, .d = 8 }
+  };
+  static const TypeBuilderDerivedKeys_mflat f16_elems[2] = {
+    { .a = 1, .b = 2, .k = 3, .d = 4 }, { .a = 5, .b = 6, .k = 7, .d = 8 }
+  };
+  static const TypeBuilderDerivedKeys_f11 f11 = { .p = 1, .o = { ._maximum = 2, ._length = 2, ._buffer = (TypeBuilderDerivedKeys_aflat *) f11_elems, ._release = false }, .q = 9 };
+  static const TypeBuilderDerivedKeys_f12 f12 = { .p = 1, .x = { .a = 2, .b = 3 }, .o = { .a = 4, .b = 5, .k = 6, .d = 7 } };
+  static const TypeBuilderDerivedKeys_f13 f13 = { .p = 1, .o = { .a = 2, .b = 3, .k = 4, .d = 5 }, .x = { .a = 6, .b = 7 } };
+  static const TypeBuilderDerivedKeys_f14 f14 = { .a = 1, .b = 2, .x = { .a = 3, .b = 4 }, .d = 5 };
+  static const TypeBuilderDerivedKeys_f15 f15 = { .p = 1, .y = { .a = 2, .b = 3, .e = 4 }, .o = { .a = 5, .b = 6, .k = 7, .d = 8 } };
+  static const TypeBuilderDerivedKeys_f16 f16 = { .p = 1, .o = { ._maximum = 2, ._length = 2, ._buffer = (TypeBuilderDerivedKeys_mflat *) f16_elems, ._release = false }, .q = 9 };
+  static const TypeBuilderDerivedKeys_f17 f17 = { .p = 1, .x = { .a = 2, .b = 3 }, .o = { .a = 4, .b = 5, .k = 6, .d = 7 } };
+  static const TypeBuilderDerivedKeys_f18 f18 = { .p = 1, .o = { .a = 2, .b = 3, .k = 4, .d = 5 }, .x = { .a = 6, .b = 7 } };
+  static const TypeBuilderDerivedKeys_f19 f19 = { .a = 1, .b = 2, .x = { .a = 3, .b = 4 }, .d = 5 };
+  static const TypeBuilderDerivedKeys_f20 f20 = { .p = 1, .y = { .a = 2, .b = 3, .e = 4 }, .o = { .a = 5, .b = 6, .k = 7, .d = 8 } };
+  static const struct {
+    const dds_topic_descriptor_t *derived, *flat;
+    const void *sample; /* of the flat type */
+  } tests[] = {
+    { &D(t1), &D(f1), &f1 }, { &D(t2), &D(f2), &f2 }, { &D(t3), &D(f3), &f3 }, { &D(t4), &D(f4), &f4 },
+    { &D(t5), &D(f5), &f5 }, { &D(t6), &D(f6), &f6 }, { &D(t7), &D(f7), &f7 }, { &D(t8), &D(f8), &f8 },
+    { &D(t9), &D(f9), &f9 }, { &D(t10), &D(f10), &f10 }, { &D(t11), &D(f11), &f11 }, { &D(t12), &D(f12), &f12 },
+    { &D(t13), &D(f13), &f13 }, { &D(t14), &D(f14), &f14 }, { &D(t15), &D(f15), &f15 }, { &D(t16), &D(f16), &f16 },
+    { &D(t17), &D(f17), &f17 }, { &D(t18), &D(f18), &f18 }, { &D(t19), &D(f19), &f19 }, { &D(t20), &D(f20), &f20 }
+  };
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    tprintf ("Testing %s against %s\n", tests[i].derived->m_typename, tests[i].flat->m_typename);
+    const dds_entity_t topic = dds_create_topic (g_participant, tests[i].derived, "DerivedKeys", NULL, NULL);
+    CU_ASSERT_GT_FATAL (topic, 0);
+    dds_typeinfo_t *type_info;
+    CU_ASSERT_EQ_FATAL (dds_get_typeinfo (topic, &type_info), DDS_RETCODE_OK);
+    dds_topic_descriptor_t *runtime;
+    CU_ASSERT_EQ_FATAL (dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, g_participant, type_info, 0, &runtime), DDS_RETCODE_OK);
+
+    /* same key names in the same order, from the same data */
+    CU_ASSERT_EQ_FATAL (tests[i].derived->m_nkeys, tests[i].flat->m_nkeys);
+    for (uint32_t k = 0; k < tests[i].flat->m_nkeys; k++)
+    {
+      char name[64];
+      strip_parent (name, sizeof (name), tests[i].derived->m_keys[k].m_name);
+      CU_ASSERT_STREQ (name, tests[i].flat->m_keys[k].m_name);
+      CU_ASSERT_EQ (tests[i].derived->m_keys[k].m_idx, tests[i].flat->m_keys[k].m_idx);
+    }
+    const dds_topic_descriptor_t *descs[] = { tests[i].flat, tests[i].derived, runtime };
+    const uint32_t versions[] = { DDSI_RTPS_CDR_ENC_VERSION_1, DDSI_RTPS_CDR_ENC_VERSION_2 };
+    for (size_t v = 0; v < sizeof (versions) / sizeof (versions[0]); v++)
+    {
+      struct dds_cdrstream_desc flat_desc;
+      CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&flat_desc, tests[i].flat), DDS_RETCODE_OK);
+      dds_ostream_t data;
+      dds_ostream_init (&data, a, 0, versions[v]);
+      CU_ASSERT_FATAL (dds_stream_write_sample (&data, a, tests[i].sample, &flat_desc));
+      dds_cdrstream_desc_fini (&flat_desc, a);
+      dds_ostreamBE_t hash[3];
+      for (size_t d = 0; d < sizeof (descs) / sizeof (descs[0]); d++)
+      {
+        struct dds_cdrstream_desc desc;
+        CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, descs[d]), DDS_RETCODE_OK);
+        dds_istream_t is;
+        dds_istream_init_well_formed (&is, data.m_index, data.m_buffer, versions[v]);
+        dds_ostreamBE_init (&hash[d], a, 0, versions[v]);
+        CU_ASSERT_FATAL (dds_stream_extract_keyBE_from_data (&is, &hash[d], a, &desc));
+        dds_cdrstream_desc_fini (&desc, a);
+      }
+      for (size_t d = 1; d < sizeof (descs) / sizeof (descs[0]); d++)
+        CU_ASSERT_MEMEQ (hash[d].x.m_buffer, hash[d].x.m_index, hash[0].x.m_buffer, hash[0].x.m_index);
+      for (size_t d = 0; d < sizeof (descs) / sizeof (descs[0]); d++)
+        dds_ostreamBE_fini (&hash[d], a);
+      dds_ostream_fini (&data, a);
+    }
+    dds_delete_topic_descriptor (runtime);
+    dds_free_typeinfo (type_info);
+    CU_ASSERT_EQ (dds_delete (topic), DDS_RETCODE_OK);
+  }
+}
+#undef D
 
 CU_Test (ddsc_typebuilder, empty_external)
 {

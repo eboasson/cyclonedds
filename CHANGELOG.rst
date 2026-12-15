@@ -553,6 +553,13 @@ Limitations on backwards compatibility:
   that contain such structs, does not depend on the setting, so nodes may
   differ in it. Only types with type information are checked, so not those
   generated with ``idlc -t`` or used in a build without the type library.
+* ``idlc`` now refuses a ``#pragma keylist`` that names a member that a
+  derived struct declares itself, which it used to accept, unless given the
+  new option ``-f derived-keys``, for every language it generates code for.
+  With the option it also accepts ``@key`` on such members, which it always
+  refused. Members of the base named in a ``#pragma keylist`` for the
+  derived struct need no option. The topics need
+  ``Compatibility/AllowDerivedKeys`` at run time either way.
 
 Noteworthy bug fixes:
 

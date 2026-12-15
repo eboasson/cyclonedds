@@ -1872,6 +1872,44 @@ idl_set_xcdr2_is_default(void *node)
   return ret;
 }
 
+/* XTypes 1.3 7.2.2.4.5 does not allow key members in a derived struct, 1.4
+   Beta 1 does */
+static void idl_error_derived_key(idl_pstate_t *pstate, const idl_struct_t *node, const idl_declarator_t *declarator)
+{
+  idl_error(pstate, idl_location(declarator),
+    "Key member '%s' of derived struct '%s' requires -f derived-keys: XTypes 1.3 does not allow key members in a struct with a base",
+    idl_identifier(declarator), idl_identifier(node));
+}
+
+idl_retcode_t idl_validate_derived_keys(idl_pstate_t *pstate, void *list)
+{
+  idl_retcode_t ret = IDL_RETCODE_OK;
+  if (pstate->config.flags & IDL_FLAG_DERIVED_KEYS)
+    return IDL_RETCODE_OK;
+  for ( ; list; list = idl_next(list)) {
+    if (idl_mask(list) == IDL_MODULE) {
+      idl_module_t *module = list;
+      idl_retcode_t ret1;
+      if ((ret1 = idl_validate_derived_keys(pstate, module->definitions)) != IDL_RETCODE_OK)
+        ret = ret1;
+    } else if (idl_mask(list) == IDL_STRUCT) {
+      const idl_struct_t *node = list;
+      const idl_member_t *member;
+      const idl_declarator_t *decl;
+      if (!node->inherit_spec)
+        continue;
+      IDL_FOREACH(member, node->members) {
+        if (!member->key.value)
+          continue;
+        IDL_FOREACH(decl, member->declarators)
+          idl_error_derived_key(pstate, node, decl);
+        ret = IDL_RETCODE_SEMANTIC_ERROR;
+      }
+    }
+  }
+  return ret;
+}
+
 idl_retcode_t
 idl_finalize_struct(
   idl_pstate_t *state,
@@ -1903,11 +1941,6 @@ idl_finalize_struct(
       and all its ancestors (XTypes 1.3 7.2.2.4.5), ignoring case as for any
       collision of IDL identifiers*/
     IDL_FOREACH(member, members) {
-      if (member->key.value) {
-        idl_error(state, idl_location(member),
-          "Derived struct is not allowed to expand on keys");
-        return IDL_RETCODE_SEMANTIC_ERROR;
-      }
       IDL_FOREACH(decl, member->declarators) {
         for (const idl_struct_t *b = base; b; b = b->inherit_spec ? b->inherit_spec->base : NULL) {
           IDL_FOREACH(member2, b->members) {

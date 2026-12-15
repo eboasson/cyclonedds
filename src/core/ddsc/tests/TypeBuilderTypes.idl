@@ -1329,3 +1329,66 @@ module TypeBuilderUnionLabelOrder {
   @final union ub switch (boolean) { case TRUE: case FALSE: long a; };
   @final struct s { ul a; uu b; us c; ue d; uc e; uo f; ub g; };
 };
+
+// Key members declared in derived structs (needs -f derived-keys), each
+// type with one that has the members of its bases inlined, which has the
+// same key. Key members with explicit ids lower than those of the base.
+module TypeBuilderDerivedKeys {
+  @nested @final struct base { long a; octet b; };
+  @nested @appendable struct abase { long a; octet b; };
+  @nested @mutable struct mbase { @id(10) long a; @id(11) octet b; };
+  @nested @final struct derived : base { @key octet k; long d; };
+  @nested @final struct flat { long a; octet b; @key octet k; long d; };
+  @nested @appendable struct aderived : abase { @key octet k; long d; };
+  @nested @appendable struct aflat { long a; octet b; @key octet k; long d; };
+  @nested @mutable struct mderived : mbase { @key @id(5) octet k; @id(6) long d; };
+  @nested @mutable struct mflat { @id(10) long a; @id(11) octet b; @key @id(5) octet k; @id(6) long d; };
+  @nested @final struct sibling : base { short e; };
+  @nested @final struct sibling_flat { long a; octet b; short e; };
+  @nested @appendable struct asibling : abase { short e; };
+  @nested @appendable struct asibling_flat { long a; octet b; short e; };
+  @nested @mutable struct msibling : mbase { @id(7) short e; };
+  @nested @mutable struct msibling_flat { @id(10) long a; @id(11) octet b; @id(7) short e; };
+  @final struct t1 : base { @key octet k; long d; };
+  @final struct f1 { long a; octet b; @key octet k; long d; };
+  @final struct t2 { octet p; @key derived o; long long q; };
+  @final struct f2 { octet p; @key flat o; long long q; };
+  @final struct t3 { octet p; @key sequence<derived> o; long long q; };
+  @final struct f3 { octet p; @key sequence<flat> o; long long q; };
+  @final struct t4 { octet p; @key base x; @key derived o; };
+  @final struct f4 { octet p; @key base x; @key flat o; };
+  @final struct t5 { octet p; @key derived o; @key base x; };
+  @final struct f5 { octet p; @key flat o; @key base x; };
+  @final struct t6 : base { @key base x; long d; };
+  @final struct f6 { long a; octet b; @key base x; long d; };
+  @final struct t7 { octet p; @key sibling y; @key derived o; };
+  @final struct f7 { octet p; @key sibling_flat y; @key flat o; };
+  @appendable struct t8 { @key aderived o; long q; };
+  @appendable struct f8 { @key aflat o; long q; };
+  @mutable struct t9 { @key mderived o; long q; };
+  @mutable struct f9 { @key mflat o; long q; };
+  @mutable struct t10 : mbase { @key @id(5) octet k; @id(6) long d; };
+  @mutable struct f10 { @id(10) long a; @id(11) octet b; @key @id(5) octet k; @id(6) long d; };
+  // t3 to t7 appendable and mutable; in the mutable ones the keyless base is
+  // also a key elsewhere, so the base of the derived struct is outside its key
+  @appendable struct t11 { octet p; @key sequence<aderived> o; long long q; };
+  @appendable struct f11 { octet p; @key sequence<aflat> o; long long q; };
+  @appendable struct t12 { octet p; @key abase x; @key aderived o; };
+  @appendable struct f12 { octet p; @key abase x; @key aflat o; };
+  @appendable struct t13 { octet p; @key aderived o; @key abase x; };
+  @appendable struct f13 { octet p; @key aflat o; @key abase x; };
+  @appendable struct t14 : abase { @key abase x; long d; };
+  @appendable struct f14 { long a; octet b; @key abase x; long d; };
+  @appendable struct t15 { octet p; @key asibling y; @key aderived o; };
+  @appendable struct f15 { octet p; @key asibling_flat y; @key aflat o; };
+  @mutable struct t16 { octet p; @key sequence<mderived> o; long long q; };
+  @mutable struct f16 { octet p; @key sequence<mflat> o; long long q; };
+  @mutable struct t17 { octet p; @key mbase x; @key mderived o; };
+  @mutable struct f17 { octet p; @key mbase x; @key mflat o; };
+  @mutable struct t18 { octet p; @key mderived o; @key mbase x; };
+  @mutable struct f18 { octet p; @key mflat o; @key mbase x; };
+  @mutable struct t19 : mbase { @key @id(5) mbase x; @id(6) long d; };
+  @mutable struct f19 { @id(10) long a; @id(11) octet b; @key @id(5) mbase x; @id(6) long d; };
+  @mutable struct t20 { octet p; @key msibling y; @key mderived o; };
+  @mutable struct f20 { octet p; @key msibling_flat y; @key mflat o; };
+};

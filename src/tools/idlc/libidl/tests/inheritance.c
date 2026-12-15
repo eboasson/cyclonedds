@@ -9,6 +9,7 @@
 // SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
 
 #include <assert.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -94,7 +95,7 @@ CU_Test(idl_inheritance, members)
     {"struct base { char c, d; };\n"
      "struct derived : base { string d, e; };",     IDL_RETCODE_SEMANTIC_ERROR, IDL_FINAL, IDL_FINAL}, //member name clash
     {"struct base { @key char c, d; };\n"
-     "struct derived : base { @key char e, f; };",  IDL_RETCODE_SEMANTIC_ERROR, IDL_FINAL, IDL_FINAL}, //extending key values is not allowed
+     "struct derived : base { @key char e, f; };",  IDL_RETCODE_SEMANTIC_ERROR, IDL_FINAL, IDL_FINAL}, //extending key values needs -f derived-keys
     {"struct base { char x; };\n"
      "struct derived : base { char y; };\n"
      "struct c : derived { char z; };",             IDL_RETCODE_OK,             IDL_FINAL, IDL_FINAL}, //three levels sanity check
@@ -110,6 +111,103 @@ CU_Test(idl_inheritance, members)
 
   for (size_t i = 0; i < sizeof(tests)/sizeof(tests[0]); i++) {
     test_inheritance(tests[i]);
+  }
+}
+
+/* Key members declared in a derived struct, through @key or #pragma keylist,
+   need -f derived-keys; key members of the base named for the derived
+   struct do not */
+static const char *find_key_members(const idl_pstate_t *pstate, char *buf, size_t size)
+{
+  size_t pos = 0;
+  buf[0] = '\0';
+  for (const idl_node_t *n = pstate->root; n; n = idl_next(n)) {
+    if (!idl_is_struct(n))
+      continue;
+    const idl_member_t *m;
+    const idl_declarator_t *d;
+    IDL_FOREACH(m, ((const idl_struct_t *)n)->members) {
+      if (!m->key.value)
+        continue;
+      IDL_FOREACH(d, m->declarators) {
+        int cnt = snprintf(buf + pos, size - pos, "%s%s.%s", pos ? " " : "", idl_identifier(n), idl_identifier(d));
+        assert(cnt > 0 && (size_t)cnt < size - pos);
+        pos += (size_t)cnt;
+      }
+    }
+  }
+  return buf;
+}
+
+CU_Test(idl_inheritance, derived_keys)
+{
+  static const struct {
+    const char *str;
+    uint32_t flags;
+    bool refused; /* without -f derived-keys */
+    const char *keys;
+  } tests[] = {
+    { "struct base { char c; };\n"
+      "struct derived : base { @key char e, f; };",
+      IDL_FLAG_ANNOTATIONS, true, "derived.e derived.f" },
+    { "struct base { @key char c, d; };\n"
+      "struct derived : base { @key char e, f; };",
+      IDL_FLAG_ANNOTATIONS, true, "base.c base.d derived.e derived.f" },
+    { "struct base { char x; };\n"
+      "struct derived : base { char y; };\n"
+      "struct c : derived { @key char z; };",
+      IDL_FLAG_ANNOTATIONS, true, "c.z" },
+    { "struct base { char x; };\n"
+      "struct derived : base { @key char y; };\n"
+      "struct c : derived { char z; };",
+      IDL_FLAG_ANNOTATIONS, true, "derived.y" },
+    { "struct base { char c; };\n"
+      "struct derived : base { char e; char f; };\n"
+      "#pragma keylist derived f\n",
+      0, true, "derived.f" },
+    { "struct base { char c; };\n"
+      "struct derived : base { char e; char f; };\n"
+      "#pragma keylist derived c f\n",
+      0, true, "base.c derived.f" },
+    { "struct base { char c; };\n"
+      "struct derived : base { char e; char f; };\n"
+      "struct outer { derived o; };\n"
+      "#pragma keylist outer o.e\n",
+      0, true, "derived.e outer.o" },
+    { "struct base { char c; };\n"
+      "struct derived : base { char e; char f; };\n"
+      "#pragma keylist derived c\n",
+      0, false, "base.c" },
+    /* #pragma keylist sets the key flag of a member, so naming one of the
+       declarators of a member makes all of them keys, and each is refused */
+    { "struct base { char c; };\n"
+      "struct derived : base { char e, f; };\n"
+      "#pragma keylist derived e\n",
+      0, true, "derived.e derived.f" },
+    { "struct base { @key char c; };\n"
+      "struct derived : base { char e; };",
+      IDL_FLAG_ANNOTATIONS, false, "base.c" }
+  };
+
+  for (size_t i = 0; i < sizeof(tests)/sizeof(tests[0]); i++) {
+    for (int derived_keys = 0; derived_keys <= 1; derived_keys++) {
+      idl_pstate_t *pstate = NULL;
+      idl_retcode_t ret;
+      ret = idl_create_pstate(tests[i].flags, NULL, &pstate);
+      CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
+      if (derived_keys)
+        pstate->config.flags |= IDL_FLAG_DERIVED_KEYS;
+      ret = idl_parse_string(pstate, tests[i].str);
+      printf("%s\n-f derived-keys: %s, ret %d\n", tests[i].str, derived_keys ? "yes" : "no", (int)ret);
+      if (tests[i].refused && !derived_keys) {
+        CU_ASSERT_EQ (ret, IDL_RETCODE_SEMANTIC_ERROR);
+      } else {
+        char buf[200];
+        CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
+        CU_ASSERT_STREQ (find_key_members(pstate, buf, sizeof(buf)), tests[i].keys);
+      }
+      idl_delete_pstate(pstate);
+    }
   }
 }
 

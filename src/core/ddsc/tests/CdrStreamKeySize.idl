@@ -108,4 +108,34 @@ module CdrStreamKeySize {
   @nested @final union shared4 switch (char) { case 'a': case 'b': case 'c': shared3 v; };
   @topic @final struct shared_union_key { @key shared4 value; };
   @topic @final struct shared_union_key_offsets { @key shared4 first; @key octet gap; @key shared4 last; };
+
+  // Key members declared in derived structs (needs -f derived-keys), each
+  // with the type that has the members of its bases inlined, which has the
+  // same key
+  @nested @final struct dk_base { long a; octet b; };
+  @nested @final struct dk_keyed_base { @key long a; octet b; };
+  @nested @appendable struct dk_abase { long a; octet b; };
+  @nested @mutable struct dk_mbase { long a; octet b; };
+  @nested @final struct dk_derived : dk_base { @key octet k; long d; };
+  @nested @final struct dk_flat { long a; octet b; @key octet k; long d; };
+  @nested @appendable struct dk_aderived : dk_abase { @key octet k; long d; };
+  @nested @appendable struct dk_aflat { long a; octet b; @key octet k; long d; };
+  @nested @mutable struct dk_mderived : dk_mbase { @key octet k; long d; };
+  @nested @mutable struct dk_mflat { long a; octet b; @key octet k; long d; };
+  @topic @final struct dk_t1 : dk_base { @key octet k; long d; };
+  @topic @final struct dk_f1 { long a; octet b; @key octet k; long d; };
+  @topic @final struct dk_t2 { octet p; @key dk_derived o; long long q; };
+  @topic @final struct dk_f2 { octet p; @key dk_flat o; long long q; };
+  @topic @final struct dk_t3 { octet p; @key sequence<dk_derived, 2> o; };
+  @topic @final struct dk_f3 { octet p; @key sequence<dk_flat, 2> o; };
+  @topic @final struct dk_t4 : dk_keyed_base { @key long long k; };
+  @topic @final struct dk_f4 { @key long a; octet b; @key long long k; };
+  @topic @final struct dk_t5 { @key dk_aderived o; };
+  @topic @final struct dk_f5 { @key dk_aflat o; };
+  @topic @final struct dk_t6 { @key dk_mderived o; };
+  @topic @final struct dk_f6 { @key dk_mflat o; };
+  @topic @final struct dk_t7 : dk_base { @key dk_base x; long d; };
+  @topic @final struct dk_f7 { long a; octet b; @key dk_base x; long d; };
+  @topic @final struct dk_t8 { @key dk_base x; @key dk_derived o; };
+  @topic @final struct dk_f8 { @key dk_base x; @key dk_flat o; };
 };

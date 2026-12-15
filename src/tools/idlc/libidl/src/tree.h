@@ -109,6 +109,10 @@ idl_create_wstring(
   idl_literal_t *literal,
   void *nodep);
 
+/* Refuses key members declared in derived structs, through @key or #pragma
+   keylist, unless -f derived-keys is given */
+idl_retcode_t idl_validate_derived_keys(idl_pstate_t *pstate, void *list);
+
 idl_retcode_t
 idl_finalize_struct(
   idl_pstate_t *pstate,

@@ -48,6 +48,7 @@ if(ENABLE_TYPELIB)
 endif()
 set(compiled_dir "${CMAKE_CURRENT_BINARY_DIR}/compiled")
 idlc_generate(TARGET cunit_idlc_compiled FILES ${compiled_idls} OUTPUT_DIR "${compiled_dir}"
+  FEATURES derived-keys
   WARNINGS no-implicit-extensibility no-inherit-appendable no-union-label-order no-enum-consecutive
     no-trim-typedef-array no-nested-data-representation no-unsupported-data-representation)
 add_custom_command(

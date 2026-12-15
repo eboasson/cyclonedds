@@ -1843,6 +1843,95 @@ CU_Test(ddsc_cdrstream, key_size)
 #undef VAR
 #undef D
 
+/* A struct that declares key members while deriving from another (which
+   needs -f derived-keys) has the key of the struct with the members of its
+   bases inlined: the same key size and flags, the same key from the same
+   data, and the same data */
+#define D(n) (&CdrStreamKeySize_ ## n ## _desc)
+CU_Test(ddsc_cdrstream, derived_key_size)
+{
+  static const CdrStreamKeySize_dk_flat f3_elems[2] = {
+    { .a = 1, .b = 2, .k = 3, .d = 4 }, { .a = 5, .b = 6, .k = 7, .d = 8 }
+  };
+  static const CdrStreamKeySize_dk_f1 f1 = { .a = 1, .b = 2, .k = 3, .d = 4 };
+  static const CdrStreamKeySize_dk_f2 f2 = { .p = 1, .o = { .a = 2, .b = 3, .k = 4, .d = 5 }, .q = 6 };
+  static const CdrStreamKeySize_dk_f3 f3 = { .p = 1, .o = { ._maximum = 2, ._length = 2, ._buffer = (CdrStreamKeySize_dk_flat *) f3_elems, ._release = false } };
+  static const CdrStreamKeySize_dk_f4 f4 = { .a = 1, .b = 2, .k = 3 };
+  static const CdrStreamKeySize_dk_f5 f5 = { .o = { .a = 1, .b = 2, .k = 3, .d = 4 } };
+  static const CdrStreamKeySize_dk_f6 f6 = { .o = { .a = 1, .b = 2, .k = 3, .d = 4 } };
+  static const CdrStreamKeySize_dk_f7 f7 = { .a = 1, .b = 2, .x = { .a = 3, .b = 4 }, .d = 5 };
+  static const CdrStreamKeySize_dk_f8 f8 = { .x = { .a = 1, .b = 2 }, .o = { .a = 3, .b = 4, .k = 5, .d = 6 } };
+  static const struct {
+    const dds_topic_descriptor_t *derived, *flat;
+    const void *sample; /* of the flat type */
+  } tests[] = {
+    { D(dk_t1), D(dk_f1), &f1 },
+    { D(dk_t2), D(dk_f2), &f2 },
+    { D(dk_t3), D(dk_f3), &f3 },
+    { D(dk_t4), D(dk_f4), &f4 },
+    { D(dk_t5), D(dk_f5), &f5 },
+    { D(dk_t6), D(dk_f6), &f6 },
+    { D(dk_t7), D(dk_f7), &f7 },
+    { D(dk_t8), D(dk_f8), &f8 }
+  };
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  const uint32_t key_flags_mask = DDS_TOPIC_FIXED_KEY | DDS_TOPIC_FIXED_KEY_XCDR2 | DDS_TOPIC_FIXED_KEY_XCDR2_KEYHASH;
+
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++) {
+    tprintf ("running test for types: %s %s\n", tests[i].derived->m_typename, tests[i].flat->m_typename);
+    struct dds_cdrstream_desc desc[2];
+    uint32_t key_flags[2], keysz_xcdrv1[2] = { 0, 0 }, keysz_xcdrv2[2] = { 0, 0 };
+    const dds_topic_descriptor_t *topic_descs[2] = { tests[i].derived, tests[i].flat };
+    for (int k = 0; k < 2; k++) {
+      CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc[k], topic_descs[k]), DDS_RETCODE_OK);
+      key_flags[k] = dds_stream_descriptor_flags (&desc[k], topic_descs[k]->m_flagset, &keysz_xcdrv1[k], &keysz_xcdrv2[k]);
+    }
+    CU_ASSERT_EQ (key_flags[0] & key_flags_mask, key_flags[1] & key_flags_mask);
+    CU_ASSERT_EQ (keysz_xcdrv1[0], keysz_xcdrv1[1]);
+    CU_ASSERT_EQ (keysz_xcdrv2[0], keysz_xcdrv2[1]);
+    CU_ASSERT_EQ (desc[0].keys.nkeys, desc[1].keys.nkeys);
+
+    const uint32_t versions[] = { XCDR1, XCDR2 };
+    for (size_t v = 0; v < sizeof (versions) / sizeof (versions[0]); v++) {
+      dds_ostream_t data, key[2], reser;
+      dds_ostreamBE_t hash[2];
+      dds_istream_t is;
+      dds_ostream_init (&data, a, 0, versions[v]);
+      CU_ASSERT_FATAL (dds_stream_write_sample (&data, a, tests[i].sample, &desc[1]));
+      for (int k = 0; k < 2; k++) {
+        dds_ostream_init (&key[k], a, 0, versions[v]);
+        dds_istream_init_well_formed (&is, data.m_index, data.m_buffer, versions[v]);
+        CU_ASSERT_FATAL (dds_stream_extract_key_from_data (&is, &key[k], a, &desc[k]));
+        dds_ostreamBE_init (&hash[k], a, 0, versions[v]);
+        dds_istream_init_well_formed (&is, data.m_index, data.m_buffer, versions[v]);
+        CU_ASSERT_FATAL (dds_stream_extract_keyBE_from_data (&is, &hash[k], a, &desc[k]));
+      }
+      CU_ASSERT_MEMEQ (key[0].m_buffer, key[0].m_index, key[1].m_buffer, key[1].m_index);
+      CU_ASSERT_MEMEQ (hash[0].x.m_buffer, hash[0].x.m_index, hash[1].x.m_buffer, hash[1].x.m_index);
+
+      /* the data of the flat type read as the derived type serializes the same */
+      void *sample = ddsrt_calloc (1, desc[0].size);
+      dds_istream_init_well_formed (&is, data.m_index, data.m_buffer, versions[v]);
+      dds_stream_read_sample (&is, sample, a, &desc[0]);
+      dds_ostream_init (&reser, a, 0, versions[v]);
+      CU_ASSERT_FATAL (dds_stream_write_sample (&reser, a, sample, &desc[0]));
+      CU_ASSERT_MEMEQ (reser.m_buffer, reser.m_index, data.m_buffer, data.m_index);
+      dds_stream_free_sample (sample, a, desc[0].ops.ops);
+      ddsrt_free (sample);
+
+      dds_ostream_fini (&reser, a);
+      for (int k = 0; k < 2; k++) {
+        dds_ostreamBE_fini (&hash[k], a);
+        dds_ostream_fini (&key[k], a);
+      }
+      dds_ostream_fini (&data, a);
+    }
+    for (int k = 0; k < 2; k++)
+      dds_cdrstream_desc_fini (&desc[k], a);
+  }
+}
+#undef D
+
 CU_Test(ddsc_cdrstream, keyhash_output_version)
 {
   const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;

@@ -603,6 +603,10 @@ idl_retcode_t idl_parse(idl_pstate_t *pstate)
       goto err;
     idl_set_keylist_key_flags(pstate, pstate->root);
   }
+  /* after the key flags are set from the keylists, for @key and #pragma
+     keylist alike, reporting every struct */
+  if ((ret = idl_validate_derived_keys(pstate, pstate->root)) != IDL_RETCODE_OK)
+    goto err;
 
 err:
   return ret;

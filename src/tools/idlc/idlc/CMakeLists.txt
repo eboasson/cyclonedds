@@ -212,6 +212,36 @@ if(BUILD_TESTING)
 endif()
 
 if(BUILD_TESTING)
+  # Key members declared in a derived struct, through @key or #pragma keylist,
+  # are refused once per declarator unless -f derived-keys is given, which
+  # accepts them without a diagnostic. The error names the option and not
+  # the run-time setting.
+  set(_check "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_output.cmake")
+  set(_idl "${CMAKE_CURRENT_SOURCE_DIR}/tests/derived_keys.idl")
+  function(idlc_derived_keys name)
+    cmake_parse_arguments(CHECK "FAIL" "" "ARGS;EXPECT;REJECT" ${ARGN})
+    set(_out "${CMAKE_CURRENT_BINARY_DIR}/tests/derived_keys_${name}")
+    file(MAKE_DIRECTORY "${_out}")
+    add_test(
+      NAME idlc_derived_keys_${name}
+      COMMAND "${CMAKE_COMMAND}" "-Didlc=$<TARGET_FILE:idlc>"
+        "-Dargs=-o;${_out};-Wno-implicit-extensibility;${CHECK_ARGS};${_idl}" "-Dfail=${CHECK_FAIL}"
+        "-Dexpect=${CHECK_EXPECT}" "-Dreject=${CHECK_REJECT}" -P "${_check}")
+  endfunction()
+  idlc_derived_keys(key_refused FAIL ARGS -DKEY
+    EXPECT "16:[0-9]+: Key member 'x' of derived struct 'D' requires -f derived-keys"
+      "16:[0-9]+: Key member 'y' of derived struct 'D' requires -f derived-keys"
+      "17:[0-9]+: Key member 'w' of derived struct 'E' requires -f derived-keys"
+    REJECT "'x' of derived struct.*'x' of derived struct" "'z'" "Compatibility" "AllowDerivedKeys")
+  idlc_derived_keys(key_accepted ARGS -DKEY -f derived-keys REJECT ".")
+  idlc_derived_keys(pragma_refused FAIL ARGS -DPRAGMA
+    EXPECT "22:[0-9]+: Key member 'b' of derived struct 'D' requires -f derived-keys"
+    REJECT "'b' of derived struct.*'b' of derived struct" "'a'" "'c'" "Compatibility" "AllowDerivedKeys")
+  idlc_derived_keys(pragma_accepted ARGS -DPRAGMA -f derived-keys REJECT ".")
+  idlc_derived_keys(base_key ARGS -DBASE REJECT ".")
+endif()
+
+if(BUILD_TESTING)
   # The warning for a topic type that the C binding cannot encode in any of
   # the data representations it allows, and the option that leaves it out
   set(_idl "${CMAKE_CURRENT_SOURCE_DIR}/tests/unsupported_data_representation.idl")
