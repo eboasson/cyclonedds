@@ -833,6 +833,17 @@ Later: RES-9 (WP-R 9, after 8), TCE-2 (on WP-R's S6), REQUIRE_FULL_CONSUMPTION (
   - Probe files: scratchpad `pr10probe/`.
 - Still open: a fuzzer for the typebuilder, F15 and the Python items of the PR 8 note.
 
+**Full dds-xtypes interop suite (2026-12-15)**: the branch at 7132dd211 against Connext 7.7.0 (with `AllowMismatchingTypeId`), CoreDX 6.14.1 (with `AllowInvalidExtensibility` and `AllowUnsortedLiterals`) and master 2ce813808 (no options), both directions, plus branch-branch and the five master baselines.
+- Results (OK/errors): with Connext 300/7 each way (master 302/5); with CoreDX 325/10 and 322/13 (master 328/7 and 325/10); with master 326/9 each way; branch-branch 328/7; master-master 330/5.
+- No regressions. Each failure was analysed and adversarially checked against the spec, this plan and the code.
+- Newly passing: `SFinal[10]…SFinalAlt` and `seq(SFinal,10)…` with Connext and between branch nodes (WP-EQ relaxed strong assignability). Connext evidently relaxes the name check; CoreDX applies 7.2.4.3 literally and refuses, so with CoreDX the match is one-sided (`StrictAssignability` gives a two-sided decision). This is the first evidence on other vendors; §1.1 (TCE-8) and the WP-EQ truth tables still say there is none. Between the branch and 11.1 the refusal is symmetric, as designed.
+- Newly refused, correctly by 1.3 Table 19: `struct_key_enum_2` (writer enum key with a literal the reader lacks) and `struct_key_union_2` (writer union key with a label the reader lacks). 11.1 accepted both only because of loop bugs in its key checks; the suite's own comment on the first expects INCONSISTENT_TOPIC.
+- Newly matched, by the 1.4 Beta 1 rules this plan adopts: `struct_mustUnderstand_2` (K-D4(b): a must-understand member of the reader need not exist in the writer) and `union_different_ids_2` (WP-U D4). Against 1.3 peers both are one-sided, as the release notes say.
+- Unchanged from 11.1:
+  - `struct_key_string_3`, `struct_key_seq_2` and `struct_key_struct_2`: key bounds are checked whatever `ignore_*_bounds` says (KEY-1). The suite's comments expect INCONSISTENT_TOPIC while its expected codes say OK.
+  - CoreDX defects: `union_different_ids_1` (it seems to pair union members by id) and `primitives_struct_*` when CoreDX publishes (its float128 keeps only 64 significant bits).
+- Reports: scratchpad `xtsuite/`.
+
 Every step carries its own tests and keeps the tree buildable. The intentionally inert commits are WP-C's plumbing commits 4 and 6 (idempotence and debug-assert tests), WP-EQ 1 (tested through a hook), WP-EQ 2 (the mode is plumbed through, but erases nothing yet) and WP-U 2 (its bits take effect in WP-EQ 3).
 
 ### 4. Consolidated compatibility table
