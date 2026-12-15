@@ -2110,14 +2110,16 @@ emit_array(
         opcode |= DDS_OP_FLAG_MU;
     }
 
+    /* The mode of the member or case as in the type object: for an
+       anonymous array, TRIM only on its elements */
     if (idl_is_struct (stype->node)) {
       idl_node_t *parent = idl_parent (node);
       assert (idl_is_member (parent));
-      tc = ((idl_member_t *)parent)->try_construct.value;
+      tc = idl_is_array (node) ? idl_array_try_construct (node) : ((idl_member_t *)parent)->try_construct.value;
     } else if (idl_is_union (stype->node)) {
       idl_node_t *parent = idl_parent (node);
       assert (idl_is_case (parent));
-      tc = ((idl_case_t *)parent)->try_construct.value;
+      tc = idl_is_array (node) ? idl_array_try_construct (node) : ((idl_case_t *)parent)->try_construct.value;
     } else if (idl_is_sequence (stype->node)) {
       tc = ((idl_sequence_t *) stype->node)->elem_try_construct.value;
     }

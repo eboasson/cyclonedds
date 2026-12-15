@@ -607,6 +607,12 @@ IDL_EXPORT bool idl_case_label_typeobject_value(const idl_type_spec_t *switch_ty
    annotation if it has one, else that of the member or union case that
    declares it, or DISCARD for a typedef */
 IDL_EXPORT idl_try_construct_t idl_array_element_try_construct(const idl_declarator_t *declarator);
+/* try-construct setting of array declarator DECLARATOR itself, as a member
+   or union case: that of the member or case, except that TRIM, which has no
+   meaning for an array, applies to the elements only (see
+   idl_array_element_try_construct) and leaves DISCARD for the array; DISCARD
+   for a typedef */
+IDL_EXPORT idl_try_construct_t idl_array_try_construct(const idl_declarator_t *declarator);
 IDL_EXPORT uint32_t idl_bound(const void *node);
 IDL_EXPORT const idl_literal_t *idl_default_value(const void *node);
 IDL_EXPORT bool idl_requires_xcdr2(const void *node);

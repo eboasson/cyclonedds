@@ -4135,6 +4135,28 @@ idl_try_construct_t idl_array_element_try_construct(const idl_declarator_t *decl
   return IDL_DISCARD;
 }
 
+idl_try_construct_t idl_array_try_construct(const idl_declarator_t *declarator)
+{
+  /* XTypes 1.3 Table 11 gives TRIM a meaning for strings, sequences and maps
+     only, so a TRIM annotation of the member or case of an anonymous array
+     goes on its elements and the array itself gets DISCARD. This does not
+     apply to a member or case of a typedef'd array, whose declarator is not
+     an array: it keeps TRIM, as its elements are those of the typedef, and
+     the type builder and libidlc apply it to them. */
+  assert(idl_is_array(declarator));
+  const idl_node_t *parent = idl_parent(declarator);
+  idl_try_construct_t tc;
+  if (idl_is_member(parent))
+    tc = ((const idl_member_t *)parent)->try_construct.value;
+  else if (idl_is_case(parent))
+    tc = ((const idl_case_t *)parent)->try_construct.value;
+  else {
+    assert(idl_is_typedef(parent));
+    tc = IDL_DISCARD;
+  }
+  return (tc == IDL_TRIM) ? IDL_DISCARD : tc;
+}
+
 bool idl_is_topic(const void *node, bool keylist)
 {
   if (keylist) {

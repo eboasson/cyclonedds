@@ -541,6 +541,8 @@ static int config_warning(const idlc_option_t *opt, const char *arg)
     add_disable_warning(IDL_WARN_UNION_LABEL_ORDER);
   else if (strcmp(arg, "no-hashid-empty") == 0)
     add_disable_warning(IDL_WARN_HASHID_EMPTY);
+  else if (strcmp(arg, "no-trim-typedef-array") == 0)
+    add_disable_warning(IDL_WARN_TRIM_TYPEDEF_ARRAY);
   else if (strcmp(arg, "error") == 0)
     config.werror = true;
   else
@@ -644,7 +646,8 @@ static const idlc_option_t *compopts[] = {
     "Enable or disable warnings. Possible values are: -Wno-implicit-extensibility, "
     "-Wno-extra-token-directive, -Wno-unknown_escape_seq, -Wno-inherit-appendable, "
     "-Wno-eof-newline, -Wno-enum-consecutive, -Wno-union-label-order, "
-    "-Wno-hashid-empty. Use -Werror to make all warnings into errors. " },
+    "-Wno-hashid-empty, -Wno-trim-typedef-array. Use -Werror to make all "
+    "warnings into errors. " },
   &(idlc_option_t){
     IDLC_STRING, { .string = &config.output_dir }, 'o', "", "<directory>",
     "Set the output directory for compiled files." },
@@ -772,12 +775,14 @@ int main(int argc, char *argv[])
       goto err_parse_opts;
   }
 
-  /* the order of union case labels only matters in type information */
+  /* the order of union case labels and where TRIM goes in a typedef'd array
+     only matter in type information */
 #ifdef DDS_HAS_TYPELIB
   if (config.no_type_info)
 #endif
   {
-    if (add_disable_warning(IDL_WARN_UNION_LABEL_ORDER))
+    if (add_disable_warning(IDL_WARN_UNION_LABEL_ORDER) ||
+        add_disable_warning(IDL_WARN_TRIM_TYPEDEF_ARRAY))
       goto err_parse_opts;
   }
 

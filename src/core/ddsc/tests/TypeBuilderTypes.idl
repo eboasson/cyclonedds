@@ -670,12 +670,18 @@ module TypeBuilderTypes {
   typedef t56_bm32pos t56_bm32pos_arr[3];
   typedef string<3> t56_bstring;
   typedef t56_bstring t56_bstring_arr[2];
+  typedef string<3> t56_bstring_trim_arr @try_construct(TRIM) [2];
 
   struct t56 {
     @key sequence<t56_bm32pos_arr> f1;
     @optional double f2;
     string<22> f3;
     sequence<@try_construct(TRIM) t56_bstring_arr, 1> f4;
+    // TRIM through two array levels, in the typedef, and in a declarator
+    // list with and without dimensions
+    @try_construct(TRIM) t56_bstring_arr f5[2];
+    t56_bstring_trim_arr f6;
+    @try_construct(TRIM) string<3> f7, f8[2];
   };
 
   @bit_bound(12) bitmask t57_bm16 {
@@ -1285,6 +1291,10 @@ module TypeBuilderArrayTryConstruct {
     case 2: @try_construct(USE_DEFAULT) s b[2];
     case 3: @try_construct(TRIM) qa c;
     case 4: e d @try_construct(USE_DEFAULT) [2];
+  };
+  @final union ut switch (long) {
+    case 1: @try_construct(TRIM) string<4> a[2];
+    case 2: @try_construct(TRIM) sequence<long, 2> b @try_construct(USE_DEFAULT) [2];
   };
   @final struct tu { u c; };
 };

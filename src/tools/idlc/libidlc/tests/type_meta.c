@@ -458,8 +458,11 @@ static void check_array_tc_union (const struct descriptor_type_meta *dtm, const 
 /* The try-construct flags of array members and cases, and of the elements of
    the arrays, in the minimal and complete type objects. An annotation of the
    member or case applies to the elements as well, an annotation between the
-   name and the dimensions only to the elements and takes precedence. The
-   elements of a typedef'd array take it from the typedef. */
+   name and the dimensions only to the elements and takes precedence. TRIM
+   has no meaning for an array (XTypes 1.3 Table 11), so TRIM of the member
+   or case of an anonymous array is only on its elements. The elements of a
+   typedef'd array take it from the typedef, and the member keeps TRIM, as
+   that is the only way to publish it. */
 CU_Test(idlc_type_meta, array_try_construct)
 {
   static const char idl[] =
@@ -485,18 +488,20 @@ CU_Test(idlc_type_meta, array_try_construct)
     "    case 3: @try_construct(USE_DEFAULT) string<4> ov @try_construct(DISCARD) [3];"
     "    case 4: string<4> de @try_construct(TRIM) [3];"
     "    case 5: ArrT sat;"
+    "    case 6: @try_construct(TRIM) string<4> tr[3];"
+    "    case 7: @try_construct(TRIM) string<4> td @try_construct(USE_DEFAULT) [3];"
     "  };"
     "  @topic @final struct T { S s; U u; };"
     "};";
   static const struct array_tc_expect exp_s[] = {
     { "ud", TC_U, NULL, TC_U },
-    { "tr", TC_T, NULL, TC_T },
+    { "tr", TC_D, NULL, TC_T },
     { "de", TC_D, NULL, TC_T },
     { "du", TC_D, NULL, TC_U },
     { "ov", TC_U, NULL, TC_D },
     { "m1", TC_T, NULL, 0 }, // not an array
-    { "m2", TC_T, NULL, TC_U },
-    { "m3", TC_T, NULL, TC_T },
+    { "m2", TC_D, NULL, TC_U },
+    { "m3", TC_D, NULL, TC_T },
     { "sa", TC_T, "m::Arr", TC_D },
     { "su", TC_U, "m::Arr", TC_D },
     { "sat", TC_D, "m::ArrT", TC_T },
@@ -507,7 +512,9 @@ CU_Test(idlc_type_meta, array_try_construct)
     { "du", TC_D, NULL, TC_U },
     { "ov", TC_U, NULL, TC_D },
     { "de", TC_D, NULL, TC_T },
-    { "sat", TC_D, "m::ArrT", TC_T }
+    { "sat", TC_D, "m::ArrT", TC_T },
+    { "tr", TC_D, NULL, TC_T },
+    { "td", TC_D, NULL, TC_U }
   };
 
   idl_pstate_t *pstate = NULL;
@@ -523,6 +530,31 @@ CU_Test(idlc_type_meta, array_try_construct)
 
   check_array_tc_struct (&dtm, find_type_meta (&dtm, "m::S"), sizeof (exp_s) / sizeof (exp_s[0]), exp_s);
   check_array_tc_union (&dtm, find_type_meta (&dtm, "m::U"), sizeof (exp_u) / sizeof (exp_u[0]), exp_u);
+
+  descriptor_type_meta_fini (&dtm);
+  descriptor_fini (&descriptor);
+  idl_delete_pstate (pstate);
+}
+
+/* The type identifiers of type NAME in IDL */
+static void check_pinned_ids (const char *idl, const char *name, const DDS_XTypes_EquivalenceHash minimal, const DDS_XTypes_EquivalenceHash complete)
+{
+  idl_pstate_t *pstate = NULL;
+  struct descriptor descriptor;
+  struct descriptor_type_meta dtm;
+  idl_retcode_t ret = idl_create_pstate (IDL_FLAG_EXTENDED_DATA_TYPES | IDL_FLAG_ANONYMOUS_TYPES | IDL_FLAG_ANNOTATIONS, NULL, &pstate);
+  CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
+  memset (&descriptor, 0, sizeof (descriptor));
+  ret = generate_test_descriptor (pstate, idl, &descriptor);
+  CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
+  ret = generate_descriptor_type_meta (pstate, descriptor.topic, &dtm);
+  CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
+
+  const struct type_meta *tm = find_type_meta (&dtm, name);
+  CU_ASSERT_EQ_FATAL (tm->ti_minimal->_d, DDS_XTypes_EK_MINIMAL);
+  CU_ASSERT_EQ_FATAL (tm->ti_complete->_d, DDS_XTypes_EK_COMPLETE);
+  CU_ASSERT_MEMEQ (tm->ti_minimal->_u.equivalence_hash, sizeof (DDS_XTypes_EquivalenceHash), minimal, sizeof (DDS_XTypes_EquivalenceHash));
+  CU_ASSERT_MEMEQ (tm->ti_complete->_u.equivalence_hash, sizeof (DDS_XTypes_EquivalenceHash), complete, sizeof (DDS_XTypes_EquivalenceHash));
 
   descriptor_type_meta_fini (&dtm);
   descriptor_fini (&descriptor);
@@ -546,27 +578,28 @@ CU_Test(idlc_type_meta, array_try_construct_pinned)
   static const DDS_XTypes_EquivalenceHash complete = {
     0xa0, 0x83, 0xfd, 0xe7, 0x4a, 0xfb, 0x5b, 0xaa, 0xd3, 0xe9, 0x49, 0xfb, 0x63, 0x63
   };
+  check_pinned_ids (idl, "pin::P", minimal, complete);
+}
 
-  idl_pstate_t *pstate = NULL;
-  struct descriptor descriptor;
-  struct descriptor_type_meta dtm;
-  idl_retcode_t ret = idl_create_pstate (IDL_FLAG_EXTENDED_DATA_TYPES | IDL_FLAG_ANONYMOUS_TYPES | IDL_FLAG_ANNOTATIONS, NULL, &pstate);
-  CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
-  memset (&descriptor, 0, sizeof (descriptor));
-  ret = generate_test_descriptor (pstate, idl, &descriptor);
-  CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
-  ret = generate_descriptor_type_meta (pstate, descriptor.topic, &dtm);
-  CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
-
-  const struct type_meta *tm = find_type_meta (&dtm, "pin::P");
-  CU_ASSERT_EQ_FATAL (tm->ti_minimal->_d, DDS_XTypes_EK_MINIMAL);
-  CU_ASSERT_EQ_FATAL (tm->ti_complete->_d, DDS_XTypes_EK_COMPLETE);
-  CU_ASSERT_MEMEQ (tm->ti_minimal->_u.equivalence_hash, sizeof (minimal), minimal, sizeof (minimal));
-  CU_ASSERT_MEMEQ (tm->ti_complete->_u.equivalence_hash, sizeof (complete), complete, sizeof (complete));
-
-  descriptor_type_meta_fini (&dtm);
-  descriptor_fini (&descriptor);
-  idl_delete_pstate (pstate);
+/* Type identifiers of a type with TRIM on an anonymous array member: DISCARD
+   for the member, TRIM for the elements. They are those of the cdds-py type
+   builder for an array[bounded_str[4], 2] member with these flags. Versions
+   before this one also had TRIM for the member, which gave minimal
+   333bad7a0f58f50cfdd6cb60e68d and complete 498cf8380933481bf985a11a5609. */
+CU_Test(idlc_type_meta, array_trim_pinned)
+{
+  static const char idl[] =
+    "module pin { @topic @final struct P {"
+    "  @try_construct(TRIM) string<4> a[2];"
+    "  long d;"
+    "}; };";
+  static const DDS_XTypes_EquivalenceHash minimal = {
+    0x21, 0x0e, 0xfc, 0x0d, 0xcc, 0x4e, 0xf4, 0x4f, 0xf4, 0x10, 0xa0, 0x7d, 0xc2, 0x92
+  };
+  static const DDS_XTypes_EquivalenceHash complete = {
+    0x7a, 0x1b, 0xec, 0x65, 0xe9, 0x46, 0x66, 0xa1, 0xcc, 0xf8, 0x04, 0x5c, 0xcf, 0x48
+  };
+  check_pinned_ids (idl, "pin::P", minimal, complete);
 }
 
 #undef TC_T

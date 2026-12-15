@@ -117,3 +117,38 @@ if(BUILD_TESTING)
   set_tests_properties(idlc_hashid_empty_warning_text PROPERTIES
     PASS_REGULAR_EXPRESSION "member id of 'color' is the hash of its name")
 endif()
+
+if(BUILD_TESTING)
+  # The warning for TRIM on a typedef'd array, and the options that leave it
+  # out
+  set(_idl "${CMAKE_CURRENT_SOURCE_DIR}/tests/trim_typedef_array.idl")
+  set(_tests warning no_warning)
+  set(_args_warning "")
+  set(_args_no_warning -Wno-trim-typedef-array)
+  if(ENABLE_TYPELIB)
+    list(APPEND _tests no_type_info)
+    set(_args_no_type_info -t)
+  endif()
+  foreach(_test ${_tests})
+    set(_out "${CMAKE_CURRENT_BINARY_DIR}/tests/trim_typedef_array_${_test}")
+    file(MAKE_DIRECTORY "${_out}")
+    add_test(
+      NAME idlc_trim_typedef_array_${_test}
+      COMMAND idlc -Werror ${_args_${_test}} -o "${_out}" "${_idl}")
+  endforeach()
+  set_tests_properties(idlc_trim_typedef_array_warning PROPERTIES WILL_FAIL TRUE)
+  set(_out "${CMAKE_CURRENT_BINARY_DIR}/tests/trim_typedef_array_text")
+  file(MAKE_DIRECTORY "${_out}")
+  add_test(
+    NAME idlc_trim_typedef_array_warning_text
+    COMMAND idlc -o "${_out}" "${_idl}")
+  set_tests_properties(idlc_trim_typedef_array_warning_text PROPERTIES
+    PASS_REGULAR_EXPRESSION "17:3: .*typedef'd array 'SA'.*typedef of 'SA' to set it")
+  set(_out "${CMAKE_CURRENT_BINARY_DIR}/tests/trim_typedef_array_redundant")
+  file(MAKE_DIRECTORY "${_out}")
+  add_test(
+    NAME idlc_trim_typedef_array_warning_redundant
+    COMMAND idlc -o "${_out}" "${_idl}")
+  set_tests_properties(idlc_trim_typedef_array_warning_redundant PROPERTIES
+    PASS_REGULAR_EXPRESSION "22:3: .*typedef'd array 'SAT'.*already sets it")
+endif()

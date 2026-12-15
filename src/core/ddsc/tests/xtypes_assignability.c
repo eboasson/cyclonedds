@@ -56,6 +56,7 @@
 #include "XSpaceMinimalEquivalenceFlags.h"
 #include "XSpaceMinimalEquivalenceFlagsLegacy.h"
 #include "XSpaceMinimalEquivalenceLabels.h"
+#include "XSpaceArrayTrim.h"
 #include "XSpaceNoTypeInfo.h"
 #include "TypeBuilderTypes.h"
 
@@ -2239,4 +2240,137 @@ CU_Test (ddsc_xtypes_assignability, disallow_exact)
     CU_ASSERT_EQ (dds_delete (domain), DDS_RETCODE_OK);
   }
   dds_delete_qos (qos);
+}
+
+/* TRIM on the member of an anonymous array, as in ArrayTrim::NA, made with
+   the Dynamic Type API. With OLD_FORM, the member flags have TRIM, as code
+   from older versions of idlc has; otherwise DISCARD, as idlc has now. Both
+   have TRIM for the elements. */
+static dds_dynamic_type_t array_trim_struct (const char *name, enum dds_dynamic_type_extensibility ext, bool nested, bool old_form, bool with_d)
+{
+  dds_dynamic_type_t str = dds_dynamic_type_create (g_participant1, (dds_dynamic_type_descriptor_t) {
+    .kind = DDS_DYNAMIC_STRING8, .name = "str", .bounds = (uint32_t[]) { 4 }, .num_bounds = 1 });
+  dds_dynamic_type_t ary = dds_dynamic_type_create (g_participant1, (dds_dynamic_type_descriptor_t) {
+    .kind = DDS_DYNAMIC_ARRAY, .name = "ary", .element_type = DDS_DYNAMIC_TYPE_SPEC (str), .bounds = (uint32_t[]) { 2 }, .num_bounds = 1 });
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_try_construct (&ary, DDS_DYNAMIC_MEMBER_TRY_CONSTRUCT_TRIM), DDS_RETCODE_OK);
+  dds_dynamic_type_t t = dds_dynamic_type_create (g_participant1, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = name });
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&t, ext), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_nested (&t, nested), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&t, DDS_DYNAMIC_MEMBER_ID (ary, "a", 0)), DDS_RETCODE_OK);
+  if (old_form)
+    CU_ASSERT_EQ_FATAL (dds_dynamic_member_set_try_construct (&t, 0, DDS_DYNAMIC_MEMBER_TRY_CONSTRUCT_TRIM), DDS_RETCODE_OK);
+  if (with_d)
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&t, DDS_DYNAMIC_MEMBER_ID_PRIM (DDS_DYNAMIC_INT32, "d", 1)), DDS_RETCODE_OK);
+  return t;
+}
+
+/* The topic descriptor of type ArrayTrim::NAME, in the form of older idlc if
+   OLD_FORM, with the identifiers of the type made by idlc if not */
+static dds_topic_descriptor_t *array_trim_descriptor (const char *name, bool old_form, const dds_topic_descriptor_t *idlc_desc)
+{
+  char fqname[64];
+  (void) snprintf (fqname, sizeof (fqname), "ArrayTrim::%s", name);
+  dds_dynamic_type_t t;
+  if (strcmp (name, "T") == 0)
+    t = array_trim_struct (fqname, DDS_DYNAMIC_TYPE_EXT_FINAL, false, old_form, true);
+  else
+  {
+    const bool appendable = (strcmp (name, "OA") == 0);
+    dds_dynamic_type_t inner = array_trim_struct (appendable ? "ArrayTrim::NA" : "ArrayTrim::NF",
+      appendable ? DDS_DYNAMIC_TYPE_EXT_APPENDABLE : DDS_DYNAMIC_TYPE_EXT_FINAL, true, old_form, false);
+    t = dds_dynamic_type_create (g_participant1, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = fqname });
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&t, DDS_DYNAMIC_TYPE_EXT_FINAL), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&t, DDS_DYNAMIC_MEMBER_ID (inner, "n", 0)), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&t, DDS_DYNAMIC_MEMBER_ID_PRIM (DDS_DYNAMIC_INT32, "d", 1)), DDS_RETCODE_OK);
+  }
+  CU_ASSERT_EQ_FATAL (t.ret, DDS_RETCODE_OK);
+  dds_typeinfo_t *type_info;
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_register (&t, &type_info), DDS_RETCODE_OK);
+  const ddsi_typeinfo_t *dyn_ti = (const ddsi_typeinfo_t *) type_info;
+  ddsi_typeinfo_t *idlc_ti = ddsi_typeinfo_deser (idlc_desc->type_information.data, idlc_desc->type_information.sz);
+  CU_ASSERT_NEQ_FATAL (idlc_ti, NULL);
+  const int cmp_minimal = ddsi_typeid_compare (ddsi_typeinfo_minimal_typeid (dyn_ti), ddsi_typeinfo_minimal_typeid (idlc_ti));
+  const int cmp_complete = ddsi_typeid_compare (ddsi_typeinfo_complete_typeid (dyn_ti), ddsi_typeinfo_complete_typeid (idlc_ti));
+  CU_ASSERT_EQ ((cmp_minimal != 0), old_form);
+  CU_ASSERT_EQ ((cmp_complete != 0), old_form);
+  ddsi_typeinfo_fini (idlc_ti);
+  ddsrt_free (idlc_ti);
+  dds_topic_descriptor_t *desc;
+  CU_ASSERT_EQ_FATAL (dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, g_participant1, type_info, 0, &desc), DDS_RETCODE_OK);
+  dds_free_typeinfo (type_info);
+  dds_dynamic_type_unref (&t);
+  return desc;
+}
+
+static void sample_init_array_trim_T (void *ptr)
+{
+  ArrayTrim_T *s = ptr;
+  ddsrt_strlcpy (s->a[0], "ab", sizeof (s->a[0]));
+  ddsrt_strlcpy (s->a[1], "cdef", sizeof (s->a[1]));
+  s->d = 3;
+}
+
+static void sample_check_array_trim_T (void *wr, void *rd)
+{
+  const ArrayTrim_T *w = wr, *r = rd;
+  CU_ASSERT_STREQ (r->a[0], w->a[0]);
+  CU_ASSERT_STREQ (r->a[1], w->a[1]);
+  CU_ASSERT_EQ (r->d, w->d);
+}
+
+static void sample_init_array_trim_OA (void *ptr)
+{
+  ArrayTrim_OA *s = ptr;
+  ddsrt_strlcpy (s->n.a[0], "ab", sizeof (s->n.a[0]));
+  ddsrt_strlcpy (s->n.a[1], "cdef", sizeof (s->n.a[1]));
+  s->d = 3;
+}
+
+static void sample_check_array_trim_OA (void *wr, void *rd)
+{
+  const ArrayTrim_OA *w = wr, *r = rd;
+  CU_ASSERT_STREQ (r->n.a[0], w->n.a[0]);
+  CU_ASSERT_STREQ (r->n.a[1], w->n.a[1]);
+  CU_ASSERT_EQ (r->d, w->d);
+}
+
+/* idlc publishes TRIM on an anonymous array member on the elements only,
+   where older versions also put it on the member, which XTypes 1.3 Table 11
+   gives no meaning for an array. That changes the identifiers of the types,
+   also in the relaxed interpretation of strong assignability. As the topic
+   type and as an appendable nested type the old and the new form remain
+   assignable in both directions, but not as a final nested type, where they
+   must be equivalent, nor anywhere with DISALLOW_TYPE_COERCION. */
+CU_Test (ddsc_xtypes_assignability, array_trim_old_form, .init = xtypes_assignability_init, .fini = xtypes_assignability_fini)
+{
+  const struct {
+    const char *name;
+    const dds_topic_descriptor_t *desc;
+    bool assignable;
+    sample_init init;
+    sample_check check;
+  } tests[] = {
+    { "T", &ArrayTrim_T_desc, true, sample_init_array_trim_T, sample_check_array_trim_T },
+    { "OF", &ArrayTrim_OF_desc, false, 0, 0 },
+    { "OA", &ArrayTrim_OA_desc, true, sample_init_array_trim_OA, sample_check_array_trim_OA }
+  };
+  dds_qos_t *disallow = dds_create_qos ();
+  dds_qset_type_consistency (disallow, DDS_TYPE_CONSISTENCY_DISALLOW_TYPE_COERCION, false, false, false, false, false);
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    dds_topic_descriptor_t *new_form = array_trim_descriptor (tests[i].name, false, tests[i].desc);
+    dds_topic_descriptor_t *old_form = array_trim_descriptor (tests[i].name, true, tests[i].desc);
+    tprintf ("%s: new form reading old form\n", tests[i].name);
+    dds_delete (do_test (tests[i].desc, NULL, old_form, NULL, tests[i].assignable, tests[i].init, true, tests[i].check));
+    tprintf ("%s: old form reading new form\n", tests[i].name);
+    dds_delete (do_test (old_form, NULL, tests[i].desc, NULL, tests[i].assignable, tests[i].init, true, tests[i].check));
+    /* the dynamic type of the new form is that of idlc */
+    tprintf ("%s: dynamic new form reading idlc\n", tests[i].name);
+    dds_delete (do_test (new_form, disallow, tests[i].desc, NULL, true, tests[i].init, true, tests[i].check));
+    tprintf ("%s: disallow\n", tests[i].name);
+    dds_delete (do_test (tests[i].desc, disallow, old_form, NULL, false, 0, false, 0));
+    dds_delete_topic_descriptor (new_form);
+    dds_delete_topic_descriptor (old_form);
+  }
+  dds_delete_qos (disallow);
 }

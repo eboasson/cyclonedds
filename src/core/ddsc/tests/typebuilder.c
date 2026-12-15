@@ -161,7 +161,8 @@ CU_TheoryDataPoints (ddsc_typebuilder, topic_desc) = {
                  &TypeBuilderAggregateTryConstruct_tu_desc, &TypeBuilderAggregateTryConstruct_tm_desc,
                  &TypeBuilderArrayTryConstruct_t_desc, &TypeBuilderArrayTryConstruct_q_desc,
                  &TypeBuilderArrayTryConstruct_qt_desc, &TypeBuilderArrayTryConstruct_u_desc,
-                 &TypeBuilderArrayTryConstruct_tu_desc, &TypeBuilderArrayTcFlatten_s_desc,
+                 &TypeBuilderArrayTryConstruct_tu_desc, &TypeBuilderArrayTryConstruct_ut_desc,
+                 &TypeBuilderArrayTcFlatten_s_desc,
                  &TypeBuilderUnionLabelOrder_ul_desc, &TypeBuilderUnionLabelOrder_uu_desc,
                  &TypeBuilderUnionLabelOrder_us_desc, &TypeBuilderUnionLabelOrder_ue_desc,
                  &TypeBuilderUnionLabelOrder_uc_desc, &TypeBuilderUnionLabelOrder_uo_desc,
@@ -1579,6 +1580,10 @@ CU_Test (ddsc_typebuilder, array_try_construct_ops)
     ARR ("case, typedef'd array of sequences, trim", BSQ, U, SUBTRIM),
     ARR ("case, element annotation", ENU, U, SUBDEF)
   };
+  static const struct aggr_tc_op exp_ut[] = {
+    ARR ("case, trim", BST, U, SUBTRIM),
+    ARR ("case, trim and element annotation", BSQ, U, SUBDEF)
+  };
 #undef ARR
 #undef SUBTRIM
 #undef SUBDEF
@@ -1590,11 +1595,13 @@ CU_Test (ddsc_typebuilder, array_try_construct_ops)
   check_aggr_tc_ops (&TypeBuilderArrayTryConstruct_q_desc, exp_q, sizeof (exp_q) / sizeof (exp_q[0]));
   check_aggr_tc_ops (&TypeBuilderArrayTryConstruct_qt_desc, exp_qt, sizeof (exp_qt) / sizeof (exp_qt[0]));
   check_aggr_tc_ops (&TypeBuilderArrayTryConstruct_u_desc, exp_u, sizeof (exp_u) / sizeof (exp_u[0]));
+  check_aggr_tc_ops (&TypeBuilderArrayTryConstruct_ut_desc, exp_ut, sizeof (exp_ut) / sizeof (exp_ut[0]));
 
   /* The ops validation accepts them */
   const dds_topic_descriptor_t *descs[] = {
     &TypeBuilderArrayTryConstruct_t_desc, &TypeBuilderArrayTryConstruct_q_desc,
-    &TypeBuilderArrayTryConstruct_qt_desc, &TypeBuilderArrayTryConstruct_u_desc
+    &TypeBuilderArrayTryConstruct_qt_desc, &TypeBuilderArrayTryConstruct_u_desc,
+    &TypeBuilderArrayTryConstruct_ut_desc
   };
   for (size_t i = 0; i < sizeof (descs) / sizeof (descs[0]); i++)
   {

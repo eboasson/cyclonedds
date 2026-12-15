@@ -1415,6 +1415,55 @@ CU_Test(idl_annotation, try_construct)
   }
 }
 
+/* TRIM on a typedef'd array can only go on the array as a whole in the type
+   information, which XTypes gives no meaning, so idlc warns about it once per
+   annotation; in the typedef, or on an anonymous array, it goes on the
+   elements */
+static uint32_t trim_typedef_array_warnings;
+
+static bool count_trim_typedef_array_warning(idl_warning_t warning)
+{
+  if (warning == IDL_WARN_TRIM_TYPEDEF_ARRAY)
+    trim_typedef_array_warnings++;
+  return false;
+}
+
+CU_Test(idl_annotation, try_construct_trim_typedef_array)
+{
+#define SA "typedef string<4> SA[2]; "
+  static const struct { const char *str; uint32_t warnings; } tests[] = {
+    { SA "struct s { @try_construct(TRIM) SA x; };", 1 },
+    { SA "struct s { @try_construct(TRIM) SA x[3]; };", 1 },
+    { SA "struct s { @try_construct(TRIM) SA x, y; };", 1 },
+    { SA "struct s { SA x @try_construct(TRIM) [3]; };", 1 },
+    { SA "union u switch (long) { case 1: @try_construct(TRIM) SA x; };", 1 },
+    { SA "struct s { sequence<@try_construct(TRIM) SA, 2> x; };", 1 },
+    { SA "typedef SA SB; struct s { @try_construct(TRIM) SB x; };", 1 },
+    { SA "typedef SA SC @try_construct(TRIM) [3];", 1 },
+    { SA "struct s { @try_construct(TRIM) SA x; @try_construct(TRIM) SA y; };", 2 },
+    /* none */
+    { SA "struct s { SA x; @try_construct(USE_DEFAULT) SA y; };", 0 },
+    { "typedef string<4> SA @try_construct(TRIM) [2]; struct s { SA x; };", 0 },
+    { "struct s { @try_construct(TRIM) string<4> a[2]; };", 0 },
+    { "struct s { string<4> a @try_construct(TRIM) [2]; };", 0 },
+    { "typedef string<4> S4; struct s { @try_construct(TRIM) S4 a[2]; };", 0 },
+    { "typedef sequence<long, 2> Q; struct s { @try_construct(TRIM) Q a[2]; };", 0 }
+  };
+#undef SA
+  for (size_t i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {
+    idl_pstate_t *pstate = NULL;
+    idl_retcode_t ret = idl_create_pstate(IDL_FLAG_ANNOTATIONS, NULL, &pstate);
+    CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
+    pstate->track_warning = &count_trim_typedef_array_warning;
+    trim_typedef_array_warnings = 0;
+    ret = idl_parse_string(pstate, tests[i].str);
+    CU_ASSERT_EQ (ret, IDL_RETCODE_OK);
+    printf ("%s: %"PRIu32" warnings\n", tests[i].str, trim_typedef_array_warnings);
+    CU_ASSERT_EQ (trim_typedef_array_warnings, tests[i].warnings);
+    idl_delete_pstate(pstate);
+  }
+}
+
 typedef struct minmax_test {
   const char *s;
   idl_retcode_t ret;

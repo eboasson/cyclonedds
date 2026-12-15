@@ -1401,6 +1401,7 @@ CU_Test(idl_parser, declarator_try_construct)
   CU_ASSERT_NEQ(declarator->elem_try_construct.annotation, NULL);
   CU_ASSERT_EQ(declarator->elem_try_construct.value, IDL_USE_DEFAULT);
   CU_ASSERT_EQ(idl_array_element_try_construct(declarator), IDL_USE_DEFAULT);
+  CU_ASSERT_EQ(idl_array_try_construct(declarator), IDL_DISCARD);
 
   /* w: the declarator overrides the member for the elements */
   member = idl_next(member);
@@ -1408,6 +1409,7 @@ CU_Test(idl_parser, declarator_try_construct)
   declarator = member->declarators;
   CU_ASSERT_EQ(declarator->elem_try_construct.value, IDL_DISCARD);
   CU_ASSERT_EQ(idl_array_element_try_construct(declarator), IDL_DISCARD);
+  CU_ASSERT_EQ(idl_array_try_construct(declarator), IDL_USE_DEFAULT);
   CU_ASSERT_EQ(((const idl_literal_t *) idl_next(declarator->const_expr))->value.uint32, 3u);
 
   /* a, b, c: per declarator */
@@ -1419,10 +1421,13 @@ CU_Test(idl_parser, declarator_try_construct)
   declarator = idl_next(declarator);
   CU_ASSERT_STREQ(idl_identifier(declarator), "b");
   CU_ASSERT_EQ(idl_array_element_try_construct(declarator), IDL_USE_DEFAULT);
+  /* TRIM has no meaning for the array itself, only for its elements */
+  CU_ASSERT_EQ(idl_array_try_construct(declarator), IDL_DISCARD);
   declarator = idl_next(declarator);
   CU_ASSERT_STREQ(idl_identifier(declarator), "c");
   CU_ASSERT_EQ(declarator->elem_try_construct.annotation, NULL);
   CU_ASSERT_EQ(idl_array_element_try_construct(declarator), IDL_TRIM);
+  CU_ASSERT_EQ(idl_array_try_construct(declarator), IDL_DISCARD);
 
   /* TRIM applies to a sequence of any bound */
   member = idl_next(member);
@@ -1453,6 +1458,7 @@ CU_Test(idl_parser, declarator_try_construct_typedef_and_case)
   CU_ASSERT_FATAL(idl_is_typedef(typedef_node));
   declarator = typedef_node->declarators;
   CU_ASSERT_EQ(idl_array_element_try_construct(declarator), IDL_TRIM);
+  CU_ASSERT_EQ(idl_array_try_construct(declarator), IDL_DISCARD);
   /* the other declarator of the typedef is not affected */
   declarator = idl_next(declarator);
   CU_ASSERT_EQ(idl_array_element_try_construct(declarator), IDL_DISCARD);
@@ -1463,6 +1469,7 @@ CU_Test(idl_parser, declarator_try_construct_typedef_and_case)
   CU_ASSERT_EQ(idl_array_element_try_construct(union_node->cases->declarator), IDL_USE_DEFAULT);
   /* a case annotation applies to the elements too */
   CU_ASSERT_EQ(idl_array_element_try_construct(((const idl_case_t *) idl_next(union_node->cases))->declarator), IDL_USE_DEFAULT);
+  CU_ASSERT_EQ(idl_array_try_construct(((const idl_case_t *) idl_next(union_node->cases))->declarator), IDL_USE_DEFAULT);
 
   idl_delete_pstate(pstate);
 }

@@ -487,21 +487,39 @@ get_minimal_type_flags(const idl_pstate_t *pstate, uint16_t flags)
   return flags & DDS_XTypes_TypeFlagMinimalMask;
 }
 
+static uint16_t
+get_try_construct_flags (const idl_try_construct_t tc)
+{
+  switch (tc)
+  {
+    case IDL_DISCARD:
+      return DDS_XTypes_TRY_CONSTRUCT_DISCARD;
+    case IDL_TRIM:
+      return DDS_XTypes_TRY_CONSTRUCT_TRIM;
+    case IDL_USE_DEFAULT:
+      return DDS_XTypes_TRY_CONSTRUCT_USE_DEFAULT;
+  }
+  abort ();
+  return 0;
+}
+
+/* The try-construct flags of a struct member or union case with declarator
+   DECL: those of its annotation, except that TRIM on an anonymous array only
+   applies to the elements, and so appears in the element flags of the array
+   (see idl_array_try_construct) */
+static uint16_t
+get_member_try_construct_flags(idl_try_construct_t tc, const idl_declarator_t *decl)
+{
+  if (idl_is_array (decl))
+    tc = idl_array_try_construct (decl);
+  return get_try_construct_flags (tc);
+}
+
 static DDS_XTypes_StructMemberFlag
-get_struct_member_flags(const idl_member_t *member)
+get_struct_member_flags(const idl_member_t *member, const idl_declarator_t *decl)
 {
   DDS_XTypes_StructMemberFlag flags = 0u;
-  switch (member->try_construct.value) {
-    case IDL_DISCARD:
-      flags |= DDS_XTypes_TRY_CONSTRUCT_DISCARD;
-      break;
-    case IDL_USE_DEFAULT:
-      flags |= DDS_XTypes_TRY_CONSTRUCT_USE_DEFAULT;
-      break;
-    case IDL_TRIM:
-      flags |= DDS_XTypes_TRY_CONSTRUCT_TRIM;
-      break;
-  }
+  flags |= get_member_try_construct_flags (member->try_construct.value, decl);
 
   if (member->external.value)
     flags |= DDS_XTypes_IS_EXTERNAL;
@@ -534,22 +552,6 @@ get_union_flags(const idl_union_t *_union)
   return flags;
 }
 
-static uint16_t
-get_try_construct_flags (const idl_try_construct_t tc)
-{
-  switch (tc)
-  {
-    case IDL_DISCARD:
-      return DDS_XTypes_TRY_CONSTRUCT_DISCARD;
-    case IDL_TRIM:
-      return DDS_XTypes_TRY_CONSTRUCT_TRIM;
-    case IDL_USE_DEFAULT:
-      return DDS_XTypes_TRY_CONSTRUCT_USE_DEFAULT;
-  }
-  abort ();
-  return 0;
-}
-
 static DDS_XTypes_UnionDiscriminatorFlag
 get_union_discriminator_flags(const idl_switch_type_spec_t *switch_type_spec)
 {
@@ -567,7 +569,7 @@ static DDS_XTypes_UnionMemberFlag
 get_union_case_flags(const idl_case_t *_case)
 {
   DDS_XTypes_UnionMemberFlag flags = 0u;
-  flags |= get_try_construct_flags (_case->try_construct.value);
+  flags |= get_member_try_construct_flags (_case->try_construct.value, _case->declarator);
   if (_case->external.value)
     flags |= DDS_XTypes_IS_EXTERNAL;
   if (idl_is_default_case (_case))
@@ -937,7 +939,7 @@ add_struct_member (const idl_pstate_t *pstate, struct descriptor_type_meta *dtm,
   if ((ret = get_type_spec_typeids (pstate, dtm, type_spec, false, &m.common.member_type_id, &c.common.member_type_id)) < 0)
     return ret;
   m.common.member_id = c.common.member_id = decl->id.value;
-  m.common.member_flags = c.common.member_flags = get_struct_member_flags (member);
+  m.common.member_flags = c.common.member_flags = get_struct_member_flags (member, decl);
   get_namehash (m.detail.name_hash, idl_identifier (node));
   if ((ret = get_complete_member_detail (node, &c.detail) < 0))
     return ret;

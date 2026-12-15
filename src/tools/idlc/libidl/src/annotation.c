@@ -1085,6 +1085,46 @@ is_trimmable(const idl_type_spec_t *type_spec)
 static const char trim_error_fmt[] =
   "@try_construct(%s) can only be applied to strings and sequences";
 
+/* The typedef'd array that TRIM applies to if it is set for values of type
+   TYPE_SPEC, or NULL if there is none. The type information can only put
+   TRIM on such an array as a whole, where XTypes 1.3 gives it no meaning
+   (Table 11). Cyclone reads it as TRIM on the elements, but other
+   implementations may not. */
+static const idl_node_t *
+trim_typedef_array(const idl_type_spec_t *type_spec)
+{
+  for (const idl_type_spec_t *t = type_spec; idl_is_alias(t); t = idl_type_spec(t)) {
+    if (idl_is_array(t))
+      return t;
+  }
+  return NULL;
+}
+
+static void
+warn_trim_typedef_array(
+  idl_pstate_t *pstate,
+  const idl_annotation_appl_t *annotation_appl,
+  const idl_type_spec_t *type_spec)
+{
+  const idl_node_t *arr = trim_typedef_array(type_spec);
+  if (arr == NULL)
+    return;
+  /* The typedef may already set TRIM for the elements, making the
+     annotation here redundant */
+  if (idl_array_element_try_construct((const idl_declarator_t *)arr) == IDL_TRIM)
+    idl_warning(pstate, IDL_WARN_TRIM_TYPEDEF_ARRAY, idl_location(annotation_appl),
+      "@try_construct(TRIM) on typedef'd array '%s' goes on the array as a "
+      "whole in the type information idlc generates, where XTypes gives it no "
+      "meaning; the typedef of '%s' already sets it for the elements, so it "
+      "can be left out here", idl_identifier(arr), idl_identifier(arr));
+  else
+    idl_warning(pstate, IDL_WARN_TRIM_TYPEDEF_ARRAY, idl_location(annotation_appl),
+      "@try_construct(TRIM) on typedef'd array '%s' goes on the array as a "
+      "whole in the type information idlc generates, where XTypes gives it no "
+      "meaning; put it between the name and the dimensions in the typedef of "
+      "'%s' to set it for the elements", idl_identifier(arr), idl_identifier(arr));
+}
+
 static idl_retcode_t
 annotate_try_construct(
   idl_pstate_t *pstate,
@@ -1156,6 +1196,8 @@ annotate_try_construct(
       idl_error(pstate, idl_location(annotation_appl), trim_error_fmt, str);
       return IDL_RETCODE_SEMANTIC_ERROR;
     }
+    if (ts)
+      warn_trim_typedef_array(pstate, annotation_appl, ts);
     *try_construct_p = IDL_TRIM;
   } else {
     idl_error(pstate, idl_location(annotation_appl),
@@ -1176,12 +1218,14 @@ idl_validate_declarator_try_construct(
 {
   for (const idl_declarator_t *decl = declarators; decl; decl = idl_next(decl)) {
     if (decl->elem_try_construct.annotation &&
-        decl->elem_try_construct.value == IDL_TRIM &&
-        !is_trimmable(type_spec))
+        decl->elem_try_construct.value == IDL_TRIM)
     {
-      idl_error(pstate, idl_location(decl->elem_try_construct.annotation),
-        trim_error_fmt, "TRIM");
-      return IDL_RETCODE_SEMANTIC_ERROR;
+      if (!is_trimmable(type_spec)) {
+        idl_error(pstate, idl_location(decl->elem_try_construct.annotation),
+          trim_error_fmt, "TRIM");
+        return IDL_RETCODE_SEMANTIC_ERROR;
+      }
+      warn_trim_typedef_array(pstate, decl->elem_try_construct.annotation, type_spec);
     }
   }
   return IDL_RETCODE_OK;
