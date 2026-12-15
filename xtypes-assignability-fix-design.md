@@ -502,7 +502,7 @@ This part covers the interactions between WP-U, WP-K, WP-E, WP-C, WP-P, WP-EQ, W
 **C12. idlc options and warnings** (`idl/processor.h:63-83`, `idlc.c:521-622`)
 - These are append-only and do not conflict (list in §2).
 - There are two new `-f` options, `legacy-union-label-order` (WP-U D2) and `legacy-minimal-type-flags` (WP-EQ D7), next to the existing `legacy-union-member-ids`. They are independent: a type that several changes affect needs each option to keep its old id.
-- Derived keys get no `-f` option. idlc accepts them with a warning, and the setting in ddsi decides (WP-V D8).
+- Derived keys: idlc refuses them unless it is given its own option `-f derived-keys` (changed by the user 2026-12-15: idlc must not depend on the Cyclone configuration). At run time the setting in ddsi decides, at topic creation (WP-V D8).
 - There is no option that keeps the old ids of recursive types (WP-R D1), of types with TRIM on an anonymous array (WP-C D3), or of `@hashid("")` members (use `@id(0x098C1DD4)`).
 - WP-E edits `xt_valid_enum_values` and `xt_valid_bitmask_positions`; only WP-V edits `xt_valid_type_flags`.
 
@@ -617,7 +617,7 @@ This part covers the interactions between WP-U, WP-K, WP-E, WP-C, WP-P, WP-EQ, W
 | idlc: `-f legacy-minimal-type-flags` (`idl_config.legacy_minimal_type_flags`, WP-EQ D7(a)) | idlc option | WP-EQ 8 | C and C++ (through libidl) |
 | idlc: `IDL_WARN_TRIM_TYPEDEF_ARRAY` / `-Wno-trim-typedef-array` (WP-C D8(a)) | idlc warning | WP-C 11 | C and C++ |
 | idlc: `IDL_WARN_UNSUPPORTED_DATA_REPRESENTATION`, `IDL_WARN_HASHID_EMPTY` (WP-V D4), `IDL_WARN_NESTED_DATA_REPRESENTATION` (WP-V D7); `IDL_WARN_ILL_FORMED_NAME` only if WP-V 11a ships first | idlc warnings | WP-V 11a, 12-14 | C and C++ |
-| idlc: `IDL_WARN_DERIVED_KEYS` / `-Wno-derived-keys` (WP-V D8) | idlc warning | WP-V 21 | C, C++ and idlpy (issued by libidl) |
+| idlc: `-f derived-keys` (WP-V D8, changed 2026-12-15) | idlc option | WP-V 21 | C, C++ and idlpy (checked by libidl) |
 | `DDS_PLM_FLAG_BASE_NOT_KEY` in `dds_opcodes.h` | descriptor ops | WP-V 19 | libidlc, typebuilder, cdrstream, disassembler |
 | `ddsi_type_check_local_use`, called once in `dds_create_topic_impl` | typelib, ddsc | WP-V 20 | topic creation |
 | libidl `idl_effective_data_representations` (IDL_EXPORT); `dds_stream_supported_data_representations` gets DDS_EXPORT | exports | WP-V 13/14 | libidlc, idlcxx, optionally idlpy |
@@ -879,7 +879,7 @@ TypeLookup invariants that every package must keep:
 | VAL-16 (WP-V D1) | (a) The update rejects types with duplicate or reserved member names. | Decided 2026-12-11. Rejecting later would be a second break. |
 | REP-8 (WP-EQ D7) | (a) The idlc option `-f legacy-minimal-type-flags` keeps the old Minimal ids, for generated C and C++ code only. | Decided 2026-12-11. It follows `-f legacy-union-member-ids`. |
 | AGG-8 derived keys (WP-V D6) | (c) Supported, but only if a setting allows it. Otherwise no topic can be created with such a type. `#pragma keylist` and `@key` are treated alike. | Changed at your suggestion, 2026-12-11: silly or not, the 1.4 rule is probably here to stay. Instances cannot collapse through matching: such a type never matches its base as a topic type or inside the topic key. Outside the key it can (K-D3), but there no instance is at stake. The details of the setting are WP-V D8. |
-| The setting for derived keys (WP-V D8) | `Compatibility/AllowDerivedKeys`, off by default. It applies only to topics that the application creates, also if the struct is nested in the topic type. Matching and remote types do not depend on it. idlc accepts `@key` in a derived struct with a warning that names the setting, and gives the same warning for `#pragma keylist`. | Decided 2026-12-11. In validation it would also refuse remote types, and break matches of applications that do not use derived keys. |
+| The setting for derived keys (WP-V D8) | `Compatibility/AllowDerivedKeys`, off by default. It applies only to topics that the application creates, also if the struct is nested in the topic type. Matching and remote types do not depend on it. idlc refuses key members of a derived struct, through `@key` and `#pragma keylist` alike, unless it is given its own option `-f derived-keys`. | Decided 2026-12-11; the idlc part changed by the user 2026-12-15: idlc must not depend on the Cyclone configuration. In validation it would also refuse remote types, and break matches of applications that do not use derived keys. |
 | K-D3 (WP-K, KEY-7) | (a) Outside the topic key a `@key` member may be missing on one side, in every position. Only must_understand makes it required there. C++ readers need a matching change (C22). | Follows from your remark of 2026-12-11, as I read it: the member does not act as a key there, so `@key` does not imply that it must be understood. |
 | K-D4 (WP-K), with MU-1 | (b) Follow 1.4 Beta 1. The reader must know the must_understand members of the writer; what only the reader marks may be missing in the writer. Optional ones count too, unless the types are mutable. | Decided 2026-12-11. Must-understand is about a reader that meets a member it does not know. C++ readers need a matching change (C22). |
 | Unsorted literals and flags (WP-E D3) | Refused by default; `Compatibility/AllowUnsortedLiterals` accepts them by sorting the internal representation, while served type objects and ids stay as received. | Decided 2026-12-14, after CoreDX was found to send declaration order (WP-E §4). Same pattern as `AllowInvalidExtensibility`. |
@@ -5727,7 +5727,7 @@ IDL_EXPORT allowable_data_representations_t idl_effective_data_representations(c
 - **Extensibility resolution in `dynamic_type_mark_deps_completing_locked`** (D5). Later "unspecified means inherited" rules, such as derived unions, can use the same place.
 - **libidl `idl_effective_data_representations` and `walk_reachable`.** Used by the libidlc descriptor, the libidl validation pass, idlcxx traits, and optionally idlpy.
 - **libidlc `descriptor_supported_reprs`.** Cyclone's C-side encodability check, using cdrstream as the authority.
-- **New warning ids:** `IDL_WARN_UNSUPPORTED_DATA_REPRESENTATION`; under D4 `IDL_WARN_HASHID_EMPTY`; under D7 `IDL_WARN_NESTED_DATA_REPRESENTATION`; under D8 `IDL_WARN_DERIVED_KEYS`. `IDL_WARN_ILL_FORMED_NAME` exists only if the VAL-16 warnings go out before the update (commit 11a).
+- **New warning ids:** `IDL_WARN_UNSUPPORTED_DATA_REPRESENTATION`; under D4 `IDL_WARN_HASHID_EMPTY`; under D7 `IDL_WARN_NESTED_DATA_REPRESENTATION`. D8 gives idlc an option, `-f derived-keys`, instead of a warning. `IDL_WARN_ILL_FORMED_NAME` exists only if the VAL-16 warnings go out before the update (commit 11a).
 
 No new non-assignability reason codes are needed. `xt_expand_basetype` reuses `DDSI_NONASSIGN_DIFFERENT_EXTENSIBILITY`. All new rejections are validation failures (BAD_PARAMETER plus GVTRACE; a GVWARNING, once per type id, for VAL-16 and the AGG-8 mismatch; derived keys give a GVWARNING at topic creation), and `ddsi_xt_type_init_impl` already logs GVWARNING "invalid type object" (`:2512`).
 
@@ -5789,7 +5789,7 @@ Derived keys, which 1.4 Beta 1 allows, do not stand in the way either: a 1.4 pee
 - the new member ID for `@hashid("")` (REP-15), with `@id(0x098C1DD4)` to keep the old one;
 - nested `@data_representation` now restricting the topic (REP-13), and types the C binding cannot encode (REP-14);
 - dynamic derived structs inheriting the base's extensibility, and the refusal of a mismatch (AGG-8, VAL-7);
-- key members in derived structs (AGG-8): creating a topic with such a type requires `Compatibility/AllowDerivedKeys`; it does not match its base type, as a topic type or inside the topic key; idlc accepts `@key` there with a warning; which types have another key than before, and what to regenerate;
+- key members in derived structs (AGG-8): creating a topic with such a type requires `Compatibility/AllowDerivedKeys`; it does not match its base type, as a topic type or inside the topic key; idlc accepts `@key` and `#pragma keylist` there only with `-f derived-keys`, so IDL with such a `#pragma keylist` that compiled before needs the option; which types have another key than before, and what to regenerate;
 - IDL whose sequential member IDs overflow (REP-16).
 
 #### 5. Decision points
@@ -5855,7 +5855,7 @@ Effects of the setting:
 - On: such topics can be created, as in 1.4 Beta 1, with the fixes of §2.
 - Matching does not depend on it.
 - `#pragma keylist` gets no special treatment. idlc turns it into key flags, so a key declared in the derived struct itself (`wpv-review/pk.idl`) behaves like `@key`. Listing the base's keys for a derived type (`wpv-review/pk2.idl`) is valid with and without the setting.
-- The only such type I found in the three source trees is in the C++ binding: `RegressionModels_pragma.idl` has `#pragma keylist Derived Member_Derived` on `Derived : Base`. It is a regression model for a 2022 bug report (issue 263), so at least one user probably had such a type. The test only compiles the type. It keeps passing, now with a warning; its `isKeyless()` is wrong today (commit 22).
+- The only such type I found in the three source trees is in the C++ binding: `RegressionModels_pragma.idl` has `#pragma keylist Derived Member_Derived` on `Derived : Base`. It is a regression model for a 2022 bug report (issue 263), so at least one user probably had such a type. The test only compiles the type. It needs `-f derived-keys` once idlc refuses such members without it (D8 point 4); its `isKeyless()` is wrong today (commit 22).
 
 Rejected: (a) accept them unconditionally; (b) reject them unconditionally.
 
@@ -5868,7 +5868,7 @@ Rejected: (a) accept them unconditionally; (b) reject them unconditionally.
 
 Recommendation: (b).
 
-**D8. How the setting for derived keys works.** Decided (2026-12-11): off by default, for local topics only, and a warning instead of an error in idlc. Point 5 follows from K-D3.
+**D8. How the setting for derived keys works.** Decided (2026-12-11): off by default, for local topics only. idlc: point 4, changed by the user on 2026-12-15. Point 5 follows from K-D3.
 
 1. **Form and default.** A boolean `Compatibility/AllowDerivedKeys`, default false, next to `AllowRecursiveTypes`. Off is what 1.3, the current formal version, requires. It can become true later, when 1.4 is final, without taking anything away; the reverse would be a second break. The cost: whoever has such a type today, through `#pragma keylist`, XML, Python or the dynamic API, must set it after the update.
 2. **Scope: topics that the application creates, not remote types.** The check is made when a topic is created, for the topic type and everything in it. The matcher and the validation of remote types do not look at the setting.
@@ -5876,10 +5876,10 @@ Recommendation: (b).
    - With the check at topic creation, the same pairs, a flattened equivalent, and nested D against nested B match on both sides, and the samples arrive, also if only the node with the derived type has the setting on. D against B as topic types is refused on both sides, with policy 24.
    - It also means that an XML library that contains such a type can be loaded, that a dynamic type can be built and registered, and that a 1.4 peer is not refused. Only creating the topic fails.
 3. **No need to agree.** Since matching does not depend on the setting, nodes may have different values. Only a node that creates a topic with such a type must have it on.
-4. **idlc: a warning instead of an error.** idlc cannot know a runtime setting, and dynamic, XML and handwritten Python types never pass through it. An extra `-f` option would mean two switches that have to agree. So idlc accepts `@key` in a derived struct and warns once per declarator, for `@key` and `#pragma keylist` alike: "struct '%s' declares key member '%s' but derives from '%s': a topic that uses it requires Compatibility/AllowDerivedKeys, and it does not match its base type". `-Wno-derived-keys` silences it. With `-Werror`, IDL with such a `#pragma keylist` that compiles today fails.
+4. **idlc: an option of its own.** Changed by the user on 2026-12-15: idlc must not depend on the Cyclone configuration file. idlc refuses a key member declared in a derived struct, through `@key` or `#pragma keylist` alike, once per declarator, unless it is given `-f derived-keys`; the error names that option and not the runtime setting. With the option it accepts such members without a diagnostic. The option applies to every backend (C, C++ and idlpy). It says nothing about the runtime: a topic of such a type still needs `Compatibility/AllowDerivedKeys` on the node that creates it, which the release notes and the documentation of both say. `#pragma keylist D b`, which compiles today, needs the option after the update. (Before this change: a warning naming the setting, `-Wno-derived-keys`, on the grounds that two switches would have to agree.)
 5. **Nested uses outside the topic key.** There D and B follow the ordinary rules (K-D3): an appendable or mutable D and B are assignable both ways, and b is dropped or gets its default. The letter of 1.4 Beta 1 says "not assignable", without an exception. But b does not act as a key there, no instance is at risk, and a flattened D would be accepted. A rule that looks at the chain would make D differ from its flattened form. Two limits: a C++ reader loses every sample without b until its completeness check is changed (C22), and a writer whose TypeObject sets must_understand on its keys, as 1.4 asks, does not match a reader of B.
 
-Not covered: builds without the type library and code generated with `idlc -t`. There the type never reaches validation, and only the idlc warning applies.
+Not covered: builds without the type library and code generated with `idlc -t`. There the type never reaches validation, and only idlc's option applies.
 
 #### 6. Tests
 
@@ -5919,7 +5919,7 @@ All ddsc tests run with `LSAN_OPTIONS=detect_leaks=1 CYCLONEDDS_URI="<General><T
   - a lower id in the derived struct: `B {@key @id(10) long a; @id(11) octet b}`, `D:B {@key @id(5) octet k; @id(6) long d}`.
 
   Commits 18 and 19 test these with XML and dynamic types (typebuilder, cdrstream, xmltype) and the first one also with `#pragma keylist` in `libidlc/tests/descriptor.c`. The versions with `@key` in IDL (`descriptor.c`, `CdrStreamKeySize.idl`, `TypeBuilderTypes.idl`) come with commit 21, because idlc refuses them before that.
-- libidl: `@key` in a derived struct and `#pragma keylist D b` compile and give `IDL_WARN_DERIVED_KEYS` once per declarator; `#pragma keylist D a b` warns for b only; `-Wno-derived-keys` silences it, `-Werror` makes it an error; `#pragma keylist D a` gives no warning. `inheritance.c:96-97` expects an error today and changes.
+- libidl: without `-f derived-keys`, `@key` in a derived struct and `#pragma keylist D b` are errors that name the option, once per declarator; `#pragma keylist D a b` is an error for b only; `#pragma keylist D a` compiles. With the option all of them compile without a diagnostic. `inheritance.c:96-97` keeps its error without the option and gains the case with it.
 - xmltype `inheritance/`: derived keys with instance identity (`-I`) and D against B in both directions, with the setting on.
 - C++: key hash and `isKeyless()` of a derived struct with a key over a keyless base, at two and three levels, and `isKeyless()` of `regression_models::Derived`. A C writer of nested B with a C++ reader of nested D, outside the topic key: they match, and the sample arrives with b at its default. This one needs the completeness change of C22.
 - Python: a class rebuilt from the type object has the same keys as the original, with keys at two levels; a type that uses the keyless base both as a key member and as the base of a keyed struct.
@@ -6039,7 +6039,7 @@ The tag after each title says what the commit changes: **ids** (emitted TypeIds)
 18. **Leave a keyless base out of the key of a keyed derived struct** [key lists of such types] (idlc `idl_is_topic_key`, `emit_inherit_spec`, `get_ctype_keys` and the comment at `libidlc__descriptor.c:2873`; `get_keys_aggrtype`; the `in_key` argument at `ddsi_typewrap.c:1845`; tests). Changes the key of the types named in §4.
 19. **Mark a base outside the key in mutable descriptors** [descriptor ops] (`DDS_PLM_FLAG_BASE_NOT_KEY` in `dds_opcodes.h`, set by idlc and the typebuilder, honoured in cdrstream, printed by `dyntypelib/disassemble.c`). Depends on 18. Also changes the key of types named in §4.
 20. **Require a setting to create topics with derived keys** [refusal] (`Compatibility/AllowDerivedKeys` with the regenerated configuration files, `ddsi_type_check_local_use`, its call in `dds_create_topic_impl`, the README and CMake comments in `src/tools/xmltype/tests` that say a derived struct has its base's key, and the tests). Until this commit such topics are accepted, as today. Depends on 18 and 19; its D-against-B tests depend on WP-K 1, 2 and 4.
-21. **Accept @key in derived structs in idlc with a warning** [refusal removed] (`tree.c:1727-1731`; the warning after `idl_set_keylist_key_flags` in `processor.c`, so that it covers `#pragma keylist`; `-Wno-derived-keys`). After 20, so that the setting named in the warning exists.
+21. **Accept key members in derived structs with -f derived-keys** [refusal lifted with the option; key members of a derived struct named by `#pragma keylist` are refused without it] (`tree.c:1727-1731` checks the option; the same check after `idl_set_keylist_key_flags` in `processor.c`, so that it covers `#pragma keylist`; the option in idlc, its help and documentation). After 20, so that the runtime setting that the documentation names exists.
 22. In cxx, **Check the whole base chain in isKeyless** [entity kind and key hash of such types] (`traits.c:75-87`). Needed for 20; fixes a type that `#pragma keylist` can produce today.
 23. In cxx, **Find inherited members in #pragma keylist** [nothing visible, apart from the crash it removes] (`resolve_member`, `streamers.c:1084-1103`). `#pragma keylist D a` with a in the base aborts the generator today. Independent of the setting; any time.
 24. In cdds-py, **Merge key annotations of base and derived classes** [keys of rebuilt classes] (`make_idl_struct`, `annotate.keylist`, `_machine_struct`). Needed for 20. The first part also fixes classes without derived keys: a rebuilt class loses the base's keys if a derived field has any annotation. Any time.
