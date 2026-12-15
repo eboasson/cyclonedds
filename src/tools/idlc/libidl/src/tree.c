@@ -4377,6 +4377,17 @@ bool idl_is_keyless(const void *node, bool keylist)
   return true;
 }
 
+/* The struct at index i of the path, or the struct that it is a base of if
+   the path reached it through inherit specs. The members of a base are
+   implicit keys only if that struct has no key of its own. */
+static const idl_node_t *most_derived_struct(const idl_path_t *path, size_t i)
+{
+  assert(idl_is_struct(path->nodes[i]));
+  while (i >= 2 && idl_is_inherit_spec(path->nodes[i - 1]))
+    i -= 2;
+  return path->nodes[i];
+}
+
 idl_keytype_t idl_is_topic_key(const void *node, bool keylist, const idl_path_t *path, uint32_t *order)
 {
   idl_keytype_t key = IDL_KEYTYPE_NONE;
@@ -4405,8 +4416,10 @@ idl_keytype_t idl_is_topic_key(const void *node, bool keylist, const idl_path_t 
 
       if (member->key.value)
         key = IDL_KEYTYPE_EXPLICIT;
-      /* All fields of a keyless struct nested in a key are implicit keys. */
-      else if (i > 1 && no_specific_key(idl_parent(member)))
+      /* All fields of a keyless struct nested in a key are implicit keys.
+         Whether it is keyless is decided by the struct that the key member
+         names, which also declares the members of its bases. */
+      else if (i > 1 && no_specific_key(most_derived_struct(path, i - 1)))
         key = IDL_KEYTYPE_IMPLICIT;
       else
         key = IDL_KEYTYPE_NONE;

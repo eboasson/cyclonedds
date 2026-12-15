@@ -1591,7 +1591,6 @@ emit_switch_type_spec(
       ((idl_switch_type_spec_t *)node)->key.value)
   {
     opcode |= DDS_OP_FLAG_KEY;
-    ctype->has_key_member = true;
   }
   if (idl_is_default_case(idl_parent(union_spec->default_case)) && !idl_is_implicit_default_case(idl_parent(union_spec->default_case)))
     opcode |= DDS_OP_FLAG_DEF;
@@ -1735,9 +1734,12 @@ emit_inherit_spec(
       if ((ret = add_typecode(pstate, inherit_spec->base, TYPE, true, &opcode)))
         return ret;
       opcode |= DDS_OP_FLAG_BASE;
-      if (base_ctype->has_key_member) {
+      /* The base is part of the key if it declares one. Its instructions
+         are shared, and may have key flags on behalf of another key member
+         in which it is implicitly a key. If this struct is itself such a
+         key, get_ctype_keys adds the flag. */
+      if (!idl_is_keyless(base_ctype->node, false)) {
         opcode |= DDS_OP_FLAG_KEY;
-        ctype->has_key_member = true;
       }
       if ((ret = stash_opcode(pstate, &ctype->instructions, nop, opcode, key_order_base)))
         return ret;
@@ -1895,7 +1897,6 @@ emit_sequence(
     }
     if (idl_is_topic_key(descriptor->topic, (pstate->config.flags & IDL_FLAG_KEYLIST) != 0, path, &order) != IDL_KEYTYPE_NONE) {
       opcode |= DDS_OP_FLAG_KEY;
-      ctype->has_key_member = true;
     }
 
     if (idl_is_struct(stype->node)) {
@@ -1913,7 +1914,6 @@ emit_sequence(
       if (((idl_member_t *)member_node)->key.value)
       {
         opcode |= DDS_OP_FLAG_KEY;
-        ctype->has_key_member = true;
       }
 
       /* Add FLAG_OPT, and add FLAG_EXT, because an optional field is represented in the same way as
@@ -2083,7 +2083,6 @@ emit_array(
     }
     if (idl_is_topic_key(descriptor->topic, (pstate->config.flags & IDL_FLAG_KEYLIST) != 0, path, &order) != IDL_KEYTYPE_NONE) {
       opcode |= DDS_OP_FLAG_KEY;
-      ctype->has_key_member = true;
     }
 
     /* Array node is the declarator node, so its parent is the member in case
@@ -2100,7 +2099,6 @@ emit_array(
       if (((idl_member_t *)parent)->key.value)
       {
         opcode |= DDS_OP_FLAG_KEY;
-        ctype->has_key_member = true;
       }
 
       /* Add FLAG_OPT, and add FLAG_EXT, because an optional field is represented in the same way as
@@ -2315,12 +2313,10 @@ emit_declarator(
     if (idl_is_topic_key(descriptor->topic, keylist, path, &order) != IDL_KEYTYPE_NONE)
     {
       opcode |= DDS_OP_FLAG_KEY;
-      ctype->has_key_member = true;
     }
     else if (idl_is_member(parent) && ((idl_member_t *)parent)->key.value)
     {
       opcode |= DDS_OP_FLAG_KEY;
-      ctype->has_key_member = true;
     }
     if (idl_is_struct(stype->node) && (idl_is_external(parent) || idl_is_optional(parent))) {
       if (idl_is_external(parent) && !idl_is_unbounded_xstring(type_spec))
@@ -3006,12 +3002,17 @@ static idl_retcode_t get_ctype_keys(const idl_pstate_t *pstate, struct descripto
       case BASE_MEMBERS_OFFSET: {
         struct constructed_type *cbasetype = find_ctype(descriptor, inst->data.inst_offset.node);
         assert (cbasetype);
+        /* All members of a base are part of the key if this struct is keyless
+           and itself a key, else only the key members of a base that declares
+           a key. The members of a keyless base of a struct that declares a key
+           can only have key flags on behalf of another key member, which the
+           program of a mutable struct follows as well. */
+        const bool base_has_key = !idl_is_keyless(cbasetype->node, false);
         /* Get the offset that will be used for ops in the basetype (calculated by adding the base-type offset
-           to the current PLM instruction offset, which is within its ctype). A derived type cannot add keys
-           (not allowed in IDL) and therefore is not in the offset list, the offset in this list is the offset
-           of the key field in the base type. */
+           to the current PLM instruction offset, which is within its ctype). The offset in this list is the
+           offset of the key field in the base type. */
         uint32_t ops_offs = (uint32_t) base_type_ops_offs + (uint32_t) inst->data.inst_offset.addr_offs + (uint32_t) inst->data.inst_offset.elem_offs;
-        if ((ret = get_ctype_keys(pstate, descriptor, cbasetype, &ctype_keys, n_keys, implicit_struct || (parent_is_key && cbasetype->has_key_member), ops_offs, scope)) != IDL_RETCODE_OK)
+        if ((ret = get_ctype_keys(pstate, descriptor, cbasetype, &ctype_keys, n_keys, implicit_struct || (parent_is_key && base_has_key), ops_offs, scope)) != IDL_RETCODE_OK)
           goto err;
         break;
       }

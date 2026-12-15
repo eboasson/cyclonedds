@@ -517,6 +517,20 @@ Limitations on backwards compatibility:
   as a member of a final or appendable struct that other members follow,
   which ``idlc`` compiled without comment though creating a topic of it
   failed with ``DDS_RETCODE_BAD_PARAMETER``.
+* The key of a struct that declares key members and derives from a keyless
+  base no longer includes the members of that base, wherever the struct
+  occurs: its key is that of the struct with the members of its bases
+  inlined. Regenerate C topic descriptors of types in which a
+  ``#pragma keylist`` names a member of such a struct through a key member
+  of the topic type: ``idlc`` made the members of the base part of the key.
+  Types built from type information (XML, the Dynamic Type API, Python) that
+  are final got the wrong key when the keyless base is also a key elsewhere
+  in the topic type, also as a key member of the derived struct itself;
+  appendable ones only failed an assertion in debug builds. Their type
+  identifiers do not change, so old and new nodes still match but group
+  instances of the final ones differently: upgrade all nodes together.
+  An optional member in such a base is no longer refused by ``idlc`` and no
+  longer makes a type from discovery invalid.
 
 Noteworthy bug fixes:
 

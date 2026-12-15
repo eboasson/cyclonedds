@@ -2131,6 +2131,8 @@ static dds_return_t xt_validate_enter (struct ddsi_domaingv *gv, struct xt_valid
   return DDS_RETCODE_OK;
 }
 
+static bool xt_struct_has_key (const struct xt_type *t);
+
 static dds_return_t xt_validate_impl (struct ddsi_domaingv *gv, struct xt_validate_context *context,
     const struct xt_type *t, bool in_key, enum xt_validate_edge edge, bool indirect_edge, uint32_t depth)
 {
@@ -2160,9 +2162,12 @@ static dds_return_t xt_validate_impl (struct ddsi_domaingv *gv, struct xt_valida
       // FIXME: annotation type not supported yet, no validation
       break;
     case DDS_XTypes_TK_STRUCTURE:
+      /* If the struct declares a key, only the key members of its base are
+         in the key, as for its own members; else all of them are if the
+         struct is */
       if ((ret = xt_valid_type_flags (gv, t->_u.structure.flags, t->_d))
           || (ret = xt_valid_struct_member_flags_raw (gv, t))
-          || (t->_u.structure.base_type && (ret = xt_validate_impl (gv, context, &t->_u.structure.base_type->xt, in_key, XT_VALIDATE_EDGE_AGGREGATE, false, depth + 1)))
+          || (t->_u.structure.base_type && (ret = xt_validate_impl (gv, context, &t->_u.structure.base_type->xt, in_key && !xt_struct_has_key (t), XT_VALIDATE_EDGE_AGGREGATE, false, depth + 1)))
           || (ret = xt_valid_struct_inheritance (gv, t))
           || (ret = xt_valid_struct_members (gv, t)))
         return ret;

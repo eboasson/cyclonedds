@@ -37,3 +37,36 @@ xmltype_case(inheritance_derived_to_base ${stable_ids}
 # An empty mutable base contributes nothing but the end of its member list.
 xmltype_case(inheritance_empty_mutable_base ${stable_ids}
   -e onempty.xml types.xml Inheritance::OnEmpty/Inheritance::OnEmpty onempty.xml)
+
+# A key member of a derived struct over a keyless base: changing a member
+# of the base leaves the instance unchanged, as it would in the struct with
+# the members of the base inlined, even where the base is a key elsewhere
+# in the topic type (BaseFirst, BaseLast, Self and Sibling).
+function(inheritance_derived_keys ext)
+  set(dk -I -E XMLTYPE_EXTENSIBILITY=${ext} derived-keys.xml)
+  # XCDR1 cannot represent a key that contains an appendable struct
+  if(ext STREQUAL "appendable")
+    list(APPEND dk XCDR 2)
+  endif()
+  xmltype_case(inheritance_derived_keys_${ext}_member ${dk} DerivedKeys::Member
+    A dk-member.xml A dk-member-base.xml B dk-member-key.xml A dk-member.xml)
+  xmltype_case(inheritance_derived_keys_${ext}_sequence ${dk} DerivedKeys::Sequence
+    A dk-sequence.xml A dk-sequence-base.xml B dk-sequence-key.xml A dk-sequence.xml)
+  if(ARGC GREATER 1)
+    return()
+  endif()
+  xmltype_case(inheritance_derived_keys_${ext}_base_first ${dk} DerivedKeys::BaseFirst
+    A dk-base-first.xml A dk-base-first-base.xml B dk-base-first-x.xml C dk-base-first-key.xml A dk-base-first.xml)
+  xmltype_case(inheritance_derived_keys_${ext}_base_last ${dk} DerivedKeys::BaseLast
+    A dk-base-last.xml A dk-base-last-base.xml B dk-base-last-x.xml C dk-base-last-key.xml A dk-base-last.xml)
+  xmltype_case(inheritance_derived_keys_${ext}_self ${dk} DerivedKeys::Self
+    A dk-self.xml A dk-self-base.xml B dk-self-x.xml A dk-self.xml)
+  xmltype_case(inheritance_derived_keys_${ext}_sibling ${dk} DerivedKeys::Sibling
+    A dk-sibling.xml A dk-sibling-base.xml B dk-sibling-y.xml C dk-sibling-key.xml A dk-sibling.xml)
+endfunction()
+
+inheritance_derived_keys(final)
+inheritance_derived_keys(appendable)
+# In a mutable struct, a base that is also a key elsewhere needs a flag in
+# the descriptor that keeps it out of the key of the derived struct
+inheritance_derived_keys(mutable NO_SHARED_BASE)

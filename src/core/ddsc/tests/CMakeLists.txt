@@ -60,6 +60,8 @@ if(ENABLE_TYPELIB)
   idlc_generate(TARGET XSpaceNoTypeInfo FILES XSpaceNoTypeInfo.idl NO_TYPE_INFO WARNINGS no-implicit-extensibility)
   idlc_generate(TARGET TypeBuilderTypes FILES TypeBuilderTypes.idl WARNINGS no-implicit-extensibility no-inherit-appendable no-union-label-order no-trim-typedef-array)
   idlc_generate(TARGET TypeBuilderKeylist FILES TypeBuilderKeylist.idl FEATURES keylist)
+  idlc_generate(TARGET DerivedKeys FILES DerivedKeys.idl WARNINGS no-inherit-appendable)
+  idlc_generate(TARGET DerivedKeysKeylist FILES DerivedKeysKeylist.idl FEATURES keylist WARNINGS no-inherit-appendable)
   idlc_generate(TARGET DynamicTypeTypes FILES DynamicTypeTypes.idl WARNINGS no-union-label-order no-hashid-empty)
 endif()
 
@@ -181,6 +183,7 @@ if(ENABLE_TYPELIB)
     "xtypes_typeinfo.c"
     "data_representation.c"
     "typebuilder.c"
+    "derived_keys.c"
     "dynamic_type.c"
     "typewrap.c"
     "typewrap_common.c"
@@ -306,7 +309,7 @@ target_link_libraries(cunit_ddsc PRIVATE
 
 if(ENABLE_TYPELIB)
   target_link_libraries(cunit_ddsc PRIVATE
-  XSpace XSpaceLegacyLabels XSpaceLegacyFlags XSpaceNoTypeInfo TypeBuilderTypes TypeBuilderKeylist DynamicTypeTypes)
+  XSpace XSpaceLegacyLabels XSpaceLegacyFlags XSpaceNoTypeInfo TypeBuilderTypes TypeBuilderKeylist DerivedKeys DerivedKeysKeylist DynamicTypeTypes)
 endif()
 
 # Setup environment for config-tests

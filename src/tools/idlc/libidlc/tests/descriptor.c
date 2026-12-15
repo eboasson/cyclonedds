@@ -707,6 +707,106 @@ CU_Test(idlc_descriptor, keys_inheritance)
 }
 #undef TEST_MAX_KEYS
 
+/* Key names without the "parent." of members of a base of a final or
+   appendable struct */
+static void strip_parent (char *dst, size_t size, const char *src)
+{
+  size_t i = 0;
+  while (*src && i + 1 < size)
+  {
+    if (strncmp (src, "parent.", 7) == 0)
+      src += 7;
+    else
+      dst[i++] = *src++;
+  }
+  dst[i] = 0;
+}
+
+/* The IDL in src with every $ replaced by the extensibility */
+static void expand_extensibility (char *dst, size_t size, const char *src, const char *extensibility)
+{
+  size_t i = 0;
+  for (; *src; src++) {
+    const char *part = (*src == '$') ? extensibility : (const char[]) { *src, 0 };
+    const size_t len = strlen (part);
+    CU_ASSERT_FATAL (i + len < size);
+    memcpy (dst + i, part, len);
+    i += len;
+  }
+  dst[i] = 0;
+}
+
+/* A derived struct with a key member of its own, here through #pragma
+   keylist, has the key of the struct with the members of its bases inlined.
+   Its bases may be keyless and also be a key elsewhere in the topic type,
+   in which case their members are keys only there. */
+CU_Test(idlc_descriptor, keys_derived_keylist)
+{
+#define TB "@$ @nested struct TB { long a; octet b; }; "
+#define TD "@$ @nested struct TD : TB { octet k; long d; }; "
+#define FLAT_TB "@$ @nested struct TB { long a; octet b; }; "
+#define FLAT_TD "@$ @nested struct TD { long a; octet b; @key octet k; long d; }; "
+  /* shared_base: the keyless base is also a key elsewhere in the topic
+     type, which a mutable struct can only express with a flag in its
+     descriptor */
+  static const struct {
+    bool shared_base;
+    const char *derived, *flat;
+  } tests[] = {
+    { false, TB "@$ struct TD : TB { octet k; long d; };\n#pragma keylist TD k\n",
+      "@$ struct TD { long a; octet b; @key octet k; long d; };" },
+    { false, TB TD "@$ struct TO { octet p; TD o; long long q; };\n#pragma keylist TO o.k\n",
+      FLAT_TD "@$ struct TO { octet p; @key TD o; long long q; };" },
+    { true, TB TD "@$ struct TO { octet p; @key TB x; TD o; };\n#pragma keylist TO o.k\n",
+      FLAT_TB FLAT_TD "@$ struct TO { octet p; @key TB x; @key TD o; };" },
+    { true, TB TD "@$ struct TO { octet p; TD o; @key TB x; };\n#pragma keylist TO o.k\n",
+      FLAT_TB FLAT_TD "@$ struct TO { octet p; @key TD o; @key TB x; };" },
+    { true, TB "@$ @nested struct TE : TB { short e; }; " TD "@$ struct TO { octet p; @key TE y; TD o; };\n#pragma keylist TO o.k\n",
+      "@$ @nested struct TE { long a; octet b; short e; }; " FLAT_TD "@$ struct TO { octet p; @key TE y; @key TD o; };" },
+    { false, "@$ @nested struct TB { @key @id(10) long a; @id(11) octet b; }; @$ @nested struct TD : TB { @id(5) octet k; @id(6) long d; }; "
+      "@$ struct TO { octet p; TD o; long long q; };\n#pragma keylist TO o.k\n",
+      "@$ @nested struct TD { @key @id(10) long a; @id(11) octet b; @key @id(5) octet k; @id(6) long d; }; @$ struct TO { octet p; @key TD o; long long q; };" },
+    /* an optional member of a keyless base is not in the key */
+    { false, "@$ @nested struct TB { @optional long a; octet b; }; " TD "@$ struct TO { octet p; TD o; long long q; };\n#pragma keylist TO o.k\n",
+      "@$ @nested struct TD { @optional long a; octet b; @key octet k; long d; }; @$ struct TO { octet p; @key TD o; long long q; };" }
+  };
+#undef FLAT_TD
+#undef FLAT_TB
+#undef TD
+#undef TB
+  static const char *extensibility[] = { "final", "appendable", "mutable" };
+  const uint32_t flags = IDL_FLAG_EXTENDED_DATA_TYPES | IDL_FLAG_ANONYMOUS_TYPES | IDL_FLAG_ANNOTATIONS;
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++) {
+    for (size_t e = 0; e < sizeof (extensibility) / sizeof (extensibility[0]); e++) {
+      if (tests[i].shared_base && strcmp (extensibility[e], "mutable") == 0)
+        continue;
+      char idl[2][1024];
+      expand_extensibility (idl[0], sizeof (idl[0]), tests[i].derived, extensibility[e]);
+      expand_extensibility (idl[1], sizeof (idl[1]), tests[i].flat, extensibility[e]);
+      struct descriptor descriptor[2];
+      idl_pstate_t *pstate[2];
+      for (int k = 0; k < 2; k++) {
+        printf ("running test for idl: %s\n", idl[k]);
+        CU_ASSERT_EQ_FATAL (idl_create_pstate (flags | (k == 0 ? IDL_FLAG_KEYLIST : 0), NULL, &pstate[k]), IDL_RETCODE_OK);
+        memset (&descriptor[k], 0, sizeof (descriptor[k])); /* static analyzer */
+        CU_ASSERT_EQ_FATAL (generate_test_descriptor (pstate[k], idl[k], &descriptor[k]), IDL_RETCODE_OK);
+      }
+      CU_ASSERT_EQ_FATAL (descriptor[0].n_keys, descriptor[1].n_keys);
+      for (uint32_t k = 0; k < descriptor[1].n_keys; k++) {
+        char name[2][64];
+        strip_parent (name[0], sizeof (name[0]), descriptor[0].keys[k].name);
+        strip_parent (name[1], sizeof (name[1]), descriptor[1].keys[k].name);
+        CU_ASSERT_STREQ (name[0], name[1]);
+        CU_ASSERT_EQ (descriptor[0].keys[k].key_idx, descriptor[1].keys[k].key_idx);
+      }
+      for (int k = 0; k < 2; k++) {
+        descriptor_fini (&descriptor[k]);
+        idl_delete_pstate (pstate[k]);
+      }
+    }
+  }
+}
+
 /* A topic type allows only the data representations that every type it
    contains allows, and idlc warns when that is fewer than the type allows
    itself, as earlier versions used the type's own representations */

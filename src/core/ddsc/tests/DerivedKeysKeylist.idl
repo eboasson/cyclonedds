@@ -1,0 +1,146 @@
+// Copyright(c) 2026 ZettaScale Technology and others
+//
+// This program and the accompanying materials are made available under the
+// terms of the Eclipse Public License v. 2.0 which is available at
+// http://www.eclipse.org/legal/epl-2.0, or the Eclipse Distribution License
+// v. 1.0 which is available at
+// http://www.eclipse.org/org/documents/edl-v10.php.
+//
+// SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
+
+// The types of DerivedKeys.idl that #pragma keylist can express, with the
+// members of the bases not inlined. A key of a derived struct is a key
+// wherever the struct is used, and the base remains keyless. The pragma
+// cannot name a whole struct or a sequence, which @key does in keylist mode.
+
+module DerivedKeysKeylist {
+  module Final {
+    module top {
+      @final @nested struct TB { long a; octet b; };
+      @final struct TD : TB { octet k; long d; };
+#pragma keylist TD k
+    };
+    module member {
+      @final @nested struct TB { long a; octet b; };
+      @final @nested struct TD : TB { octet k; long d; };
+      @final struct TO { octet p; TD o; long long q; };
+#pragma keylist TO o.k
+    };
+    module base_first {
+      @final @nested struct TB { long a; octet b; };
+      @final @nested struct TD : TB { octet k; long d; };
+      @final struct TO { octet p; @key TB x; TD o; };
+#pragma keylist TO o.k
+    };
+    module base_last {
+      @final @nested struct TB { long a; octet b; };
+      @final @nested struct TD : TB { octet k; long d; };
+      @final struct TO { octet p; TD o; @key TB x; };
+#pragma keylist TO o.k
+    };
+    module sibling {
+      @final @nested struct TB { long a; octet b; };
+      @final @nested struct TE : TB { short e; };
+      @final @nested struct TD : TB { octet k; long d; };
+      @final struct TO { octet p; @key TE y; TD o; };
+#pragma keylist TO o.k
+    };
+    module low_id_top {
+      @final @nested struct TB { @key @id(10) long a; @id(11) octet b; };
+      @final struct TD : TB { @id(5) octet k; @id(6) long d; };
+#pragma keylist TD k
+    };
+    module low_id_member {
+      @final @nested struct TB { @key @id(10) long a; @id(11) octet b; };
+      @final @nested struct TD : TB { @id(5) octet k; @id(6) long d; };
+      @final struct TO { octet p; TD o; long long q; };
+#pragma keylist TO o.k
+    };
+  };
+  module Appendable {
+    module top {
+      @appendable @nested struct TB { long a; octet b; };
+      @appendable struct TD : TB { octet k; long d; };
+#pragma keylist TD k
+    };
+    module member {
+      @appendable @nested struct TB { long a; octet b; };
+      @appendable @nested struct TD : TB { octet k; long d; };
+      @appendable struct TO { octet p; TD o; long long q; };
+#pragma keylist TO o.k
+    };
+    module base_first {
+      @appendable @nested struct TB { long a; octet b; };
+      @appendable @nested struct TD : TB { octet k; long d; };
+      @appendable struct TO { octet p; @key TB x; TD o; };
+#pragma keylist TO o.k
+    };
+    module base_last {
+      @appendable @nested struct TB { long a; octet b; };
+      @appendable @nested struct TD : TB { octet k; long d; };
+      @appendable struct TO { octet p; TD o; @key TB x; };
+#pragma keylist TO o.k
+    };
+    module sibling {
+      @appendable @nested struct TB { long a; octet b; };
+      @appendable @nested struct TE : TB { short e; };
+      @appendable @nested struct TD : TB { octet k; long d; };
+      @appendable struct TO { octet p; @key TE y; TD o; };
+#pragma keylist TO o.k
+    };
+    module low_id_top {
+      @appendable @nested struct TB { @key @id(10) long a; @id(11) octet b; };
+      @appendable struct TD : TB { @id(5) octet k; @id(6) long d; };
+#pragma keylist TD k
+    };
+    module low_id_member {
+      @appendable @nested struct TB { @key @id(10) long a; @id(11) octet b; };
+      @appendable @nested struct TD : TB { @id(5) octet k; @id(6) long d; };
+      @appendable struct TO { octet p; TD o; long long q; };
+#pragma keylist TO o.k
+    };
+  };
+  module Mutable {
+    module top {
+      @mutable @nested struct TB { long a; octet b; };
+      @mutable struct TD : TB { octet k; long d; };
+#pragma keylist TD k
+    };
+    module member {
+      @mutable @nested struct TB { long a; octet b; };
+      @mutable @nested struct TD : TB { octet k; long d; };
+      @mutable struct TO { octet p; TD o; long long q; };
+#pragma keylist TO o.k
+    };
+    module base_first {
+      @mutable @nested struct TB { long a; octet b; };
+      @mutable @nested struct TD : TB { octet k; long d; };
+      @mutable struct TO { octet p; @key TB x; TD o; };
+#pragma keylist TO o.k
+    };
+    module base_last {
+      @mutable @nested struct TB { long a; octet b; };
+      @mutable @nested struct TD : TB { octet k; long d; };
+      @mutable struct TO { octet p; TD o; @key TB x; };
+#pragma keylist TO o.k
+    };
+    module sibling {
+      @mutable @nested struct TB { long a; octet b; };
+      @mutable @nested struct TE : TB { short e; };
+      @mutable @nested struct TD : TB { octet k; long d; };
+      @mutable struct TO { octet p; @key TE y; TD o; };
+#pragma keylist TO o.k
+    };
+    module low_id_top {
+      @mutable @nested struct TB { @key @id(10) long a; @id(11) octet b; };
+      @mutable struct TD : TB { @id(5) octet k; @id(6) long d; };
+#pragma keylist TD k
+    };
+    module low_id_member {
+      @mutable @nested struct TB { @key @id(10) long a; @id(11) octet b; };
+      @mutable @nested struct TD : TB { @id(5) octet k; @id(6) long d; };
+      @mutable struct TO { octet p; TD o; long long q; };
+#pragma keylist TO o.k
+    };
+  };
+};

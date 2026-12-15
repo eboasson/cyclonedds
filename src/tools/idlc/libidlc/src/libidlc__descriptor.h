@@ -108,7 +108,6 @@ struct constructed_type {
   const void *node;
   const idl_name_t *name;
   const idl_scope_t *scope;
-  bool has_key_member;
   bool projected_key;
   uint32_t offset;        /**< offset for the instructions of this type in the topic descriptor instruction array */
   uint32_t pl_offset;     /**< current offset in parameter list for mutable types */

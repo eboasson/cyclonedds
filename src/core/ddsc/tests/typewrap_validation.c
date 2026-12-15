@@ -2371,6 +2371,63 @@ CU_Test (ddsc_typewrap, validate_derived_extensibility, .init = typewrap_init, .
   CU_ASSERT_EQ (ddsi_xt_validate (gv, &leaf), DDS_RETCODE_OK);
 }
 
+/* The members of a keyless base are in the key of a derived struct only
+   if the derived struct declares no key of its own, as for the struct with
+   the members of the base inlined, so only then may none of them be
+   optional */
+CU_Test (ddsc_typewrap, validate_optional_in_keyless_base, .init = typewrap_init, .fini = typewrap_fini)
+{
+  struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+  struct ddsi_type int32_type = { .refc = 1, .xt = { ._d = DDS_XTypes_TK_INT32 } };
+  enum { A, B, M, N, K, D, NMEMBERS };
+  struct xt_struct_member members[NMEMBERS];
+  for (uint32_t i = 0; i < NMEMBERS; i++)
+  {
+    members[i] = (struct xt_struct_member) { .id = i, .flags = DDS_XTypes_TRY_CONSTRUCT1, .type = &int32_type };
+    (void) snprintf (members[i].detail.name, sizeof (members[i].detail.name), "m%"PRIu32, i);
+  }
+  /* base {a; b}, middle : base {m; n}, derived : middle {k; d},
+     outer {@key derived o} */
+  struct ddsi_type base, middle, derived, outer;
+  struct xt_struct_member outer_member = { .id = 0, .flags = DDS_XTypes_TRY_CONSTRUCT1 | DDS_XTypes_IS_KEY, .type = &derived, .detail.name = "o" };
+  init_assignability_struct (&base, 1, DDS_XTypes_IS_FINAL, 2, &members[A]);
+  init_assignability_struct (&middle, 2, DDS_XTypes_IS_FINAL, 2, &members[M]);
+  init_assignability_struct (&derived, 3, DDS_XTypes_IS_FINAL, 2, &members[K]);
+  init_assignability_struct (&outer, 4, DDS_XTypes_IS_FINAL, 1, &outer_member);
+  middle.xt._u.structure.base_type = &base;
+  derived.xt._u.structure.base_type = &middle;
+
+  static const struct {
+    int optional, key;
+    bool ok;
+  } tests[] = {
+    /* a key in the derived struct leaves base and middle out */
+    { A, K, true }, { B, K, true }, { M, K, true }, { N, K, true },
+    { D, K, true },
+    /* a key in the middle leaves the base out */
+    { A, M, true }, { N, M, true }, { K, M, true },
+    /* without a key the whole chain is in the key */
+    { A, -1, false }, { N, -1, false }, { D, -1, false },
+    /* a key in the base puts only that member in the key */
+    { B, A, true }, { N, A, true }, { D, A, true }
+  };
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    tprintf ("test %zu: optional m%d, key m%d\n", i, tests[i].optional, tests[i].key);
+    for (uint32_t n = 0; n < NMEMBERS; n++)
+    {
+      members[n].flags = DDS_XTypes_TRY_CONSTRUCT1;
+      if ((int) n == tests[i].optional)
+        members[n].flags |= DDS_XTypes_IS_OPTIONAL;
+      if ((int) n == tests[i].key)
+        members[n].flags |= DDS_XTypes_IS_KEY;
+    }
+    CU_ASSERT_EQ (ddsi_xt_validate (gv, &outer), tests[i].ok ? DDS_RETCODE_OK : DDS_RETCODE_BAD_PARAMETER);
+    /* as a topic type, the optional member is outside the key */
+    CU_ASSERT_EQ (ddsi_xt_validate (gv, &derived), DDS_RETCODE_OK);
+  }
+}
+
 static void init_struct_typeobject (struct DDS_XTypes_TypeObject *typeobj, struct DDS_XTypes_CompleteStructMember *member,
     const char *type_name, uint16_t flags, uint32_t member_id, const ddsi_typeid_t *member_type, const ddsi_typeid_t *base_type)
 {

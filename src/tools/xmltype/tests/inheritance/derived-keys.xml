@@ -1,0 +1,49 @@
+<dds>
+  <!-- Key members in a derived struct, with a keyless base TB that is
+       also a key elsewhere in some of the topic types. The key of each is
+       that of the struct with the members of its bases inlined. -->
+  <types>
+    <module name="DerivedKeys">
+      <struct name="TB" extensibility="${XMLTYPE_EXTENSIBILITY:?set XMLTYPE_EXTENSIBILITY}">
+        <member name="a" type="int32"/>
+        <member name="b" type="uint8"/>
+      </struct>
+      <struct name="TD" baseType="DerivedKeys::TB" extensibility="${XMLTYPE_EXTENSIBILITY}">
+        <member name="k" type="uint8" key="true"/>
+        <member name="d" type="int32"/>
+      </struct>
+      <struct name="TE" baseType="DerivedKeys::TB" extensibility="${XMLTYPE_EXTENSIBILITY}">
+        <member name="e" type="int16"/>
+      </struct>
+      <struct name="Member" extensibility="${XMLTYPE_EXTENSIBILITY}">
+        <member name="p" type="uint8"/>
+        <member name="o" type="nonBasic" nonBasicTypeName="DerivedKeys::TD" key="true"/>
+        <member name="q" type="int64"/>
+      </struct>
+      <struct name="Sequence" extensibility="${XMLTYPE_EXTENSIBILITY}">
+        <member name="p" type="uint8"/>
+        <member name="o" type="nonBasic" nonBasicTypeName="DerivedKeys::TD" sequenceMaxLength="-1" key="true"/>
+        <member name="q" type="int64"/>
+      </struct>
+      <struct name="BaseFirst" extensibility="${XMLTYPE_EXTENSIBILITY}">
+        <member name="p" type="uint8"/>
+        <member name="x" type="nonBasic" nonBasicTypeName="DerivedKeys::TB" key="true"/>
+        <member name="o" type="nonBasic" nonBasicTypeName="DerivedKeys::TD" key="true"/>
+      </struct>
+      <struct name="BaseLast" extensibility="${XMLTYPE_EXTENSIBILITY}">
+        <member name="p" type="uint8"/>
+        <member name="o" type="nonBasic" nonBasicTypeName="DerivedKeys::TD" key="true"/>
+        <member name="x" type="nonBasic" nonBasicTypeName="DerivedKeys::TB" key="true"/>
+      </struct>
+      <struct name="Self" baseType="DerivedKeys::TB" extensibility="${XMLTYPE_EXTENSIBILITY}">
+        <member name="x" type="nonBasic" nonBasicTypeName="DerivedKeys::TB" key="true"/>
+        <member name="d" type="int32"/>
+      </struct>
+      <struct name="Sibling" extensibility="${XMLTYPE_EXTENSIBILITY}">
+        <member name="p" type="uint8"/>
+        <member name="y" type="nonBasic" nonBasicTypeName="DerivedKeys::TE" key="true"/>
+        <member name="o" type="nonBasic" nonBasicTypeName="DerivedKeys::TD" key="true"/>
+      </struct>
+    </module>
+  </types>
+</dds>

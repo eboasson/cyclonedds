@@ -1,0 +1,146 @@
+// Copyright(c) 2026 ZettaScale Technology and others
+//
+// This program and the accompanying materials are made available under the
+// terms of the Eclipse Public License v. 2.0 which is available at
+// http://www.eclipse.org/legal/epl-2.0, or the Eclipse Distribution License
+// v. 1.0 which is available at
+// http://www.eclipse.org/org/documents/edl-v10.php.
+//
+// SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
+
+// The reference for the types with key members in a derived struct in
+// derived_keys.c: each is the struct that has the members of its bases
+// inlined, with the same member ids. Every scenario is defined as final,
+// appendable and mutable.
+//
+// top           TD : TB as topic type, TB { long a; octet b; } and
+//               TD { @key octet k; long d; }
+// member        TO { octet p; @key TD o; long long q; }
+// seq           TO { octet p; @key sequence<TD> o; long long q; }
+// base_first    TO { octet p; @key TB x; @key TD o; }
+// base_last     TO { octet p; @key TD o; @key TB x; }
+// self          TD : TB { @key TB x; long d; } as topic type
+// sibling       TE : TB { short e; } and TO { octet p; @key TE y; @key TD o; }
+// low_id_top    TB { @key @id(10) long a; @id(11) octet b; } and
+//               TD : TB { @key @id(5) octet k; @id(6) long d; } as topic type
+// low_id_member those TB and TD in TO { octet p; @key TD o; long long q; }
+
+module DerivedKeys {
+  module Final {
+    module top {
+      @final struct TD { long a; octet b; @key octet k; long d; };
+    };
+    module member {
+      @final @nested struct TD { long a; octet b; @key octet k; long d; };
+      @final struct TO { octet p; @key TD o; long long q; };
+    };
+    module seq {
+      @final @nested struct TD { long a; octet b; @key octet k; long d; };
+      @final struct TO { octet p; @key sequence<TD> o; long long q; };
+    };
+    module base_first {
+      @final @nested struct TB { long a; octet b; };
+      @final @nested struct TD { long a; octet b; @key octet k; long d; };
+      @final struct TO { octet p; @key TB x; @key TD o; };
+    };
+    module base_last {
+      @final @nested struct TB { long a; octet b; };
+      @final @nested struct TD { long a; octet b; @key octet k; long d; };
+      @final struct TO { octet p; @key TD o; @key TB x; };
+    };
+    module self {
+      @final @nested struct TB { long a; octet b; };
+      @final struct TD { long a; octet b; @key TB x; long d; };
+    };
+    module sibling {
+      @final @nested struct TE { long a; octet b; short e; };
+      @final @nested struct TD { long a; octet b; @key octet k; long d; };
+      @final struct TO { octet p; @key TE y; @key TD o; };
+    };
+    module low_id_top {
+      @final struct TD { @key @id(10) long a; @id(11) octet b; @key @id(5) octet k; @id(6) long d; };
+    };
+    module low_id_member {
+      @final @nested struct TD { @key @id(10) long a; @id(11) octet b; @key @id(5) octet k; @id(6) long d; };
+      @final struct TO { octet p; @key TD o; long long q; };
+    };
+  };
+  module Appendable {
+    module top {
+      @appendable struct TD { long a; octet b; @key octet k; long d; };
+    };
+    module member {
+      @appendable @nested struct TD { long a; octet b; @key octet k; long d; };
+      @appendable struct TO { octet p; @key TD o; long long q; };
+    };
+    module seq {
+      @appendable @nested struct TD { long a; octet b; @key octet k; long d; };
+      @appendable struct TO { octet p; @key sequence<TD> o; long long q; };
+    };
+    module base_first {
+      @appendable @nested struct TB { long a; octet b; };
+      @appendable @nested struct TD { long a; octet b; @key octet k; long d; };
+      @appendable struct TO { octet p; @key TB x; @key TD o; };
+    };
+    module base_last {
+      @appendable @nested struct TB { long a; octet b; };
+      @appendable @nested struct TD { long a; octet b; @key octet k; long d; };
+      @appendable struct TO { octet p; @key TD o; @key TB x; };
+    };
+    module self {
+      @appendable @nested struct TB { long a; octet b; };
+      @appendable struct TD { long a; octet b; @key TB x; long d; };
+    };
+    module sibling {
+      @appendable @nested struct TE { long a; octet b; short e; };
+      @appendable @nested struct TD { long a; octet b; @key octet k; long d; };
+      @appendable struct TO { octet p; @key TE y; @key TD o; };
+    };
+    module low_id_top {
+      @appendable struct TD { @key @id(10) long a; @id(11) octet b; @key @id(5) octet k; @id(6) long d; };
+    };
+    module low_id_member {
+      @appendable @nested struct TD { @key @id(10) long a; @id(11) octet b; @key @id(5) octet k; @id(6) long d; };
+      @appendable struct TO { octet p; @key TD o; long long q; };
+    };
+  };
+  module Mutable {
+    module top {
+      @mutable struct TD { long a; octet b; @key octet k; long d; };
+    };
+    module member {
+      @mutable @nested struct TD { long a; octet b; @key octet k; long d; };
+      @mutable struct TO { octet p; @key TD o; long long q; };
+    };
+    module seq {
+      @mutable @nested struct TD { long a; octet b; @key octet k; long d; };
+      @mutable struct TO { octet p; @key sequence<TD> o; long long q; };
+    };
+    module base_first {
+      @mutable @nested struct TB { long a; octet b; };
+      @mutable @nested struct TD { long a; octet b; @key octet k; long d; };
+      @mutable struct TO { octet p; @key TB x; @key TD o; };
+    };
+    module base_last {
+      @mutable @nested struct TB { long a; octet b; };
+      @mutable @nested struct TD { long a; octet b; @key octet k; long d; };
+      @mutable struct TO { octet p; @key TD o; @key TB x; };
+    };
+    module self {
+      @mutable @nested struct TB { long a; octet b; };
+      @mutable struct TD { long a; octet b; @key TB x; long d; };
+    };
+    module sibling {
+      @mutable @nested struct TE { long a; octet b; short e; };
+      @mutable @nested struct TD { long a; octet b; @key octet k; long d; };
+      @mutable struct TO { octet p; @key TE y; @key TD o; };
+    };
+    module low_id_top {
+      @mutable struct TD { @key @id(10) long a; @id(11) octet b; @key @id(5) octet k; @id(6) long d; };
+    };
+    module low_id_member {
+      @mutable @nested struct TD { @key @id(10) long a; @id(11) octet b; @key @id(5) octet k; @id(6) long d; };
+      @mutable struct TO { octet p; @key TD o; long long q; };
+    };
+  };
+};

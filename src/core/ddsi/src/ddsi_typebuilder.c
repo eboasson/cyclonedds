@@ -2173,10 +2173,14 @@ static dds_return_t get_keys_aggrtype (struct typebuilder_data *tbd, struct type
 {
   dds_return_t ret = DDS_RETCODE_UNSUPPORTED;
 
-  if (tb_aggrtype->base_type)
+  /* A keyless base of a struct that declares a key contributes nothing,
+     even if its members are implicit keys along another path. The program
+     of a mutable struct follows the key flags of the members of its base
+     whatever the struct declares, so its keys must as well. */
+  const bool mut = tb_aggrtype->extensibility == DDS_XTypes_IS_MUTABLE;
+  if (tb_aggrtype->base_type && (tb_aggrtype->detail._struct.base_is_key || mut))
   {
     struct typebuilder_key_path *base_path;
-    bool mut = tb_aggrtype->extensibility == DDS_XTypes_IS_MUTABLE;
     if ((ret = extend_path (&base_path, path, mut ? NULL : STRUCT_BASE_MEMBER_NAME, NULL, mut ? KEY_PATH_PART_INHERIT_MUTABLE : KEY_PATH_PART_INHERIT)) != DDS_RETCODE_OK)
       return ret;
     ret = get_keys_aggrtype (tbd, base_path, tb_aggrtype->base_type->args.external_type_args.external_type.type,
