@@ -165,6 +165,7 @@ CU_TheoryDataPoints (ddsc_typebuilder, topic_desc) = {
                  &TypeBuilderArrayTcFlatten_s_desc,
                  &TypeBuilderNestedCollectionKey_inner_desc, &TypeBuilderNestedCollectionKey_t_desc,
                  &TypeBuilderNestedCollectionKey_tk_desc,
+                 &TypeBuilderExternalArrayCases_t_desc,
                  &TypeBuilderUnionLabelOrder_ul_desc, &TypeBuilderUnionLabelOrder_uu_desc,
                  &TypeBuilderUnionLabelOrder_us_desc, &TypeBuilderUnionLabelOrder_ue_desc,
                  &TypeBuilderUnionLabelOrder_uc_desc, &TypeBuilderUnionLabelOrder_uo_desc,

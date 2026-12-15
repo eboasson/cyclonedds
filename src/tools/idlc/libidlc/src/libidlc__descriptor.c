@@ -312,15 +312,17 @@ stash_member_size(
       return stash_single(pstate, instructions, index, 1);
 
     if (idl_is_bounded_string(type_spec)) {
-      uint32_t dims = ((const idl_string_t *)type_spec)->maximum;
-      if (idl_asprintf(&inst.data.size.type, "char[%"PRIu32"]", dims) == -1)
+      /* the C type has room for the terminating 0 */
+      uint64_t dims = (uint64_t) ((const idl_string_t *)type_spec)->maximum + 1;
+      if (idl_asprintf(&inst.data.size.type, "char[%"PRIu64"]", dims) == -1)
         goto err_type;
     } else if (idl_is_unbounded_string(type_spec)) {
       if (!(inst.data.size.type = idl_strdup("char *")))
         goto err_type;
     } else if (idl_is_bounded_wstring(type_spec)) {
-      uint32_t dims = ((const idl_wstring_t *)type_spec)->maximum;
-      if (idl_asprintf(&inst.data.size.type, "wchar_t[%"PRIu32"]", dims) == -1)
+      /* the C type has room for the terminating 0 */
+      uint64_t dims = (uint64_t) ((const idl_wstring_t *)type_spec)->maximum + 1;
+      if (idl_asprintf(&inst.data.size.type, "wchar_t[%"PRIu64"]", dims) == -1)
         goto err_type;
     } else if (idl_is_unbounded_wstring(type_spec)) {
       if (!(inst.data.size.type = idl_strdup("wchar_t *")))
@@ -361,15 +363,17 @@ stash_member_size(
     }
 
     if (idl_is_bounded_string(type_spec)) {
-      uint32_t dims = ((const idl_string_t *)type_spec)->maximum;
-      if (idl_asprintf(&inst.data.size.type, "char[%"PRIu32"]", dims) == -1)
+      /* the C type has room for the terminating 0 */
+      uint64_t dims = (uint64_t) ((const idl_string_t *)type_spec)->maximum + 1;
+      if (idl_asprintf(&inst.data.size.type, "char[%"PRIu64"]", dims) == -1)
         goto err_type;
     } else if (idl_is_unbounded_string(type_spec)) {
       if (!(inst.data.size.type = idl_strdup("char *")))
         goto err_type;
     } else if (idl_is_bounded_wstring(type_spec)) {
-      uint32_t dims = ((const idl_wstring_t *)type_spec)->maximum;
-      if (idl_asprintf(&inst.data.size.type, "wchar_t[%"PRIu32"]", dims) == -1)
+      /* the C type has room for the terminating 0 */
+      uint64_t dims = (uint64_t) ((const idl_wstring_t *)type_spec)->maximum + 1;
+      if (idl_asprintf(&inst.data.size.type, "wchar_t[%"PRIu64"]", dims) == -1)
         goto err_type;
     } else if (idl_is_unbounded_wstring(type_spec)) {
       if (!(inst.data.size.type = idl_strdup("wchar_t *")))
@@ -1515,7 +1519,7 @@ emit_case(
           label_opcode |= (arm_off - off);
         if (idl_is_external(node) && !idl_is_unbounded_xstring(type_spec)) {
           label_opcode |= DDS_OP_FLAG_EXT;
-          has_size = idl_is_array(type_spec) || idl_is_sequence(type_spec);
+          has_size = idl_is_array(_case->declarator) || idl_is_array(type_spec) || idl_is_sequence(type_spec);
         }
         /* generate union case opcode */
         if ((ret = stash_opcode(pstate, &ctype->instructions, off++, label_opcode, 0u)))
@@ -1542,7 +1546,14 @@ emit_case(
          instruction with parameters remains 4. */
       if (has_size) {
         assert (case_type != INLINE);
-        if ((ret = stash_member_size(pstate, &ctype->instructions, off++, node, true)))
+        /* For an array, the deserializer takes the size from the array ops
+           instead, and this is the size of the elements of the array, as
+           the type builder gives it */
+        if (idl_is_array(_case->declarator) || idl_is_array(type_spec))
+          ret = stash_member_size(pstate, &ctype->instructions, off++, _case->declarator, false);
+        else
+          ret = stash_member_size(pstate, &ctype->instructions, off++, node, true);
+        if (ret)
           return ret;
       } else if (idl_is_enum(type_spec) && case_type == INLINE) {
         // only add max for inline ENU, not for IN_UNION array of enum

@@ -1402,3 +1402,27 @@ module TypeBuilderDerivedKeys {
   @mutable struct t20 { octet p; @key msibling y; @key mderived o; };
   @mutable struct f20 { octet p; @key msibling_flat y; @key mflat o; };
 };
+
+// External array union cases in all forms of declaring them. The third word
+// of the JEQ4 instruction of such a case, which the deserializer does not
+// use, is the size of the elements of the array.
+module TypeBuilderExternalArrayCases {
+  @final struct s { long a; string<3> b; };
+  typedef long i2[2];
+  typedef i2 i2x3[3];
+  typedef long m22[2][2];
+  typedef sequence<long> q2[2];
+  @final union u switch (long) {
+    case 1: @external i2 a[3];
+    case 2: @external i2 b;
+    case 3: @external i2x3 c;
+    case 4: @external long d[3];
+    case 5: @external string<5> e[2];
+    case 6: @external m22 f;
+    case 7: @external q2 g;
+    case 8: @external sequence<long> h[2];
+    case 9: @external s i[2];
+    case 10: @external long j[2][3];
+  };
+  @final struct t { u x; };
+};
