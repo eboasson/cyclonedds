@@ -7184,10 +7184,12 @@ static enum dds_stream_normalize_result stream_normalize_adr (struct normalize_s
    The first member is required, and so are the members that are part of the
    topic key. A must-understand member is not: it concerns a member of the
    writer's type that the reader does not know, as in XTypes 1.4 Beta 1, and
-   the matcher has checked that the reader knows all of them. The DLC prefix
-   that idlc and the type builder generate also covers must-understand
-   members, and declared keys outside the active topic key, so only its first
-   member counts here and the opcodes give the rest.
+   the matcher has checked that the reader knows all of them. With the 1.3
+   rules, the default, the matcher also refuses a writer that lacks a
+   non-optional one of the reader's. The DLC prefix that idlc and the type
+   builder generate also covers must-understand members, and declared keys
+   outside the active topic key, so only its first member counts here and
+   the opcodes give the rest.
 
    With prevent_type_widening, every non-optional member is required: the
    writer did not send it, and the reader would have to give it its default

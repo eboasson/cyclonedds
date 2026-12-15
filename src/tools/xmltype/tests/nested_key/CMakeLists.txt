@@ -24,10 +24,13 @@ foreach(ext mutable appendable)
   xmltype_case(${name}_omitted_to_bare ${ext_arg} -e defaulted.xml ${types} NestedKey::Omitted/NestedKey::Bare omitted.xml)
 
   # A must-understand member of the writer requires a counterpart in the
-  # reader. One of the reader may be missing in the writer: nothing arrives
-  # that the reader could fail to understand, and it gets the default.
+  # reader. One of the reader must have one in the writer with the XTypes
+  # 1.3 rules, the default. With the 1.4 Beta 1 rules it may be missing:
+  # nothing arrives that the reader could fail to understand, and it gets
+  # the default.
   xmltype_case(${name}_explicit_to_omitted ${ext_arg} -q type-consistency ${types} NestedKey::Explicit/NestedKey::Omitted)
-  xmltype_case(${name}_omitted_to_explicit ${ext_arg} -e defaulted.xml ${types} NestedKey::Omitted/NestedKey::Explicit omitted.xml)
+  xmltype_case(${name}_omitted_to_explicit ${ext_arg} -q type-consistency ${types} NestedKey::Omitted/NestedKey::Explicit)
+  xmltype_case(${name}_omitted_to_explicit_1_4 XTYPES_1_4_BETA1 ${ext_arg} -e defaulted.xml ${types} NestedKey::Omitted/NestedKey::Explicit omitted.xml)
 endforeach()
 
 set(ext_arg -E XMLTYPE_EXTENSIBILITY=mutable)

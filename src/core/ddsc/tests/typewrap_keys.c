@@ -405,11 +405,14 @@ CU_Test (ddsc_typewrap, discriminator_key_flag_outside_topic_key, .init = typewr
   }
 }
 
-/* XTypes 1.4 Beta 1: a reader must know the must-understand members of the
-   writer, but a must-understand member of the reader may be missing in the
-   writer. An optional one counts too, except in a mutable type, where the
-   flag travels with the member and the reader drops the samples that have
-   it. Checked as topic types and in every position outside the topic key. */
+/* A reader must know the must-understand members of the writer. An
+   optional one counts too, except in a mutable type, where the flag travels
+   with the member and the reader drops the samples that have it. With the
+   XTypes 1.3 rules, the default, a non-optional must-understand member of
+   the reader must also exist in the writer; with the 1.4 Beta 1 rules, it
+   may be missing and gets its default value. An optional one of the reader
+   may be missing with either. Checked as topic types and in every position
+   outside the topic key. */
 CU_Test (ddsc_typewrap, must_understand_known_to_reader, .init = typewrap_init, .fini = typewrap_fini)
 {
   struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
@@ -421,11 +424,13 @@ CU_Test (ddsc_typewrap, must_understand_known_to_reader, .init = typewrap_init, 
     [AB] = DDS_XTypes_IS_MUST_UNDERSTAND,
     [AOPTB] = DDS_XTypes_IS_MUST_UNDERSTAND | DDS_XTypes_IS_OPTIONAL
   };
-  static const struct { int rd, wr; bool mutable_ok, appendable_ok; } pairs[] = {
-    { A, AB, false, false },
-    { AB, A, true, true },
-    { A, AOPTB, true, false },
-    { AOPTB, A, true, true }
+  /* Whether mutable and appendable types match, with the 1.3 rules and with
+     the 1.4 Beta 1 rules */
+  static const struct { int rd, wr; bool mutable_ok[2], appendable_ok[2]; } pairs[] = {
+    { A, AB, { false, false }, { false, false } },
+    { AB, A, { false, true }, { false, true } },
+    { A, AOPTB, { true, true }, { false, false } },
+    { AOPTB, A, { true, true }, { true, true } }
   };
   const DDS_XTypes_StructTypeFlag ext[] = { DDS_XTypes_IS_MUTABLE, DDS_XTypes_IS_APPENDABLE };
   for (size_t k = 0; k < sizeof (ext) / sizeof (ext[0]); k++)
@@ -447,17 +452,44 @@ CU_Test (ddsc_typewrap, must_understand_known_to_reader, .init = typewrap_init, 
       }
       for (size_t p = 0; p < sizeof (pairs) / sizeof (pairs[0]); p++)
       {
-        const bool expected = (ext[k] == DDS_XTypes_IS_MUTABLE) ? pairs[p].mutable_ok : pairs[p].appendable_ok;
-        tprintf ("must_understand_known_to_reader: ext %d minimal %d rd %d wr %d\n", (int) k, minimal, pairs[p].rd, pairs[p].wr);
-        struct ddsi_non_assignability_reason reason;
-        CU_ASSERT_EQ (keys_assignable (gv, &e[pairs[p].rd], &e[pairs[p].wr], &reason), expected);
-        if (!expected)
+        for (int rules = 0; rules < 2; rules++)
         {
-          CU_ASSERT_EQ (reason.code, DDSI_NONASSIGN_STRUCT_MUST_UNDERSTAND);
-          CU_ASSERT (strstr (reason.path, ".b[id=2]") != NULL);
+          gv->config.assignability_rules = rules ? DDSI_ASSIGNABILITY_RULES_XTYPES_1_4_BETA1 : DDSI_ASSIGNABILITY_RULES_XTYPES_1_3;
+          const bool expected = (ext[k] == DDS_XTypes_IS_MUTABLE) ? pairs[p].mutable_ok[rules] : pairs[p].appendable_ok[rules];
+          tprintf ("must_understand_known_to_reader: ext %d minimal %d rd %d wr %d rules %s\n", (int) k, minimal, pairs[p].rd, pairs[p].wr, rules ? "1.4" : "1.3");
+          struct ddsi_non_assignability_reason reason;
+          CU_ASSERT_EQ (keys_assignable (gv, &e[pairs[p].rd], &e[pairs[p].wr], &reason), expected);
+          if (!expected)
+          {
+            CU_ASSERT_EQ (reason.code, DDSI_NONASSIGN_STRUCT_MUST_UNDERSTAND);
+            CU_ASSERT (strstr (reason.path, ".b[id=2]") != NULL);
+          }
+          check_outside_topic_key (gv, &e[pairs[p].rd], &e[pairs[p].wr], minimal, expected);
         }
-        check_outside_topic_key (gv, &e[pairs[p].rd], &e[pairs[p].wr], minimal, expected);
       }
+    }
+  }
+
+  /* A key member that is missing on one side is reported as a key
+     difference, also if it is a must-understand member, with either rules:
+     {@key a} against {@key a; @key @must_understand b} */
+  struct xt_struct_member km[2][2];
+  struct ddsi_type k[2];
+  for (int i = 0; i < 2; i++)
+  {
+    init_named_member (&km[i][0], 1, "a", DDS_XTypes_IS_KEY, &int32_type);
+    init_named_member (&km[i][1], 2, "b", DDS_XTypes_IS_KEY | DDS_XTypes_IS_MUST_UNDERSTAND, &int32_type);
+    init_assignability_struct (&k[i], (uint8_t) (20 + i), DDS_XTypes_IS_MUTABLE, (uint32_t) (1 + i), km[i]);
+  }
+  for (int rules = 0; rules < 2; rules++)
+  {
+    gv->config.assignability_rules = rules ? DDSI_ASSIGNABILITY_RULES_XTYPES_1_4_BETA1 : DDSI_ASSIGNABILITY_RULES_XTYPES_1_3;
+    for (int dir = 0; dir < 2; dir++)
+    {
+      struct ddsi_non_assignability_reason reason;
+      CU_ASSERT (!keys_assignable (gv, &k[dir], &k[!dir], &reason));
+      CU_ASSERT_EQ (reason.code, DDSI_NONASSIGN_KEY_DIFFERS);
+      CU_ASSERT (strstr (reason.path, ".b[id=2]") != NULL);
     }
   }
 }

@@ -240,17 +240,20 @@ Limitations on backwards compatibility:
   ``@try_construct`` ``USE_DEFAULT``. Older versions still accept such a pair,
   so with an older peer the endpoints match on that side only. Final enums,
   the default in IDL, already required the same literals.
-* Must-understand members of structs now follow XTypes 1.4 Beta 1 instead of
-  1.3: the reader's type must have every must-understand member of the
-  writer's type, but a must-understand member of the reader may be missing in
-  the writer and the reader then gets its default value. An appendable writer
-  type with an optional must-understand member that the reader lacks no
-  longer matches, because the reader cannot tell whether the writer sent it
-  and would lose it silently. In mutable types such a member is still
-  accepted and the reader drops the samples that contain it. Older versions
-  refuse a must-understand member that only the reader has and accept the
-  appendable optional one, so with an older peer the endpoints match on one
-  side only.
+* The reader's type must have every must-understand struct member of the
+  writer's type, now also an optional one unless the types are mutable: an
+  appendable writer type with an optional must-understand member that the
+  reader lacks no longer matches, because the reader cannot tell whether the
+  writer sent it and would lose it silently. In mutable types such a member
+  is still accepted and the reader drops the samples that contain it. Older
+  versions accept the appendable pair, so with an older peer the endpoints
+  match on one side only. As before and as XTypes 1.3 requires, a
+  non-optional must-understand member of the reader must exist in the
+  writer; with ``Compatibility/AssignabilityRules`` set to
+  ``xtypes-1.4-beta1`` it may be missing, as in XTypes 1.4 Beta 1, and the
+  reader then gets its default value. Older versions, other vendors and
+  nodes with the default setting refuse such a pair, so the endpoints then
+  match on one side only.
 * Type matching of unions no longer depends on the order in which the type
   information lists the labels of a case. XTypes 1.3 Annex B orders them by
   value, but Cyclone DDS 11.1 and older list them in the order of
@@ -275,25 +278,26 @@ Limitations on backwards compatibility:
   ``a``, as ``{default: a}`` already did not. Older versions decide as
   before, so with an older peer the endpoints may match on one side only.
 * ``Compatibility/AssignabilityRules`` selects the rules for the names and
-  ids of union members: those of XTypes 1.3, the default, as before, or
-  with ``xtypes-1.4-beta1`` those of XTypes 1.4 Beta 1. 1.3 requires members
-  with the same name to have the same id and vice versa. With the 1.4 Beta 1
+  ids of union members, and for the must-understand members of the reader
+  (see above): those of XTypes 1.3, the default, as before, or with
+  ``xtypes-1.4-beta1`` those of XTypes 1.4 Beta 1. 1.3 requires members with
+  the same name to have the same id and vice versa. With the 1.4 Beta 1
   rules and automatic member ids, reordering the cases of final and
-  appendable unions and inserting cases into appendable unions is allowed;
-  a case label must select members with the same name in both types,
-  unless ``ignore_member_names`` is set, and explicit member ids must
-  agree. So renaming a case together with its id, swapping labels between
-  cases, or splitting a case with several labels does not match, nor does
-  a member that keeps its name and explicit id on another label with a type
-  that is not assignable. Ids generated with ``-f legacy-union-member-ids``
-  count as explicit. The setting applies to all readers and writers of the
-  domain instance and is not sent. Older versions and the vendors that are
-  known follow 1.3, so between nodes with different settings, or with such
-  a peer and the 1.4 Beta 1 rules, the endpoints may match on one side only:
-  a system should use one setting throughout.
-  ``docs/dev/xtypes_relnotes.md`` lists the pairs on which the rules differ.
-  The 1.3 rules accept unions whose labels were swapped between cases, so
-  that a value written as one member is read as another.
+  appendable unions and inserting cases into appendable unions is allowed; a
+  case label must select members with the same name in both types, unless
+  ``ignore_member_names`` is set, and explicit member ids must agree. So
+  renaming a case together with its id, swapping labels between cases, or
+  splitting a case with several labels does not match, nor does a member
+  that keeps its name and explicit id on another label with a type that is
+  not assignable. Ids generated with ``-f legacy-union-member-ids`` count as
+  explicit. The setting applies to all readers and writers of the domain
+  instance and is not sent. Older versions and the vendors that are known
+  follow 1.3, so between nodes with different settings, or with such a peer
+  and the 1.4 Beta 1 rules, the endpoints may match on one side only: a
+  system should use one setting throughout. ``docs/dev/xtypes_relnotes.md``
+  lists the pairs on which the rules differ. The 1.3 rules accept unions
+  whose labels were swapped between cases, so that a value written as one
+  member is read as another.
 * Union case labels outside the range that a type object can carry, or
   outside the range of the discriminator, are now refused rather than
   wrapped around. ``idlc`` refuses a label of a ``uint64`` discriminator

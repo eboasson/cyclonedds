@@ -749,9 +749,10 @@ CU_Test (ddsc_xtypes_assignability, declared_key_in_ordinary_member_from_typeobj
   check_declared_key_in_ordinary_member (true);
 }
 
-/* A must-understand member of the reader that the writer lacks gets its
-   default value (XTypes 1.4 Beta 1). */
-CU_Test (ddsc_xtypes_assignability, reader_only_must_understand, .init = xtypes_assignability_init, .fini = xtypes_assignability_fini)
+/* With the XTypes 1.4 Beta 1 rules, a must-understand member of the reader
+   that the writer lacks gets its default value. The 1.3 rules, the default,
+   refuse the pair, see the next test. */
+CU_Test (ddsc_xtypes_assignability, reader_only_must_understand, .init = xtypes_assignability_init_1_4_beta1, .fini = xtypes_assignability_fini)
 {
   static const dds_data_representation_id_t repr[] = { DDS_DATA_REPRESENTATION_XCDR1, DDS_DATA_REPRESENTATION_XCDR2 };
   for (size_t i = 0; i < sizeof (repr) / sizeof (repr[0]); i++)
@@ -769,15 +770,19 @@ CU_Test (ddsc_xtypes_assignability, declared_key_matching_controls, .init = xtyp
 {
   /* ShortX changes the topic key, in both directions. Explicit non-optional
      MU on y.k counts outside the topic key, where y.k is not a key: the
-     reader must know a must-understand member of the writer (XTypes 1.4
-     Beta 1). A reader-only one is fine, see the next test. */
+     reader must know a must-understand member of the writer, and with the
+     XTypes 1.3 rules, the default, the writer must have one of the reader.
+     With the 1.4 Beta 1 rules, a reader-only one is fine, see the previous
+     test. */
   static const struct { const dds_topic_descriptor_t *rd, *wr; } pairs[] = {
     { &MutableInner_Full_desc, &MutableInner_ShortX_desc },
     { &MutableInner_ShortX_desc, &MutableInner_Full_desc },
     { &MutableInner_ShortY_desc, &MutableInner_MustUnderstandY_desc },
+    { &MutableInner_MustUnderstandY_desc, &MutableInner_ShortY_desc },
     { &AppendableInner_Full_desc, &AppendableInner_ShortX_desc },
     { &AppendableInner_ShortX_desc, &AppendableInner_Full_desc },
-    { &AppendableInner_ShortY_desc, &AppendableInner_MustUnderstandY_desc }
+    { &AppendableInner_ShortY_desc, &AppendableInner_MustUnderstandY_desc },
+    { &AppendableInner_MustUnderstandY_desc, &AppendableInner_ShortY_desc }
   };
   dds_qos_t *qos = dds_create_qos ();
   dds_qset_type_consistency (qos, DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION, true, true, false, false, true);
@@ -1900,6 +1905,23 @@ CU_Test (ddsc_xtypes_assignability, union_assignability_rules_setting)
 {
   check_assignability_rules_setting (&XSpaceUnionLabels_U11_desc, &XSpaceUnionLabels_U12_desc, NULL, true, false,
                                      sample_init_union_rules_U12, sample_check_union_rules_U12_U11);
+}
+
+/* The reader's half of the must-understand rule also follows the setting
+   of the domain instance: a must-understand member of the reader that the
+   writer lacks is refused with the XTypes 1.3 rules, the default, and gets
+   its default value with the 1.4 Beta 1 rules. With different settings in
+   the domain instances of the reader and the writer, only the side with the
+   1.4 Beta 1 rules matches. */
+CU_Test (ddsc_xtypes_assignability, must_understand_assignability_rules_setting)
+{
+  dds_qos_t *qos = dds_create_qos ();
+  dds_qset_type_consistency (qos, DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION, true, true, false, false, true);
+  check_assignability_rules_setting (&MutableInner_MustUnderstandY_desc, &MutableInner_ShortY_desc, qos, false, true,
+                                     init_MutableInner_short, check_MutableInner_mu);
+  check_assignability_rules_setting (&AppendableInner_MustUnderstandY_desc, &AppendableInner_ShortY_desc, qos, false, true,
+                                     init_AppendableInner_short, check_AppendableInner_mu);
+  dds_delete_qos (qos);
 }
 
 /* Counts the trace lines of failed assignability checks, by the

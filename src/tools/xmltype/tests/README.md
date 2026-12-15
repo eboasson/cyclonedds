@@ -66,18 +66,22 @@ a key `k`. Omitting `k` in `y` is allowed in both directions: `y.k` does
 not act as a key, so only must-understand could make it required. A reader
 that declares `y.k` receives zero when the writer omits it, and `x.k` is
 preserved. Marking the writer's `y.k` explicitly must-understand makes a
-reader without it incompatible, as XTypes 1.4 Beta 1 requires. A reader's
-must-understand `y.k` may be missing in the writer: nothing arrives that the
-reader could fail to understand, and it receives zero. The same fixtures
-exercise mutable and appendable inner structs. The one-byte field before `k`
-also exercises XCDR1 parameter padding for appendable values.
+reader without it incompatible. With the XTypes 1.3 rules, the default, a
+reader's must-understand `y.k` that is missing in the writer does so too.
+With the 1.4 Beta 1 rules (`XTYPES_1_4_BETA1`) it may be missing: nothing
+arrives that the reader could fail to understand, and it receives zero. The
+same fixtures exercise mutable and appendable inner structs. The one-byte
+field before `k` also exercises XCDR1 parameter padding for appendable
+values.
 
 The [must-understand cases](must_understand/CMakeLists.txt) check the same
-rule without keys, for a struct as the topic type, as a member and as a
+rules without keys, for a struct as the topic type, as a member and as a
 union case. An optional must-understand member of the writer also needs a
 counterpart in an appendable reader, which could not tell that the writer
-sent it. A mutable reader without it matches and drops the samples that
-contain it, because the flag travels with the member.
+sent it, with either set of rules. A mutable reader without it matches and
+drops the samples that contain it, because the flag travels with the
+member. An optional must-understand member of the reader may be missing in
+the writer.
 
 From this directory, these commands check a delivered value and a rejection.
 
@@ -275,8 +279,9 @@ KeyErased). Their key sets may differ, a key member may exist on one side
 only, a string key may have a smaller bound if the QoS ignores bounds, and
 a discriminator may be a key on one side only. As for any enum member,
 `@try_construct` handles a literal the reader lacks. Only an explicit
-must-understand on the writer's member makes the reader require it. The
-[outside-key cases](key_mapping/outside-key.xml) check this in each
+must-understand makes such a member required: on the writer's member
+always, and on the reader's member with the XTypes 1.3 rules, the default.
+The [outside-key cases](key_mapping/outside-key.xml) check this in each
 position, with inherited key members and with key discriminators, and the
 same pairs as topic types as controls. A final struct in a sequence or as
 a member of an appendable or final struct is compared through its minimal

@@ -177,41 +177,52 @@ keylist needs a base of its own.
 
 ## Must-understand members
 
-Cyclone follows XTypes 1.4 Beta 1 rather than 1.3 for must-understand
-members of a struct. A must-understand member concerns a reader that
-receives a member it does not know, so the reader's type must have every
-must-understand member of the writer's type. A must-understand member of
-the reader may be missing in the writer, and the reader then gets its
-default value; 1.3 requires it on both sides. 1.3 also exempts all
-optional members, 1.4 Beta 1 only those of mutable types, where the flag
-travels with the member and the reader drops just the samples that contain
-it. In an appendable type the reader cannot see that the member was sent,
-so a writer type with an optional must-understand member that the reader
-lacks is not assignable.
+A must-understand member concerns a reader that receives a member it does
+not know, so the reader's type must have every must-understand member of
+the writer's type. XTypes 1.3 Table 19 exempts optional members from this,
+while the other column of the same table requires the reader to have a
+must-understand member whenever the writer's sample contains it, optional
+or not. Cyclone follows the latter, as XTypes 1.4 Beta 1 does: an optional
+member is exempt only in mutable types, where the flag travels with the
+member and the reader drops just the samples that contain it. In an
+appendable type the reader cannot see that the member was sent, so a
+writer type with an optional must-understand member that the reader lacks
+is not assignable. Cyclone DDS 11.1 and older accept such a pair.
+
+XTypes 1.3 also requires a non-optional must-understand member of the
+reader to exist in the writer. Cyclone does so by default, as do Cyclone
+DDS 11.1 and older and the other implementations that are known. With
+`Compatibility/AssignabilityRules` set to `xtypes-1.4-beta1`, Cyclone
+follows 1.4 Beta 1, which drops that requirement: nothing arrives that the
+reader could fail to understand, and the reader gets the default value of
+the member. A node with that setting matches such a pair while a node with
+the default, or an older version, does not, so the endpoints then match on
+one side only. The setting is described under union members below.
 Members that act as a key are required by the key rules regardless of the
-must-understand flag.
+must-understand flag, and a missing one is reported as a key mismatch.
 [DDS-XTypes 1.3, §7.2.4.4.8](https://www.omg.org/spec/DDS-XTypes/1.3/PDF#page=84)
 
 ## Union members
 
 For the names and ids of union members, Cyclone follows XTypes 1.3 by
 default, and XTypes 1.4 Beta 1 if `Compatibility/AssignabilityRules` is set
-to `xtypes-1.4-beta1`. 1.3 requires members with the same name to have the
-same id and vice versa, for every extensibility, and has no other rules for
-them. 1.4 Beta 1 keeps that for mutable unions only. In final and
-appendable unions, members with the same name may have different ids if
-both ids equal the member index (the position of the case, counting the
-discriminator as 0), as automatic ids do. So the cases of final and
-appendable unions can be reordered, and cases can be inserted into
-appendable unions; a final union still needs the same labels. In return, a
-label must select members with the same name, unless ignore_member_names is
-set, and with the same id, unless one of the ids equals its index; and
-members with the same id that is not their index must have assignable
-types. Labels of a default member are exempt from the per-label rule, as
-they do not change which member a value selects. The ids that
-`-f legacy-union-member-ids` assigns from 0 do not equal the index and so
-count as explicit; ids that follow an explicit `@id` continue from it and
-may equal their index.
+to `xtypes-1.4-beta1`; the same setting selects the rule for the
+must-understand members of the reader, see above. 1.3 requires members with
+the same name to have the same id and vice versa, for every extensibility,
+and has no other rules for them. 1.4 Beta 1 keeps that for mutable unions
+only. In final and appendable unions, members with the same name may have
+different ids if both ids equal the member index (the position of the case,
+counting the discriminator as 0), as automatic ids do. So the cases of
+final and appendable unions can be reordered, and cases can be inserted
+into appendable unions; a final union still needs the same labels. In
+return, a label must select members with the same name, unless
+ignore_member_names is set, and with the same id, unless one of the ids
+equals its index; and members with the same id that is not their index must
+have assignable types. Labels of a default member are exempt from the
+per-label rule, as they do not change which member a value selects. The ids
+that `-f legacy-union-member-ids` assigns from 0 do not equal the index and
+so count as explicit; ids that follow an explicit `@id` continue from it
+and may equal their index.
 [DDS-XTypes 1.3, §7.2.4.4.8](https://www.omg.org/spec/DDS-XTypes/1.3/PDF#page=84)
 
 The 1.3 rules accept unions in which the labels of two members were

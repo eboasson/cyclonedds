@@ -81,9 +81,11 @@ The default value is: `false`
 One of: xtypes-1.3, xtypes-1.4-beta1
 
 This option selects whether the assignability rules of XTypes 1.3 or those of XTypes 1.4 Beta 1 decide whether a reader and a writer with different types match, on the following points:
- * xtypes-1.3: members of two unions with the same name must have the same member id and vice versa, for every extensibility. Cyclone DDS 11.1 and older, and the other implementations that are known, follow these rules.
+ * xtypes-1.3: members of two unions with the same name must have the same member id and vice versa, for every extensibility, and a must-understand member of the reader's type that is not optional must exist in the writer's type. Cyclone DDS 11.1 and older, and the other implementations that are known, follow these rules.
 
- * xtypes-1.4-beta1: mutable unions keep that rule, but in final and appendable unions, members with the same name may have different ids if both ids equal the position of the case, counting from 1 for the first case, as automatic ids do, so that cases can be reordered, and inserted into appendable unions. In return, a label must select members with the same name in both unions, and with the same id unless one of the ids equals the position of its case, and members with the same id that is not their position must have assignable types.
+ * xtypes-1.4-beta1: mutable unions keep the rule for names and ids, but in final and appendable unions, members with the same name may have different ids if both ids equal the position of the case, counting from 1 for the first case, as automatic ids do, so that cases can be reordered, and inserted into appendable unions. In return, a label must select members with the same name in both unions, and with the same id unless one of the ids equals the position of its case, and members with the same id that is not their position must have assignable types. A must-understand member of the reader's type may be missing in the writer's type, and the reader then gets its default value.
+
+With either value, the reader's type must have every must-understand member of the writer's type, also an optional one unless the types are mutable, as in XTypes 1.4 Beta 1. XTypes 1.3 exempts optional members, and with an implementation that does so, such as Cyclone DDS 11.1 and older, a writer of an appendable type with an optional must-understand member and a reader without it match on one side only.
 
 Other differences between the two versions do not depend on this option: for example, prevent\_type\_widening always takes the reader's type as the wider type, as XTypes 1.3 does.
 
@@ -2231,7 +2233,7 @@ The categorisation of tracing output is incomplete and hence most of the verbosi
 The default value is: `none`
 <!--- generated from ddsi_config.h[9366bedbc147fc4413bef40ea9079c1a18a9ecf8] -->
 <!--- generated from ddsi_config.c[561f28a72b35f808c3c40c4474ad25d0cf06d532] -->
-<!--- generated from ddsi__cfgelems.h[7e33dce20f0a5f7f95333d7c50de6f5b40139394] -->
+<!--- generated from ddsi__cfgelems.h[4c73fb6e3413981ade6084f094d2015538309645] -->
 <!--- generated from cfgunits.h[05f093223fce107d24dd157ebaafa351dc9df752] -->
 <!--- generated from _confgen.h[0d0c4ad56ed540c14cf95528b997a82c698df662] -->
 <!--- generated from _confgen.c[f0cb14b75abca03c52b29273a2ef42ec1cf6f46d] -->

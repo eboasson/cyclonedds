@@ -5622,10 +5622,17 @@ static bool xt_is_assignable_from_struct (struct ddsi_domaingv *gv, struct xt_as
       xt_non_assignable_struct_member (context, DDSI_NONASSIGN_KEY_DIFFERS, t1, t2, m1->id, m1, i1, NULL, 0);
       goto struct_failed;
     }
-    /* Not applied to T1 members: XTypes 1.3 also requires a non-optional must_understand member of T1 to appear in T2. A
-       must-understand member concerns a reader that receives a member it does not know, which a member of T1 cannot be:
-       the writer does not send it, and the reader gives it its default value. XTypes 1.4 Beta 1 only requires the
-       must_understand members of T2. */
+    /* Rule (for T1 members), XTypes 1.3 only: a member of T1 that is not optional and for which must_understand is true
+       appears (i.e., has a corresponding member of the same member ID) in T2. XTypes 1.4 Beta 1 only requires the
+       must_understand members of T2: a must-understand member concerns a reader that receives a member it does not
+       know, which a member of T1 cannot be, as the writer does not send it and the reader gives it its default value.
+       Compatibility/AssignabilityRules selects which applies, 1.3 by default. */
+    if (gv->config.assignability_rules == DDSI_ASSIGNABILITY_RULES_XTYPES_1_3 &&
+        (m1->flags & DDS_XTypes_IS_MUST_UNDERSTAND) && !m1_opt && !match)
+    {
+      xt_non_assignable_struct_member (context, DDSI_NONASSIGN_STRUCT_MUST_UNDERSTAND, t1, t2, m1->id, m1, i1, NULL, 0);
+      goto struct_failed;
+    }
     /* Rules:
         - if T1 is appendable, then members with the same member_index have the same member ID, the same setting for the
           optional attribute and the T1 member type is strongly assignable from the T2 member type
@@ -5674,10 +5681,10 @@ static bool xt_is_assignable_from_struct (struct ddsi_domaingv *gv, struct xt_as
 
   /* Rules (for T2 members):
       - Members for which must_understand is true in T2 appear (i.e., have a corresponding member of the same member ID) in
-        T1, also if they are optional, unless the types are mutable (XTypes 1.4 Beta 1). XTypes 1.3 exempts all optional
-        members, but in an appendable or final type the reader cannot tell that the writer sent such a member, and it
-        would be lost silently. In a mutable type, the must-understand flag in the data lets the reader drop exactly the
-        samples that contain it.
+        T1, also if they are optional, unless the types are mutable (XTypes 1.4 Beta 1), whichever rules are selected.
+        XTypes 1.3 exempts all optional members, but in an appendable or final type the reader cannot tell that the writer
+        sent such a member, and it would be lost silently. In a mutable type, the must-understand flag in the data lets the
+        reader drop exactly the samples that contain it.
       - Members marked as key in either T1 or T2 appear (i.e., have a corresponding member of the same member ID) in both T1 and T2.
       - If T1 is final: ... [continued] in addition T1 and T2 have the same set of member IDs
     [Note that the key rule is checked here for T2 members only, in the loop above this was checked for T1 members]
