@@ -24,7 +24,8 @@ set(idl_test_sources
   pragma.c
   module.c
   forward.c
-  functions.c)
+  functions.c
+  visit.c)
 
 add_cunit_executable(cunit_idl ${idl_test_sources})
 

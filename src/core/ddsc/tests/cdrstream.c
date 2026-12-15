@@ -10337,6 +10337,37 @@ CU_Test (ddsc_cdrstream, nested_array_ops_validation)
 #undef NESTED_TC_OPS
 #undef NESTED_BYTES_BE
 #undef NESTED_BYTES
+/* idlc generates the ops written by hand above for the same types in IDL,
+   with the same key descriptors, so its output has the bytes they check */
+CU_Test (ddsc_cdrstream, nested_array_idlc_ops)
+{
+  static const struct {
+    const dds_topic_descriptor_t *desc;
+    const uint32_t *ops;
+    uint32_t nops;
+    const dds_key_descriptor_t *keys;
+  } tests[] = {
+#define T(n, k) { &CdrStreamNestedArrays_##n##_desc, nested_##n##_ops, NESTED_NOPS (nested_##n##_ops), k }
+    T (aoa_i, NULL), T (aoa_s, NULL), T (aoa_str, NULL), T (align, NULL),
+    T (opt, NULL), T (mut, NULL), T (key_o, nested_key_keys), T (key_i, nested_key_keys),
+    T (skip, nested_skip_keys)
+#undef T
+  };
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    tprintf ("%s\n", tests[i].desc->m_typename);
+    CU_ASSERT_EQ_FATAL (tests[i].desc->m_nops, tests[i].nops);
+    CU_ASSERT_MEMEQ (tests[i].desc->m_ops, tests[i].nops * sizeof (uint32_t), tests[i].ops, tests[i].nops * sizeof (uint32_t));
+    CU_ASSERT_EQ_FATAL (tests[i].desc->m_nkeys, tests[i].keys ? 1u : 0u);
+    if (tests[i].keys)
+    {
+      CU_ASSERT_STREQ (tests[i].desc->m_keys[0].m_name, tests[i].keys[0].m_name);
+      CU_ASSERT_EQ (tests[i].desc->m_keys[0].m_offset, tests[i].keys[0].m_offset);
+      CU_ASSERT_EQ (tests[i].desc->m_keys[0].m_idx, tests[i].keys[0].m_idx);
+    }
+  }
+}
+
 #undef NESTED_I64
 #undef NESTED_I32BE
 #undef NESTED_I32

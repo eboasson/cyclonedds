@@ -1251,9 +1251,8 @@ module TypeBuilderAggregateTryConstruct {
 // try-construct of arrays: that of the member, union case or sequence element
 // that holds an array goes on the array itself, the element flags in the
 // type object go on its elements. TRIM at the position of an array means TRIM
-// on its elements, and arrays of typedef'd arrays are flattened into one
-// array, the elements of which get the innermost element mode that is not
-// DISCARD.
+// on its elements. An array of typedef'd arrays is an array of arrays, each
+// level with its own ops and the element flags of its own type.
 module TypeBuilderArrayTryConstruct {
   @final struct s { string<4> a; long b; };
   @appendable enum e { E1, E2 };
@@ -1300,11 +1299,9 @@ module TypeBuilderArrayTryConstruct {
 };
 
 // An array of typedef'd arrays, with USE_DEFAULT for its elements and DISCARD
-// for the elements of the typedef'd array. The type information says that an
-// inner element that cannot be constructed gives the inner array its default
-// value. It is flattened into one array of the inner elements, so that only
-// that inner element gets its default value.
-module TypeBuilderArrayTcFlatten {
+// for the elements of the typedef'd array: an inner element that cannot be
+// constructed gives the inner array that contains it its default value.
+module TypeBuilderArrayTcNested {
   @appendable enum e { E1, E2 };
   @appendable enum ew { EW1, EW2, EW3 };
   typedef e ea @try_construct(DISCARD) [3];
@@ -1321,6 +1318,46 @@ module TypeBuilderNestedCollectionKey {
   @final struct inner { @key q2 z; long a; };
   @final struct t { @key long k; inner i; };
   @final struct tk { @key inner i; };
+};
+
+// Arrays of typedef'd arrays are arrays of arrays: an op for each array
+// type, the element of each level a typedef'd array, an alias of it, or the
+// innermost element type, and the try-construct modes of each level from
+// its own type. A multi-dimensional array is one array.
+module TypeBuilderNestedArrays {
+  @final struct s { long a; string<3> b; };
+  @appendable enum e { E1, E2, E3 };
+  typedef long i2[2];
+  typedef string<4> s2[2];
+  typedef e ea2[2];
+  typedef s st2[2];
+  typedef i2 i2b;
+  typedef i2 i2x3[3];
+  typedef s2 s2x3[3];
+  typedef sequence<long> q2[2];
+  typedef string<4> s2u @try_construct(USE_DEFAULT) [2];
+  @final struct aoa { i2 x1[3]; s2 x2[3]; ea2 x3[2]; st2 x4[2]; };
+  @final struct levels { i2b a[3]; i2x3 b[4]; i2 c[2][2]; i2x3 m; s2x3 n[2]; };
+  @final struct seqs { sequence<i2x3> a; q2 b[3]; sequence<s2, 3> c; };
+  @final union u switch (long) { case 1: i2 a[3]; case 2: @external i2 b[3]; case 3: s2 c[2]; };
+  @final struct tu { u x; };
+  @final struct key { @key i2x3 k; long v; };
+  @final struct keyarr { long v; @key s2 k[2]; };
+  @final struct inner { @key q2 z[2]; long a; };
+  @final struct nonkey { @key long k; inner i; };
+  @final struct opt { @optional i2 a[3]; @external i2 b[3]; long c; @optional long d; };
+  @appendable struct app { char c; i2 a[3]; s2 b[2]; };
+  @mutable struct mut { i2 a[3]; @optional s2 b[2]; long c; };
+  @final struct md { long md_i[3][2]; string<4> md_s[3][2]; };
+  @final struct tc {
+    s2u f1[3];
+    @try_construct(TRIM) s2 f2[3];
+    @try_construct(TRIM) s2x3 f3[2];
+    @try_construct(USE_DEFAULT) i2 f4[3];
+    s2 f5 @try_construct(USE_DEFAULT) [3];
+    @try_construct(USE_DEFAULT) s2 f6[3];
+    @try_construct(USE_DEFAULT) i2x3 f7[2];
+  };
 };
 
 // Union cases with labels declared out of order. The type information lists

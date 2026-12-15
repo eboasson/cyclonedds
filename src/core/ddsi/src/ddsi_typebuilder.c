@@ -776,8 +776,9 @@ static dds_return_t typebuilder_get_type_layout (struct typebuilder_layout_cache
    matching, and such a TRIM is built as DISCARD. That includes enums, which
    used to read it as USE_DEFAULT in some paths, and bitmasks, of which a
    reader keeps the known bits outside keys and discriminators anyway. TRIM
-   on an array applies to its innermost elements: the array itself gets
-   DISCARD and the elements get the mode passed down. */
+   on an array applies to its elements: the array itself gets DISCARD and
+   the elements get the mode passed down, and if they are arrays, their
+   elements in turn. */
 static enum typebuilder_try_construct typebuilder_tc_for (uint16_t flags, const struct ddsi_type *type, enum ddsi_xt_tc_role role)
 {
   switch (flags & (DDS_XTypes_TRY_CONSTRUCT1 | DDS_XTypes_TRY_CONSTRUCT2))
@@ -794,7 +795,8 @@ static enum typebuilder_try_construct typebuilder_tc_for (uint16_t flags, const 
   return TYPEBUILDER_TC_REJECT;
 }
 
-/* Whether a value with type TB_TYPE can fail to be constructed */
+/* Whether a value with type TB_TYPE can fail to be constructed. An array
+   can fail only if its elements can. */
 static bool typebuilder_may_fail_construction (const struct typebuilder_type *tb_type)
 {
   switch (tb_type->type_code)
@@ -803,6 +805,8 @@ static bool typebuilder_may_fail_construction (const struct typebuilder_type *tb
     case DDS_OP_VAL_8BY: case DDS_OP_VAL_16BY: case DDS_OP_VAL_WCHAR:
     case DDS_OP_VAL_STR: case DDS_OP_VAL_WSTR:
       return false;
+    case DDS_OP_VAL_ARR:
+      return typebuilder_may_fail_construction (tb_type->args.collection_args.element_type.type);
     default:
       return true;
   }
@@ -976,25 +980,21 @@ static dds_return_t typebuilder_add_type_metadata (struct typebuilder_data *tbd,
          sequence element that holds it, and its elements their element
          flags, with the rules that idlc applies (libidlc__descriptor.c,
          array_try_construct): TRIM at the position of an array means TRIM on
-         its elements, and arrays of typedef'd arrays are flattened into one
-         array, the elements of which get the innermost element mode that is
-         not DISCARD. */
+         its elements.
+
+         Only the bounds of this array type make up its length: one array
+         type with several bounds is one array, but an array of arrays,
+         whether through an alias or not, is an array of which the elements
+         are arrays (XTypes 1.3, 7.2.2.4.2 and Table 7). Its elements get ops
+         of their own, and their own DHEADER in XCDR2 unless their elements
+         are primitive (7.4.3.5). */
       uint32_t bound = 1;
-      enum typebuilder_try_construct elem_tc = (tc == TYPEBUILDER_TC_TRIM) ? TYPEBUILDER_TC_TRIM : TYPEBUILDER_TC_DISCARD;
-      const struct ddsi_type *arr_type = type;
-      const struct ddsi_type *el_type;
-      while (true)
-      {
-        for (uint32_t n = 0; n < arr_type->xt._u.array.bounds._length; n++)
-          bound *= arr_type->xt._u.array.bounds._buffer[n];
-        el_type = type_unalias (arr_type->xt._u.array.c.element_type);
-        const enum typebuilder_try_construct el_tc = typebuilder_tc_for (arr_type->xt._u.array.c.element_flags, el_type, DDSI_XT_TC_ELEMENT);
-        if (el_tc != TYPEBUILDER_TC_DISCARD)
-          elem_tc = el_tc;
-        if (el_type->xt._d != DDS_XTypes_TK_ARRAY)
-          break;
-        arr_type = el_type;
-      }
+      for (uint32_t n = 0; n < type->xt._u.array.bounds._length; n++)
+        bound *= type->xt._u.array.bounds._buffer[n];
+      const struct ddsi_type *el_type = type->xt._u.array.c.element_type;
+      enum typebuilder_try_construct elem_tc = typebuilder_tc_for (type->xt._u.array.c.element_flags, el_type, DDSI_XT_TC_ELEMENT);
+      if (tc == TYPEBUILDER_TC_TRIM && elem_tc == TYPEBUILDER_TC_DISCARD)
+        elem_tc = TYPEBUILDER_TC_TRIM;
 
       tb_type->type_code = DDS_OP_VAL_ARR;
       tb_type->args.collection_args.bound = bound;

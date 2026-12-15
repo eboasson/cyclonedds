@@ -13,4 +13,21 @@ module CdrStreamNestedArrays {
   // the C type of the sequence in the typedef has no name of its own
   typedef sequence<long> q2[2];
   @final struct sq { sequence<q2> y; };
+
+  // Arrays of typedef'd arrays, for which idlc generates the ops that the
+  // cdrstream tests write by hand
+  typedef long i2[2];
+  typedef octet o2[2];
+  typedef long long l2[2];
+  typedef string<4> s2[2];
+  typedef string p2[2];
+  @final struct aoa_i { i2 x1[3]; };
+  @final struct aoa_s { s2 x1[3]; };
+  @final struct aoa_str { p2 x1[3]; };
+  @final struct align { char c; l2 x[2]; };
+  @final struct opt { i2 x[3]; @optional long z; };
+  @mutable struct mut { long a; i2 x[3]; };
+  @final struct key_o { long v; @key o2 k[2]; };
+  @final struct key_i { long v; @key i2 k[2]; };
+  @final struct skip { s2 s[3]; i2 x[3]; @key long id; };
 };

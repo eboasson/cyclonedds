@@ -162,9 +162,16 @@ CU_TheoryDataPoints (ddsc_typebuilder, topic_desc) = {
                  &TypeBuilderArrayTryConstruct_t_desc, &TypeBuilderArrayTryConstruct_q_desc,
                  &TypeBuilderArrayTryConstruct_qt_desc, &TypeBuilderArrayTryConstruct_u_desc,
                  &TypeBuilderArrayTryConstruct_tu_desc, &TypeBuilderArrayTryConstruct_ut_desc,
-                 &TypeBuilderArrayTcFlatten_s_desc,
+                 &TypeBuilderArrayTcNested_s_desc,
                  &TypeBuilderNestedCollectionKey_inner_desc, &TypeBuilderNestedCollectionKey_t_desc,
                  &TypeBuilderNestedCollectionKey_tk_desc,
+                 &TypeBuilderNestedArrays_aoa_desc, &TypeBuilderNestedArrays_levels_desc,
+                 &TypeBuilderNestedArrays_seqs_desc, &TypeBuilderNestedArrays_tu_desc,
+                 &TypeBuilderNestedArrays_key_desc, &TypeBuilderNestedArrays_keyarr_desc,
+                 &TypeBuilderNestedArrays_inner_desc, &TypeBuilderNestedArrays_nonkey_desc,
+                 &TypeBuilderNestedArrays_opt_desc, &TypeBuilderNestedArrays_app_desc,
+                 &TypeBuilderNestedArrays_mut_desc, &TypeBuilderNestedArrays_md_desc,
+                 &TypeBuilderNestedArrays_tc_desc,
                  &TypeBuilderExternalArrayCases_t_desc,
                  &TypeBuilderUnionLabelOrder_ul_desc, &TypeBuilderUnionLabelOrder_uu_desc,
                  &TypeBuilderUnionLabelOrder_us_desc, &TypeBuilderUnionLabelOrder_ue_desc,
@@ -1603,8 +1610,9 @@ CU_Test (ddsc_typebuilder, unbounded_trim, .init = typebuilder_init, .fini = typ
 
 /* The try-construct bits that idlc sets in the ops of members, union cases
    and elements of struct and union type and of unbounded sequences (the
-   topic_desc test checks the type builder does the same) */
-struct aggr_tc_op { const char *what; uint32_t op, type, subtype, arg, tc; };
+   topic_desc test checks the type builder does the same). For an array of
+   arrays, also the subtype and bits of the op of its elements. */
+struct aggr_tc_op { const char *what; uint32_t op, type, subtype, arg, tc, inner_subtype, inner_tc; };
 
 static void check_aggr_tc_ops (const dds_topic_descriptor_t *desc, const struct aggr_tc_op *exp, size_t nexp)
 {
@@ -1628,6 +1636,15 @@ static void check_aggr_tc_ops (const dds_topic_descriptor_t *desc, const struct 
       // the offset in a JEQ4 to the ops of the case overlaps the subtype bits
       const uint32_t mask = (exp[k].op == DDS_OP_JEQ4) ? (DDS_OP_FLAG_TYPE_TC_DEF | DDS_OP_FLAG_TYPE_TC_TRIM) : tc_ops;
       CU_ASSERT_EQ (insn & mask, exp[k].tc);
+      if (exp[k].op == DDS_OP_ADR && exp[k].type == DDS_OP_VAL_ARR && exp[k].subtype == DDS_OP_VAL_ARR)
+      {
+        // the ops of the elements of an array of arrays follow those of the array
+        const uint32_t inner = desc->m_ops[i + (uint32_t) DDS_OP_ADR_JSR (desc->m_ops[i + 3])];
+        CU_ASSERT_EQ (DDS_OP (inner), DDS_OP_ADR);
+        CU_ASSERT_EQ (DDS_OP_TYPE (inner), DDS_OP_VAL_ARR);
+        CU_ASSERT_EQ (DDS_OP_SUBTYPE (inner), exp[k].inner_subtype);
+        CU_ASSERT_EQ (inner & tc_ops, exp[k].inner_tc);
+      }
       found = true;
     }
     CU_ASSERT (found);
@@ -1679,8 +1696,9 @@ CU_Test (ddsc_typebuilder, aggregate_try_construct_ops)
 /* The try-construct bits that idlc sets in the ops of arrays: the mode of the
    member, union case or sequence element on the array, and the mode of the
    elements as the subtype mode (the topic_desc test checks the type builder
-   does the same). Arrays of typedef'd arrays are flattened: their elements
-   get the innermost element mode that is not DISCARD. */
+   does the same). An array of typedef'd arrays is an array of arrays: the
+   mode of its elements goes on the op of the inner array, and the element
+   mode of the typedef as the subtype mode of the inner array. */
 CU_Test (ddsc_typebuilder, array_try_construct_ops)
 {
 #define T(m) offsetof (TypeBuilderArrayTryConstruct_t, m)
@@ -1690,7 +1708,8 @@ CU_Test (ddsc_typebuilder, array_try_construct_ops)
 #define TRIM DDS_OP_FLAG_TYPE_TC_TRIM
 #define SUBDEF DDS_OP_FLAG_SUBTYPE_TC_DEF
 #define SUBTRIM DDS_OP_FLAG_SUBTYPE_TC_TRIM
-#define ARR(what, sub, off, tc) { what, DDS_OP_ADR, DDS_OP_VAL_ARR, DDS_OP_VAL_##sub, off, tc }
+#define ARR(what, sub, off, tc) { what, DDS_OP_ADR, DDS_OP_VAL_ARR, DDS_OP_VAL_##sub, off, tc, 0, 0 }
+#define AOA(what, off, tc, inner_sub, inner_tc) { what, DDS_OP_ADR, DDS_OP_VAL_ARR, DDS_OP_VAL_ARR, off, tc, DDS_OP_VAL_##inner_sub, inner_tc }
   static const struct aggr_tc_op exp_t[] = {
     ARR ("member annotation, also for the elements", BST, T(f1), DEF | SUBDEF),
     ARR ("element annotation", BST, T(f2), SUBDEF),
@@ -1703,13 +1722,13 @@ CU_Test (ddsc_typebuilder, array_try_construct_ops)
     ARR ("typedef'd array, both", BST, T(f9), DEF | SUBTRIM),
     ARR ("structs", STU, T(f10), DEF | SUBDEF),
     ARR ("primitives cannot fail", 4BY, T(f11), 0),
-    ARR ("array of typedef'd arrays", BST, T(f12), DEF | SUBDEF),
-    ARR ("array of typedef'd arrays, trim", BST, T(f13), SUBTRIM),
-    ARR ("array of typedef'd arrays, inner discard", ENU, T(f14), SUBDEF),
-    ARR ("array of typedef'd arrays, discard", ENU, T(f15), 0),
+    AOA ("array of typedef'd arrays", T(f12), DEF, BST, DEF),
+    AOA ("array of typedef'd arrays, trim", T(f13), 0, BST, SUBTRIM),
+    AOA ("array of typedef'd arrays, inner discard", T(f14), 0, ENU, DEF),
+    AOA ("array of typedef'd arrays, discard", T(f15), 0, ENU, 0),
     ARR ("typedef'd array of sequences", BSQ, T(f16), DEF),
     ARR ("typedef'd array of sequences, trim", BSQ, T(f17), SUBTRIM),
-    ARR ("array of typedef'd arrays of sequences", BSQ, T(f18), SUBDEF),
+    AOA ("array of typedef'd arrays of sequences", T(f18), 0, BSQ, DEF),
     { "declarator without dimensions", DDS_OP_ADR, DDS_OP_VAL_BST, 0, T(f19), TRIM },
     ARR ("declarator with dimensions", BST, T(f20), SUBTRIM),
     ARR ("typedef'd array, use_default in the typedef", BST, T(f21), SUBDEF)
@@ -1732,6 +1751,7 @@ CU_Test (ddsc_typebuilder, array_try_construct_ops)
     ARR ("case, trim", BST, U, SUBTRIM),
     ARR ("case, trim and element annotation", BSQ, U, SUBDEF)
   };
+#undef AOA
 #undef ARR
 #undef SUBTRIM
 #undef SUBDEF
@@ -1759,13 +1779,67 @@ CU_Test (ddsc_typebuilder, array_try_construct_ops)
   }
 }
 
+/* The try-construct bits of arrays of typedef'd arrays, level by level: the
+   mode of the member on the outer array, the element mode of the outer array
+   on the inner one, and the element mode of the typedef on its elements.
+   TRIM on the member trims the innermost elements only, and USE_DEFAULT has
+   no effect on arrays of primitives at any level. */
+CU_Test (ddsc_typebuilder, nested_array_try_construct_ops)
+{
+#define T(m) offsetof (TypeBuilderNestedArrays_tc, m)
+#define DEF DDS_OP_FLAG_TYPE_TC_DEF
+#define SUBDEF DDS_OP_FLAG_SUBTYPE_TC_DEF
+#define SUBTRIM DDS_OP_FLAG_SUBTYPE_TC_TRIM
+#define AOA(what, off, tc, inner_sub, inner_tc) { what, DDS_OP_ADR, DDS_OP_VAL_ARR, DDS_OP_VAL_ARR, off, tc, DDS_OP_VAL_##inner_sub, inner_tc }
+  static const struct aggr_tc_op exp[] = {
+    AOA ("use_default in the typedef", T(f1), 0, BST, SUBDEF),
+    AOA ("trim on the member", T(f2), 0, BST, SUBTRIM),
+    AOA ("trim on the member, three levels", T(f3), 0, ARR, 0),
+    AOA ("primitives cannot fail", T(f4), 0, 4BY, 0),
+    AOA ("element use_default", T(f5), 0, BST, DEF),
+    AOA ("member use_default, also for the elements", T(f6), DEF, BST, DEF),
+    AOA ("primitives cannot fail, three levels", T(f7), 0, ARR, 0)
+  };
+#undef AOA
+#undef SUBTRIM
+#undef SUBDEF
+#undef DEF
+#undef T
+  check_aggr_tc_ops (&TypeBuilderNestedArrays_tc_desc, exp, sizeof (exp) / sizeof (exp[0]));
+
+  /* the innermost elements of the three-level arrays */
+  const uint32_t *ops = TypeBuilderNestedArrays_tc_desc.m_ops;
+  const uint32_t tc_ops = DDS_OP_FLAG_TYPE_TC_DEF | DDS_OP_FLAG_TYPE_TC_TRIM | DDS_OP_FLAG_SUBTYPE_TC_DEF | DDS_OP_FLAG_SUBTYPE_TC_TRIM;
+  uint32_t n = 0;
+  for (uint32_t i = 0; i + 1 < TypeBuilderNestedArrays_tc_desc.m_nops; i++)
+  {
+    if (DDS_OP (ops[i]) != DDS_OP_ADR || (ops[i + 1] != offsetof (TypeBuilderNestedArrays_tc, f3) && ops[i + 1] != offsetof (TypeBuilderNestedArrays_tc, f7)))
+      continue;
+    const uint32_t middle = i + (uint32_t) DDS_OP_ADR_JSR (ops[i + 3]);
+    const uint32_t innermost = middle + (uint32_t) DDS_OP_ADR_JSR (ops[middle + 3]);
+    CU_ASSERT_EQ (ops[middle + 2], 3u);
+    CU_ASSERT_EQ (ops[innermost + 2], 2u);
+    if (ops[i + 1] == offsetof (TypeBuilderNestedArrays_tc, f3))
+      CU_ASSERT_EQ (ops[innermost], DDS_OP_ADR | DDS_OP_TYPE_ARR | DDS_OP_SUBTYPE_BST | DDS_OP_FLAG_SUBTYPE_TC_TRIM);
+    else
+      CU_ASSERT_EQ (ops[innermost] & tc_ops, 0u);
+    n++;
+  }
+  CU_ASSERT_EQ (n, 2u);
+
+  struct dds_cdrstream_desc desc;
+  CU_ASSERT_EQ (dds_cdrstream_desc_from_topic_desc (&desc, &TypeBuilderNestedArrays_tc_desc), DDS_RETCODE_OK);
+  dds_cdrstream_desc_fini (&desc, &dds_cdrstream_default_allocator);
+}
+
 /* The forms in which received types carry the try-construct of an array of
    bounded strings: older idlc publishes a member TRIM on the member and on
    the elements, a dynamic or XML type on the member only, and newer idlc on
    the elements only. All three trim the elements. USE_DEFAULT on the member
-   applies to the array as a whole, on the elements to each element. Arrays
-   of arrays are flattened, and their elements get the innermost element mode
-   that is not DISCARD. */
+   applies to the array as a whole, on the elements to each element. An
+   array of arrays has ops for each level, also when the inner array is
+   anonymous, and the element mode of the outer array is the mode of the
+   inner array. */
 CU_Test (ddsc_typebuilder, array_published_forms, .init = typebuilder_init, .fini = typebuilder_fini)
 {
   struct ddsi_domaingv *gv = get_domaingv (g_participant);
@@ -1778,20 +1852,21 @@ CU_Test (ddsc_typebuilder, array_published_forms, .init = typebuilder_init, .fin
     const char *name;
     uint16_t member_flags, element_flags, inner_element_flags;
     bool nested, primitive;
-    uint32_t ops_tc;
+    uint32_t ops_tc, inner_ops_tc;
   } members[] = {
-    { "older_idlc_trim", trim, trim, 0, false, false, subtrim },
-    { "xml_trim", trim, discard, 0, false, false, subtrim },
-    { "idlc_trim", discard, trim, 0, false, false, subtrim },
-    { "member_use_default", use_default, discard, 0, false, false, def },
-    { "element_use_default", discard, use_default, 0, false, false, subdef },
-    { "both_use_default", use_default, use_default, 0, false, false, def | subdef },
-    { "use_default_trim", use_default, trim, 0, false, false, def | subtrim },
-    { "trim_use_default", trim, use_default, 0, false, false, subdef },
-    { "primitives", use_default, use_default, 0, false, true, 0 },
-    { "nested_inner_discard", discard, use_default, discard, true, false, subdef },
-    { "nested_inner_trim", use_default, use_default, trim, true, false, def | subtrim },
-    { "nested_member_trim", trim, discard, discard, true, false, subtrim }
+    { "older_idlc_trim", trim, trim, 0, false, false, subtrim, 0 },
+    { "xml_trim", trim, discard, 0, false, false, subtrim, 0 },
+    { "idlc_trim", discard, trim, 0, false, false, subtrim, 0 },
+    { "member_use_default", use_default, discard, 0, false, false, def, 0 },
+    { "element_use_default", discard, use_default, 0, false, false, subdef, 0 },
+    { "both_use_default", use_default, use_default, 0, false, false, def | subdef, 0 },
+    { "use_default_trim", use_default, trim, 0, false, false, def | subtrim, 0 },
+    { "trim_use_default", trim, use_default, 0, false, false, subdef, 0 },
+    { "primitives", use_default, use_default, 0, false, true, 0, 0 },
+    { "nested_inner_discard", discard, use_default, discard, true, false, 0, def },
+    { "nested_inner_trim", use_default, use_default, trim, true, false, def, def | subtrim },
+    { "nested_member_trim", trim, discard, discard, true, false, 0, subtrim },
+    { "nested_primitives", use_default, use_default, use_default, true, true, 0, 0 }
   };
   enum { NMEMBERS = sizeof (members) / sizeof (members[0]) };
   struct DDS_XTypes_TypeIdentifier inner[NMEMBERS], outer[NMEMBERS];
@@ -1830,9 +1905,22 @@ CU_Test (ddsc_typebuilder, array_published_forms, .init = typebuilder_init, .fin
       continue;
     tprintf ("member %s ops 0x%08"PRIx32"\n", members[n].name, generated.m_ops[i]);
     CU_ASSERT_EQ (DDS_OP_TYPE (generated.m_ops[i]), DDS_OP_VAL_ARR);
-    // flattened
-    CU_ASSERT_EQ (generated.m_ops[i + 2], members[n].nested ? 4u : 2u);
+    CU_ASSERT_EQ (generated.m_ops[i + 2], 2u);
     CU_ASSERT_EQ (generated.m_ops[i] & tc_ops, members[n].ops_tc);
+    if (members[n].nested)
+    {
+      // the ops of the inner array follow, and the next member follows those
+      CU_ASSERT_EQ_FATAL (DDS_OP_SUBTYPE (generated.m_ops[i]), DDS_OP_VAL_ARR);
+      const uint32_t inner_op = i + (uint32_t) DDS_OP_ADR_JSR (generated.m_ops[i + 3]);
+      tprintf ("member %s inner ops 0x%08"PRIx32"\n", members[n].name, generated.m_ops[inner_op]);
+      CU_ASSERT_EQ (DDS_OP (generated.m_ops[inner_op]), DDS_OP_ADR);
+      CU_ASSERT_EQ (DDS_OP_TYPE (generated.m_ops[inner_op]), DDS_OP_VAL_ARR);
+      CU_ASSERT_EQ (DDS_OP_SUBTYPE (generated.m_ops[inner_op]), members[n].primitive ? DDS_OP_VAL_4BY : DDS_OP_VAL_BST);
+      CU_ASSERT_EQ (generated.m_ops[inner_op + 1], 0u);
+      CU_ASSERT_EQ (generated.m_ops[inner_op + 2], 2u);
+      CU_ASSERT_EQ (generated.m_ops[inner_op] & tc_ops, members[n].inner_ops_tc);
+      i += (uint32_t) DDS_OP_ADR_JMP (generated.m_ops[i + 3]) - 1;
+    }
     n++;
   }
   CU_ASSERT_EQ (n, NMEMBERS);
@@ -1845,33 +1933,34 @@ CU_Test (ddsc_typebuilder, array_published_forms, .init = typebuilder_init, .fin
   ddsi_type_unref (gv, struct_type);
 }
 
-/* The one case in which a reader is more lenient than the type information:
-   an array of typedef'd arrays, with USE_DEFAULT for the outer elements and
-   DISCARD for the inner ones. The type information gives an inner array with
-   an element that cannot be constructed its default value. The ops flatten
-   the arrays into one, the elements of which get USE_DEFAULT, so that only
-   the inner element that cannot be constructed gets its default value. */
-CU_Test (ddsc_typebuilder, array_tc_flatten)
+/* An array of typedef'd arrays, with USE_DEFAULT for the outer elements and
+   DISCARD for the inner ones: an inner element that cannot be constructed
+   gives the inner array that contains it its default value, as the type
+   information says. The inner array is an element of the outer one, with
+   ops of its own. */
+CU_Test (ddsc_typebuilder, array_tc_nested)
 {
   const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
   static const struct aggr_tc_op exp[] = {
-    { "flattened, element use_default only", DDS_OP_ADR, DDS_OP_VAL_ARR, DDS_OP_VAL_ENU, offsetof (TypeBuilderArrayTcFlatten_s, b), DDS_OP_FLAG_SUBTYPE_TC_DEF }
+    { "nested, use_default on the inner array", DDS_OP_ADR, DDS_OP_VAL_ARR, DDS_OP_VAL_ARR, offsetof (TypeBuilderArrayTcNested_s, b), 0, DDS_OP_VAL_ENU, DDS_OP_FLAG_TYPE_TC_DEF }
   };
-  check_aggr_tc_ops (&TypeBuilderArrayTcFlatten_s_desc, exp, sizeof (exp) / sizeof (exp[0]));
-  const uint32_t *op = TypeBuilderArrayTcFlatten_s_desc.m_ops;
+  check_aggr_tc_ops (&TypeBuilderArrayTcNested_s_desc, exp, sizeof (exp) / sizeof (exp[0]));
+  const uint32_t *op = TypeBuilderArrayTcNested_s_desc.m_ops;
   CU_ASSERT_EQ_FATAL (DDS_OP (op[0]), DDS_OP_ADR);
-  CU_ASSERT_EQ (op[2], 6);
+  CU_ASSERT_EQ (op[2], 2);
+  CU_ASSERT_EQ (op[op[3] & 0xffff], DDS_OP_ADR | DDS_OP_TYPE_ARR | DDS_OP_SUBTYPE_ENU | (2 << DDS_OP_FLAG_SZ_SHIFT) | DDS_OP_FLAG_TYPE_TC_DEF);
+  CU_ASSERT_EQ (op[(op[3] & 0xffff) + 2], 3);
 
   struct dds_cdrstream_desc rdesc, wdesc;
-  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&rdesc, &TypeBuilderArrayTcFlatten_s_desc), DDS_RETCODE_OK);
-  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&wdesc, &TypeBuilderArrayTcFlatten_sw_desc), DDS_RETCODE_OK);
-  static const TypeBuilderArrayTcFlatten_sw w = { .b = {
-    { TypeBuilderArrayTcFlatten_EW2, TypeBuilderArrayTcFlatten_EW3, TypeBuilderArrayTcFlatten_EW2 },
-    { TypeBuilderArrayTcFlatten_EW2, TypeBuilderArrayTcFlatten_EW1, TypeBuilderArrayTcFlatten_EW2 }
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&rdesc, &TypeBuilderArrayTcNested_s_desc), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&wdesc, &TypeBuilderArrayTcNested_sw_desc), DDS_RETCODE_OK);
+  static const TypeBuilderArrayTcNested_sw w = { .b = {
+    { TypeBuilderArrayTcNested_EW2, TypeBuilderArrayTcNested_EW3, TypeBuilderArrayTcNested_EW2 },
+    { TypeBuilderArrayTcNested_EW2, TypeBuilderArrayTcNested_EW1, TypeBuilderArrayTcNested_EW2 }
   } };
-  static const TypeBuilderArrayTcFlatten_e exp_r[2][3] = {
-    { TypeBuilderArrayTcFlatten_E2, TypeBuilderArrayTcFlatten_E1, TypeBuilderArrayTcFlatten_E2 },
-    { TypeBuilderArrayTcFlatten_E2, TypeBuilderArrayTcFlatten_E1, TypeBuilderArrayTcFlatten_E2 }
+  static const TypeBuilderArrayTcNested_e exp_r[2][3] = {
+    { TypeBuilderArrayTcNested_E1, TypeBuilderArrayTcNested_E1, TypeBuilderArrayTcNested_E1 },
+    { TypeBuilderArrayTcNested_E2, TypeBuilderArrayTcNested_E1, TypeBuilderArrayTcNested_E2 }
   };
   static const enum dds_cdr_enc_version versions[] = { DDSI_RTPS_CDR_ENC_VERSION_1, DDSI_RTPS_CDR_ENC_VERSION_2 };
   for (size_t v = 0; v < sizeof (versions) / sizeof (versions[0]); v++)
@@ -1882,7 +1971,7 @@ CU_Test (ddsc_typebuilder, array_tc_flatten)
     CU_ASSERT_FATAL (dds_stream_write_sample (&os, a, &w, &wdesc));
     uint32_t size;
     CU_ASSERT_EQ_FATAL (dds_stream_normalize (os.m_buffer, os.m_index, false, versions[v], &rdesc, false, &size), DDS_STREAM_NORMALIZE_SUCCESS);
-    TypeBuilderArrayTcFlatten_s r;
+    TypeBuilderArrayTcNested_s r;
     memset (&r, 0xff, sizeof (r));
     dds_istream_t is;
     dds_istream_init_well_formed (&is, size, os.m_buffer, versions[v]);

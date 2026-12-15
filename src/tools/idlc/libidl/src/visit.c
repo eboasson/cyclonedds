@@ -206,10 +206,17 @@ idl_visit(
         stack.flags[stack.depth - 1] |=  revisit[ ((unsigned)ret & revisit[NO]) != 0 ];
       }
 
-      if (ret & IDL_VISIT_TYPE_SPEC) {
+      if (ret & (IDL_VISIT_TYPE_SPEC|IDL_VISIT_ARRAY_ELEMENT)) {
+        if (ret & IDL_VISIT_ARRAY_ELEMENT) {
+          if (!idl_is_array(node))
+            node = idl_strip(idl_type_spec(node), IDL_STRIP_ALIASES|IDL_STRIP_FORWARD);
+          assert(idl_is_array(node));
+          node = idl_strip(idl_type_spec(node), IDL_STRIP_ALIASES|IDL_STRIP_FORWARD);
+        } else {
           node = idl_type_spec(node);
-        if (ret & IDL_VISIT_UNALIAS_TYPE_SPEC)
-          node = idl_strip(node, IDL_STRIP_ALIASES|IDL_STRIP_ALIASES_ARRAY);
+          if (ret & IDL_VISIT_UNALIAS_TYPE_SPEC)
+            node = idl_strip(node, IDL_STRIP_ALIASES|IDL_STRIP_ALIASES_ARRAY);
+        }
         assert(node);
         if (!push(&stack, node))
           goto err_push;

@@ -157,7 +157,7 @@ struct stack_type {
   struct constructed_type *ctype;
   uint32_t offset;
   uint32_t next_label, labels;
-  /* for an array: the try-construct mode of its (innermost) elements */
+  /* for an array: the try-construct mode of its elements */
   idl_try_construct_t elem_try_construct;
 };
 

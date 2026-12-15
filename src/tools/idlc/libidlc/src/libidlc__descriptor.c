@@ -296,6 +296,19 @@ stash_single(
   return stash_instruction(pstate, instructions, index, &inst);
 }
 
+/* Whether the elements of the array that NODE denotes are arrays, and if so
+   their type in *ELEMENT, without stripping the alias that names them. NODE
+   is an array declarator, or a declarator of which the type is an alias of
+   an array. */
+static bool array_element_is_array(const void *node, const idl_type_spec_t **element)
+{
+  const idl_type_spec_t *array = idl_is_array(node) ? node : idl_strip(idl_type_spec(node), IDL_STRIP_ALIASES|IDL_STRIP_FORWARD);
+  if (!idl_is_array(array))
+    return false;
+  *element = idl_type_spec(array);
+  return idl_is_array(idl_strip(*element, IDL_STRIP_ALIASES|IDL_STRIP_FORWARD));
+}
+
 static idl_retcode_t
 stash_member_size(
   const idl_pstate_t *pstate, struct instructions *instructions, uint32_t index, const void *node, bool ext)
@@ -331,6 +344,11 @@ stash_member_size(
       if (IDL_PRINT(&inst.data.size.type, print_type, type_spec) < 0)
         goto err_type;
     }
+  } else if (array_element_is_array(node, &type_spec)) {
+    /* An array of a typedef'd array is an array of arrays: the size of its
+       elements is that of the typedef, or of an alias of it */
+    if (IDL_PRINT(&inst.data.size.type, print_type, type_spec) < 0)
+      goto err_type;
   } else {
     const idl_type_spec_t *array = NULL;
     bool arr_of_seq = false;
@@ -714,16 +732,12 @@ static void array_try_construct (idl_try_construct_t position, idl_try_construct
   }
 }
 
-/* The mode of the elements of array declarator DECLARATOR in the ops, given
-   the mode ELEM_TC of the elements of the array of which they are the
-   elements, or DISCARD if there is none. The ops flatten arrays of typedef'd
-   arrays into one array, which leaves no op for the inner arrays, so an
-   element mode of DISCARD takes that of the enclosing level. With
-   USE_DEFAULT for elements that are arrays of strings with DISCARD, a string
-   that cannot be constructed then gets its default value, rather than the
-   inner array that contains it. Keeping the inner arrays apart in the ops
-   would change the XCDR2 representation, which has a single DHEADER for the
-   flattened array. */
+/* The mode of the elements of array declarator DECLARATOR in the ops. An
+   array of typedef'd arrays has an op for each level, each with the element
+   mode of its own declarator, so ELEM_TC is DISCARD. When the levels are
+   flattened into one array instead, which leaves no op for the inner arrays,
+   ELEM_TC is the element mode of the enclosing level, which an element mode
+   of DISCARD then takes. */
 static idl_try_construct_t array_element_try_construct (const idl_declarator_t *declarator, idl_try_construct_t elem_tc)
 {
   const idl_try_construct_t tc = idl_array_element_try_construct (declarator);
@@ -732,10 +746,13 @@ static idl_try_construct_t array_element_try_construct (const idl_declarator_t *
 
 /* Whether a value of type TYPE_SPEC can fail to be constructed. A
    try-construct mode on an array of values that cannot has no effect, and
-   leaving it out keeps arrays of primitives eligible for copying the data. */
+   leaving it out keeps arrays of primitives eligible for copying the data.
+   An array can fail only if its elements can. */
 static bool may_fail_construction (const idl_type_spec_t *type_spec)
 {
   type_spec = idl_strip (type_spec, IDL_STRIP_ALIASES|IDL_STRIP_FORWARD);
+  if (idl_is_array (type_spec))
+    return may_fail_construction (idl_type_spec (type_spec));
   if (idl_is_base_type (type_spec))
     return false;
   if (idl_is_xstring (type_spec))
@@ -2036,28 +2053,18 @@ emit_array(
   uint32_t dims = 1;
   idl_try_construct_t elem_tc;
 
-  if (idl_is_array(node)) {
-    if (!idl_array_size(node, &dims))
-      return IDL_RETCODE_BAD_PARAMETER;
-    elem_tc = array_element_try_construct(node, IDL_DISCARD);
-    type_spec = idl_strip(idl_type_spec(node), IDL_STRIP_FORWARD);
-  } else {
-    type_spec = idl_strip(idl_type_spec(node), IDL_STRIP_ALIASES|IDL_STRIP_FORWARD);
-    assert(idl_is_array(type_spec));
-    if (!idl_array_size(type_spec, &dims))
-      return IDL_RETCODE_BAD_PARAMETER;
-    elem_tc = array_element_try_construct(type_spec, IDL_DISCARD);
-    type_spec = idl_type_spec(type_spec);
-  }
-
-  /* resolve aliases, squash multi-dimensional arrays */
-  for (; idl_is_alias(type_spec); type_spec = idl_type_spec(type_spec)) {
-    if (!idl_is_array(type_spec))
-      continue;
-    if (!idl_multiply_by_array_size(type_spec, &dims))
-      return IDL_RETCODE_BAD_PARAMETER;
-    elem_tc = array_element_try_construct(type_spec, elem_tc);
-  }
+  /* One ARR op for each array type: a multi-dimensional array is one array,
+     but an array of a typedef'd array is an array of arrays (XTypes 1.3,
+     7.2.2.4.2 and Table 7), and its elements are serialized as arrays of
+     their own (7.4.3.5), with a DHEADER in XCDR2 unless their elements are
+     primitive. The element is visited as an array of its own then, with the
+     typedef declarator as its node. */
+  const idl_declarator_t *array = idl_is_array(node) ? node : idl_strip(idl_type_spec(node), IDL_STRIP_ALIASES|IDL_STRIP_FORWARD);
+  assert(idl_is_array(array));
+  if (!idl_array_size(array, &dims))
+    return IDL_RETCODE_BAD_PARAMETER;
+  elem_tc = array_element_try_construct(array, IDL_DISCARD);
+  type_spec = idl_strip(idl_type_spec(array), IDL_STRIP_ALIASES|IDL_STRIP_FORWARD);
 
   simple = (idl_mask(type_spec) & (IDL_BASE_TYPE|IDL_STRING|IDL_WSTRING|IDL_ENUM|IDL_BITMASK)) != 0;
 
@@ -2097,9 +2104,10 @@ emit_array(
     idl_try_construct_t tc = IDL_DISCARD, arr_tc;
     struct field *field = NULL;
 
-    /* type definitions do not introduce a field */
+    /* type definitions do not introduce a field: they are the element of a
+       sequence or of an array */
     if (idl_is_alias(node))
-      assert(idl_is_sequence(stype->node));
+      assert(idl_is_sequence(stype->node) || idl_is_declarator(stype->node));
     else if (idl_is_struct(stype->node) && (ret = push_field(descriptor, node, &field)))
       return ret;
 
@@ -2150,6 +2158,9 @@ emit_array(
       tc = idl_is_array (node) ? idl_array_try_construct (node) : ((idl_case_t *)parent)->try_construct.value;
     } else if (idl_is_sequence (stype->node)) {
       tc = ((idl_sequence_t *) stype->node)->elem_try_construct.value;
+    } else if (idl_is_declarator (stype->node)) {
+      /* the element mode of the array of which this one is the element */
+      tc = stype->elem_try_construct;
     }
     array_try_construct (tc, &arr_tc, &elem_tc);
     if (arr_tc == IDL_USE_DEFAULT && may_fail_construction (type_spec))
@@ -2199,7 +2210,7 @@ emit_array(
       return ret;
     array_stype->offset = off;
     array_stype->elem_try_construct = elem_tc;
-    return IDL_VISIT_TYPE_SPEC | IDL_VISIT_UNALIAS_TYPE_SPEC | IDL_VISIT_REVISIT;
+    return IDL_VISIT_ARRAY_ELEMENT | IDL_VISIT_REVISIT;
   }
   return IDL_RETCODE_OK;
 }
