@@ -46,6 +46,7 @@
 #include "CdrStreamTryconstruct.h"
 #include "CdrStreamSignedUnion.h"
 #include "CdrStreamUnionCase.h"
+#include "CdrStreamNestedArrays.h"
 #include "mem_ser.h"
 
 #define DDS_DOMAINID1 0
@@ -10340,3 +10341,56 @@ CU_Test (ddsc_cdrstream, nested_array_ops_validation)
 #undef NESTED_I32BE
 #undef NESTED_I32
 #undef NESTED_NOPS
+
+/* A sequence of a typedef'd array of anonymous sequences: the element size of
+   the inner array in the generated descriptor is that of the struct idlc
+   generates for the anonymous sequence in the typedef. It used to name a
+   sequence type that was not generated, so the C code did not compile. */
+CU_Test (ddsc_cdrstream, sequence_of_typedef_array_of_sequences)
+{
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  int32_t v0[] = { 1 }, v1[] = { 2, 3 }, v3[] = { 4, 5, 6 };
+  CdrStreamNestedArrays_q2 elems[2] = {
+    { { ._maximum = 1, ._length = 1, ._buffer = v0 }, { ._maximum = 2, ._length = 2, ._buffer = v1 } },
+    { { ._maximum = 0, ._length = 0, ._buffer = NULL }, { ._maximum = 3, ._length = 3, ._buffer = v3 } }
+  };
+  const CdrStreamNestedArrays_sq sample = { .y = { ._maximum = 2, ._length = 2, ._buffer = elems } };
+  /* The ARR op of the inner array, with its element size */
+  CU_ASSERT_EQ (CdrStreamNestedArrays_sq_desc.m_ops[4], DDS_OP_ADR | DDS_OP_TYPE_ARR | DDS_OP_SUBTYPE_SEQ);
+  CU_ASSERT_EQ (CdrStreamNestedArrays_sq_desc.m_ops[6], 2);
+  CU_ASSERT_EQ (CdrStreamNestedArrays_sq_desc.m_ops[8], sizeof (dds_sequence_t));
+
+  struct dds_cdrstream_desc desc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, &CdrStreamNestedArrays_sq_desc), DDS_RETCODE_OK);
+  for (int v = 1; v <= 2; v++)
+  {
+    const enum dds_cdr_enc_version xcdr_version = (v == 1) ? XCDR1 : XCDR2;
+    dds_ostream_t os;
+    dds_ostream_init (&os, a, 0, xcdr_version);
+    CU_ASSERT_FATAL (dds_stream_write_sample (&os, a, &sample, &desc));
+    uint32_t act_size;
+    CU_ASSERT_EQ_FATAL (dds_stream_normalize (os.m_buffer, os.m_index, false, xcdr_version, &desc, false, &act_size), DDS_STREAM_NORMALIZE_SUCCESS);
+    CU_ASSERT_EQ (act_size, os.m_index);
+
+    CdrStreamNestedArrays_sq r;
+    memset (&r, 0, sizeof (r));
+    dds_istream_t is;
+    dds_istream_init_well_formed (&is, os.m_index, os.m_buffer, xcdr_version);
+    dds_stream_read_sample (&is, &r, a, &desc);
+    CU_ASSERT_EQ (is.m_index, os.m_index);
+    CU_ASSERT_EQ_FATAL (r.y._length, sample.y._length);
+    for (uint32_t i = 0; i < r.y._length; i++)
+    {
+      for (uint32_t j = 0; j < 2; j++)
+      {
+        CU_ASSERT_EQ_FATAL (r.y._buffer[i][j]._length, sample.y._buffer[i][j]._length);
+        if (sample.y._buffer[i][j]._length > 0)
+          CU_ASSERT_MEMEQ (r.y._buffer[i][j]._buffer, r.y._buffer[i][j]._length * sizeof (int32_t),
+                           sample.y._buffer[i][j]._buffer, sample.y._buffer[i][j]._length * sizeof (int32_t));
+      }
+    }
+    dds_stream_free_sample (&r, a, desc.ops.ops);
+    dds_ostream_fini (&os, a);
+  }
+  dds_cdrstream_desc_fini (&desc, a);
+}

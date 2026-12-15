@@ -351,6 +351,13 @@ stash_member_size(
     } else {
       assert(idl_is_array(node));
       type_spec = idl_type_spec(node);
+      /* the same for the typedef itself, which is the node when it is the
+         element of a sequence, as in sequence<Q2> with typedef
+         sequence<long> Q2[2] */
+      if (idl_is_alias(node) && idl_is_sequence(type_spec)) {
+        type_spec = node;
+        arr_of_seq = true;
+      }
     }
 
     if (idl_is_bounded_string(type_spec)) {

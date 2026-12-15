@@ -798,6 +798,11 @@ Noteworthy bug fixes:
   try-construct setting on a sequence or array of arrays, which has no
   meaning there, are rejected too. Neither ``idlc`` nor the topic
   descriptor builder generates these.
+* The C code that ``idlc`` generates for a sequence of a typedef'd array of
+  an anonymous sequence, such as ``sequence<Q2>`` with ``typedef
+  sequence<long> Q2[2]``, now compiles. The topic descriptor used the size
+  of a sequence type that is only generated if another member declares
+  such a sequence.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

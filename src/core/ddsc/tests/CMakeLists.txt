@@ -43,6 +43,7 @@ idlc_generate(TARGET CdrStreamXcdr1Opt FILES CdrStreamXcdr1Opt.idl)
 idlc_generate(TARGET CdrStreamTryconstruct FILES CdrStreamTryconstruct.idl WARNINGS no-trim-typedef-array no-unsupported-data-representation)
 idlc_generate(TARGET CdrStreamSignedUnion FILES CdrStreamSignedUnion.idl)
 idlc_generate(TARGET CdrStreamUnionCase FILES CdrStreamUnionCase.idl)
+idlc_generate(TARGET CdrStreamNestedArrays FILES CdrStreamNestedArrays.idl)
 idlc_generate(TARGET SerdataData FILES SerdataData.idl)
 idlc_generate(TARGET PsmxDataModels FILES PsmxDataModels.idl WARNINGS no-implicit-extensibility)
 idlc_generate(TARGET CdrStreamDataTypeInfo FILES CdrStreamDataTypeInfo.idl WARNINGS no-implicit-extensibility)
@@ -295,6 +296,7 @@ target_link_libraries(cunit_ddsc PRIVATE
   CdrStreamTryconstruct
   CdrStreamSignedUnion
   CdrStreamUnionCase
+  CdrStreamNestedArrays
   PsmxDataModels
   psmx_dummy
   psmx_dummy_v0
