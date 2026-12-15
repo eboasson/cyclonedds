@@ -3848,7 +3848,7 @@ static void xt_nonassign_format_detail (const struct xt_assignability_context *c
       break;
     case DDSI_NONASSIGN_STRUCT_MUST_UNDERSTAND:
       xt_nonassign_append (&cursor, end,
-                           "non-optional must-understand member is missing");
+                           "must-understand member is missing");
       break;
     case DDSI_NONASSIGN_STRUCT_MEMBER_MISMATCH:
       xt_nonassign_append (&cursor, end,
