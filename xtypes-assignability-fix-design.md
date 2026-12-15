@@ -842,6 +842,11 @@ Later: RES-9 (WP-R 9, after 8), TCE-2 (on WP-R's S6), REQUIRE_FULL_CONSUMPTION (
 - Unchanged from 11.1:
   - `struct_key_string_3`, `struct_key_seq_2` and `struct_key_struct_2`: key bounds are checked whatever `ignore_*_bounds` says (KEY-1). The suite's comments expect INCONSISTENT_TOPIC while its expected codes say OK.
   - CoreDX defects: `union_different_ids_1` (it seems to pair union members by id) and `primitives_struct_*` when CoreDX publishes (its float128 keeps only 64 significant bits).
+- With the 1.3 union rules: the 50 union tests ran again with a branch reader that sets `dds_qset_xtypes_1_3_union_assignability`, using a patched copy of the test program, against Connext, CoreDX, master and an unmodified branch writer.
+  - `union_different_ids_2` now passes against Connext, CoreDX and master: both sides refuse, as the suite expects.
+  - Against a branch writer it stays one-sided: the writer's node applies the 1.4 rules, because the setting is not sent.
+  - Nothing else changes. `struct_key_union_2` is refused by the 1.3 key rule, which this setting does not touch, and CoreDX's `union_different_ids_1` is unchanged.
+  - Reports `xtsuite/u13-*`.
 - Reports: scratchpad `xtsuite/`.
 
 Every step carries its own tests and keeps the tree buildable. The intentionally inert commits are WP-C's plumbing commits 4 and 6 (idempotence and debug-assert tests), WP-EQ 1 (tested through a hook), WP-EQ 2 (the mode is plumbed through, but erases nothing yet) and WP-U 2 (its bits take effect in WP-EQ 3).
