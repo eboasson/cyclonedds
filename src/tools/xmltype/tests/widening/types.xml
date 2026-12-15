@@ -110,7 +110,7 @@
       <union name="UBD" extensibility="appendable">
         <discriminator type="boolean"/>
         <case><caseDiscriminator value="1"/><member name="x" id="1" type="int32"/></case>
-        <case><caseDiscriminator value="default"/><member name="z" id="2" type="int32"/></case>
+        <case><caseDiscriminator value="default"/><member name="z" id="3" type="int32"/></case>
       </union>
       <struct name="SB2" extensibility="appendable"><member name="u" id="0" type="nonBasic" nonBasicTypeName="UB2"/></struct>
       <struct name="SB1" extensibility="appendable"><member name="u" id="0" type="nonBasic" nonBasicTypeName="UB1"/></struct>

@@ -450,9 +450,7 @@ void ddsi_handle_sedp_alive_endpoint (const struct ddsi_receiver_state *rst, dds
     const bool legacy_cyclone = ddsi_vendor_is_eclipse (proxypp->vendor) &&
       (!(proxypp->plist->present & PP_ADLINK_PARTICIPANT_VERSION_INFO) ||
        !(proxypp->plist->adlink_participant_version_info.flags & DDSI_CYCLONE_FL_DISCOVERY_TCE_DISALLOW));
-    /* The setting for the XTypes 1.3 union rules is local to a reader and not
-       sent, so a proxy reader does not have it, which means false */
-    ddsi_xqos_mergein_missing (xqos, legacy_cyclone ? &ddsi_default_qos_reader : &ddsi_default_qos_reader_discovery, ~DDSI_QP_CYCLONE_XTYPES_1_3_UNION_ASSIGNABILITY);
+    ddsi_xqos_mergein_missing (xqos, legacy_cyclone ? &ddsi_default_qos_reader : &ddsi_default_qos_reader_discovery, ~(uint64_t)0);
   }
   else if (sedp_kind == SEDP_KIND_WRITER)
   {

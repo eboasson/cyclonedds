@@ -142,26 +142,6 @@ The following example shows the use of time values:
       </period>
     </deadline>
 
-Type consistency
-----------------
-
-The type consistency enforcement policy of a data reader accepts
-`<use_xtypes_1_3_union_assignability>` next to the options of XTypes 1.3. It
-corresponds to ``dds_qset_xtypes_1_3_union_assignability`` and makes the reader
-use the XTypes 1.3 rules for matching union members instead of those of
-XTypes 1.4 Beta 1. The setting is local to the reader and is not sent in
-discovery, so it only helps against writers that use the 1.3 rules
-themselves, such as those of older versions of |var-project|. As with the
-other options, a `<type_consistency>` element that omits it sets the default,
-false, also in a profile that derives from one that sets it:
-
-.. code-block:: xml
-
-    <type_consistency>
-      <kind>ALLOW_TYPE_COERCION</kind>
-      <use_xtypes_1_3_union_assignability>true</use_xtypes_1_3_union_assignability>
-    </type_consistency>
-
 QoS Profiles
 ------------
 

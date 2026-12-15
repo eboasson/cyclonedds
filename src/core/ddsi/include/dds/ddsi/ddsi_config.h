@@ -38,6 +38,13 @@ enum ddsi_standards_conformance {
 #define DDSI_SC_PEDANTIC_P(config) ((config).standards_conformance <= DDSI_SC_PEDANTIC)
 #define DDSI_SC_STRICT_P(config) ((config).standards_conformance <= DDSI_SC_STRICT)
 
+/* The version of the XTypes specification whose assignability rules type
+   matching follows, where XTypes 1.3 and 1.4 Beta 1 differ */
+enum ddsi_assignability_rules {
+  DDSI_ASSIGNABILITY_RULES_XTYPES_1_3,
+  DDSI_ASSIGNABILITY_RULES_XTYPES_1_4_BETA1
+};
+
 enum ddsi_besmode {
   DDSI_BESMODE_FULL,
   DDSI_BESMODE_WRITERS
@@ -460,6 +467,7 @@ struct ddsi_config
   int allow_recursive_types;
   int allow_derived_keys;
   int strict_assignability;
+  enum ddsi_assignability_rules assignability_rules;
   uint32_t ignore_type_information; // bitmask, vendor id 1.N maps to 1<<(N-1)
 
   struct ddsi_portmapping ports;

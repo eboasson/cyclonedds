@@ -44,7 +44,7 @@ The default value is: ``any``
 //CycloneDDS/Domain/Compatibility
 =================================
 
-Children: :ref:`AllowDerivedKeys<//CycloneDDS/Domain/Compatibility/AllowDerivedKeys>`, :ref:`AllowInvalidExtensibility<//CycloneDDS/Domain/Compatibility/AllowInvalidExtensibility>`, :ref:`AllowInvalidTryConstruct<//CycloneDDS/Domain/Compatibility/AllowInvalidTryConstruct>`, :ref:`AllowMismatchingTypeId<//CycloneDDS/Domain/Compatibility/AllowMismatchingTypeId>`, :ref:`AllowRecursiveTypes<//CycloneDDS/Domain/Compatibility/AllowRecursiveTypes>`, :ref:`AllowUnsortedLiterals<//CycloneDDS/Domain/Compatibility/AllowUnsortedLiterals>`, :ref:`AssumeRtiHasPmdEndpoints<//CycloneDDS/Domain/Compatibility/AssumeRtiHasPmdEndpoints>`, :ref:`ExplicitlyPublishQosSetToDefault<//CycloneDDS/Domain/Compatibility/ExplicitlyPublishQosSetToDefault>`, :ref:`IgnoreTypeInformation<//CycloneDDS/Domain/Compatibility/IgnoreTypeInformation>`, :ref:`ManySocketsMode<//CycloneDDS/Domain/Compatibility/ManySocketsMode>`, :ref:`ProtocolVersion<//CycloneDDS/Domain/Compatibility/ProtocolVersion>`, :ref:`StandardsConformance<//CycloneDDS/Domain/Compatibility/StandardsConformance>`, :ref:`StrictAssignability<//CycloneDDS/Domain/Compatibility/StrictAssignability>`
+Children: :ref:`AllowDerivedKeys<//CycloneDDS/Domain/Compatibility/AllowDerivedKeys>`, :ref:`AllowInvalidExtensibility<//CycloneDDS/Domain/Compatibility/AllowInvalidExtensibility>`, :ref:`AllowInvalidTryConstruct<//CycloneDDS/Domain/Compatibility/AllowInvalidTryConstruct>`, :ref:`AllowMismatchingTypeId<//CycloneDDS/Domain/Compatibility/AllowMismatchingTypeId>`, :ref:`AllowRecursiveTypes<//CycloneDDS/Domain/Compatibility/AllowRecursiveTypes>`, :ref:`AllowUnsortedLiterals<//CycloneDDS/Domain/Compatibility/AllowUnsortedLiterals>`, :ref:`AssignabilityRules<//CycloneDDS/Domain/Compatibility/AssignabilityRules>`, :ref:`AssumeRtiHasPmdEndpoints<//CycloneDDS/Domain/Compatibility/AssumeRtiHasPmdEndpoints>`, :ref:`ExplicitlyPublishQosSetToDefault<//CycloneDDS/Domain/Compatibility/ExplicitlyPublishQosSetToDefault>`, :ref:`IgnoreTypeInformation<//CycloneDDS/Domain/Compatibility/IgnoreTypeInformation>`, :ref:`ManySocketsMode<//CycloneDDS/Domain/Compatibility/ManySocketsMode>`, :ref:`ProtocolVersion<//CycloneDDS/Domain/Compatibility/ProtocolVersion>`, :ref:`StandardsConformance<//CycloneDDS/Domain/Compatibility/StandardsConformance>`, :ref:`StrictAssignability<//CycloneDDS/Domain/Compatibility/StrictAssignability>`
 
 The Compatibility element allows you to specify various settings related to compatibility with standards and with other DDSI implementations.
 
@@ -123,6 +123,28 @@ The specification requires the literals of an enum type in increasing order of v
 This is for interoperability with implementations that list literals and flags in the order of declaration, such as TwinOaks CoreDX, and with types from the Dynamic Type API of Cyclone DDS from 11.0 and from XML type libraries from 11.1.
 
 The default value is: ``false``
+
+
+.. _`//CycloneDDS/Domain/Compatibility/AssignabilityRules`:
+
+//CycloneDDS/Domain/Compatibility/AssignabilityRules
+----------------------------------------------------
+
+One of: xtypes-1.3, xtypes-1.4-beta1
+
+This option selects whether the assignability rules of XTypes 1.3 or those of XTypes 1.4 Beta 1 decide whether a reader and a writer with different types match, on the following points:
+ * xtypes-1.3: members of two unions with the same name must have the same member id and vice versa, for every extensibility. Cyclone DDS 11.1 and older, and the other implementations that are known, follow these rules.
+
+ * xtypes-1.4-beta1: mutable unions keep that rule, but in final and appendable unions, members with the same name may have different ids if both ids equal the position of the case, counting from 1 for the first case, as automatic ids do, so that cases can be reordered, and inserted into appendable unions. In return, a label must select members with the same name in both unions, and with the same id unless one of the ids equals the position of its case, and members with the same id that is not their position must have assignable types.
+
+
+Other differences between the two versions do not depend on this option: for example, prevent\_type\_widening always takes the reader's type as the wider type, as XTypes 1.3 does.
+
+The setting applies to all readers and writers of the domain instance, so that two nodes with the same setting take the same decision for a reader and a writer. Nodes with different settings, or a node and an implementation that follows the other version, can match a reader and a writer on one side only, which then do not communicate. A system should therefore use one setting throughout.
+
+The XTypes 1.3 rules accept unions in which the labels of two members were swapped, so that a value written as one member is read as the other.
+
+The default value is: ``xtypes-1.3``
 
 
 .. _`//CycloneDDS/Domain/Compatibility/AssumeRtiHasPmdEndpoints`:
@@ -3136,14 +3158,14 @@ The categorisation of tracing output is incomplete and hence most of the verbosi
 The default value is: ``none``
 
 ..
-   generated from ddsi_config.h[e665eff47811157140dc7755a64c590cee4c537c]
-   generated from ddsi_config.c[6fe191f4be50997fbf6608580efaae577ae51b06]
-   generated from ddsi__cfgelems.h[700d6e58aa9167321cefb8958bca35b007fd950d]
+   generated from ddsi_config.h[9366bedbc147fc4413bef40ea9079c1a18a9ecf8]
+   generated from ddsi_config.c[561f28a72b35f808c3c40c4474ad25d0cf06d532]
+   generated from ddsi__cfgelems.h[7e33dce20f0a5f7f95333d7c50de6f5b40139394]
    generated from cfgunits.h[05f093223fce107d24dd157ebaafa351dc9df752]
-   generated from _confgen.h[6ce9b333d9f9482b592e5c3ee8363dcb8aa96978]
+   generated from _confgen.h[0d0c4ad56ed540c14cf95528b997a82c698df662]
    generated from _confgen.c[f0cb14b75abca03c52b29273a2ef42ec1cf6f46d]
    generated from generate_rnc.c[b50e4b7ab1d04b2bc1d361a0811247c337b74934]
    generated from generate_md.c[a5a9b085954eb5494de92569b6a50d6bab1e1aa1]
    generated from generate_rst.c[ef97dd2990615226928076cef32e5bfd5581ee50]
    generated from generate_xsd.c[9bb91084fff7495aee9c025db3108549a0141957]
-   generated from generate_defconfig.c[1bb44008be066c7e0dc46457266639f9ad663ff0]
+   generated from generate_defconfig.c[6eb381325e16b1181de18b7c554ca046efe43348]

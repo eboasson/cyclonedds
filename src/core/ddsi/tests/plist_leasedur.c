@@ -231,58 +231,6 @@ CU_Test (ddsi_plist, type_consistency_ser, .init = setup, .fini = teardown)
   ddsi_xmsg_free (m);
 }
 
-/* The setting for the XTypes 1.3 union rules is local to the reader: it is
-   not sent, neither as a parameter of its own nor in the type consistency
-   policy, and so never present in received QoS */
-CU_Test (ddsi_plist, xtypes_1_3_union_assignability_not_sent, .init = setup, .fini = teardown)
-{
-  ddsi_guid_t guid;
-  memset (&guid, 0, sizeof (guid));
-  struct ddsi_xmsg *m = ddsi_xmsg_new (gv.xmsgpool, &guid, NULL, 64, DDSI_XMSG_KIND_DATA);
-  CU_ASSERT_NEQ_FATAL (m, NULL);
-  struct ddsi_xmsg_marker marker;
-  (void) ddsi_xmsg_append (m, &marker, 0);
-
-  ddsi_plist_t plist;
-  ddsi_plist_init_empty (&plist);
-  plist.qos.present |= DDSI_QP_TYPE_CONSISTENCY_ENFORCEMENT | DDSI_QP_CYCLONE_XTYPES_1_3_UNION_ASSIGNABILITY;
-  plist.qos.type_consistency = (dds_type_consistency_enforcement_qospolicy_t) {
-    .kind = DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION,
-    .ignore_sequence_bounds = true,
-    .ignore_string_bounds = true,
-    .use_xtypes_1_3_union_assignability = true
-  };
-  plist.qos.xtypes_1_3_union_assignability.value = 1;
-  ddsi_plist_addtomsg_bo (m, &plist, 0, ~(uint64_t)0, DDSRT_BOSEL_BE, DDSI_PLIST_CONTEXT_ENDPOINT);
-  ddsi_xmsg_addpar_sentinel_bo (m, DDSRT_BOSEL_BE);
-  ddsi_plist_fini (&plist);
-
-  const uint8_t expected[] = {
-    HDR (DDSI_PID_TYPE_CONSISTENCY_ENFORCEMENT, 8),
-    SER16BE (DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION),
-    1, 1, 0, 0, 0, 0,
-    SENTINEL
-  };
-  const unsigned char *cdr = ddsi_xmsg_submsg_from_marker (m, marker);
-  CU_ASSERT_EQ (ddsi_xmsg_size (m) - marker.offset, sizeof (expected));
-  CU_ASSERT_MEMEQ (expected, sizeof (expected), cdr, sizeof (expected));
-
-  const ddsi_plist_src_t src = {
-    .protocol_version = { 2, 5 },
-    .vendorid = DDSI_VENDORID_ECLIPSE,
-    .encoding = DDSI_RTPS_PL_CDR_BE,
-    .buf = cdr,
-    .bufsz = sizeof (expected),
-    .strict = true
-  };
-  const dds_return_t ret = ddsi_plist_init_frommsg (&plist, NULL, ~(uint64_t)0, ~(uint64_t)0, &src, &gv, DDSI_PLIST_CONTEXT_ENDPOINT);
-  CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
-  CU_ASSERT_EQ (plist.qos.present, DDSI_QP_TYPE_CONSISTENCY_ENFORCEMENT);
-  CU_ASSERT (!plist.qos.type_consistency.use_xtypes_1_3_union_assignability);
-  ddsi_plist_fini (&plist);
-  ddsi_xmsg_free (m);
-}
-
 CU_Test (ddsi_plist_leasedur, ser_others, .init = setup, .fini = teardown)
 {
   for (size_t j = 0; j < sizeof (contexts) / sizeof (contexts[0]); j++)

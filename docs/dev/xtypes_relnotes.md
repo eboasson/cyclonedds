@@ -194,46 +194,54 @@ must-understand flag.
 
 ## Union members
 
-Cyclone follows XTypes 1.4 Beta 1 rather than 1.3 for the names and ids of
-union members. 1.3 requires members with the same name to have the same id
-and vice versa, for every extensibility. 1.4 Beta 1 keeps that for mutable
-unions only. In final and appendable unions, members with the same name
-may have different ids if both ids equal the member index (the position of
-the case, counting the discriminator as 0), as automatic ids do. So the
-cases of final and appendable unions can be reordered, and cases can be
-inserted into appendable unions; a final union still needs the same labels.
-In return, a label must select members with the same name, unless
-ignore_member_names is set, and with the same id, unless one of the ids
-equals its index; and members with the same id that is not their index
-must have assignable types. Labels of a default member are exempt from the
-per-label rule, as they do not change which member a value selects. The
-ids that `-f legacy-union-member-ids` assigns from 0 do not equal the
-index and so count as explicit; ids that follow an explicit `@id` continue
-from it and may equal their index.
+For the names and ids of union members, Cyclone follows XTypes 1.3 by
+default, and XTypes 1.4 Beta 1 if `Compatibility/AssignabilityRules` is set
+to `xtypes-1.4-beta1`. 1.3 requires members with the same name to have the
+same id and vice versa, for every extensibility, and has no other rules for
+them. 1.4 Beta 1 keeps that for mutable unions only. In final and
+appendable unions, members with the same name may have different ids if
+both ids equal the member index (the position of the case, counting the
+discriminator as 0), as automatic ids do. So the cases of final and
+appendable unions can be reordered, and cases can be inserted into
+appendable unions; a final union still needs the same labels. In return, a
+label must select members with the same name, unless ignore_member_names is
+set, and with the same id, unless one of the ids equals its index; and
+members with the same id that is not their index must have assignable
+types. Labels of a default member are exempt from the per-label rule, as
+they do not change which member a value selects. The ids that
+`-f legacy-union-member-ids` assigns from 0 do not equal the index and so
+count as explicit; ids that follow an explicit `@id` continue from it and
+may equal their index.
 [DDS-XTypes 1.3, §7.2.4.4.8](https://www.omg.org/spec/DDS-XTypes/1.3/PDF#page=84)
 
-Cyclone DDS 11.1 and older, and vendors that follow 1.3, decide differently
-on the following pairs, so that with such a peer the endpoints match on one
-side only. Cyclone DDS 11.1 and older also reject every final pair in which
-members with the same id have different labels.
+The 1.3 rules accept unions in which the labels of two members were
+swapped, or a case was renamed and given another id under the same label,
+so that a value written as one member is read as another.
 
-| Pair of unions | 11.1 and older, or 1.3 | This version |
+The setting applies to every reader and writer of a domain instance and is
+not sent in discovery, so two nodes with the same setting decide alike.
+Cyclone DDS 11.1 and older, and the other implementations that are known,
+follow 1.3. The two versions decide differently on the following pairs, so
+that between nodes with different settings, or between a node set to
+`xtypes-1.4-beta1` and one of those, the endpoints match on one side only. A
+system should therefore use one setting throughout. Cyclone DDS 11.1 and
+older also reject every final pair in which members with the same id have
+different labels.
+
+| Pair of unions | XTypes 1.3 (default, 11.1 and older) | XTypes 1.4 Beta 1 |
 | --- | --- | --- |
 | Final or appendable, cases reordered, automatic ids | Rejects | Accepts |
 | Appendable, a case inserted before others, automatic ids | Rejects | Accepts |
 | Appendable, a case replaced by one with another name and label but the same id | Rejects | Accepts, for an explicit id if the two types are assignable |
-| Appendable or mutable, a case renamed and given another id under the same label | Accepts | Rejects |
-| Appendable or mutable, labels swapped between cases, or a case with several labels split | Accepts | Rejects |
-| Appendable or mutable, a member keeps its name and explicit id but moves to another label where the type is not assignable; with ignore_member_names, whatever the names | Accepts | Rejects |
+| Any extensibility, a case renamed and given another id under the same label | Accepts (11.1: not for final unions) | Rejects |
+| Any extensibility, labels swapped between cases, or a case with several labels split | Accepts (11.1: not for final unions) | Rejects |
+| Any extensibility, a member keeps its name and explicit id but moves to another label where the type is not assignable; with ignore_member_names, whatever the names | Accepts (11.1: not for final unions) | Rejects |
 | With ignore_member_names, a label selects members with different ids, neither of them their index | Accepts (11.1: not for final unions) | Rejects |
 
-A reader can select the 1.3 rules with
-`dds_qset_xtypes_1_3_union_assignability`, after the
-`use_xtypes_1_3_union_assignability` option that 1.4 Beta 1 names but does
-not describe. As 1.4 Beta 1 does not define its place on the wire either,
-Cyclone keeps it local to the reader: a writer on another node does not
-know it and uses its own rules, so the setting only helps against writers
-that use the 1.3 rules themselves, such as earlier versions of Cyclone.
+1.4 Beta 1 also names an option of the type consistency policy for a reader
+that selects the 1.3 rules, but neither describes it nor defines how it is
+sent. Cyclone does not implement it: a setting of the reader alone would
+only make the reader's side match.
 
 ## Order of union case labels
 

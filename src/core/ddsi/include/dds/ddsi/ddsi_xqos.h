@@ -183,17 +183,7 @@ typedef struct dds_type_consistency_enforcement_qospolicy {
   bool ignore_member_names;
   bool prevent_type_widening;
   bool force_type_validation;
-  /* Not part of the policy in a QoS object or on the wire, always false there:
-     the type matcher sets it from the separate xtypes_1_3_union_assignability
-     entry of the reader */
-  bool use_xtypes_1_3_union_assignability;
 } dds_type_consistency_enforcement_qospolicy_t;
-
-/* XTypes 1.4 Beta 1 option of the type consistency policy, kept as a separate
-   local setting because 1.4 does not define its place on the wire */
-typedef struct dds_xtypes_1_3_union_assignability_qospolicy {
-  unsigned char value;
-} dds_xtypes_1_3_union_assignability_qospolicy_t;
 
 /**
  * @brief Apply the coercion options prescribed by the policy kind (DDS-XTypes 7.6.3.4.1).
@@ -250,7 +240,6 @@ typedef ddsi_stringseq_t dds_pubsub_message_exchange_qospolicy_t;
 #define DDSI_QP_PSMX                              ((uint64_t)1 << 34)
 #define DDSI_QP_DATA_REPRESENTATION               ((uint64_t)1 << 35)
 #define DDSI_QP_ENTITY_NAME                       ((uint64_t)1 << 36)
-#define DDSI_QP_CYCLONE_XTYPES_1_3_UNION_ASSIGNABILITY ((uint64_t)1 << 37)
 
 
 /* Partition QoS is not RxO according to the specification (DDS 1.2,
@@ -311,7 +300,6 @@ struct dds_qos {
   /*xxxR*/dds_type_consistency_enforcement_qospolicy_t type_consistency;
   /*xxxX*/dds_pubsub_message_exchange_qospolicy_t psmx;
   /*xxx */dds_data_representation_qospolicy_t data_representation;
-  /*x  R*/dds_xtypes_1_3_union_assignability_qospolicy_t xtypes_1_3_union_assignability;
 };
 
 DDS_EXPORT extern const dds_qos_t ddsi_default_qos_reader;

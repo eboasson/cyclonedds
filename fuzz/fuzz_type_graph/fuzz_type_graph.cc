@@ -3339,8 +3339,6 @@ static dds_type_consistency_enforcement_qospolicy_t type_consistency(uint32_t fl
   tce.ignore_member_names = (flags & 0x08u) != 0;
   tce.prevent_type_widening = (flags & 0x10u) != 0;
   tce.force_type_validation = (flags & 0x20u) != 0;
-  // bits 6 to 9 select the resolved kinds
-  tce.use_xtypes_1_3_union_assignability = (flags & 0x400u) != 0;
   return tce;
 }
 
@@ -3370,6 +3368,12 @@ static void run_assignability(Runtime &runtime, TypeGraph &graph, uint32_t root,
     return;
 
   dds_type_consistency_enforcement_qospolicy_t tce = type_consistency(flags);
+  // bits 6 to 9 select the resolved kinds, bit 10 the assignability rules
+  const ddsi_assignability_rules rules = (flags & 0x400u) != 0 ?
+    DDSI_ASSIGNABILITY_RULES_XTYPES_1_4_BETA1 :
+    DDSI_ASSIGNABILITY_RULES_XTYPES_1_3;
+  rd_type->gv->config.assignability_rules = rules;
+  runtime.gv()->config.assignability_rules = rules;
   ddsi_non_assignability_reason reason;
   (void) ddsi_xt_is_assignable_from(rd_type->gv, &rd_type->xt, &wr_type->xt, &tce, strong_assignability(flags), &reason, 0);
 

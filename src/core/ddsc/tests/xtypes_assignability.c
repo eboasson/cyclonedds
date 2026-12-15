@@ -76,15 +76,22 @@ static dds_entity_t g_subscriber2 = 0;
 typedef void (*sample_init) (void *s);
 typedef void (*sample_check) (void *s1, void *s2);
 
-static void xtypes_assignability_init (void)
+/* Creates the domains of these tests, with EXTRA added to the configuration
+   of both */
+static void xtypes_assignability_init_config (const char *extra)
 {
   /* Domains for pub and sub use a different internal domain id, but the external
    * domain id in configuration is 0, so that both domains will map to the same port number.
    * This allows to create two domains in a single test process. */
   char *conf1 = ddsrt_expand_envvars (DDS_CONFIG, DDS_DOMAINID_PUB);
   char *conf2 = ddsrt_expand_envvars (DDS_CONFIG, DDS_DOMAINID_SUB);
-  g_domain1 = dds_create_domain (DDS_DOMAINID_PUB, conf1);
-  g_domain2 = dds_create_domain (DDS_DOMAINID_SUB, conf2);
+  char *full1 = NULL, *full2 = NULL;
+  (void) ddsrt_asprintf (&full1, "%s%s", conf1, extra);
+  (void) ddsrt_asprintf (&full2, "%s%s", conf2, extra);
+  g_domain1 = dds_create_domain (DDS_DOMAINID_PUB, full1);
+  g_domain2 = dds_create_domain (DDS_DOMAINID_SUB, full2);
+  dds_free (full1);
+  dds_free (full2);
   dds_free (conf1);
   dds_free (conf2);
 
@@ -97,6 +104,19 @@ static void xtypes_assignability_init (void)
   CU_ASSERT_GT_FATAL (g_publisher1, 0);
   g_subscriber2 = dds_create_subscriber (g_participant2, NULL, NULL);
   CU_ASSERT_GT_FATAL (g_subscriber2, 0);
+}
+
+static void xtypes_assignability_init (void)
+{
+  xtypes_assignability_init_config ("");
+}
+
+#define XTYPES_1_4_BETA1_CONFIG "<Compatibility><AssignabilityRules>xtypes-1.4-beta1</AssignabilityRules></Compatibility>"
+
+/* Both domains with the XTypes 1.4 Beta 1 rules where they differ from 1.3 */
+static void xtypes_assignability_init_1_4_beta1 (void)
+{
+  xtypes_assignability_init_config (XTYPES_1_4_BETA1_CONFIG);
 }
 
 static void xtypes_assignability_fini (void)
@@ -1592,10 +1612,10 @@ static void union_labels_test (const dds_topic_descriptor_t *rd_desc, const dds_
 }
 
 #define D(n) (&XSpaceUnionLabels_ ## n ## _desc)
-/* Example 7.2.5.5.9.1: reordering the cases of a final or appendable union
-   with automatic member ids keeps it assignable, for a mutable union it
-   takes hashed ids. */
-CU_Test (ddsc_xtypes_assignability, union_case_reorder, .init = xtypes_assignability_init, .fini = xtypes_assignability_fini)
+/* Example 7.2.5.5.9.1, with the XTypes 1.4 Beta 1 rules: reordering the
+   cases of a final or appendable union with automatic member ids keeps it
+   assignable, for a mutable union it takes hashed ids. */
+CU_Test (ddsc_xtypes_assignability, union_case_reorder, .init = xtypes_assignability_init_1_4_beta1, .fini = xtypes_assignability_fini)
 {
   static const struct {
     const dds_topic_descriptor_t *u11, *u12;
@@ -1613,10 +1633,32 @@ CU_Test (ddsc_xtypes_assignability, union_case_reorder, .init = xtypes_assignabi
   }
 }
 
-/* Example 7.2.5.5.9.2: label 2 selects members with different names and ids,
-   or different ids. Only a renamed member that keeps its id is acceptable,
-   and then only if member names are ignored. */
-CU_Test (ddsc_xtypes_assignability, union_case_redefinition, .init = xtypes_assignability_init, .fini = xtypes_assignability_fini)
+/* The same with the XTypes 1.3 rules, the default: members with the same
+   name need the same id for every extensibility, so only hashed ids allow
+   reordering the cases. */
+CU_Test (ddsc_xtypes_assignability, union_case_reorder_1_3, .init = xtypes_assignability_init, .fini = xtypes_assignability_fini)
+{
+  static const struct {
+    const dds_topic_descriptor_t *u11, *u12;
+    bool assignable;
+  } tests[] = {
+    { D(F_U11), D(F_U12), false },
+    { D(A_U11), D(A_U12), false },
+    { D(M_U11), D(M_U12), false },
+    { D(H_U11), D(H_U12), true }
+  };
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    union_labels_test (tests[i].u11, NULL, tests[i].u12, tests[i].assignable);
+    union_labels_test (tests[i].u12, NULL, tests[i].u11, tests[i].assignable);
+  }
+}
+
+/* Example 7.2.5.5.9.2, with the XTypes 1.4 Beta 1 rules: label 2 selects
+   members with different names and ids, or different ids. Only a renamed
+   member that keeps its id is acceptable, and then only if member names are
+   ignored. */
+CU_Test (ddsc_xtypes_assignability, union_case_redefinition, .init = xtypes_assignability_init_1_4_beta1, .fini = xtypes_assignability_fini)
 {
   dds_qos_t *ignore_names = dds_create_qos ();
   dds_qset_type_consistency (ignore_names, DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION, false, false, true, false, false);
@@ -1625,6 +1667,26 @@ CU_Test (ddsc_xtypes_assignability, union_case_redefinition, .init = xtypes_assi
   union_labels_test (D(U11), ignore_names, D(U12), false);
   union_labels_test (D(U11), NULL, D(U12y), false);
   union_labels_test (D(U11), ignore_names, D(U12y), false);
+  union_labels_test (D(U11), NULL, D(U13), false);
+  union_labels_test (D(U13), NULL, D(U11), false);
+  union_labels_test (D(U11), ignore_names, D(U13), true);
+  union_labels_test (D(U13), ignore_names, D(U11), true);
+  dds_delete_qos (ignore_names);
+}
+
+/* The same with the XTypes 1.3 rules, the default: only members with the
+   same name and different ids, or the other way around, are refused, and
+   not if member names are ignored. What the writer writes as weight, the
+   reader reads as y. */
+CU_Test (ddsc_xtypes_assignability, union_case_redefinition_1_3, .init = xtypes_assignability_init, .fini = xtypes_assignability_fini)
+{
+  dds_qos_t *ignore_names = dds_create_qos ();
+  dds_qset_type_consistency (ignore_names, DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION, false, false, true, false, false);
+  union_labels_test (D(U11), NULL, D(U12), true);
+  union_labels_test (D(U12), NULL, D(U11), true);
+  union_labels_test (D(U11), ignore_names, D(U12), true);
+  union_labels_test (D(U11), NULL, D(U12y), false);
+  union_labels_test (D(U11), ignore_names, D(U12y), true);
   union_labels_test (D(U11), NULL, D(U13), false);
   union_labels_test (D(U13), NULL, D(U11), false);
   union_labels_test (D(U11), ignore_names, D(U13), true);
@@ -1665,109 +1727,6 @@ static bool wait_for_status_count (dds_entity_t entity, uint32_t status, int32_t
   } while (dds_time () < tend);
   printf ("status %"PRIx32": count %"PRId32", expected %"PRId32"\n", status, count, expected);
   return false;
-}
-
-/* A reader can select the XTypes 1.3 rules for union members. Example
-   7.2.5.5.9.2: label 2 selects y/20 in the reader and weight/30 in the
-   writer, which 1.3 accepts. The setting is local: in the same domain
-   instance, the reader's setting decides for both sides, but a writer in
-   another one does not know it and does not match. */
-CU_Test (ddsc_xtypes_assignability, union_xtypes_1_3_option, .init = xtypes_assignability_init, .fini = xtypes_assignability_fini)
-{
-  char topic_name[100];
-  dds_qos_t *rd_qos = dds_create_qos ();
-  dds_qset_reliability (rd_qos, DDS_RELIABILITY_RELIABLE, DDS_SECS (10));
-  dds_qset_data_representation (rd_qos, 1, (dds_data_representation_id_t[]) { DDS_DATA_REPRESENTATION_XCDR2 });
-  dds_qos_t *wr_qos = dds_create_qos ();
-  dds_copy_qos (wr_qos, rd_qos);
-
-  for (int with_option = 0; with_option <= 1; with_option++)
-  {
-    tprintf ("same domain instance, %s the option\n", with_option ? "with" : "without");
-    create_unique_topic_name ("ddsc_xtypes_assignability", topic_name, sizeof (topic_name));
-    dds_qset_xtypes_1_3_union_assignability (rd_qos, with_option);
-    const dds_entity_t tp_wr = dds_create_topic (g_participant1, &XSpaceUnionLabels_U12_desc, topic_name, NULL, NULL);
-    CU_ASSERT_GT_FATAL (tp_wr, 0);
-    const dds_entity_t tp_rd = dds_create_topic (g_participant1, &XSpaceUnionLabels_U11_desc, topic_name, NULL, NULL);
-    CU_ASSERT_GT_FATAL (tp_rd, 0);
-    const dds_entity_t writer = dds_create_writer (g_participant1, tp_wr, wr_qos, NULL);
-    CU_ASSERT_GT_FATAL (writer, 0);
-    const dds_entity_t reader = dds_create_reader (g_participant1, tp_rd, rd_qos, NULL);
-    CU_ASSERT_GT_FATAL (reader, 0);
-    bool value;
-    CU_ASSERT (dds_qget_xtypes_1_3_union_assignability (rd_qos, &value) && value == with_option);
-    if (with_option)
-    {
-      CU_ASSERT (wait_for_status_count (writer, DDS_PUBLICATION_MATCHED_STATUS, 1, DDS_SECS (5)));
-      CU_ASSERT (wait_for_status_count (reader, DDS_SUBSCRIPTION_MATCHED_STATUS, 1, DDS_SECS (5)));
-      /* What the writer writes as weight, the reader reads as y */
-      const XSpaceUnionLabels_U12 wr_sample = { ._d = 2, ._u.weight = INT64_C (1234567890123) };
-      CU_ASSERT_EQ_FATAL (dds_write (writer, &wr_sample), DDS_RETCODE_OK);
-      CU_ASSERT_EQ_FATAL (dds_set_status_mask (reader, DDS_DATA_AVAILABLE_STATUS), DDS_RETCODE_OK);
-      CU_ASSERT_FATAL (reader_wait_for_status (g_participant1, reader, DDS_SECS (5)));
-      XSpaceUnionLabels_U11 rd_sample;
-      void *raw = &rd_sample;
-      dds_sample_info_t info;
-      CU_ASSERT_EQ_FATAL (dds_take (reader, &raw, &info, 1, 1), 1);
-      CU_ASSERT_EQ (rd_sample._d, 2);
-      CU_ASSERT_EQ (rd_sample._u.y, wr_sample._u.weight);
-    }
-    else
-    {
-      CU_ASSERT (wait_for_status_count (reader, DDS_REQUESTED_INCOMPATIBLE_QOS_STATUS, 1, DDS_SECS (5)));
-      CU_ASSERT (wait_for_status_count (writer, DDS_OFFERED_INCOMPATIBLE_QOS_STATUS, 1, DDS_SECS (5)));
-      CU_ASSERT (wait_for_status_count (writer, DDS_PUBLICATION_MATCHED_STATUS, 0, 0));
-    }
-    dds_delete (reader);
-    dds_delete (writer);
-  }
-
-  /* With the reader in another domain instance, the reader matches the writer,
-     but the writer evaluates the XTypes 1.4 rules and does not match */
-  tprintf ("other domain instance, with the option\n");
-  create_unique_topic_name ("ddsc_xtypes_assignability", topic_name, sizeof (topic_name));
-  dds_qset_xtypes_1_3_union_assignability (rd_qos, true);
-  const dds_entity_t tp_wr = dds_create_topic (g_participant1, &XSpaceUnionLabels_U12_desc, topic_name, NULL, NULL);
-  CU_ASSERT_GT_FATAL (tp_wr, 0);
-  const dds_entity_t tp_rd = dds_create_topic (g_participant2, &XSpaceUnionLabels_U11_desc, topic_name, NULL, NULL);
-  CU_ASSERT_GT_FATAL (tp_rd, 0);
-  const dds_entity_t writer = dds_create_writer (g_participant1, tp_wr, wr_qos, NULL);
-  CU_ASSERT_GT_FATAL (writer, 0);
-  const dds_entity_t reader = dds_create_reader (g_participant2, tp_rd, rd_qos, NULL);
-  CU_ASSERT_GT_FATAL (reader, 0);
-  CU_ASSERT (wait_for_status_count (reader, DDS_SUBSCRIPTION_MATCHED_STATUS, 1, DDS_SECS (5)));
-  CU_ASSERT (wait_for_status_count (writer, DDS_OFFERED_INCOMPATIBLE_QOS_STATUS, 1, DDS_SECS (5)));
-  CU_ASSERT (wait_for_status_count (writer, DDS_PUBLICATION_MATCHED_STATUS, 0, 0));
-
-  /* The writer's domain instance knows the reader without the setting */
-  dds_guid_t rd_guid;
-  CU_ASSERT_EQ_FATAL (dds_get_guid (reader, &rd_guid), DDS_RETCODE_OK);
-  const dds_entity_t subscriptions = dds_create_reader (g_participant1, DDS_BUILTIN_TOPIC_DCPSSUBSCRIPTION, NULL, NULL);
-  CU_ASSERT_GT_FATAL (subscriptions, 0);
-  bool found = false;
-  const dds_time_t tend = dds_time () + DDS_SECS (5);
-  while (!found && dds_time () < tend)
-  {
-    void *raw = NULL;
-    dds_sample_info_t info;
-    int32_t n;
-    while (!found && (n = dds_take (subscriptions, &raw, &info, 1, 1)) == 1)
-    {
-      const dds_builtintopic_endpoint_t *ep = raw;
-      if (info.valid_data && memcmp (&ep->key, &rd_guid, sizeof (rd_guid)) == 0)
-      {
-        found = true;
-        CU_ASSERT (!dds_qget_xtypes_1_3_union_assignability (ep->qos, NULL));
-      }
-      dds_return_loan (subscriptions, &raw, n);
-    }
-    if (!found)
-      dds_sleepfor (DDS_MSECS (10));
-  }
-  CU_ASSERT (found);
-
-  dds_delete_qos (rd_qos);
-  dds_delete_qos (wr_qos);
 }
 
 #define STRICT_ASSIGNABILITY_CONFIG "<Compatibility><StrictAssignability>true</StrictAssignability></Compatibility>"
@@ -1842,6 +1801,105 @@ static void check_match_or_incompatible (dds_entity_t reader, dds_entity_t write
     CU_ASSERT (wait_for_status_count (reader, DDS_SUBSCRIPTION_MATCHED_STATUS, 0, 0));
     CU_ASSERT (wait_for_status_count (writer, DDS_PUBLICATION_MATCHED_STATUS, 0, 0));
   }
+}
+
+/* Creates a writer of WR_DESC and a reader of RD_DESC in two domain
+   instances, for every combination of Compatibility/AssignabilityRules in
+   them, and checks that each side matches if its own setting accepts the
+   pair: MATCH_1_3 with the default, MATCH_1_4 with xtypes-1.4-beta1. The
+   setting is not sent, so with different settings a reader and a writer
+   may match on one side only. If both sides match and FN_INIT is given,
+   checks that a sample written arrives as FN_CHECK expects. */
+static void check_assignability_rules_setting (const dds_topic_descriptor_t *rd_desc, const dds_topic_descriptor_t *wr_desc, const dds_qos_t *add_qos, bool match_1_3, bool match_1_4, sample_init fn_init, sample_check fn_check)
+{
+  dds_qos_t *qos = dds_create_qos ();
+  dds_qset_reliability (qos, DDS_RELIABILITY_RELIABLE, DDS_SECS (10));
+  dds_qset_data_representation (qos, 1, (dds_data_representation_id_t[]) { DDS_DATA_REPRESENTATION_XCDR2 });
+  if (add_qos)
+    dds_merge_qos (qos, add_qos);
+  for (int pub_1_4 = 0; pub_1_4 <= 1; pub_1_4++)
+  {
+    for (int sub_1_4 = 0; sub_1_4 <= 1; sub_1_4++)
+    {
+      tprintf ("rd %s wr %s: writer %s, reader %s\n", rd_desc->m_typename, wr_desc->m_typename,
+               pub_1_4 ? "xtypes-1.4-beta1" : "xtypes-1.3", sub_1_4 ? "xtypes-1.4-beta1" : "xtypes-1.3");
+      dds_entity_t pub_domain, sub_domain;
+      const dds_entity_t pub_pp = create_participant_config (DDS_DOMAINID_PUB, pub_1_4 ? XTYPES_1_4_BETA1_CONFIG : "", &pub_domain);
+      const dds_entity_t sub_pp = create_participant_config (DDS_DOMAINID_SUB, sub_1_4 ? XTYPES_1_4_BETA1_CONFIG : "", &sub_domain);
+      char topic_name[100];
+      create_unique_topic_name ("ddsc_xtypes_assignability", topic_name, sizeof (topic_name));
+      const dds_entity_t tp_wr = dds_create_topic (pub_pp, wr_desc, topic_name, NULL, NULL);
+      CU_ASSERT_GT_FATAL (tp_wr, 0);
+      const dds_entity_t tp_rd = dds_create_topic (sub_pp, rd_desc, topic_name, NULL, NULL);
+      CU_ASSERT_GT_FATAL (tp_rd, 0);
+      const dds_entity_t writer = dds_create_writer (pub_pp, tp_wr, qos, NULL);
+      CU_ASSERT_GT_FATAL (writer, 0);
+      const dds_entity_t reader = dds_create_reader (sub_pp, tp_rd, qos, NULL);
+      CU_ASSERT_GT_FATAL (reader, 0);
+      const bool rd_match = sub_1_4 ? match_1_4 : match_1_3;
+      const bool wr_match = pub_1_4 ? match_1_4 : match_1_3;
+      if (rd_match && wr_match)
+      {
+        check_match_or_incompatible (reader, writer, true);
+        if (fn_init)
+        {
+          void *wr_sample = dds_alloc (wr_desc->m_size);
+          fn_init (wr_sample);
+          CU_ASSERT_EQ_FATAL (dds_write (writer, wr_sample), DDS_RETCODE_OK);
+          CU_ASSERT_EQ_FATAL (dds_set_status_mask (reader, DDS_DATA_AVAILABLE_STATUS), DDS_RETCODE_OK);
+          CU_ASSERT_FATAL (reader_wait_for_status (sub_pp, reader, DDS_SECS (5)));
+          void *rd_sample = dds_alloc (rd_desc->m_size);
+          dds_sample_info_t info;
+          CU_ASSERT_EQ_FATAL (dds_take (reader, &rd_sample, &info, 1, 1), 1);
+          CU_ASSERT_FATAL (info.valid_data);
+          if (fn_check)
+            fn_check (wr_sample, rd_sample);
+          dds_sample_free (wr_sample, wr_desc, DDS_FREE_ALL);
+          dds_sample_free (rd_sample, rd_desc, DDS_FREE_ALL);
+        }
+      }
+      else if (!rd_match && !wr_match)
+      {
+        check_match_or_incompatible (reader, writer, false);
+      }
+      else
+      {
+        /* The side whose setting accepts the pair matches, the other does not */
+        const dds_entity_t matching = rd_match ? reader : writer, refusing = rd_match ? writer : reader;
+        CU_ASSERT (wait_for_status_count (matching, rd_match ? DDS_SUBSCRIPTION_MATCHED_STATUS : DDS_PUBLICATION_MATCHED_STATUS, 1, DDS_SECS (5)));
+        CU_ASSERT (wait_for_incompatible (refusing, !rd_match, DDS_SECS (5)));
+        CU_ASSERT (wait_for_status_count (refusing, rd_match ? DDS_PUBLICATION_MATCHED_STATUS : DDS_SUBSCRIPTION_MATCHED_STATUS, 0, 0));
+      }
+      dds_delete (sub_domain);
+      dds_delete (pub_domain);
+    }
+  }
+  dds_delete_qos (qos);
+}
+
+static void sample_init_union_rules_U12 (void *ptr)
+{
+  XSpaceUnionLabels_U12 *wr = ptr;
+  *wr = (XSpaceUnionLabels_U12) { ._d = 2, ._u.weight = INT64_C (1234567890123) };
+}
+
+/* What the writer writes as weight, the reader reads as y */
+static void sample_check_union_rules_U12_U11 (void *wrptr, void *rdptr)
+{
+  const XSpaceUnionLabels_U12 *wr = wrptr;
+  const XSpaceUnionLabels_U11 *rd = rdptr;
+  CU_ASSERT_EQ (rd->_d, 2);
+  CU_ASSERT_EQ (rd->_u.y, wr->_u.weight);
+}
+
+/* Compatibility/AssignabilityRules selects the XTypes 1.3 rules for union
+   members by default. Example 7.2.5.5.9.2: label 2 selects y/20 in the
+   reader and weight/30 in the writer, which 1.3 accepts and 1.4 Beta 1 does
+   not. */
+CU_Test (ddsc_xtypes_assignability, union_assignability_rules_setting)
+{
+  check_assignability_rules_setting (&XSpaceUnionLabels_U11_desc, &XSpaceUnionLabels_U12_desc, NULL, true, false,
+                                     sample_init_union_rules_U12, sample_check_union_rules_U12_U11);
 }
 
 /* Counts the trace lines of failed assignability checks, by the

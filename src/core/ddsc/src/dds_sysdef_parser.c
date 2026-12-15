@@ -1626,12 +1626,6 @@ static void qset_TYPECONSISTENCYENFORCEMENT (dds_qos_t *qos, struct dds_sysdef_Q
   }
 
   dds_qset_type_consistency (qos, kind, ignore_sequence_bounds, ignore_string_bounds, ignore_member_names, prevent_type_widening, force_type_validation);
-  // A separate setting in the QoS object, as it is not sent in discovery, but
-  // part of the element in XML: the element defines it too, as with the other
-  // options, so that a profile does not inherit it from its base on its own
-  const bool use_xtypes_1_3_union_assignability =
-    (qp->populated & QOS_POLICY_TYPECONSISTENCYENFORCEMENT_PARAM_USE_XTYPES_1_3_UNION_ASSIGNABILITY) ? qp->values.use_xtypes_1_3_union_assignability : false;
-  dds_qset_xtypes_1_3_union_assignability (qos, use_xtypes_1_3_union_assignability);
 }
 
 static bool qget_ENTITYFACTORY (dds_qos_t *qos)
@@ -2142,7 +2136,6 @@ QOS_PARAM_SET_BOOLEAN(TYPECONSISTENCYENFORCEMENT, IGNORE_STRING_BOUNDS, ignore_s
 QOS_PARAM_SET_BOOLEAN(TYPECONSISTENCYENFORCEMENT, IGNORE_MEMBER_NAMES, ignore_member_names)
 QOS_PARAM_SET_BOOLEAN(TYPECONSISTENCYENFORCEMENT, PREVENT_TYPE_WIDENING, prevent_type_widening)
 QOS_PARAM_SET_BOOLEAN(TYPECONSISTENCYENFORCEMENT, FORCE_TYPE_VALIDATION, force_type_validation)
-QOS_PARAM_SET_BOOLEAN(TYPECONSISTENCYENFORCEMENT, USE_XTYPES_1_3_UNION_ASSIGNABILITY, use_xtypes_1_3_union_assignability)
 QOS_PARAM_SET_BASE64(GROUPDATA, VALUE, value, length)
 QOS_PARAM_SET_BASE64(TOPICDATA, VALUE, value, length)
 QOS_PARAM_SET_BASE64(USERDATA, VALUE, value, length)
@@ -2365,9 +2358,6 @@ static int proc_elem_data (void *varg, UNUSED_ARG (uintptr_t eleminfo), const ch
       break;
     case ELEMENT_KIND_QOS_POLICY_TYPECONSISTENCYENFORCEMENT_FORCE_TYPE_VALIDATION:
       QOS_PARAM_DATA (TYPECONSISTENCYENFORCEMENT, FORCE_TYPE_VALIDATION);
-      break;
-    case ELEMENT_KIND_QOS_POLICY_TYPECONSISTENCYENFORCEMENT_USE_XTYPES_1_3_UNION_ASSIGNABILITY:
-      QOS_PARAM_DATA (TYPECONSISTENCYENFORCEMENT, USE_XTYPES_1_3_UNION_ASSIGNABILITY);
       break;
     case ELEMENT_KIND_QOS_POLICY_OWNERSHIP_KIND:
       QOS_PARAM_DATA (OWNERSHIP, KIND);
@@ -2827,8 +2817,6 @@ static int proc_elem_open (void *varg, UNUSED_ARG (uintptr_t parentinfo), UNUSED
         CREATE_NODE_CUSTOM (pstate, dds_sysdef_qos_generic_property, ELEMENT_KIND_QOS_POLICY_TYPECONSISTENCYENFORCEMENT_PREVENT_TYPE_WIDENING, NO_INIT, NO_FINI, ELEMENT_KIND_QOS_POLICY_TYPECONSISTENCYENFORCEMENT, pstate->current);
       else if (ddsrt_strcasecmp (name, "force_type_validation") == 0)
         CREATE_NODE_CUSTOM (pstate, dds_sysdef_qos_generic_property, ELEMENT_KIND_QOS_POLICY_TYPECONSISTENCYENFORCEMENT_FORCE_TYPE_VALIDATION, NO_INIT, NO_FINI, ELEMENT_KIND_QOS_POLICY_TYPECONSISTENCYENFORCEMENT, pstate->current);
-      else if (ddsrt_strcasecmp (name, "use_xtypes_1_3_union_assignability") == 0)
-        CREATE_NODE_CUSTOM (pstate, dds_sysdef_qos_generic_property, ELEMENT_KIND_QOS_POLICY_TYPECONSISTENCYENFORCEMENT_USE_XTYPES_1_3_UNION_ASSIGNABILITY, NO_INIT, NO_FINI, ELEMENT_KIND_QOS_POLICY_TYPECONSISTENCYENFORCEMENT, pstate->current);
       else if (ddsrt_strcasecmp (name, "kind") == 0)
       {
         if (pstate->current->kind == ELEMENT_KIND_QOS_POLICY_DESTINATIONORDER)

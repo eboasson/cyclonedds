@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  The XTypes 1.4 Beta 1 rules for the members of unions: which members a
-  label selects, and the ids of members with the same name or id. Each union
-  is a member of a mutable struct with a trailing guard, where ordinary
-  assignability applies.
+  The rules for the members of unions of XTypes 1.3 and 1.4 Beta 1: which
+  members a label selects, and the ids of members with the same name or id.
+  Each union is a member of a mutable struct with a trailing guard, where
+  ordinary assignability applies.
 -->
 <dds>
   <types>

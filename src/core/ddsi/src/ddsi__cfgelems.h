@@ -1254,6 +1254,39 @@ static struct cfgelem compatibility_cfgelems[] = {
       "implementations do not indicate which interpretation they use, and for those "
       "this option alone decides.</p>"
     )),
+  ENUM("AssignabilityRules", NULL, 1, "xtypes-1.3",
+    MEMBER(assignability_rules),
+    FUNCTIONS(0, uf_assignability_rules, 0, pf_assignability_rules),
+    DESCRIPTION(
+      "<p>This option selects whether the assignability rules of XTypes 1.3 or "
+      "those of XTypes 1.4 Beta 1 decide whether a reader and a writer with "
+      "different types match, on the following points:</p>\n"
+      "<ul><li><i>xtypes-1.3</i>: members of two unions with the same name must "
+      "have the same member id and vice versa, for every extensibility. Cyclone "
+      "DDS 11.1 and older, and the other implementations that are known, follow "
+      "these rules.</li>\n"
+      "<li><i>xtypes-1.4-beta1</i>: mutable unions keep that rule, but in final "
+      "and appendable unions, members with the same name may have different ids "
+      "if both ids equal the position of the case, counting from 1 for the first "
+      "case, as automatic ids do, so that cases can be reordered, and inserted "
+      "into appendable unions. In return, a label must select members with the "
+      "same name in both unions, and with the same id unless one of the ids "
+      "equals the position of its case, and members with the same id that is "
+      "not their position must have assignable types.</li></ul>\n"
+      "<p>Other differences between the two versions do not depend on this "
+      "option: for example, prevent_type_widening always takes the reader's type "
+      "as the wider type, as XTypes 1.3 does.</p>\n"
+      "<p>The setting applies to all readers and writers of the domain instance, "
+      "so that two nodes with the same setting take the same decision for a "
+      "reader and a writer. Nodes with different settings, or a node and an "
+      "implementation that follows the other version, can match a reader and a "
+      "writer on one side only, which then do not communicate. A system should "
+      "therefore use one setting throughout.</p>\n"
+      "<p>The XTypes 1.3 rules accept unions in which the labels of two members "
+      "were swapped, so that a value written as one member is read as the "
+      "other.</p>"
+    ),
+    VALUES("xtypes-1.3","xtypes-1.4-beta1")),
   STRING("IgnoreTypeInformation", NULL, 1, "",
     MEMBER(ignore_type_information),
     FUNCTIONS(0, uf_vendorid_list, 0, pf_vendorid_list),

@@ -31,15 +31,20 @@ function(xmltype_test_properties test)
 endfunction()
 
 # STRICT selects the strict interpretation of strong assignability,
-# DERIVED_KEYS allows topics of types with key members in derived structs.
+# DERIVED_KEYS allows topics of types with key members in derived structs,
+# XTYPES_1_4_BETA1 selects the assignability rules of XTypes 1.4 Beta 1
+# where they differ from those of 1.3, the default.
 function(xmltype_case name)
-  cmake_parse_arguments(CASE "STRICT;DERIVED_KEYS" "TCE;XCDR" "" ${ARGN})
+  cmake_parse_arguments(CASE "STRICT;DERIVED_KEYS;XTYPES_1_4_BETA1" "TCE;XCDR" "" ${ARGN})
   set(compat "")
   if(CASE_STRICT)
     string(APPEND compat "<StrictAssignability>true</StrictAssignability>")
   endif()
   if(CASE_DERIVED_KEYS)
     string(APPEND compat "<AllowDerivedKeys>true</AllowDerivedKeys>")
+  endif()
+  if(CASE_XTYPES_1_4_BETA1)
+    string(APPEND compat "<AssignabilityRules>xtypes-1.4-beta1</AssignabilityRules>")
   endif()
   set(config "")
   if(compat)

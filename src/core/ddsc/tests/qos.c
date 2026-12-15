@@ -1022,63 +1022,6 @@ CU_Test (ddsc_qos, type_consistency_equal)
   dds_delete_qos (a);
 }
 
-/* The setting for the XTypes 1.3 union rules is a QoS entry of its own, so
-   that setting the type consistency policy leaves it alone */
-CU_Test (ddsc_qos, xtypes_1_3_union_assignability)
-{
-  bool value = false;
-  dds_qset_xtypes_1_3_union_assignability (NULL, true);
-  CU_ASSERT (!dds_qget_xtypes_1_3_union_assignability (NULL, &value));
-
-  dds_qos_t *a = dds_create_qos (), *b = dds_create_qos ();
-  CU_ASSERT (!dds_qget_xtypes_1_3_union_assignability (a, &value));
-  dds_qset_xtypes_1_3_union_assignability (a, true);
-  CU_ASSERT (dds_qget_xtypes_1_3_union_assignability (a, NULL));
-  CU_ASSERT (dds_qget_xtypes_1_3_union_assignability (a, &value) && value);
-  dds_qset_type_consistency (a, DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION, true, true, false, false, false);
-  CU_ASSERT (dds_qget_xtypes_1_3_union_assignability (a, &value) && value);
-  CU_ASSERT (!dds_qget_type_consistency (b, NULL, NULL, NULL, NULL, NULL, NULL));
-
-  /* Equality */
-  dds_qset_type_consistency (b, DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION, true, true, false, false, false);
-  CU_ASSERT (!dds_qos_equal (a, b));
-  dds_qset_xtypes_1_3_union_assignability (b, false);
-  CU_ASSERT (!dds_qos_equal (a, b));
-  dds_qset_xtypes_1_3_union_assignability (b, true);
-  CU_ASSERT (dds_qos_equal (a, b));
-
-  /* Merging adds it where missing, but does not override it */
-  dds_qos_t *c = dds_create_qos ();
-  dds_merge_qos (c, a);
-  CU_ASSERT (dds_qget_xtypes_1_3_union_assignability (c, &value) && value);
-  dds_qset_xtypes_1_3_union_assignability (c, false);
-  dds_merge_qos (c, a);
-  CU_ASSERT (dds_qget_xtypes_1_3_union_assignability (c, &value) && !value);
-  dds_copy_qos (c, a);
-  CU_ASSERT (dds_qget_xtypes_1_3_union_assignability (c, &value) && value);
-
-  /* A reader reports it, false by default */
-  const dds_entity_t pp = dds_create_participant (DDS_DOMAIN_DEFAULT, NULL, NULL);
-  CU_ASSERT_GT_FATAL (pp, 0);
-  char topicname[100];
-  create_unique_topic_name ("xtypes_1_3_union_assignability", topicname, sizeof (topicname));
-  const dds_entity_t topic = dds_create_topic (pp, &Space_Type1_desc, topicname, NULL, NULL);
-  CU_ASSERT_GT_FATAL (topic, 0);
-  const dds_entity_t rd_default = dds_create_reader (pp, topic, NULL, NULL);
-  CU_ASSERT_GT_FATAL (rd_default, 0);
-  CU_ASSERT_EQ_FATAL (dds_get_qos (rd_default, c), DDS_RETCODE_OK);
-  CU_ASSERT (dds_qget_xtypes_1_3_union_assignability (c, &value) && !value);
-  const dds_entity_t rd = dds_create_reader (pp, topic, a, NULL);
-  CU_ASSERT_GT_FATAL (rd, 0);
-  CU_ASSERT_EQ_FATAL (dds_get_qos (rd, c), DDS_RETCODE_OK);
-  CU_ASSERT (dds_qget_xtypes_1_3_union_assignability (c, &value) && value);
-  CU_ASSERT_EQ (dds_delete (pp), DDS_RETCODE_OK);
-
-  dds_delete_qos (c);
-  dds_delete_qos (b);
-  dds_delete_qos (a);
-}
-
 CU_Test (ddsc_qos, reader_type_consistency_normalization)
 {
   const dds_entity_t pp = dds_create_participant (DDS_DOMAIN_DEFAULT, NULL, NULL);

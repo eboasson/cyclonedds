@@ -154,13 +154,18 @@ CU_Test (ddsc_typewrap, union_unsorted_labels, .init = unions_init, .fini = type
 
   /* Label 1 selects a long in one and a float in the other, which a lookup
      that relies on the order of the labels misses. It also selects members
-     with different names. */
+     with different names, which the XTypes 1.4 Beta 1 rules refuse first,
+     unless member names are ignored. */
   const struct union_spec misread = { 2, { C1 ("b", 2, 2, CT_SHORT), C1 ("c", 3, 1, CT_FLOAT) } };
   struct test_union r, w;
   build_union (&r, &unsorted, DDS_XTypes_IS_APPENDABLE, &disc, 3);
   build_union (&w, &misread, DDS_XTypes_IS_APPENDABLE, &disc, 4);
+  check_union_pair (gv, &r, &w, &tce, DDSI_NONASSIGN_INCOMPATIBLE_TYPE);
+  check_union_pair (gv, &r, &w, &tce_ignore_names, DDSI_NONASSIGN_INCOMPATIBLE_TYPE);
+  gv->config.assignability_rules = DDSI_ASSIGNABILITY_RULES_XTYPES_1_4_BETA1;
   check_union_pair (gv, &r, &w, &tce, DDSI_NONASSIGN_CASE_MEMBER_DIFFERS);
   check_union_pair (gv, &r, &w, &tce_ignore_names, DDSI_NONASSIGN_INCOMPATIBLE_TYPE);
+  gv->config.assignability_rules = DDSI_ASSIGNABILITY_RULES_XTYPES_1_3;
 
   /* In the topic key, each writer label must select a reader case */
   struct test_union k[2];
@@ -186,10 +191,12 @@ CU_Test (ddsc_typewrap, union_unsorted_labels, .init = unions_init, .fini = type
 
 /* Final unions match if their explicit labels of non-default members are
    the same, and both or neither have a default member. Which member a
-   label selects is up to the rules for members: a split case passes only
-   if member names are ignored. Explicit labels of a
-   default member do not count, also not when looking for a label that
-   other unions have in common. */
+   label selects is up to the rules for members: with the XTypes 1.4 Beta 1
+   rules, a split case passes only if member names are ignored, with the
+   1.3 rules, it passes, as the names and ids of the members agree.
+   Explicit labels of a default member do not count, also not when looking
+   for a label that other unions have in common. Ignoring member names, the
+   two versions agree on these cases. */
 CU_Test (ddsc_typewrap, final_union_label_sets, .init = unions_init, .fini = typewrap_fini)
 {
   struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
@@ -201,44 +208,44 @@ CU_Test (ddsc_typewrap, final_union_label_sets, .init = unions_init, .fini = typ
     const char *descr;
     DDS_XTypes_UnionTypeFlag ext;
     struct union_spec a, b;
-    enum ddsi_non_assignability_code expected, expected_ignore_names;
+    enum ddsi_non_assignability_code expected, expected_ignore_names, expected_1_3;
   } cases[] = {
     { "a split case", DDS_XTypes_IS_FINAL,
       { 1, { C2 ("a", 1, 1, 2, CT_LONG) } },
       { 2, { C1 ("a", 1, 1, CT_LONG), C1 ("b", 2, 2, CT_LONG) } },
-      DDSI_NONASSIGN_CASE_MEMBER_DIFFERS, DDSI_NONASSIGN_ASSIGNABLE },
+      DDSI_NONASSIGN_CASE_MEMBER_DIFFERS, DDSI_NONASSIGN_ASSIGNABLE, DDSI_NONASSIGN_ASSIGNABLE },
     { "member ids 0 and 1 against 1 and 2", DDS_XTypes_IS_FINAL,
       { 2, { C1 ("a", 0, 1, CT_LONG), C1 ("b", 1, 2, CT_INT64) } },
       { 2, { C1 ("a", 1, 1, CT_LONG), C1 ("b", 2, 2, CT_INT64) } },
-      DDSI_NONASSIGN_MEMBER_ID_DIFFERS, DDSI_NONASSIGN_ASSIGNABLE },
+      DDSI_NONASSIGN_MEMBER_ID_DIFFERS, DDSI_NONASSIGN_ASSIGNABLE, DDSI_NONASSIGN_MEMBER_ID_DIFFERS },
     { "labels 1, 2 against 1, 3", DDS_XTypes_IS_FINAL,
       { 2, { C1 ("a", 1, 1, CT_LONG), C1 ("b", 2, 2, CT_LONG) } },
       { 2, { C1 ("a", 1, 1, CT_LONG), C1 ("b", 2, 3, CT_LONG) } },
-      DDSI_NONASSIGN_MISSING_CASE, DDSI_NONASSIGN_MISSING_CASE },
+      DDSI_NONASSIGN_MISSING_CASE, DDSI_NONASSIGN_MISSING_CASE, DDSI_NONASSIGN_MISSING_CASE },
     { "a default member in one", DDS_XTypes_IS_FINAL,
       { 2, { C1 ("a", 1, 1, CT_LONG), C1 ("b", 2, 2, CT_LONG) } },
       { 2, { C1 ("a", 1, 1, CT_LONG), CD1 ("b", 2, 2, CT_LONG) } },
-      DDSI_NONASSIGN_MISSING_CASE, DDSI_NONASSIGN_MISSING_CASE },
+      DDSI_NONASSIGN_MISSING_CASE, DDSI_NONASSIGN_MISSING_CASE, DDSI_NONASSIGN_MISSING_CASE },
     { "the same labels, and a default member in one", DDS_XTypes_IS_FINAL,
       { 2, { C1 ("a", 1, 1, CT_LONG), C1 ("b", 2, 2, CT_LONG) } },
       { 3, { C1 ("a", 1, 1, CT_LONG), C1 ("b", 2, 2, CT_LONG), CD ("c", 3, CT_LONG) } },
-      DDSI_NONASSIGN_MISSING_CASE, DDSI_NONASSIGN_MISSING_CASE },
+      DDSI_NONASSIGN_MISSING_CASE, DDSI_NONASSIGN_MISSING_CASE, DDSI_NONASSIGN_MISSING_CASE },
     { "a redundant label on the default member", DDS_XTypes_IS_FINAL,
       { 2, { CD1 ("a", 1, 1, CT_LONG), C1 ("b", 2, 2, CT_LONG) } },
       { 2, { CD ("a", 1, CT_LONG), C1 ("b", 2, 2, CT_LONG) } },
-      DDSI_NONASSIGN_ASSIGNABLE, DDSI_NONASSIGN_ASSIGNABLE },
+      DDSI_NONASSIGN_ASSIGNABLE, DDSI_NONASSIGN_ASSIGNABLE, DDSI_NONASSIGN_ASSIGNABLE },
     { "only label 7 shared, on both default members", DDS_XTypes_IS_APPENDABLE,
       { 2, { CD1 ("a", 1, 7, CT_LONG), C1 ("b", 2, 8, CT_LONG) } },
       { 2, { CD1 ("a", 1, 7, CT_LONG), C1 ("c", 3, 9, CT_LONG) } },
-      DDSI_NONASSIGN_NO_OVERLAP, DDSI_NONASSIGN_NO_OVERLAP },
+      DDSI_NONASSIGN_NO_OVERLAP, DDSI_NONASSIGN_NO_OVERLAP, DDSI_NONASSIGN_NO_OVERLAP },
     { "only label 7 shared, on one default member", DDS_XTypes_IS_APPENDABLE,
       { 2, { C1 ("a", 1, 7, CT_LONG), C1 ("b", 2, 8, CT_LONG) } },
       { 1, { CD1 ("a", 1, 7, CT_LONG) } },
-      DDSI_NONASSIGN_NO_OVERLAP, DDSI_NONASSIGN_NO_OVERLAP },
+      DDSI_NONASSIGN_NO_OVERLAP, DDSI_NONASSIGN_NO_OVERLAP, DDSI_NONASSIGN_NO_OVERLAP },
     { "label 8 shared as well", DDS_XTypes_IS_APPENDABLE,
       { 2, { C1 ("a", 1, 7, CT_LONG), C1 ("b", 2, 8, CT_LONG) } },
       { 2, { CD1 ("a", 1, 7, CT_LONG), C1 ("b", 2, 8, CT_LONG) } },
-      DDSI_NONASSIGN_ASSIGNABLE, DDSI_NONASSIGN_ASSIGNABLE }
+      DDSI_NONASSIGN_ASSIGNABLE, DDSI_NONASSIGN_ASSIGNABLE, DDSI_NONASSIGN_ASSIGNABLE }
   };
   for (size_t i = 0; i < sizeof (cases) / sizeof (cases[0]); i++)
   {
@@ -246,7 +253,11 @@ CU_Test (ddsc_typewrap, final_union_label_sets, .init = unions_init, .fini = typ
     struct test_union a, b;
     build_union (&a, &cases[i].a, cases[i].ext, &disc, 1);
     build_union (&b, &cases[i].b, cases[i].ext, &disc, 2);
+    gv->config.assignability_rules = DDSI_ASSIGNABILITY_RULES_XTYPES_1_4_BETA1;
     check_union_pair (gv, &a, &b, &tce, cases[i].expected);
+    check_union_pair (gv, &a, &b, &tce_ignore_names, cases[i].expected_ignore_names);
+    gv->config.assignability_rules = DDSI_ASSIGNABILITY_RULES_XTYPES_1_3;
+    check_union_pair (gv, &a, &b, &tce, cases[i].expected_1_3);
     check_union_pair (gv, &a, &b, &tce_ignore_names, cases[i].expected_ignore_names);
   }
 }
@@ -316,8 +327,8 @@ struct correspondence_case {
    position + 1). The ids 1, 2, ... of a union without @id equal the
    index, the ids 0, 1, ... of -f legacy-union-member-ids do not, but
    after an explicit @id they continue from it and may. With the 1.3
-   rules, which a reader can select, members with the same name must have
-   the same id and vice versa, and there is nothing else. */
+   rules, the default, members with the same name must have the same id
+   and vice versa, and there is nothing else. */
 static const struct correspondence_case correspondence_cases[] = {
   { "example 7.2.5.5.9.1: cases reordered, automatic ids", TD_LONG,
     { 2, { C1 ("x", 1, 1, CT_LONG), C1 ("y", 2, 2, CT_INT64) } },
@@ -538,12 +549,11 @@ CU_TheoryDataPoints (ddsc_typewrap, union_member_correspondence) = {
 CU_Theory ((const struct correspondence_case *tc), ddsc_typewrap, union_member_correspondence, .init = unions_init, .fini = typewrap_fini)
 {
   struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+  /* The 1.3 rules are the default */
+  CU_ASSERT_EQ_FATAL (gv->config.assignability_rules, DDSI_ASSIGNABILITY_RULES_XTYPES_1_3);
   const dds_type_consistency_enforcement_qospolicy_t tce = { .kind = DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION };
   dds_type_consistency_enforcement_qospolicy_t tce_ignore_names = tce;
   tce_ignore_names.ignore_member_names = true;
-  dds_type_consistency_enforcement_qospolicy_t tce_1_3 = tce, tce_1_3_ignore_names = tce_ignore_names;
-  tce_1_3.use_xtypes_1_3_union_assignability = true;
-  tce_1_3_ignore_names.use_xtypes_1_3_union_assignability = true;
   struct ddsi_type disc;
   struct xt_enum_literal literals[3] = { { .value = 0 }, { .value = 5 }, { .value = 9 } };
   switch (tc->disc)
@@ -576,10 +586,12 @@ CU_Theory ((const struct correspondence_case *tc), ddsc_typewrap, union_member_c
     struct test_union a, b;
     build_union (&a, &tc->a, ext[i], &disc, 1);
     build_union (&b, &tc->b, ext[i], &disc, 2);
+    gv->config.assignability_rules = DDSI_ASSIGNABILITY_RULES_XTYPES_1_4_BETA1;
     check_union_pair (gv, &a, &b, &tce, tc->expected[i]);
     check_union_pair (gv, &a, &b, &tce_ignore_names, tc->expected_ignore_names[i]);
-    check_union_pair (gv, &a, &b, &tce_1_3, tc->expected_1_3[i]);
-    check_union_pair (gv, &a, &b, &tce_1_3_ignore_names, tc->expected_1_3_ignore_names[i]);
+    gv->config.assignability_rules = DDSI_ASSIGNABILITY_RULES_XTYPES_1_3;
+    check_union_pair (gv, &a, &b, &tce, tc->expected_1_3[i]);
+    check_union_pair (gv, &a, &b, &tce_ignore_names, tc->expected_1_3_ignore_names[i]);
   }
 }
 
@@ -590,10 +602,12 @@ CU_Theory ((const struct correspondence_case *tc), ddsc_typewrap, union_member_c
 #undef XIT
 #undef XNA
 
-/* The reason names the label and both members */
+/* The reason names the label and both members, with the XTypes 1.4 Beta 1
+   rules: the 1.3 rules accept these unions */
 CU_Test (ddsc_typewrap, union_case_member_differs_reason, .init = unions_init, .fini = typewrap_fini)
 {
   struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+  gv->config.assignability_rules = DDSI_ASSIGNABILITY_RULES_XTYPES_1_4_BETA1;
   struct ddsi_type disc = { .refc = 1, .xt = { .kind = DDSI_TYPEID_KIND_FULLY_DESCRIPTIVE, ._d = DDS_XTypes_TK_INT32, .id.x._d = DDS_XTypes_TK_INT32 } };
   const dds_type_consistency_enforcement_qospolicy_t tce = { .kind = DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION };
   const struct union_spec u11 = { 2, { C1 ("x", 10, 1, CT_LONG), C1 ("y", 20, 2, CT_INT64) } };
@@ -665,56 +679,62 @@ static void set_disc_try_construct (struct test_union *u, uint16_t tc)
    writer member does not matter. With USE_DEFAULT, the reader's
    discriminator gets its default value instead, and the member that
    selects must be assignable. TRIM is invalid on a discriminator; if it
-   gets here anyway, it is read as DISCARD, as the type builder does. */
+   gets here anyway, it is read as DISCARD, as the type builder does.
+   Members with different names have different ids, so that the rules for
+   names and ids of XTypes 1.3 and 1.4 Beta 1 accept them alike. */
 CU_Test (ddsc_typewrap, union_writer_label_discarded, .init = unions_init, .fini = typewrap_fini)
 {
   struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
-  const dds_type_consistency_enforcement_qospolicy_t tce = { .kind = DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION };
-  struct xt_enum_literal lit2[2], lit3[3];
-  struct ddsi_type e2, e3;
-  init_enum_disc (&e2, lit2, 2, 1);
-  init_enum_disc (&e3, lit3, 3, 2);
-  struct test_union r, w;
+  for (int rules = 0; rules < 2; rules++)
+  {
+    gv->config.assignability_rules = rules ? DDSI_ASSIGNABILITY_RULES_XTYPES_1_4_BETA1 : DDSI_ASSIGNABILITY_RULES_XTYPES_1_3;
+    const dds_type_consistency_enforcement_qospolicy_t tce = { .kind = DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION };
+    struct xt_enum_literal lit2[2], lit3[3];
+    struct ddsi_type e2, e3;
+    init_enum_disc (&e2, lit2, 2, 1);
+    init_enum_disc (&e3, lit3, 3, 2);
+    struct test_union r, w;
 
-  /* Writer label C (2) selects string d at the reader if the reader's enum
-     has it, and nothing if the reader drops the sample */
-  const struct union_spec rd = { 2, { C1 ("a", 1, 0, CT_LONG), CD ("d", 2, CT_STRING) } };
-  const struct union_spec wr = { 2, { C1 ("a", 1, 0, CT_LONG), C1 ("c", 2, 2, CT_LONG) } };
-  build_union (&w, &wr, DDS_XTypes_IS_APPENDABLE, &e3, 4);
-  build_union (&r, &rd, DDS_XTypes_IS_APPENDABLE, &e3, 3);
-  check_union_rw (gv, &r, &w, &tce, DDSI_NONASSIGN_INCOMPATIBLE_TYPE);
-  build_union (&r, &rd, DDS_XTypes_IS_APPENDABLE, &e2, 3);
-  check_union_rw (gv, &r, &w, &tce, DDSI_NONASSIGN_ASSIGNABLE);
-  set_disc_try_construct (&r, DDS_XTypes_TRY_CONSTRUCT_TRIM);
-  check_union_rw (gv, &r, &w, &tce, DDSI_NONASSIGN_ASSIGNABLE);
-  /* With USE_DEFAULT, C becomes A, which selects long a */
-  set_disc_try_construct (&r, DDS_XTypes_TRY_CONSTRUCT_USE_DEFAULT);
-  check_union_rw (gv, &r, &w, &tce, DDSI_NONASSIGN_ASSIGNABLE);
+    /* Writer label C (2) selects string d at the reader if the reader's enum
+       has it, and nothing if the reader drops the sample */
+    const struct union_spec rd = { 2, { C1 ("a", 1, 0, CT_LONG), CD ("d", 3, CT_STRING) } };
+    const struct union_spec wr = { 2, { C1 ("a", 1, 0, CT_LONG), C1 ("c", 2, 2, CT_LONG) } };
+    build_union (&w, &wr, DDS_XTypes_IS_APPENDABLE, &e3, 4);
+    build_union (&r, &rd, DDS_XTypes_IS_APPENDABLE, &e3, 3);
+    check_union_rw (gv, &r, &w, &tce, DDSI_NONASSIGN_INCOMPATIBLE_TYPE);
+    build_union (&r, &rd, DDS_XTypes_IS_APPENDABLE, &e2, 3);
+    check_union_rw (gv, &r, &w, &tce, DDSI_NONASSIGN_ASSIGNABLE);
+    set_disc_try_construct (&r, DDS_XTypes_TRY_CONSTRUCT_TRIM);
+    check_union_rw (gv, &r, &w, &tce, DDSI_NONASSIGN_ASSIGNABLE);
+    /* With USE_DEFAULT, C becomes A, which selects long a */
+    set_disc_try_construct (&r, DDS_XTypes_TRY_CONSTRUCT_USE_DEFAULT);
+    check_union_rw (gv, &r, &w, &tce, DDSI_NONASSIGN_ASSIGNABLE);
 
-  /* With USE_DEFAULT, C becomes A, which selects string a */
-  const struct union_spec rd_ud = { 2, { C1 ("a", 1, 0, CT_STRING), C1 ("b", 2, 1, CT_LONG) } };
-  const struct union_spec wr_ud = { 2, { C1 ("b", 1, 1, CT_LONG), C1 ("c", 2, 2, CT_LONG) } };
-  build_union (&r, &rd_ud, DDS_XTypes_IS_APPENDABLE, &e2, 5);
-  build_union (&w, &wr_ud, DDS_XTypes_IS_APPENDABLE, &e3, 6);
-  check_union_rw (gv, &r, &w, &tce, DDSI_NONASSIGN_ASSIGNABLE);
-  set_disc_try_construct (&r, DDS_XTypes_TRY_CONSTRUCT_USE_DEFAULT);
-  check_union_rw (gv, &r, &w, &tce, DDSI_NONASSIGN_INCOMPATIBLE_TYPE);
+    /* With USE_DEFAULT, C becomes A, which selects string a */
+    const struct union_spec rd_ud = { 2, { C1 ("a", 1, 0, CT_STRING), C1 ("b", 2, 1, CT_LONG) } };
+    const struct union_spec wr_ud = { 2, { C1 ("b", 2, 1, CT_LONG), C1 ("c", 3, 2, CT_LONG) } };
+    build_union (&r, &rd_ud, DDS_XTypes_IS_APPENDABLE, &e2, 5);
+    build_union (&w, &wr_ud, DDS_XTypes_IS_APPENDABLE, &e3, 6);
+    check_union_rw (gv, &r, &w, &tce, DDSI_NONASSIGN_ASSIGNABLE);
+    set_disc_try_construct (&r, DDS_XTypes_TRY_CONSTRUCT_USE_DEFAULT);
+    check_union_rw (gv, &r, &w, &tce, DDSI_NONASSIGN_INCOMPATIBLE_TYPE);
 
-  /* The same with a bitmask: writer label 4 has a bit the reader lacks */
-  struct xt_bitflag flags2[2], flags3[3];
-  struct ddsi_type bm2, bm3;
-  init_bitmask_disc (&bm2, flags2, 2, 7);
-  init_bitmask_disc (&bm3, flags3, 3, 8);
-  const struct union_spec rd_bm = { 2, { C1 ("a", 1, 1, CT_LONG), CD ("d", 2, CT_STRING) } };
-  const struct union_spec wr_bm = { 2, { C1 ("a", 1, 1, CT_LONG), C1 ("c", 2, 4, CT_LONG) } };
-  build_union (&w, &wr_bm, DDS_XTypes_IS_APPENDABLE, &bm3, 10);
-  build_union (&r, &rd_bm, DDS_XTypes_IS_APPENDABLE, &bm3, 9);
-  check_union_rw (gv, &r, &w, &tce, DDSI_NONASSIGN_INCOMPATIBLE_TYPE);
-  build_union (&r, &rd_bm, DDS_XTypes_IS_APPENDABLE, &bm2, 9);
-  check_union_rw (gv, &r, &w, &tce, DDSI_NONASSIGN_ASSIGNABLE);
-  /* With USE_DEFAULT, 4 becomes 0, which selects string d */
-  set_disc_try_construct (&r, DDS_XTypes_TRY_CONSTRUCT_USE_DEFAULT);
-  check_union_rw (gv, &r, &w, &tce, DDSI_NONASSIGN_INCOMPATIBLE_TYPE);
+    /* The same with a bitmask: writer label 4 has a bit the reader lacks */
+    struct xt_bitflag flags2[2], flags3[3];
+    struct ddsi_type bm2, bm3;
+    init_bitmask_disc (&bm2, flags2, 2, 7);
+    init_bitmask_disc (&bm3, flags3, 3, 8);
+    const struct union_spec rd_bm = { 2, { C1 ("a", 1, 1, CT_LONG), CD ("d", 3, CT_STRING) } };
+    const struct union_spec wr_bm = { 2, { C1 ("a", 1, 1, CT_LONG), C1 ("c", 2, 4, CT_LONG) } };
+    build_union (&w, &wr_bm, DDS_XTypes_IS_APPENDABLE, &bm3, 10);
+    build_union (&r, &rd_bm, DDS_XTypes_IS_APPENDABLE, &bm3, 9);
+    check_union_rw (gv, &r, &w, &tce, DDSI_NONASSIGN_INCOMPATIBLE_TYPE);
+    build_union (&r, &rd_bm, DDS_XTypes_IS_APPENDABLE, &bm2, 9);
+    check_union_rw (gv, &r, &w, &tce, DDSI_NONASSIGN_ASSIGNABLE);
+    /* With USE_DEFAULT, 4 becomes 0, which selects string d */
+    set_disc_try_construct (&r, DDS_XTypes_TRY_CONSTRUCT_USE_DEFAULT);
+    check_union_rw (gv, &r, &w, &tce, DDSI_NONASSIGN_INCOMPATIBLE_TYPE);
+  }
 }
 
 /* A reader whose discriminator has USE_DEFAULT replaces writer value C,

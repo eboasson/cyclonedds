@@ -191,6 +191,7 @@ DU(maybe_duration_inf);
 PF(duration);
 PF(maybe_duration);
 DUPF(standards_conformance);
+DUPF(assignability_rules);
 DUPF(besmode);
 DUPF(retransmit_merging);
 DUPF(sched_class);
@@ -1127,6 +1128,10 @@ GENERIC_ENUM_CTYPE (many_sockets_mode, enum ddsi_many_sockets_mode)
 static const char *en_standards_conformance_vs[] = { "pedantic", "strict", "lax", NULL };
 static const enum ddsi_standards_conformance en_standards_conformance_ms[] = { DDSI_SC_PEDANTIC, DDSI_SC_STRICT, DDSI_SC_LAX, 0 };
 GENERIC_ENUM_CTYPE (standards_conformance, enum ddsi_standards_conformance)
+
+static const char *en_assignability_rules_vs[] = { "xtypes-1.3", "xtypes-1.4-beta1", NULL };
+static const enum ddsi_assignability_rules en_assignability_rules_ms[] = { DDSI_ASSIGNABILITY_RULES_XTYPES_1_3, DDSI_ASSIGNABILITY_RULES_XTYPES_1_4_BETA1, 0 };
+GENERIC_ENUM_CTYPE (assignability_rules, enum ddsi_assignability_rules)
 
 static const char *en_entity_naming_mode_vs[] = { "empty", "fancy", NULL };
 static const enum ddsi_config_entity_naming_mode en_entity_naming_mode_ms[] = { DDSI_ENTITY_NAMING_DEFAULT_EMPTY, DDSI_ENTITY_NAMING_DEFAULT_FANCY, 0 };

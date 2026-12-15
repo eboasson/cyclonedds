@@ -44,7 +44,9 @@ such as `TCE 01001` to check sequence bounds. `STRICT` selects the strict
 interpretation of strong assignability with
 `Compatibility/StrictAssignability`, and `DERIVED_KEYS` sets
 `Compatibility/AllowDerivedKeys` for types with key members in derived
-structs.
+structs. `XTYPES_1_4_BETA1` sets `Compatibility/AssignabilityRules` to
+`xtypes-1.4-beta1`, for the assignability rules of XTypes 1.4 Beta 1 where
+they differ from those of 1.3, the default.
 
 Use `-e` with expected data expressed in the **reader's type**. A trailing
 field with a recognizable value helps catch misalignment after a skipped or
@@ -238,10 +240,16 @@ selects a non-default member in both. A label shared only through the
 default member of one side, as in `{case 7: a; case 8: b}` against
 `{case 7: default: a}`, does not count.
 
-The same directory has the cases for the XTypes 1.4 Beta 1 rules for union
-members: reordered and inserted cases with ids equal to the member index
-match for final and appendable unions, a renamed case with a new id or
-swapped labels do not, and a reused id needs an assignable type.
+The same directory has the cases for the rules for union members of both
+versions that `Compatibility/AssignabilityRules` selects, through the
+`XTYPES_1_4_BETA1` argument of `xmltype_case`. With the XTypes 1.4 Beta 1
+rules, reordered and inserted cases with ids equal to the member index match
+for final and appendable unions, a renamed case with a new id or swapped
+labels do not, and a reused id needs an assignable type. With the 1.3 rules,
+the default, members with the same name need the same id and vice versa, so
+reordered and inserted cases and a reused id do not match, while a renamed
+case with a new id and swapped labels do: the reader reads the value as the
+member that the label selects in its own type.
 
 ## Key mapping
 

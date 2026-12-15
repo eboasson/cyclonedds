@@ -274,27 +274,26 @@ Limitations on backwards compatibility:
   no longer matches ``{case 7: default: a}``, which maps every value to
   ``a``, as ``{default: a}`` already did not. Older versions decide as
   before, so with an older peer the endpoints may match on one side only.
-* Union assignability follows XTypes 1.4 Beta 1 for the names and ids of
-  members, where 1.3 requires members with the same name to have the same
-  id and vice versa. With automatic member ids, reordering the cases of
-  final and appendable unions and inserting cases into appendable unions
-  is now allowed. A case label must select members with the same name in
-  both types, unless ``ignore_member_names`` is set, and explicit member
-  ids must agree. So renaming a case together with its id, swapping labels
-  between cases, or splitting a case with several labels no longer
-  matches, nor does a member that keeps its name and explicit id on
-  another label with a type that is not assignable. Ids generated with
-  ``-f legacy-union-member-ids`` count as explicit. Older versions and
-  vendors that follow 1.3 decide as before, so with such a peer the
-  endpoints may match on one side only; ``docs/dev/xtypes_relnotes.md``
-  lists the pairs on which they differ.
-* Readers can select the XTypes 1.3 rules for the names and ids of union
-  members with ``dds_qset_xtypes_1_3_union_assignability``, or with
-  ``<use_xtypes_1_3_union_assignability>`` in the ``<type_consistency>``
-  element of a QoS profile, to match writers that use those rules, such as
-  those of earlier Cyclone versions. The setting is not sent to the writer,
-  so it does not help against writers that use the 1.4 rules, and it
-  accepts unions whose labels were swapped.
+* ``Compatibility/AssignabilityRules`` selects the rules for the names and
+  ids of union members: those of XTypes 1.3, the default, as before, or
+  with ``xtypes-1.4-beta1`` those of XTypes 1.4 Beta 1. 1.3 requires members
+  with the same name to have the same id and vice versa. With the 1.4 Beta 1
+  rules and automatic member ids, reordering the cases of final and
+  appendable unions and inserting cases into appendable unions is allowed;
+  a case label must select members with the same name in both types,
+  unless ``ignore_member_names`` is set, and explicit member ids must
+  agree. So renaming a case together with its id, swapping labels between
+  cases, or splitting a case with several labels does not match, nor does
+  a member that keeps its name and explicit id on another label with a type
+  that is not assignable. Ids generated with ``-f legacy-union-member-ids``
+  count as explicit. The setting applies to all readers and writers of the
+  domain instance and is not sent. Older versions and the vendors that are
+  known follow 1.3, so between nodes with different settings, or with such
+  a peer and the 1.4 Beta 1 rules, the endpoints may match on one side only:
+  a system should use one setting throughout.
+  ``docs/dev/xtypes_relnotes.md`` lists the pairs on which the rules differ.
+  The 1.3 rules accept unions whose labels were swapped between cases, so
+  that a value written as one member is read as another.
 * Union case labels outside the range that a type object can carry, or
   outside the range of the discriminator, are now refused rather than
   wrapped around. ``idlc`` refuses a label of a ``uint64`` discriminator

@@ -412,7 +412,6 @@ int main (int argc, char **argv)
   dds_qset_bprop_propagate (ptr, ptr2, ptr3, 0, ptr);
   dds_qunset_bprop (ptr, ptr2);
   dds_qset_type_consistency (ptr, 0, 0, 0, 0, 0, 0);
-  dds_qset_xtypes_1_3_union_assignability (ptr, 0);
   dds_qset_data_representation (ptr, 0, ptr2);
   dds_qset_entity_name (ptr, ptr2);
   dds_qset_psmx_instances (ptr, 0, ptr2);
@@ -446,7 +445,6 @@ int main (int argc, char **argv)
   dds_qget_bprop (ptr, ptr, ptr, ptr);
   dds_qget_bprop_propagate (ptr, ptr, ptr, ptr, ptr);
   dds_qget_type_consistency (ptr, 0, ptr, ptr, ptr, ptr, ptr);
-  dds_qget_xtypes_1_3_union_assignability (ptr, ptr);
   dds_qget_data_representation (ptr, ptr, ptr);
   dds_qget_entity_name (ptr, ptr);
   dds_qget_psmx_instances (ptr, ptr2, ptr3);
@@ -683,7 +681,7 @@ int main (int argc, char **argv)
 #endif
 
   // ddsi_sertype.h
-  struct dds_type_consistency_enforcement_qospolicy tce = { 0, false, false, false, false, false, false };
+  struct dds_type_consistency_enforcement_qospolicy tce = { 0, false, false, false, false, false };
   ddsi_sertype_v0 (ptr);
   ddsi_sertype_init_props (ptr, ptr, ptr, ptr, 0, 0, 0, 0);
   ddsi_sertype_init_flags (ptr, ptr, ptr, ptr, 0);
