@@ -1313,6 +1313,16 @@ module TypeBuilderArrayTcFlatten {
   @final struct sw { eaw b[2]; };
 };
 
+// A key member whose type is a typedef'd array of sequences, in a struct
+// that is also a member outside the topic key. The sequences are part of the
+// key of that struct wherever it is used, and their ops say so.
+module TypeBuilderNestedCollectionKey {
+  typedef sequence<long> q2[2];
+  @final struct inner { @key q2 z; long a; };
+  @final struct t { @key long k; inner i; };
+  @final struct tk { @key inner i; };
+};
+
 // Union cases with labels declared out of order. The type information lists
 // them in increasing order of the 32-bit signed value it holds, which is the
 // bit pattern for an unsigned discriminator, and the ops have them in the

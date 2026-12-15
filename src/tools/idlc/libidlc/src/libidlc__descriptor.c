@@ -1818,10 +1818,16 @@ emit_struct(
   return IDL_RETCODE_OK;
 }
 
+/* Whether the sequence or array that STYPE is the frame of is (in) a key
+   member, so that its elements are part of the key, as the type builder has
+   it. The frame of an array is always a declarator: an array declarator, the
+   declarator of a typedef'd array, but also the plain declarator of a member
+   whose type is a typedef'd array, as z in typedef sequence<long> Q2[2];
+   struct S { @key Q2 z; }. */
 static bool nested_collection_key(const struct stack_type *stype, const idl_path_t *path)
 {
   bool is_key_member = false;
-  if (idl_is_sequence(stype->node) || idl_is_array(stype->node))
+  if (idl_is_sequence(stype->node) || idl_is_declarator(stype->node))
   {
     size_t i = path->length - 1;
     bool member_found = false;
