@@ -1444,6 +1444,88 @@ CU_Test (ddsc_cdrstream, bitmask_check_optimize)
   dds_cdrstream_desc_fini (&desc, &dds_cdrstream_default_allocator);
 }
 
+/* In XCDR1 an array of typedef'd arrays of primitives, enums or bitmasks
+   is copied as one array of these if one array of them would be, in XCDR2
+   its DHEADER prevents that; the bytes and the samples read back are the
+   same whether copied or not */
+CU_Test (ddsc_cdrstream, nested_array_check_optimize)
+{
+  static const CdrStreamOptimizeNestedArrays_aoa_i aoa_i = { .x = { { 1, 2 }, { 3, 4 }, { 5, 6 } } };
+  static const CdrStreamOptimizeNestedArrays_aoa_s aoa_s = { .x = { { "a", "bb" }, { "ccc", "dddd" }, { "e", "f" } } };
+  static const CdrStreamOptimizeNestedArrays_aoa_l aoa_l = { .c = 'c', .x = { { 1, -2 }, { INT64_MAX, INT64_MIN } } };
+  static const CdrStreamOptimizeNestedArrays_aoaoa_i aoaoa_i = { .x = { { { 1, 2 }, { 3, 4 }, { 5, 6 } }, { { 7, 8 }, { 9, 10 }, { 11, 12 } } }, .y = 13 };
+  static const CdrStreamOptimizeNestedArrays_aoa_b aoa_b = { .x = { { true, false }, { false, true }, { true, true } } };
+  static const CdrStreamOptimizeNestedArrays_aoa_c aoa_c = { .x = { { 'a', 'b', 'c' }, { 'd', 'e', 'f' } }, .y = 7 };
+  static const CdrStreamOptimizeNestedArrays_md_i md_i = { .x = { { 1, 2 }, { 3, 4 }, { 5, 6 } } };
+#define E(n) CdrStreamOptimizeNestedArrays_EN##n
+  static const CdrStreamOptimizeNestedArrays_aoa_e aoa_e = { .x = { { E(0), E(1) }, { E(2), E(0) }, { E(1), E(2) } } };
+  static const CdrStreamOptimizeNestedArrays_aoa_e_def aoa_e_def = { .x = { { E(0), E(1) }, { E(2), E(0) }, { E(1), E(2) } } };
+  static const CdrStreamOptimizeNestedArrays_aoa_e_eldef aoa_e_eldef = { .x = { { E(0), E(1) }, { E(2), E(0) }, { E(1), E(2) } } };
+  static const CdrStreamOptimizeNestedArrays_aoa_ed_def aoa_ed_def = { .x = { { E(0), E(1) }, { E(2), E(0) }, { E(1), E(2) } } };
+#undef E
+  static const CdrStreamOptimizeNestedArrays_aoa_f aoa_f = { .x = { { 0x01, 0xff }, { 0x80, 0x00 }, { 0x5a, 0xa5 } } };
+  static const CdrStreamOptimizeNestedArrays_aoa_p aoa_p = { .x = { { 0x01, 0x03 }, { 0x02, 0x00 }, { 0x01, 0x02 } } };
+  static const struct {
+    const dds_topic_descriptor_t *desc;
+    const void *sample;
+    size_t opt_size_xcdr1;
+    size_t opt_size_xcdr2;
+  } tests[] = {
+    { &CdrStreamOptimizeNestedArrays_aoa_i_desc, &aoa_i, 24, 0 },
+    { &CdrStreamOptimizeNestedArrays_aoa_s_desc, &aoa_s, 0, 0 }, // strings
+    { &CdrStreamOptimizeNestedArrays_aoa_l_desc, &aoa_l, 40, 0 }, // 1 + 7 (pad) + 4 * 8
+    { &CdrStreamOptimizeNestedArrays_aoaoa_i_desc, &aoaoa_i, 52, 0 }, // 2 levels of typedef'd arrays
+    { &CdrStreamOptimizeNestedArrays_aoa_b_desc, &aoa_b, 0, 0 }, // booleans
+    { &CdrStreamOptimizeNestedArrays_aoa_c_desc, &aoa_c, 8, 0 },
+    { &CdrStreamOptimizeNestedArrays_md_i_desc, &md_i, 24, 24 }, // a multi-dimensional array is one array
+    { &CdrStreamOptimizeNestedArrays_seq_i_desc, NULL, 0, 0 }, // sequence
+    { &CdrStreamOptimizeNestedArrays_aoa_e_desc, &aoa_e, 24, 0 }, // enums, as one array
+    { &CdrStreamOptimizeNestedArrays_aoa_e_def_desc, &aoa_e_def, 0, 0 }, // enums with DISCARD in USE_DEFAULT
+    { &CdrStreamOptimizeNestedArrays_aoa_e_eldef_desc, &aoa_e_eldef, 0, 0 }, // the same, in an inner array
+    { &CdrStreamOptimizeNestedArrays_aoa_ed_def_desc, &aoa_ed_def, 24, 0 }, // enums with USE_DEFAULT
+    { &CdrStreamOptimizeNestedArrays_aoa_f_desc, &aoa_f, 6, 0 }, // bitmasks naming every bit
+    { &CdrStreamOptimizeNestedArrays_aoa_p_desc, &aoa_p, 0, 0 } // bitmasks not naming every bit
+  };
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    tprintf ("running test for desc %s\n", tests[i].desc->m_typename);
+    struct dds_cdrstream_desc desc;
+    CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, tests[i].desc), DDS_RETCODE_OK);
+    const size_t opt[2] = { dds_stream_check_optimize (&desc, XCDR1), dds_stream_check_optimize (&desc, XCDR2) };
+    CU_ASSERT_EQ (opt[0], tests[i].opt_size_xcdr1);
+    CU_ASSERT_EQ (opt[1], tests[i].opt_size_xcdr2);
+    if (tests[i].sample != NULL)
+    {
+      for (int v = 0; v < 2; v++)
+      {
+        const enum dds_cdr_enc_version xcdrv = v ? XCDR2 : XCDR1;
+        dds_ostream_t os[2];
+        for (int copy = 0; copy < 2; copy++)
+        {
+          desc.opt_size_xcdr1 = copy ? opt[0] : 0;
+          desc.opt_size_xcdr2 = copy ? opt[1] : 0;
+          dds_ostream_init (&os[copy], a, 0, xcdrv);
+          CU_ASSERT_FATAL (dds_stream_write_sample (&os[copy], a, tests[i].sample, &desc));
+          void *read = ddsrt_calloc (1, desc.size);
+          dds_istream_t is;
+          dds_istream_init_well_formed (&is, os[copy].m_index, os[copy].m_buffer, xcdrv);
+          dds_stream_read_sample (&is, read, a, &desc);
+          CU_ASSERT_EQ (is.m_index, os[copy].m_index);
+          CU_ASSERT_MEMEQ (read, desc.size, tests[i].sample, desc.size);
+          dds_istream_fini (&is);
+          dds_stream_free_sample (read, a, desc.ops.ops);
+          ddsrt_free (read);
+        }
+        CU_ASSERT_MEMEQ (os[0].m_buffer, os[0].m_index, os[1].m_buffer, os[1].m_index);
+        dds_ostream_fini (&os[0], a);
+        dds_ostream_fini (&os[1], a);
+      }
+    }
+    dds_cdrstream_desc_fini (&desc, a);
+  }
+}
+
 /* Bitmasks that no front end can declare: one without flags (16-bit holder)
    and one that names every bit of a 64-bit holder */
 typedef struct CdrStreamBitmaskHolder16 { uint16_t r; } CdrStreamBitmaskHolder16;

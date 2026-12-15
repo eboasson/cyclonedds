@@ -110,3 +110,43 @@ module CdrStreamOptimizeBitmask {
   @final struct arr_part { part f[3]; };
   @final struct arr_full { full8 f[3]; };
 };
+
+// An array of typedef'd arrays of primitives has no DHEADERs in XCDR1, and
+// is then the same as one array of the innermost elements, also in memory.
+// In XCDR2 the outer array has a DHEADER. Enums and bitmasks are copied in
+// XCDR1 as they are in one array.
+module CdrStreamOptimizeNestedArrays {
+  typedef long i2[2];
+  typedef string<4> s2[2];
+  typedef long long l2[2];
+  typedef i2 i2x3[3];
+  typedef boolean b2[2];
+  typedef char c3[3];
+  @appendable enum en { EN0, EN1, EN2 };
+  typedef en e2[2];
+  typedef en e2d @try_construct(USE_DEFAULT) [2];
+  @final @bit_bound(8) bitmask full8 { FB0, FB1, FB2, FB3, FB4, FB5, FB6, FB7 };
+  @final @bit_bound(8) bitmask part { PB0, PB1 };
+  typedef full8 f2[2];
+  typedef part p2[2];
+
+  @final struct aoa_i { i2 x[3]; };
+  @final struct aoa_s { s2 x[3]; };
+  @final struct aoa_l { char c; l2 x[2]; };
+  @final struct aoaoa_i { i2x3 x[2]; long y; };
+  @final struct aoa_b { b2 x[3]; };
+  @final struct aoa_c { c3 x[2]; short y; };
+  @final struct md_i { long x[3][2]; };
+  @final struct seq_i { sequence<i2> x; };
+  @final struct aoa_e { e2 x[3]; };
+  // an enum value the reader does not know is left in place for reading to
+  // default the member, so it cannot be copied
+  @final struct aoa_e_def { @try_construct(USE_DEFAULT) e2 x[3]; };
+  // also if only the elements of the outer array have USE_DEFAULT
+  @final struct aoa_e_eldef { e2 x @try_construct(USE_DEFAULT) [3]; };
+  // unless the enum itself has its default value then
+  @final struct aoa_ed_def { @try_construct(USE_DEFAULT) e2d x[3]; };
+  @final struct aoa_f { f2 x[3]; };
+  // a bitmask that does not name every bit is never copied
+  @final struct aoa_p { p2 x[3]; };
+};

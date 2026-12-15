@@ -1352,6 +1352,70 @@ static bool check_optimize_enum_may_be_contained (bool contained, uint32_t insn,
   return contained && tryconstruct_mode (insn, for_subtype) == TC_DISCARD;
 }
 
+/* Whether the array of arrays at OPS (ADR|ARR|SUBTYPE_ARR) is, at any depth,
+   an array of arrays of the elements that one array may have when copying
+   XCDR1 (primitives other than booleans, 4-byte enums and bitmasks that name
+   every bit of their holder), laid out in memory without padding: then its
+   XCDR1 representation, which has no DHEADERs, is that of one array of the
+   innermost elements, which in memory it also is. CONTAINED is whether the
+   array is inside a member or array with try-construct USE_DEFAULT, or has
+   that mode itself (see check_optimize_enum_may_be_contained). If so,
+   PRIM_SIZE and NUM are the size and the number of the innermost elements. */
+ddsrt_nonnull_all
+static bool check_optimize_array_of_prim_arrays (const uint32_t *ops, bool contained, uint32_t *prim_size, uint32_t *num)
+{
+  assert (DDS_OP_TYPE (ops[0]) == DDS_SOP_VAL_ARR && DDS_OP_SUBTYPE (ops[0]) == DDS_SOP_VAL_ARR);
+  const uint32_t *elem_ops = ops + DDS_OP_ADR_JSR (ops[3]);
+  const uint32_t elem_insn = elem_ops[0];
+  if (DDS_OP (elem_insn) != DDS_OP_ADR || DDS_OP_TYPE (elem_insn) != DDS_SOP_VAL_ARR || op_type_external (elem_insn) || elem_ops[1] != 0)
+    return false;
+  /* the try-construct mode of the inner array is the element mode of the
+     enclosing one */
+  contained = contained || tryconstruct_mode (elem_insn, false) == TC_USE_DEFAULT;
+  uint32_t elem_prim_size, elem_num;
+  const uint32_t *next;
+  switch (DDS_OP_SUBTYPE (elem_insn))
+  {
+    case DDS_SOP_VAL_1BY: case DDS_SOP_VAL_2BY: case DDS_SOP_VAL_4BY: case DDS_SOP_VAL_8BY: case DDS_SOP_VAL_16BY:
+      elem_prim_size = get_primitive_size (DDS_OP_SUBTYPE (elem_insn));
+      elem_num = elem_ops[2];
+      next = elem_ops + 3;
+      break;
+    case DDS_SOP_VAL_ENU:
+      if (check_optimize_enum_may_be_contained (contained, elem_insn, true) || DDS_OP_TYPE_SZ (elem_insn) != 4)
+        return false;
+      elem_prim_size = sizeof (uint32_t);
+      elem_num = elem_ops[2];
+      next = elem_ops + 4;
+      break;
+    case DDS_SOP_VAL_BMK:
+      if (!bitmask_covers_holder (DDS_OP_TYPE_SZ (elem_insn), bitmask_bits_hl (elem_ops[3], elem_ops[4])))
+        return false;
+      elem_prim_size = DDS_OP_TYPE_SZ (elem_insn);
+      elem_num = elem_ops[2];
+      next = elem_ops + 5;
+      break;
+    case DDS_SOP_VAL_ARR: {
+      if (!check_optimize_array_of_prim_arrays (elem_ops, contained, &elem_prim_size, &elem_num))
+        return false;
+      const uint32_t jmp = DDS_OP_ADR_JMP (elem_ops[3]);
+      next = elem_ops + (jmp ? jmp : 5);
+      break;
+    }
+    default:
+      return false;
+  }
+  /* the element program must be just that one array, and the element size
+     its size, i.e., the elements of the outer array have no padding */
+  if (*next != DDS_OP_RTS || (uint64_t) elem_num * elem_prim_size != ops[4])
+    return false;
+  if ((uint64_t) elem_num * ops[2] > UINT32_MAX)
+    return false;
+  *prim_size = elem_prim_size;
+  *num = elem_num * ops[2];
+  return true;
+}
+
 ddsrt_nonnull_all
 static uint32_t dds_stream_check_optimize1 (const struct dds_cdrstream_desc *desc, enum dds_cdr_enc_version xcdr_version, const uint32_t *ops, uint32_t off, uint32_t member_offs, bool contained)
 {
@@ -1420,6 +1484,20 @@ static uint32_t dds_stream_check_optimize1 (const struct dds_cdrstream_desc *des
               return 0;
             ops += 5;
             break;
+          case DDS_SOP_VAL_ARR: {
+            /* xcdr2 arrays have a dheader for non-primitive types, an array
+               of arrays of primitives in xcdr1 is one array of primitives */
+            if (xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_2)
+              return 0;
+            uint32_t prim_size, num;
+            if (!check_optimize_array_of_prim_arrays (ops, contained || tryconstruct_mode (insn, false) == TC_USE_DEFAULT, &prim_size, &num))
+              return 0;
+            if (!check_optimize_impl (xcdr_version, ops, prim_size, num, &off, member_offs))
+              return 0;
+            const uint32_t jmp = DDS_OP_ADR_JMP (ops[3]);
+            ops += jmp ? jmp : 5;
+            break;
+          }
           default:
             return 0;
         }
