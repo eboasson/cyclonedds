@@ -2625,6 +2625,101 @@ dds_return_t ddsi_type_add (struct ddsi_domaingv *gv, struct ddsi_type **type_mi
   return ret;
 }
 
+static void type_worklist_append_if (struct type_worklist *work, struct ddsi_type *type)
+{
+  if (type != NULL)
+    type_worklist_append (work, type);
+}
+
+/* Name of a complete struct or union type, looking through aliases */
+static const char *derived_key_type_name (const struct ddsi_type *type)
+{
+  while (type != NULL && ddsi_xt_has_definition (&type->xt) && type->xt._d == DDS_XTypes_TK_ALIAS)
+    type = type->xt._u.alias.related_type;
+  if (type == NULL || !ddsi_xt_has_definition (&type->xt))
+    return "?";
+  switch (type->xt._d)
+  {
+    case DDS_XTypes_TK_STRUCTURE: return type->xt._u.structure.detail.type_name;
+    case DDS_XTypes_TK_UNION: return type->xt._u.union_type.detail.type_name;
+    default: return "?";
+  }
+}
+
+dds_return_t ddsi_type_check_local_use (struct ddsi_domaingv *gv, const struct ddsi_type *type)
+{
+  /* XTypes 1.3 (7.2.2.4.5) forbids key members in a derived struct, so that
+     its key is that of its base; 1.4 Beta 1 allows them. Only the types of
+     topics that the application creates are checked: remote types and
+     matching do not depend on the setting. Members that are keys because
+     the struct they are in is a key member without explicit keys do not
+     count, only the declared key flags do. */
+  if (type == NULL || gv->config.allow_derived_keys)
+    return DDS_RETCODE_OK;
+
+  dds_return_t ret = DDS_RETCODE_OK;
+  struct type_worklist work = { 0 };
+  struct ddsrt_hh *visited = ddsi_type_visit_new ();
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  type_worklist_append (&work, (struct ddsi_type *) type);
+  struct ddsi_type *node;
+  while (ret == DDS_RETCODE_OK && (node = type_worklist_take_first (&work)) != NULL)
+  {
+    if (ddsi_type_visit_seen (visited, node) || !ddsi_xt_has_definition (&node->xt))
+      continue;
+    const struct xt_type *xt = &node->xt;
+    switch (xt->_d)
+    {
+      case DDS_XTypes_TK_STRUCTURE:
+        type_worklist_append_if (&work, xt->_u.structure.base_type);
+        for (uint32_t n = 0; n < xt->_u.structure.members.length; n++)
+        {
+          const struct xt_struct_member *m = &xt->_u.structure.members.seq[n];
+          if (xt->_u.structure.base_type != NULL && (m->flags & DDS_XTypes_IS_KEY))
+          {
+            /* Once per topic type, as the application may retry */
+            if (ddsi_xt_warn_refused_type (gv, &type->xt))
+              GVWARNING ("type %s: struct %s derives from %s and declares key member %s (XTypes 1.3 7.2.2.4.5), which requires Compatibility/AllowDerivedKeys\n",
+                         derived_key_type_name (type), xt->_u.structure.detail.type_name,
+                         derived_key_type_name (xt->_u.structure.base_type), m->detail.name);
+            else
+              GVTRACE ("type %s: struct %s derives from %s and declares key member %s (XTypes 1.3 7.2.2.4.5), which requires Compatibility/AllowDerivedKeys\n",
+                       derived_key_type_name (type), xt->_u.structure.detail.type_name,
+                       derived_key_type_name (xt->_u.structure.base_type), m->detail.name);
+            ret = DDS_RETCODE_BAD_PARAMETER;
+            break;
+          }
+          type_worklist_append_if (&work, m->type);
+        }
+        break;
+      case DDS_XTypes_TK_UNION:
+        type_worklist_append_if (&work, xt->_u.union_type.disc_type);
+        for (uint32_t n = 0; n < xt->_u.union_type.members.length; n++)
+          type_worklist_append_if (&work, xt->_u.union_type.members.seq[n].type);
+        break;
+      case DDS_XTypes_TK_ALIAS:
+        type_worklist_append_if (&work, xt->_u.alias.related_type);
+        break;
+      case DDS_XTypes_TK_SEQUENCE:
+        type_worklist_append_if (&work, xt->_u.seq.c.element_type);
+        break;
+      case DDS_XTypes_TK_ARRAY:
+        type_worklist_append_if (&work, xt->_u.array.c.element_type);
+        break;
+      case DDS_XTypes_TK_MAP:
+        type_worklist_append_if (&work, xt->_u.map.key_type);
+        type_worklist_append_if (&work, xt->_u.map.c.element_type);
+        break;
+      default:
+        break;
+    }
+  }
+  ddsrt_mutex_unlock (&gv->typelib_lock);
+  type_worklist_free (&work);
+  ddsi_type_visit_free (visited);
+  return ret;
+}
+
 dds_return_t ddsi_type_ref_local (struct ddsi_domaingv *gv, struct ddsi_type **type, const struct ddsi_sertype *sertype, ddsi_typeid_kind_t kind)
 {
   dds_return_t ret = DDS_RETCODE_OK;

@@ -146,6 +146,22 @@ type identifiers, which include the key and must-understand annotations;
 see strong assignability below for when these are ignored.
 [DDS-XTypes 1.3, §7.2.4.4.8](https://www.omg.org/spec/DDS-XTypes/1.3/PDF#page=84)
 
+## Key members in derived structs
+
+XTypes 1.3 forbids key members in a struct that derives from another, so
+that a derived struct has the key of its base. XTypes 1.4 Beta 1 allows
+them. Cyclone creates topics of types that contain such a struct, anywhere,
+only with `Compatibility/AllowDerivedKeys`; without it `dds_create_topic`
+fails. The key of a derived struct with key members of its own is that of
+the struct with the members of its bases inlined, also if the base has no
+key or is a key elsewhere in the topic type, and such a struct does not
+match its base as the topic type or in the topic key. Outside the topic key
+the ordinary rules apply. Remote types with such structs are accepted and
+matched whatever the setting. The check needs the type information of the
+topic: topics of types without it (generated with `idlc -t`, a custom
+sertype without it, or a build without the type library) are not checked.
+[DDS-XTypes 1.3, §7.2.2.4.5](https://www.omg.org/spec/DDS-XTypes/1.3/PDF#page=63)
+
 ## Must-understand members
 
 Cyclone follows XTypes 1.4 Beta 1 rather than 1.3 for must-understand

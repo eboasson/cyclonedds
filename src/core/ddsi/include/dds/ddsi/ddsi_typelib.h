@@ -98,6 +98,21 @@ dds_return_t ddsi_type_ref_local (struct ddsi_domaingv *gv, struct ddsi_type **t
 /** @component type_system */
 DDS_EXPORT dds_return_t ddsi_type_add (struct ddsi_domaingv *gv, struct ddsi_type **type_minimal, struct ddsi_type **type_complete, const ddsi_typeinfo_t *type_info, const ddsi_typemap_t *type_map);
 
+/**
+ * @brief Checks whether the application may create a topic of a type
+ * @component type_system
+ *
+ * The type and everything it depends on are checked against the settings
+ * that apply to local topics only: a struct that derives from another and
+ * declares key members of its own requires Compatibility/AllowDerivedKeys.
+ * Remote types are never checked against these settings.
+ *
+ * @param[in] gv domain
+ * @param[in] type complete type of the topic, in the type library
+ * @returns DDS_RETCODE_OK or DDS_RETCODE_BAD_PARAMETER
+ */
+dds_return_t ddsi_type_check_local_use (struct ddsi_domaingv *gv, const struct ddsi_type *type);
+
 /** @component type_system */
 DDS_EXPORT void ddsi_type_ref (struct ddsi_domaingv *gv, struct ddsi_type **type, const struct ddsi_type *src);
 

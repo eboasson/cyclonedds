@@ -17,6 +17,7 @@
 #include "dds/ddsrt/string.h"
 #include "dds/ddsc/dds_opcodes.h"
 #include "dds/cdr/dds_cdrstream.h"
+#include "dds/ddsi/ddsi_typelib.h"
 #include "CUnit/Test.h"
 #include "test_common.h"
 #include "test_util.h"
@@ -28,19 +29,37 @@
    does) has the key of the struct with the members of its bases inlined:
    the same key members in the same order, the same sample and key bytes,
    the same key hash and the same instances. The flattened types in
-   DerivedKeys.idl are the reference. */
+   DerivedKeys.idl are the reference.
 
-static dds_entity_t pp;
+   Topics of such types need Compatibility/AllowDerivedKeys. Without it,
+   everything that does not need a topic is the same, and creating a topic
+   of the derived type fails while the flattened type remains usable. */
+
+static dds_entity_t dom, pp;
+static bool dk_allow;
+
+static void derived_keys_init_setting (bool allow)
+{
+  dk_allow = allow;
+  dom = test_create_domain_from_env (0, allow ? "<Compatibility><AllowDerivedKeys>true</AllowDerivedKeys></Compatibility>" : "");
+  CU_ASSERT_GT_FATAL (dom, 0);
+  pp = dds_create_participant (0, NULL, NULL);
+  CU_ASSERT_GT_FATAL (pp, 0);
+}
 
 static void derived_keys_init (void)
 {
-  pp = dds_create_participant (DDS_DOMAIN_DEFAULT, NULL, NULL);
-  CU_ASSERT_GT_FATAL (pp, 0);
+  derived_keys_init_setting (true);
+}
+
+static void derived_keys_off_init (void)
+{
+  derived_keys_init_setting (false);
 }
 
 static void derived_keys_fini (void)
 {
-  CU_ASSERT_EQ (dds_delete (pp), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (dds_delete (dom), DDS_RETCODE_OK);
 }
 
 /* Every leaf of the flattened types has its own value, which changes by one
@@ -465,12 +484,27 @@ static void dk_check_instances (const dds_topic_descriptor_t *derived, const dds
   CU_ASSERT_GT (f.n_disposed, 0);
 }
 
+/* Without the setting, a topic of the derived type cannot be created, one of
+   the flattened type can */
+static void dk_check_refused (const dds_topic_descriptor_t *derived, const dds_topic_descriptor_t *flat)
+{
+  char topic_name[100];
+  create_unique_topic_name ("ddsc_derived_keys", topic_name, sizeof (topic_name));
+  CU_ASSERT_EQ (dds_create_topic (pp, derived, topic_name, NULL, NULL), DDS_RETCODE_BAD_PARAMETER);
+  const dds_entity_t tp = dds_create_topic (pp, flat, topic_name, NULL, NULL);
+  CU_ASSERT_GT_FATAL (tp, 0);
+  CU_ASSERT_EQ (dds_delete (tp), DDS_RETCODE_OK);
+}
+
 static void dk_check (const dds_topic_descriptor_t *derived, const struct dk_scenario *sc, enum dk_ext ext)
 {
   CU_ASSERT_EQ (dk_count_base_not_key (derived), (ext == DK_MUTABLE && sc->keyless_base) ? 1u : 0u);
   dk_check_key_descriptors (derived, sc->flat[ext]);
   dk_check_serialization (derived, sc->flat[ext], sc->fill[ext], sc->nleaves);
-  dk_check_instances (derived, sc->flat[ext], sc->fill[ext], sc->nleaves);
+  if (dk_allow)
+    dk_check_instances (derived, sc->flat[ext], sc->fill[ext], sc->nleaves);
+  else
+    dk_check_refused (derived, sc->flat[ext]);
 }
 
 /* What the type builder makes of the type information of a descriptor */
@@ -483,7 +517,7 @@ static dds_topic_descriptor_t *dk_type_builder_desc (dds_typeinfo_t *type_info)
 
 /* Types with #pragma keylist from idlc, and the type builder from their
    type information */
-CU_Test (ddsc_derived_keys, keylist, .init = derived_keys_init, .fini = derived_keys_fini, .timeout = 30)
+static void dk_keylist (void)
 {
   for (size_t s = 0; s < sizeof (dk_scenarios) / sizeof (dk_scenarios[0]); s++)
   {
@@ -496,11 +530,14 @@ CU_Test (ddsc_derived_keys, keylist, .init = derived_keys_init, .fini = derived_
       tprintf ("%s %s: idlc\n", sc->name, dk_ext_names[ext]);
       dk_check (idlc, sc, ext);
 
+      /* The type is in the type library only if a topic of the type
+         exists, which the setting allows; the dynamic types cover the
+         type builder without the setting */
+      if (!dk_allow)
+        continue;
       tprintf ("%s %s: type builder\n", sc->name, dk_ext_names[ext]);
-      const dds_entity_t tp = dds_create_topic (pp, idlc, "ddsc_derived_keys_keylist", NULL, NULL);
-      CU_ASSERT_GT_FATAL (tp, 0);
-      dds_typeinfo_t *type_info;
-      CU_ASSERT_EQ_FATAL (dds_get_typeinfo (tp, &type_info), DDS_RETCODE_OK);
+      dds_typeinfo_t *type_info = ddsi_typeinfo_deser (idlc->type_information.data, idlc->type_information.sz);
+      CU_ASSERT_NEQ_FATAL (type_info, NULL);
       dds_topic_descriptor_t *tb = dk_type_builder_desc (type_info);
       CU_ASSERT_EQ (tb->m_nops, idlc->m_nops);
       CU_ASSERT_MEMEQ (tb->m_ops, tb->m_nops * sizeof (*tb->m_ops), idlc->m_ops, idlc->m_nops * sizeof (*idlc->m_ops));
@@ -514,9 +551,18 @@ CU_Test (ddsc_derived_keys, keylist, .init = derived_keys_init, .fini = derived_
       dk_check (tb, sc, ext);
       dds_delete_topic_descriptor (tb);
       dds_free_typeinfo (type_info);
-      CU_ASSERT_EQ (dds_delete (tp), DDS_RETCODE_OK);
     }
   }
+}
+
+CU_Test (ddsc_derived_keys, keylist, .init = derived_keys_init, .fini = derived_keys_fini, .timeout = 30)
+{
+  dk_keylist ();
+}
+
+CU_Test (ddsc_derived_keys, keylist_setting_off, .init = derived_keys_off_init, .fini = derived_keys_fini, .timeout = 30)
+{
+  dk_keylist ();
 }
 
 static dds_dynamic_type_t dk_create_struct (const struct dk_types *types, dds_dynamic_type_t *dtypes, uint32_t i, const char *prefix, enum dk_ext ext)
@@ -560,8 +606,9 @@ static dds_dynamic_type_t dk_create_struct (const struct dk_types *types, dds_dy
   return t;
 }
 
-/* Dynamic types, which is also what XML types are */
-CU_Test (ddsc_derived_keys, dynamic, .init = derived_keys_init, .fini = derived_keys_fini, .timeout = 30)
+/* Dynamic types, which is also what XML types are; registering them does
+   not need the setting */
+static void dk_dynamic (void)
 {
   for (size_t s = 0; s < sizeof (dk_scenarios) / sizeof (dk_scenarios[0]); s++)
   {
@@ -584,4 +631,14 @@ CU_Test (ddsc_derived_keys, dynamic, .init = derived_keys_init, .fini = derived_
         dds_dynamic_type_unref (&dtypes[i]);
     }
   }
+}
+
+CU_Test (ddsc_derived_keys, dynamic, .init = derived_keys_init, .fini = derived_keys_fini, .timeout = 30)
+{
+  dk_dynamic ();
+}
+
+CU_Test (ddsc_derived_keys, dynamic_setting_off, .init = derived_keys_off_init, .fini = derived_keys_fini, .timeout = 30)
+{
+  dk_dynamic ();
 }

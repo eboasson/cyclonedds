@@ -552,6 +552,8 @@ dds_entity_t dds_create_topic_impl (
       }
       goto err_topic;
     }
+    if ((rc = ddsi_type_check_local_use (gv, tp->m_type_pair.complete)) != DDS_RETCODE_OK)
+      goto err_topic;
     compltype = tp->m_type_pair.complete;
   }
 #endif

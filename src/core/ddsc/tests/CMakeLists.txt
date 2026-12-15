@@ -62,6 +62,7 @@ if(ENABLE_TYPELIB)
   idlc_generate(TARGET TypeBuilderKeylist FILES TypeBuilderKeylist.idl FEATURES keylist)
   idlc_generate(TARGET DerivedKeys FILES DerivedKeys.idl WARNINGS no-inherit-appendable)
   idlc_generate(TARGET DerivedKeysKeylist FILES DerivedKeysKeylist.idl FEATURES keylist WARNINGS no-inherit-appendable)
+  idlc_generate(TARGET DerivedKeysPragma FILES DerivedKeysPragma.idl FEATURES keylist WARNINGS no-implicit-extensibility)
   idlc_generate(TARGET DynamicTypeTypes FILES DynamicTypeTypes.idl WARNINGS no-union-label-order no-hashid-empty)
 endif()
 
@@ -309,7 +310,7 @@ target_link_libraries(cunit_ddsc PRIVATE
 
 if(ENABLE_TYPELIB)
   target_link_libraries(cunit_ddsc PRIVATE
-  XSpace XSpaceLegacyLabels XSpaceLegacyFlags XSpaceNoTypeInfo TypeBuilderTypes TypeBuilderKeylist DerivedKeys DerivedKeysKeylist DynamicTypeTypes)
+  XSpace XSpaceLegacyLabels XSpaceLegacyFlags XSpaceNoTypeInfo TypeBuilderTypes TypeBuilderKeylist DerivedKeys DerivedKeysKeylist DerivedKeysPragma DynamicTypeTypes)
 endif()
 
 # Setup environment for config-tests

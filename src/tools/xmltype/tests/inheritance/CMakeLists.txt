@@ -41,13 +41,17 @@ xmltype_case(inheritance_empty_mutable_base ${stable_ids}
 # A key member of a derived struct over a keyless base: changing a member
 # of the base leaves the instance unchanged, as it would in the struct with
 # the members of the base inlined, even where the base is a key elsewhere
-# in the topic type (BaseFirst, BaseLast, Self and Sibling).
+# in the topic type (BaseFirst, BaseLast, Self and Sibling). XTypes 1.3
+# does not allow key members in a derived struct, so topics of these types
+# need Compatibility/AllowDerivedKeys. Such a derived struct does not match
+# its base, as the topic type or as a key member.
 function(inheritance_derived_keys ext)
-  set(dk -I -E XMLTYPE_EXTENSIBILITY=${ext} derived-keys.xml)
+  set(common DERIVED_KEYS -E XMLTYPE_EXTENSIBILITY=${ext})
   # XCDR1 cannot represent a key that contains an appendable struct
   if(ext STREQUAL "appendable")
-    list(APPEND dk XCDR 2)
+    list(APPEND common XCDR 2)
   endif()
+  set(dk ${common} -I derived-keys.xml)
   xmltype_case(inheritance_derived_keys_${ext}_member ${dk} DerivedKeys::Member
     A dk-member.xml A dk-member-base.xml B dk-member-key.xml A dk-member.xml)
   xmltype_case(inheritance_derived_keys_${ext}_sequence ${dk} DerivedKeys::Sequence
@@ -60,8 +64,22 @@ function(inheritance_derived_keys ext)
     A dk-self.xml A dk-self-base.xml B dk-self-x.xml A dk-self.xml)
   xmltype_case(inheritance_derived_keys_${ext}_sibling ${dk} DerivedKeys::Sibling
     A dk-sibling.xml A dk-sibling-base.xml B dk-sibling-y.xml C dk-sibling-key.xml A dk-sibling.xml)
+  foreach(pair TD/TB TB/TD Member/MemberBase MemberBase/Member)
+    string(REPLACE "/" "_to_" pair_name "${pair}")
+    string(TOLOWER "${pair_name}" pair_name)
+    string(REPLACE "/" "/DerivedKeys::" types "DerivedKeys::${pair}")
+    xmltype_case(inheritance_derived_keys_${ext}_${pair_name} ${common}
+      -q type-consistency derived-keys.xml ${types})
+  endforeach()
 endfunction()
 
 inheritance_derived_keys(final)
 inheritance_derived_keys(appendable)
 inheritance_derived_keys(mutable)
+
+# Without the setting, the topic cannot be created, also if the derived
+# struct is only a member of the topic type
+xmltype_expect_failure(inheritance_derived_keys_refused_top "Compatibility/AllowDerivedKeys"
+  -E XMLTYPE_EXTENSIBILITY=final -q type-consistency derived-keys.xml DerivedKeys::TD/DerivedKeys::TD)
+xmltype_expect_failure(inheritance_derived_keys_refused_member "Compatibility/AllowDerivedKeys"
+  -E XMLTYPE_EXTENSIBILITY=mutable -I derived-keys.xml DerivedKeys::Member A dk-member.xml)

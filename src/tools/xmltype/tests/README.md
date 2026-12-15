@@ -42,7 +42,9 @@ permits widening, and ignores sequence and string bounds. Override these
 defaults with `XCDR 1` or `XCDR 2` to select one encoding, or with a setting
 such as `TCE 01001` to check sequence bounds. `STRICT` selects the strict
 interpretation of strong assignability with
-`Compatibility/StrictAssignability`.
+`Compatibility/StrictAssignability`, and `DERIVED_KEYS` sets
+`Compatibility/AllowDerivedKeys` for types with key members in derived
+structs.
 
 Use `-e` with expected data expressed in the **reader's type**. A trailing
 field with a recognizable value helps catch misalignment after a skipped or
@@ -330,6 +332,17 @@ the data member order changing from `19,32,5,41,21,47` to
 `5,19,32,21,41,47`. In the key-only samples the order changes from
 `19,5` to `5,19`. These are serialized sample keys. RTPS KeyHash and
 instance handles are outside the scope of these cases.
+
+XTypes 1.3 does not allow a derived struct to declare key members, so that
+its key is the key of its base. XTypes 1.4 Beta 1 allows it. Cyclone DDS
+creates topics of types that contain such a struct only with
+`Compatibility/AllowDerivedKeys`; remote types with them match whatever
+the setting. The [derived-key cases](inheritance/derived-keys.xml) declare
+a key in a struct whose base has none and check with `-I` that the
+instances are those of the struct with the members of the base inlined,
+also where the base is a key elsewhere in the topic type. The derived
+struct does not match its base as the topic type or as a key member, in
+either direction. Without the setting, creating the topic fails.
 
 Run the cases with `ctest --test-dir build -R '^xmltype_inheritance_'`.
 From [inheritance](inheritance/), the following command

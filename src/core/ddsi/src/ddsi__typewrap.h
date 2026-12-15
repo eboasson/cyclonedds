@@ -191,6 +191,13 @@ bool ddsi_xt_is_assignable_from (struct ddsi_domaingv *gv, const struct xt_type 
 dds_return_t ddsi_xt_validate (struct ddsi_domaingv *gv, const struct ddsi_type *type)
   ddsrt_nonnull_all;
 
+/** @brief Whether to warn about refusing the type T rather than only trace it
+ * The first refusal for a type identifier is a warning, later ones are traced.
+ * A type without an identifier is always warned about.
+ * @component xtypes_wrapper */
+bool ddsi_xt_warn_refused_type (struct ddsi_domaingv *gv, const struct xt_type *t)
+  ddsrt_nonnull_all;
+
 /** @brief Revalidate a dependent before recording its resolution state.
  * With outstanding dependencies, exceeding the validation path capacity
  * defers the verdict until the final validation.

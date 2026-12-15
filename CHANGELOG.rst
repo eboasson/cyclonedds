@@ -540,6 +540,19 @@ Limitations on backwards compatibility:
   these types; for types built from type information (XML, the Dynamic Type
   API, Python), upgrade all nodes together, as their type identifiers do not
   change. An older library ignores the flag and keeps the wrong key.
+* Creating a topic now fails with ``DDS_RETCODE_BAD_PARAMETER`` if its type
+  contains, anywhere, a struct that derives from another struct and declares
+  key members of its own, unless the new ``Compatibility/AllowDerivedKeys``
+  is set (default false). XTypes 1.3 does not allow such key members; 1.4
+  Beta 1 does. This affects types with a ``#pragma keylist`` that names a
+  member of a derived struct itself, and XML, dynamic and Python types with
+  such keys, which could all be used before. A ``#pragma keylist`` that
+  names only members of the base is not affected. The check applies only to
+  topics created by the application: registering a dynamic type or loading
+  an XML type library still succeeds, and matching, also with remote types
+  that contain such structs, does not depend on the setting, so nodes may
+  differ in it. Only types with type information are checked, so not those
+  generated with ``idlc -t`` or used in a build without the type library.
 
 Noteworthy bug fixes:
 

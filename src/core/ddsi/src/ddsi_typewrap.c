@@ -1298,35 +1298,45 @@ static uint64_t xt_union_label_bitmask_allowed_mask (const struct xt_type *disc_
 struct xt_warned_type {
   DDS_XTypes_EquivalenceKind kind;
   DDS_XTypes_EquivalenceHash hash;
+  int32_t scc_index; /* 1 + index in the strongly connected component, else 0 */
 };
 
 static uint32_t xt_warned_type_hash (const void *va)
 {
   const struct xt_warned_type *a = va;
-  return ddsrt_mh3 (a->hash, sizeof (a->hash), a->kind);
+  return ddsrt_mh3 (a->hash, sizeof (a->hash), a->kind ^ ((uint32_t) a->scc_index << 8));
 }
 
 static bool xt_warned_type_equal (const void *va, const void *vb)
 {
   const struct xt_warned_type *a = va, *b = vb;
-  return a->kind == b->kind && memcmp (a->hash, b->hash, sizeof (a->hash)) == 0;
+  return a->kind == b->kind && a->scc_index == b->scc_index && memcmp (a->hash, b->hash, sizeof (a->hash)) == 0;
 }
 
 /* A bound on the memory a stream of distinct invalid types can take. Types
    beyond it are warned about every time, as all types used to be. */
 #define XT_WARNED_TYPES_MAX 1024u
 
-/* Whether to warn about the invalid type T rather than only trace it. A
-   refused type is not kept in the type library, so creating a topic again,
-   or receiving the type again, validates it again, and only the first
-   refusal for a type identifier is a warning. A type without an identifier
-   (a dynamic type that is being built) is always warned about. */
-static bool xt_warn_invalid_type (struct ddsi_domaingv *gv, const struct xt_type *t)
+/* Whether to warn about the refused type T rather than only trace it. A
+   type refused by validation is not kept in the type library, so creating a
+   topic again, or receiving the type again, validates it again; a type
+   refused for a local topic is refused again on every attempt. Only the
+   first refusal for a type identifier is a warning. A type without an
+   identifier (a dynamic type that is being built) is always warned about. */
+bool ddsi_xt_warn_refused_type (struct ddsi_domaingv *gv, const struct xt_type *t)
 {
-  if (t->id.x._d != DDS_XTypes_EK_MINIMAL && t->id.x._d != DDS_XTypes_EK_COMPLETE)
+  struct xt_warned_type key = { .kind = t->id.x._d, .scc_index = 0 };
+  if (t->id.x._d == DDS_XTypes_EK_MINIMAL || t->id.x._d == DDS_XTypes_EK_COMPLETE)
+    memcpy (key.hash, t->id.x._u.equivalence_hash, sizeof (key.hash));
+  else if (t->id.x._d == DDS_XTypes_TI_STRONGLY_CONNECTED_COMPONENT)
+  {
+    const struct DDS_XTypes_StronglyConnectedComponentId *scc = &t->id.x._u.sc_component_id;
+    key.kind = scc->sc_component_id._d;
+    memcpy (key.hash, scc->sc_component_id._u.hash, sizeof (key.hash));
+    key.scc_index = 1 + scc->scc_index;
+  }
+  else
     return true;
-  struct xt_warned_type key = { .kind = t->id.x._d };
-  memcpy (key.hash, t->id.x._u.equivalence_hash, sizeof (key.hash));
   bool warn = true;
   ddsrt_mutex_lock (&gv->typelib_warned_lock);
   if (gv->typelib_warned == NULL)
@@ -1342,7 +1352,7 @@ static bool xt_warn_invalid_type (struct ddsi_domaingv *gv, const struct xt_type
 /* A warning naming the type T and the rule that it breaks, for a type that
    older versions accepted, once per type identifier */
 #define XT_WARN_INVALID_TYPE(t, ...) do { \
-    if (xt_warn_invalid_type (gv, (t))) \
+    if (ddsi_xt_warn_refused_type (gv, (t))) \
       GVWARNING (__VA_ARGS__); \
     else \
       GVTRACE (__VA_ARGS__); \

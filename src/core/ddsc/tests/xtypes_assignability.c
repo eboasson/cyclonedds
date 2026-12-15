@@ -59,6 +59,7 @@
 #include "XSpaceArrayTrim.h"
 #include "XSpaceNoTypeInfo.h"
 #include "TypeBuilderTypes.h"
+#include "DerivedKeysPragma.h"
 
 #define DDS_DOMAINID_PUB 0
 #define DDS_DOMAINID_SUB 1
@@ -1803,7 +1804,7 @@ static bool wait_for_incompatible (dds_entity_t entity, bool is_reader, dds_dura
   const dds_time_t tend = dds_time () + timeout;
   do {
     uint32_t count;
-    dds_qos_policy_id_t policy;
+    uint32_t policy;
     if (is_reader)
     {
       dds_requested_incompatible_qos_status_t st;
@@ -2374,3 +2375,290 @@ CU_Test (ddsc_xtypes_assignability, array_trim_old_form, .init = xtypes_assignab
   }
   dds_delete_qos (disallow);
 }
+
+/* Derived structs with key members of their own: topics of types that contain
+   one need Compatibility/AllowDerivedKeys, matching does not depend on it */
+static void derived_keys_init (bool pub_allow, bool sub_allow)
+{
+  static const char *allow = ",<Compatibility><AllowDerivedKeys>true</AllowDerivedKeys></Compatibility>";
+  char *conf1 = ddsrt_expand_envvars (DDS_CONFIG, DDS_DOMAINID_PUB);
+  char *conf2 = ddsrt_expand_envvars (DDS_CONFIG, DDS_DOMAINID_SUB);
+  char *conf1a = NULL, *conf2a = NULL;
+  (void) ddsrt_asprintf (&conf1a, "%s%s", conf1, pub_allow ? allow : "");
+  (void) ddsrt_asprintf (&conf2a, "%s%s", conf2, sub_allow ? allow : "");
+  g_domain1 = dds_create_domain (DDS_DOMAINID_PUB, conf1a);
+  g_domain2 = dds_create_domain (DDS_DOMAINID_SUB, conf2a);
+  CU_ASSERT_GT_FATAL (g_domain1, 0);
+  CU_ASSERT_GT_FATAL (g_domain2, 0);
+  ddsrt_free (conf1a);
+  ddsrt_free (conf2a);
+  dds_free (conf1);
+  dds_free (conf2);
+  g_participant1 = dds_create_participant (DDS_DOMAINID_PUB, NULL, NULL);
+  CU_ASSERT_GT_FATAL (g_participant1, 0);
+  g_participant2 = dds_create_participant (DDS_DOMAINID_SUB, NULL, NULL);
+  CU_ASSERT_GT_FATAL (g_participant2, 0);
+}
+
+static void derived_keys_init_on (void) { derived_keys_init (true, true); }
+static void derived_keys_init_reader_off (void) { derived_keys_init (true, false); }
+static void derived_keys_init_writer_off (void) { derived_keys_init (false, true); }
+
+#define DK_TB_INIT(x) do { (x).a = 1; (x).b = 2; } while (0)
+#define DK_TD_INIT(x) do { DK_TB_INIT ((x).parent); (x).k = 3; (x).c = 4; } while (0)
+#define DK_TF_INIT(x) do { DK_TB_INIT (x); (x).k = 3; (x).c = 4; } while (0)
+#define DK_TB_CHECK(x) do { CU_ASSERT_EQ ((x).a, 1); CU_ASSERT_EQ ((x).b, 2); } while (0)
+#define DK_TD_CHECK(x, kv, cv) do { DK_TB_CHECK ((x).parent); CU_ASSERT_EQ ((x).k, (kv)); CU_ASSERT_EQ ((x).c, (cv)); } while (0)
+#define DK_TF_CHECK(x) do { DK_TB_CHECK (x); CU_ASSERT_EQ ((x).k, 3); CU_ASSERT_EQ ((x).c, 4); } while (0)
+
+static void dk_init_TD (void *p) { DK_TD_INIT (*(DKM_TD *) p); }
+static void dk_init_TF (void *p) { DK_TF_INIT (*(DKM_TF *) p); }
+static void dk_check_TD_TF (void *w, void *r) { (void) w; DK_TF_CHECK (*(DKM_TF *) r); }
+static void dk_check_TF_TD (void *w, void *r) { (void) w; DK_TD_CHECK (*(DKM_TD *) r, 3, 4); }
+static void dk_init_OD (void *p) { DKM_OD *s = p; s->id = 9; DK_TD_INIT (s->o); }
+static void dk_init_OF (void *p) { DKM_OF *s = p; s->id = 9; DK_TF_INIT (s->o); }
+static void dk_check_OD_OF (void *w, void *r) { (void) w; DKM_OF *s = r; CU_ASSERT_EQ (s->id, 9); DK_TF_CHECK (s->o); }
+static void dk_check_OF_OD (void *w, void *r) { (void) w; DKM_OD *s = r; CU_ASSERT_EQ (s->id, 9); DK_TD_CHECK (s->o, 3, 4); }
+static void dk_init_ND (void *p) { DKM_ND *s = p; s->id = 9; DK_TD_INIT (s->n); }
+static void dk_init_NB (void *p) { DKM_NB *s = p; s->id = 9; DK_TB_INIT (s->n); }
+static void dk_check_ND_NB (void *w, void *r) { (void) w; DKM_NB *s = r; CU_ASSERT_EQ (s->id, 9); DK_TB_CHECK (s->n); }
+static void dk_check_NB_ND (void *w, void *r) { (void) w; DKM_ND *s = r; CU_ASSERT_EQ (s->id, 9); DK_TD_CHECK (s->n, 0, 0); }
+static void dk_init_OWD (void *p) { DKM_OWD *s = p; s->id = 9; s->w = 7; DK_TD_INIT (s->n); }
+static void dk_init_OW (void *p) { DKM_OW *s = p; s->id = 9; s->w = 7; }
+static void dk_check_OWD_OW (void *w, void *r) { (void) w; DKM_OW *s = r; CU_ASSERT_EQ (s->id, 9); CU_ASSERT_EQ (s->w, 7); }
+static void dk_check_OW_OWD (void *w, void *r) { (void) w; DKM_OWD *s = r; CU_ASSERT_EQ (s->id, 9); CU_ASSERT_EQ (s->w, 7); CU_ASSERT_EQ (s->n.parent.a, 0); CU_ASSERT_EQ (s->n.parent.b, 0); CU_ASSERT_EQ (s->n.k, 0); CU_ASSERT_EQ (s->n.c, 0); }
+static void dk_init_TD0 (void *p) { DKM_TD0 *s = p; DK_TB_INIT (s->parent); s->c = 4; }
+static void dk_init_TKB (void *p) { DK_TB_INIT (*(DKM_TKB *) p); }
+static void dk_check_TD0_TKB (void *w, void *r) { (void) w; DK_TB_CHECK (*(DKM_TKB *) r); }
+static void dk_check_TKB_TD0 (void *w, void *r) { (void) w; DKM_TD0 *s = r; DK_TB_CHECK (s->parent); CU_ASSERT_EQ (s->c, 0); }
+static void dk_init_OD0 (void *p) { DKM_OD0 *s = p; s->id = 9; DK_TB_INIT (s->o.parent); s->o.c = 4; }
+static void dk_init_OKB (void *p) { DKM_OKB *s = p; s->id = 9; DK_TB_INIT (s->o); }
+static void dk_check_OD0_OKB (void *w, void *r) { (void) w; DKM_OKB *s = r; CU_ASSERT_EQ (s->id, 9); DK_TB_CHECK (s->o); }
+static void dk_check_OKB_OD0 (void *w, void *r) { (void) w; DKM_OD0 *s = r; CU_ASSERT_EQ (s->id, 9); DK_TB_CHECK (s->o.parent); CU_ASSERT_EQ (s->o.c, 0); }
+
+struct dk_pair {
+  const char *name;
+  const dds_topic_descriptor_t *wr, *rd;
+  bool assignable;
+  sample_init init;
+  sample_check check;
+};
+
+/* Waits until the entity has reported an incompatible QoS at least once,
+   checking that it is the type consistency policy. A pair whose types are
+   resolved in steps may be evaluated, and reported, more than once. */
+static bool dk_wait_incompatible (dds_entity_t entity, bool is_reader)
+{
+  const dds_time_t tend = dds_time () + DDS_SECS (5);
+  do {
+    uint32_t count;
+    uint32_t policy;
+    if (is_reader)
+    {
+      dds_requested_incompatible_qos_status_t st;
+      CU_ASSERT_EQ_FATAL (dds_get_requested_incompatible_qos_status (entity, &st), DDS_RETCODE_OK);
+      count = st.total_count;
+      policy = st.last_policy_id;
+    }
+    else
+    {
+      dds_offered_incompatible_qos_status_t st;
+      CU_ASSERT_EQ_FATAL (dds_get_offered_incompatible_qos_status (entity, &st), DDS_RETCODE_OK);
+      count = st.total_count;
+      policy = st.last_policy_id;
+    }
+    if (count > 0)
+    {
+      CU_ASSERT_EQ (policy, DDS_TYPE_CONSISTENCY_ENFORCEMENT_QOS_POLICY_ID);
+      return true;
+    }
+    dds_sleepfor (DDS_MSECS (10));
+  } while (dds_time () < tend);
+  return false;
+}
+
+/* A pair that does not match reports the type consistency policy as
+   incompatible on both sides */
+static void dk_check_incompatible (const dds_topic_descriptor_t *rd_desc, const dds_qos_t *add_rd_qos, const dds_topic_descriptor_t *wr_desc)
+{
+  char topic_name[100];
+  create_unique_topic_name ("ddsc_xtypes_assignability", topic_name, sizeof (topic_name));
+  const dds_entity_t topic_wr = dds_create_topic (g_participant1, wr_desc, topic_name, NULL, NULL);
+  CU_ASSERT_GT_FATAL (topic_wr, 0);
+  const dds_entity_t topic_rd = dds_create_topic (g_participant2, rd_desc, topic_name, NULL, NULL);
+  CU_ASSERT_GT_FATAL (topic_rd, 0);
+  dds_qos_t *qos = dds_create_qos ();
+  dds_qset_reliability (qos, DDS_RELIABILITY_RELIABLE, DDS_SECS (10));
+  dds_qset_history (qos, DDS_HISTORY_KEEP_ALL, 0);
+  dds_qset_data_representation (qos, 1, (dds_data_representation_id_t[]) { DDS_DATA_REPRESENTATION_XCDR2 });
+  const dds_entity_t writer = dds_create_writer (g_participant1, topic_wr, qos, NULL);
+  CU_ASSERT_GT_FATAL (writer, 0);
+  if (add_rd_qos)
+    dds_merge_qos (qos, add_rd_qos);
+  const dds_entity_t reader = dds_create_reader (g_participant2, topic_rd, qos, NULL);
+  CU_ASSERT_GT_FATAL (reader, 0);
+  dds_delete_qos (qos);
+  CU_ASSERT (dk_wait_incompatible (reader, true));
+  CU_ASSERT (dk_wait_incompatible (writer, false));
+  CU_ASSERT (wait_for_status_count (reader, DDS_SUBSCRIPTION_MATCHED_STATUS, 0, 0));
+  CU_ASSERT (wait_for_status_count (writer, DDS_PUBLICATION_MATCHED_STATUS, 0, 0));
+  dds_delete (reader);
+  dds_delete (writer);
+}
+
+static void dk_run_pairs (const struct dk_pair *pairs, size_t npairs, const dds_qos_t *rd_qos)
+{
+  for (size_t i = 0; i < npairs; i++)
+  {
+    tprintf ("%s: writer %s reader %s%s\n", pairs[i].name, pairs[i].wr->m_typename, pairs[i].rd->m_typename, rd_qos ? " (disallow)" : "");
+    if (pairs[i].assignable)
+      dds_delete (do_test (pairs[i].rd, rd_qos, pairs[i].wr, NULL, true, pairs[i].init, pairs[i].init != 0, pairs[i].check));
+    else
+      dk_check_incompatible (pairs[i].rd, rd_qos, pairs[i].wr);
+  }
+}
+
+/* The setting on both sides: a derived struct with keys of its own matches
+   its flattened equivalent, but not its base, as the topic type or in the
+   key, with a keyed and a keyless base. Outside the key, the ordinary rules
+   apply. A derived struct without keys of its own matches its keyed base. */
+CU_Test (ddsc_xtypes_assignability, derived_keys, .init = derived_keys_init_on, .fini = xtypes_assignability_fini, .timeout = 30)
+{
+  static const struct dk_pair pairs[] = {
+    { "self", &DKM_TD_desc, &DKM_TD_desc, true, dk_init_TD, dk_check_TF_TD },
+    { "flattened", &DKM_TD_desc, &DKM_TF_desc, true, dk_init_TD, dk_check_TD_TF },
+    { "flattened", &DKM_TF_desc, &DKM_TD_desc, true, dk_init_TF, dk_check_TF_TD },
+    { "flattened nested", &DKM_OD_desc, &DKM_OF_desc, true, dk_init_OD, dk_check_OD_OF },
+    { "flattened nested", &DKM_OF_desc, &DKM_OD_desc, true, dk_init_OF, dk_check_OF_OD },
+    { "keyless base", &DKM_TD_desc, &DKM_TB_desc, false, 0, 0 },
+    { "keyless base", &DKM_TB_desc, &DKM_TD_desc, false, 0, 0 },
+    { "keyed base", &DKM_TDK_desc, &DKM_TKB_desc, false, 0, 0 },
+    { "keyed base", &DKM_TKB_desc, &DKM_TDK_desc, false, 0, 0 },
+    { "key member, keyless base", &DKM_OD_desc, &DKM_OB_desc, false, 0, 0 },
+    { "key member, keyless base", &DKM_OB_desc, &DKM_OD_desc, false, 0, 0 },
+    { "key member, keyed base", &DKM_ODK_desc, &DKM_OKB_desc, false, 0, 0 },
+    { "key member, keyed base", &DKM_OKB_desc, &DKM_ODK_desc, false, 0, 0 },
+    { "key sequence", &DKM_SD_desc, &DKM_SB_desc, false, 0, 0 },
+    { "key sequence", &DKM_SB_desc, &DKM_SD_desc, false, 0, 0 },
+    { "key union case", &DKM_CD_desc, &DKM_CB_desc, false, 0, 0 },
+    { "key union case", &DKM_CB_desc, &DKM_CD_desc, false, 0, 0 },
+    { "outside the key", &DKM_ND_desc, &DKM_NB_desc, true, dk_init_ND, dk_check_ND_NB },
+    { "outside the key", &DKM_NB_desc, &DKM_ND_desc, true, dk_init_NB, dk_check_NB_ND },
+    { "no own keys", &DKM_TD0_desc, &DKM_TKB_desc, true, dk_init_TD0, dk_check_TD0_TKB },
+    { "no own keys", &DKM_TKB_desc, &DKM_TD0_desc, true, dk_init_TKB, dk_check_TKB_TD0 },
+    { "no own keys, key member", &DKM_OD0_desc, &DKM_OKB_desc, true, dk_init_OD0, dk_check_OD0_OKB },
+    { "no own keys, key member", &DKM_OKB_desc, &DKM_OD0_desc, true, dk_init_OKB, dk_check_OKB_OD0 }
+  };
+  dk_run_pairs (pairs, sizeof (pairs) / sizeof (pairs[0]), NULL);
+
+  /* Not under DISALLOW_TYPE_COERCION, as for any other pair of different types */
+  static const struct dk_pair disallowed[] = {
+    { "flattened", &DKM_TD_desc, &DKM_TF_desc, false, 0, 0 },
+    { "flattened", &DKM_TF_desc, &DKM_TD_desc, false, 0, 0 }
+  };
+  dds_qos_t *disallow = dds_create_qos ();
+  dds_qset_type_consistency (disallow, DDS_TYPE_CONSISTENCY_DISALLOW_TYPE_COERCION, false, false, false, false, false);
+  dk_run_pairs (disallowed, sizeof (disallowed) / sizeof (disallowed[0]), disallow);
+  dds_delete_qos (disallow);
+}
+
+/* A node without the setting cannot create such a topic, but matches the
+   same remote types as one with the setting, in both roles */
+static const struct dk_pair dk_one_sided_pairs[] = {
+  { "member outside the key", &DKM_OWD_desc, &DKM_OW_desc, true, dk_init_OWD, dk_check_OWD_OW },
+  { "member outside the key", &DKM_OW_desc, &DKM_OWD_desc, true, dk_init_OW, dk_check_OW_OWD },
+  { "flattened", &DKM_TD_desc, &DKM_TF_desc, true, dk_init_TD, dk_check_TD_TF },
+  { "flattened", &DKM_TF_desc, &DKM_TD_desc, true, dk_init_TF, dk_check_TF_TD },
+  { "nested base", &DKM_ND_desc, &DKM_NB_desc, true, dk_init_ND, dk_check_ND_NB },
+  { "nested base", &DKM_NB_desc, &DKM_ND_desc, true, dk_init_NB, dk_check_NB_ND }
+};
+
+/* Many samples of DKM_OW or DKM_OWD through a reliable keep-all writer
+   that can hold only a few: the writer blocks if the reader does not
+   acknowledge them */
+static void dk_write_many (const dds_topic_descriptor_t *wr_desc, const dds_topic_descriptor_t *rd_desc)
+{
+  const int32_t n = 3000;
+  char topic_name[100];
+  create_unique_topic_name ("ddsc_xtypes_assignability", topic_name, sizeof (topic_name));
+  tprintf ("many samples: writer %s reader %s\n", wr_desc->m_typename, rd_desc->m_typename);
+  const dds_entity_t topic_wr = dds_create_topic (g_participant1, wr_desc, topic_name, NULL, NULL);
+  CU_ASSERT_GT_FATAL (topic_wr, 0);
+  const dds_entity_t topic_rd = dds_create_topic (g_participant2, rd_desc, topic_name, NULL, NULL);
+  CU_ASSERT_GT_FATAL (topic_rd, 0);
+  dds_qos_t *qos = dds_create_qos ();
+  dds_qset_reliability (qos, DDS_RELIABILITY_RELIABLE, DDS_SECS (10));
+  dds_qset_history (qos, DDS_HISTORY_KEEP_ALL, 0);
+  dds_qset_data_representation (qos, 1, (dds_data_representation_id_t[]) { DDS_DATA_REPRESENTATION_XCDR2 });
+  const dds_entity_t reader = dds_create_reader (g_participant2, topic_rd, qos, NULL);
+  CU_ASSERT_GT_FATAL (reader, 0);
+  dds_qset_resource_limits (qos, 10, DDS_LENGTH_UNLIMITED, DDS_LENGTH_UNLIMITED);
+  const dds_entity_t writer = dds_create_writer (g_participant1, topic_wr, qos, NULL);
+  CU_ASSERT_GT_FATAL (writer, 0);
+  dds_delete_qos (qos);
+  sync_reader_writer (g_participant2, reader, g_participant1, writer);
+
+  for (int32_t i = 0; i < n; i++)
+  {
+    DKM_OW s_ow = { .id = 9, .w = i };
+    DKM_OWD s_owd = { .id = 9, .w = i };
+    dds_return_t ret = dds_write (writer, (wr_desc == &DKM_OW_desc) ? (const void *) &s_ow : (const void *) &s_owd);
+    CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+  }
+
+  int32_t received = 0;
+  const dds_time_t tend = dds_time () + DDS_SECS (10);
+  void *rd_samples[100] = { NULL };
+  dds_sample_info_t infos[100];
+  while (received < n && dds_time () < tend)
+  {
+    const int32_t m = dds_take (reader, rd_samples, infos, 100, 100);
+    CU_ASSERT_FATAL (m >= 0);
+    for (int32_t j = 0; j < m; j++)
+    {
+      CU_ASSERT_FATAL (infos[j].valid_data);
+      const int32_t w = (rd_desc == &DKM_OW_desc) ? ((const DKM_OW *) rd_samples[j])->w : ((const DKM_OWD *) rd_samples[j])->w;
+      CU_ASSERT_EQ (w, received);
+      received++;
+    }
+    if (m > 0)
+      (void) dds_return_loan (reader, rd_samples, m);
+    else
+      dds_sleepfor (DDS_MSECS (10));
+  }
+  CU_ASSERT_EQ (received, n);
+  dds_delete (reader);
+  dds_delete (writer);
+}
+
+static void dk_run_one_sided (bool reader_off)
+{
+  const dds_entity_t pp_off = reader_off ? g_participant2 : g_participant1;
+  char topic_name[100];
+  create_unique_topic_name ("ddsc_xtypes_assignability", topic_name, sizeof (topic_name));
+  CU_ASSERT_EQ (dds_create_topic (pp_off, &DKM_TD_desc, topic_name, NULL, NULL), DDS_RETCODE_BAD_PARAMETER);
+  CU_ASSERT_EQ (dds_create_topic (pp_off, &DKM_OWD_desc, topic_name, NULL, NULL), DDS_RETCODE_BAD_PARAMETER);
+  for (size_t i = 0; i < sizeof (dk_one_sided_pairs) / sizeof (dk_one_sided_pairs[0]); i++)
+  {
+    /* only the pairs in which the node without the setting has no derived keys */
+    const struct dk_pair *p = &dk_one_sided_pairs[i];
+    const dds_topic_descriptor_t *off_desc = reader_off ? p->rd : p->wr;
+    if (off_desc == &DKM_OW_desc || off_desc == &DKM_TF_desc || off_desc == &DKM_NB_desc)
+      dk_run_pairs (p, 1, NULL);
+  }
+  if (reader_off)
+    dk_write_many (&DKM_OWD_desc, &DKM_OW_desc);
+  else
+    dk_write_many (&DKM_OW_desc, &DKM_OWD_desc);
+}
+
+CU_Test (ddsc_xtypes_assignability, derived_keys_reader_off, .init = derived_keys_init_reader_off, .fini = xtypes_assignability_fini, .timeout = 30)
+{
+  dk_run_one_sided (true);
+}
+
+CU_Test (ddsc_xtypes_assignability, derived_keys_writer_off, .init = derived_keys_init_writer_off, .fini = xtypes_assignability_fini, .timeout = 30)
+{
+  dk_run_one_sided (false);
+}
+

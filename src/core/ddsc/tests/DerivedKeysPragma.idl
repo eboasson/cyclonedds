@@ -1,0 +1,127 @@
+// Copyright(c) 2026 ZettaScale Technology and others
+//
+// This program and the accompanying materials are made available under the
+// terms of the Eclipse Public License v. 2.0 which is available at
+// http://www.eclipse.org/legal/epl-2.0, or the Eclipse Distribution License
+// v. 1.0 which is available at
+// http://www.eclipse.org/org/documents/edl-v10.php.
+//
+// SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
+
+// Derived structs with and without key members of their own, written with
+// #pragma keylist. Topics of types that contain a struct of the first kind
+// need Compatibility/AllowDerivedKeys.
+
+// A key member of the derived struct itself
+module PK {
+  struct B { long a; };
+  struct D : B { long b; long c; };
+#pragma keylist D b
+};
+
+// A key member of the base, named for the derived struct
+module PK2 {
+  struct B { long a; };
+  struct D : B { long b; long c; };
+#pragma keylist D a
+};
+
+// Pairs for matching, mutable so that nested structs with different members
+// can be assignable
+module DKM {
+  // TD has a key of its own over a keyless base, TF is TD flattened
+  @mutable struct TB { long a; long b; };
+#pragma keylist TB
+  @mutable struct TD : TB { long k; long c; };
+#pragma keylist TD k
+  @mutable struct TF { long a; long b; long k; long c; };
+#pragma keylist TF k
+
+  // TDK has a key of its own over a keyed base, TD0 has none
+  @mutable struct TKB { long a; long b; };
+#pragma keylist TKB a
+  @mutable struct TDK : TKB { long k; long c; };
+#pragma keylist TDK a k
+  @mutable struct TD0 : TKB { long c; };
+#pragma keylist TD0 a
+
+  // In the topic key: as a member, as the element of a sequence and as a
+  // case of a union
+  @mutable struct OD { long id; @key TD o; };
+#pragma keylist OD id
+  @mutable struct OB { long id; @key TB o; };
+#pragma keylist OB id
+  @mutable struct OF { long id; @key TF o; };
+#pragma keylist OF id
+  @mutable struct ODK { long id; @key TDK o; };
+#pragma keylist ODK id
+  @mutable struct OKB { long id; @key TKB o; };
+#pragma keylist OKB id
+  @mutable struct OD0 { long id; @key TD0 o; };
+#pragma keylist OD0 id
+  @mutable struct SD { long id; @key sequence<TD> s; };
+#pragma keylist SD id
+  @mutable struct SB { long id; @key sequence<TB> s; };
+#pragma keylist SB id
+  @mutable union UD switch (long) { case 1: TD d; case 2: long x; };
+  @mutable union UB switch (long) { case 1: TB d; case 2: long x; };
+  @mutable struct CD { long id; @key UD u; };
+#pragma keylist CD id
+  @mutable struct CB { long id; @key UB u; };
+#pragma keylist CB id
+
+  // Outside the topic key
+  @mutable struct ND { long id; TD n; };
+#pragma keylist ND id
+  @mutable struct NB { long id; TB n; };
+#pragma keylist NB id
+  @mutable struct OW { long id; long w; };
+#pragma keylist OW id
+  @mutable struct OWD { long id; long w; TD n; };
+#pragma keylist OWD id
+};
+
+// More places for a derived struct with a key of its own in a topic type:
+// through a typedef, as an array element, in a recursive type, in a union
+// inside an ordinary member, and as the base of a struct that declares no
+// key itself. The last two modules have no derived keys.
+module DKS {
+  struct B { long a; };
+  struct D : B { long k; long dd; };
+#pragma keylist D k
+  typedef D DT;
+  struct OAlias { long id; DT dt; };
+#pragma keylist OAlias id
+  struct OArr { long id; D arr[2]; };
+#pragma keylist OArr id
+  typedef D DArr[2];
+  struct OArrT { long id; DArr arr; };
+#pragma keylist OArrT id
+  struct R;
+  typedef sequence<R> RS;
+  struct R { long id; RS kids; D dm; };
+#pragma keylist R id
+  struct X : D { long xx; };
+  struct OX { long id; X xm; };
+#pragma keylist OX id
+  union UX switch (long) { case 1: long x; case 2: OX ox; };
+  struct OUX { long id; UX u; };
+#pragma keylist OUX id
+  struct NUX { long id; OUX n; };
+#pragma keylist NUX id
+  struct RX;
+  typedef sequence<RX> RXS;
+  struct RX { long id; RXS kids; sequence<X> xs; };
+#pragma keylist RX id
+};
+
+module DKS0 {
+  struct NB { long a; };
+  struct ND : NB { long m; };
+  struct ON { long id; ND n; ND na[2]; sequence<ND> ns; };
+#pragma keylist ON id n.a
+  struct R;
+  typedef sequence<R> RS;
+  struct R { long id; RS kids; ND n; };
+#pragma keylist R id
+};

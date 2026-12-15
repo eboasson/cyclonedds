@@ -1221,6 +1221,21 @@ static struct cfgelem compatibility_cfgelems[] = {
       "TypeLookup and type library attack surface at the cost of interoperability "
       "with applications that use recursive types.</p>"
     )),
+  BOOL("AllowDerivedKeys", NULL, 1, "false",
+    MEMBER(allow_derived_keys),
+    FUNCTIONS(0, uf_boolean, 0, pf_boolean),
+    DESCRIPTION(
+      "<p>This option allows the application to create topics whose type "
+      "contains a struct that derives from another struct and declares key "
+      "members of its own (\"derived keys\"), anywhere in the type. XTypes 1.3 "
+      "forbids such types, so that a derived struct has the key of its base; "
+      "XTypes 1.4 Beta 1 allows them, and then a derived struct with keys of "
+      "its own is not assignable to its base as a topic type or inside the "
+      "key.</p>\n"
+      "<p>Only the creation of topics in this process is affected. Remote types "
+      "with derived keys are accepted and matched whatever the setting, so "
+      "nodes may differ in this setting.</p>"
+    )),
   BOOL("StrictAssignability", NULL, 1, "false",
     MEMBER(strict_assignability),
     FUNCTIONS(0, uf_boolean, 0, pf_boolean),

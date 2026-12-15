@@ -100,7 +100,8 @@ xmltype_case(key_mapping_outside_key_enum_reverse ${vars}
 # ordinary rules, whether its base has keys or not.
 xmltype_case(key_mapping_outside_key_derived ${vars}
   -e id-keys.xml types.xml KeyMapping::IdKeysPlus/KeyMapping::IdKeys id-keys-plus.xml)
-# A nested struct with a key in its base is keyed by that key alone.
+# A nested struct that declares no key of its own is keyed by the key of
+# its base alone.
 xmltype_case(key_mapping_nested_base_key ${vars}
   -e id.xml types.xml KeyMapping::IdKeyPlus/KeyMapping::IdKey id-plus.xml)
 

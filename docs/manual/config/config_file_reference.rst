@@ -44,9 +44,23 @@ The default value is: ``any``
 //CycloneDDS/Domain/Compatibility
 =================================
 
-Children: :ref:`AllowInvalidExtensibility<//CycloneDDS/Domain/Compatibility/AllowInvalidExtensibility>`, :ref:`AllowInvalidTryConstruct<//CycloneDDS/Domain/Compatibility/AllowInvalidTryConstruct>`, :ref:`AllowMismatchingTypeId<//CycloneDDS/Domain/Compatibility/AllowMismatchingTypeId>`, :ref:`AllowRecursiveTypes<//CycloneDDS/Domain/Compatibility/AllowRecursiveTypes>`, :ref:`AllowUnsortedLiterals<//CycloneDDS/Domain/Compatibility/AllowUnsortedLiterals>`, :ref:`AssumeRtiHasPmdEndpoints<//CycloneDDS/Domain/Compatibility/AssumeRtiHasPmdEndpoints>`, :ref:`ExplicitlyPublishQosSetToDefault<//CycloneDDS/Domain/Compatibility/ExplicitlyPublishQosSetToDefault>`, :ref:`IgnoreTypeInformation<//CycloneDDS/Domain/Compatibility/IgnoreTypeInformation>`, :ref:`ManySocketsMode<//CycloneDDS/Domain/Compatibility/ManySocketsMode>`, :ref:`ProtocolVersion<//CycloneDDS/Domain/Compatibility/ProtocolVersion>`, :ref:`StandardsConformance<//CycloneDDS/Domain/Compatibility/StandardsConformance>`, :ref:`StrictAssignability<//CycloneDDS/Domain/Compatibility/StrictAssignability>`
+Children: :ref:`AllowDerivedKeys<//CycloneDDS/Domain/Compatibility/AllowDerivedKeys>`, :ref:`AllowInvalidExtensibility<//CycloneDDS/Domain/Compatibility/AllowInvalidExtensibility>`, :ref:`AllowInvalidTryConstruct<//CycloneDDS/Domain/Compatibility/AllowInvalidTryConstruct>`, :ref:`AllowMismatchingTypeId<//CycloneDDS/Domain/Compatibility/AllowMismatchingTypeId>`, :ref:`AllowRecursiveTypes<//CycloneDDS/Domain/Compatibility/AllowRecursiveTypes>`, :ref:`AllowUnsortedLiterals<//CycloneDDS/Domain/Compatibility/AllowUnsortedLiterals>`, :ref:`AssumeRtiHasPmdEndpoints<//CycloneDDS/Domain/Compatibility/AssumeRtiHasPmdEndpoints>`, :ref:`ExplicitlyPublishQosSetToDefault<//CycloneDDS/Domain/Compatibility/ExplicitlyPublishQosSetToDefault>`, :ref:`IgnoreTypeInformation<//CycloneDDS/Domain/Compatibility/IgnoreTypeInformation>`, :ref:`ManySocketsMode<//CycloneDDS/Domain/Compatibility/ManySocketsMode>`, :ref:`ProtocolVersion<//CycloneDDS/Domain/Compatibility/ProtocolVersion>`, :ref:`StandardsConformance<//CycloneDDS/Domain/Compatibility/StandardsConformance>`, :ref:`StrictAssignability<//CycloneDDS/Domain/Compatibility/StrictAssignability>`
 
 The Compatibility element allows you to specify various settings related to compatibility with standards and with other DDSI implementations.
+
+
+.. _`//CycloneDDS/Domain/Compatibility/AllowDerivedKeys`:
+
+//CycloneDDS/Domain/Compatibility/AllowDerivedKeys
+--------------------------------------------------
+
+Boolean
+
+This option allows the application to create topics whose type contains a struct that derives from another struct and declares key members of its own ("derived keys"), anywhere in the type. XTypes 1.3 forbids such types, so that a derived struct has the key of its base; XTypes 1.4 Beta 1 allows them, and then a derived struct with keys of its own is not assignable to its base as a topic type or inside the key.
+
+Only the creation of topics in this process is affected. Remote types with derived keys are accepted and matched whatever the setting, so nodes may differ in this setting.
+
+The default value is: ``false``
 
 
 .. _`//CycloneDDS/Domain/Compatibility/AllowInvalidExtensibility`:
@@ -3122,9 +3136,9 @@ The categorisation of tracing output is incomplete and hence most of the verbosi
 The default value is: ``none``
 
 ..
-   generated from ddsi_config.h[d4362dcd5ec4e662e8328c18a25733ea850bae2c]
+   generated from ddsi_config.h[e665eff47811157140dc7755a64c590cee4c537c]
    generated from ddsi_config.c[6fe191f4be50997fbf6608580efaae577ae51b06]
-   generated from ddsi__cfgelems.h[669ea37489ab96a55f9fb08bd51676478cda99d4]
+   generated from ddsi__cfgelems.h[700d6e58aa9167321cefb8958bca35b007fd950d]
    generated from cfgunits.h[05f093223fce107d24dd157ebaafa351dc9df752]
    generated from _confgen.h[6ce9b333d9f9482b592e5c3ee8363dcb8aa96978]
    generated from _confgen.c[f0cb14b75abca03c52b29273a2ef42ec1cf6f46d]

@@ -20,6 +20,11 @@
         <member name="o" type="nonBasic" nonBasicTypeName="DerivedKeys::TD" key="true"/>
         <member name="q" type="int64"/>
       </struct>
+      <struct name="MemberBase" extensibility="${XMLTYPE_EXTENSIBILITY}">
+        <member name="p" type="uint8"/>
+        <member name="o" type="nonBasic" nonBasicTypeName="DerivedKeys::TB" key="true"/>
+        <member name="q" type="int64"/>
+      </struct>
       <struct name="Sequence" extensibility="${XMLTYPE_EXTENSIBILITY}">
         <member name="p" type="uint8"/>
         <member name="o" type="nonBasic" nonBasicTypeName="DerivedKeys::TD" sequenceMaxLength="-1" key="true"/>
