@@ -1687,7 +1687,9 @@ CU_Test (ddsc_cdrstream, data_type_info)
     { D(dti_union_enum),    DDS_DATA_TYPE_IS_MEMCPY_SAFE },
     { D(dti_union_seq),     0 },
     { D(dti_union_arr),     DDS_DATA_TYPE_IS_MEMCPY_SAFE },
-    { D(dti_union_struct),  DDS_DATA_TYPE_IS_MEMCPY_SAFE }
+    { D(dti_union_struct),  DDS_DATA_TYPE_IS_MEMCPY_SAFE },
+    { D(dti_base_seq),      DDS_DATA_TYPE_DEFAULTS_TO_XCDR2 },
+    { D(dti_derived),       DDS_DATA_TYPE_DEFAULTS_TO_XCDR2 }
   };
 
   for (uint32_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
@@ -1698,6 +1700,117 @@ CU_Test (ddsc_cdrstream, data_type_info)
     fflush (stdout);
     CU_ASSERT_EQ_FATAL (data_types, tests[i].data_types);
   }
+}
+
+CU_Test (ddsc_cdrstream, recursion_through_derived_type)
+{
+  /* Recursion through the base of a mutable type, not through a backward
+     jump, must be recognized when the ops are inspected */
+  struct dds_cdrstream_desc desc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, D(dti_base_seq)), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (desc.ops.nops, D(dti_base_seq)->m_nops);
+  CdrStreamDataTypeInfo_dti_derived inner = { .f2 = 7 };
+  const CdrStreamDataTypeInfo_dti_base_seq sample = { .f1 = { ._length = 1, ._maximum = 1, ._buffer = &inner } };
+  dds_ostream_t os;
+  dds_ostream_init (&os, &dds_cdrstream_default_allocator, 0, DDSI_RTPS_CDR_ENC_VERSION_2);
+  CU_ASSERT_FATAL (dds_stream_write_sample (&os, &dds_cdrstream_default_allocator, &sample, &desc));
+  uint32_t actual_size;
+  CU_ASSERT_EQ_FATAL (dds_stream_normalize (os.m_buffer, os.m_index, false, DDSI_RTPS_CDR_ENC_VERSION_2, &desc, false, &actual_size), DDS_STREAM_NORMALIZE_SUCCESS);
+  CdrStreamDataTypeInfo_dti_base_seq read = { 0 };
+  dds_istream_t is;
+  dds_istream_init_well_formed (&is, os.m_index, os.m_buffer, DDSI_RTPS_CDR_ENC_VERSION_2);
+  dds_stream_read_sample (&is, &read, &dds_cdrstream_default_allocator, &desc);
+  CU_ASSERT_EQ_FATAL (read.f1._length, 1);
+  CU_ASSERT_EQ (read.f1._buffer[0].f2, 7);
+  CU_ASSERT_EQ (read.f1._buffer[0].parent.f1._length, 0);
+  dds_stream_free_sample (&read, &dds_cdrstream_default_allocator, desc.ops.ops);
+  dds_ostream_fini (&os, &dds_cdrstream_default_allocator);
+  dds_cdrstream_desc_fini (&desc, &dds_cdrstream_default_allocator);
+}
+
+/* A mutable type that is its own base, directly or through another base, is
+   malformed, and inspecting its ops must not follow the bases forever. A
+   base that is only a base is fine. */
+CU_Test (ddsc_cdrstream, desc_rejects_inheritance_cycle)
+{
+#define PLM_BASE(offs) (DDS_OP_PLM | ((uint32_t) DDS_OP_FLAG_BASE << 16) | ((uint32_t) (offs) & 0xffffu))
+  const struct {
+    const char *descr;
+    uint32_t ops[11];
+    uint32_t nops;
+    dds_return_t ret;
+  } tests[] = {
+    { "own base", { DDS_OP_PLC, PLM_BASE (-1), 0, DDS_OP_RTS }, 4, DDS_RETCODE_BAD_PARAMETER },
+    { "base of base", {
+        DDS_OP_PLC, PLM_BASE (3), 0, DDS_OP_RTS,
+        DDS_OP_PLC, PLM_BASE (-5), 0, DDS_OP_RTS }, 8, DDS_RETCODE_BAD_PARAMETER },
+    { "base", {
+        DDS_OP_PLC, PLM_BASE (3), 0, DDS_OP_RTS,
+        DDS_OP_PLC, DDS_OP_PLM | 3u, 1, DDS_OP_RTS,
+        DDS_OP_ADR | DDS_OP_TYPE_4BY, 0, DDS_OP_RTS }, 11, DDS_RETCODE_OK }
+  };
+#undef PLM_BASE
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    tprintf ("running test %s\n", tests[i].descr);
+    struct dds_cdrstream_desc desc;
+    const dds_return_t ret = dds_cdrstream_desc_init_with_nops (&desc, &dds_cdrstream_default_allocator, sizeof (int32_t), dds_alignof (int32_t), 0, tests[i].ops, tests[i].nops, NULL, 0);
+    CU_ASSERT_EQ (ret, tests[i].ret);
+    if (ret == DDS_RETCODE_OK)
+      dds_cdrstream_desc_fini (&desc, &dds_cdrstream_default_allocator);
+  }
+}
+
+/* In data of that type, the only backward jumps in the ops are in the PLMs
+   of the bases, but these count towards the depth of nesting just the same:
+   otherwise a sender could make normalizing recurse until the stack
+   overflowed. 100 levels are accepted, in either byte order. */
+CU_Test (ddsc_cdrstream, recursion_through_derived_type_depth)
+{
+  struct dds_cdrstream_desc desc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, D(dti_base_seq)), DDS_RETCODE_OK);
+  enum { MAXN = 150 };
+  CdrStreamDataTypeInfo_dti_derived *nodes = ddsrt_calloc (MAXN, sizeof (*nodes));
+  const struct { uint32_t n; bool valid; } tests[] = { { 50, true }, { 99, true }, { 100, true }, { 101, false }, { MAXN, false } };
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    /* sample.f1[0] is nodes[0], nodes[k].parent.f1[0] is nodes[k+1] */
+    const uint32_t n = tests[i].n;
+    memset (nodes, 0, MAXN * sizeof (*nodes));
+    for (uint32_t k = 0; k + 1 < n; k++)
+      nodes[k].parent.f1 = (dds_sequence_CdrStreamDataTypeInfo_dti_derived) { ._length = 1, ._maximum = 1, ._buffer = &nodes[k + 1] };
+    const CdrStreamDataTypeInfo_dti_base_seq sample = { .f1 = { ._length = 1, ._maximum = 1, ._buffer = &nodes[0] } };
+    for (int v = 0; v < 2; v++)
+    {
+      for (int be = 0; be < 2; be++)
+      {
+        tprintf ("running test %zu %d %d\n", i, v, be);
+        const enum dds_cdr_enc_version xcdrv = v ? XCDR2 : XCDR1;
+        dds_ostreamLE_t osle;
+        dds_ostreamBE_t osbe;
+        dds_ostream_t *os;
+        if (be)
+        {
+          dds_ostreamBE_init (&osbe, &dds_cdrstream_default_allocator, 0, xcdrv);
+          CU_ASSERT_FATAL (dds_stream_write_sampleBE (&osbe, &dds_cdrstream_default_allocator, &sample, &desc));
+          os = &osbe.x;
+        }
+        else
+        {
+          dds_ostreamLE_init (&osle, &dds_cdrstream_default_allocator, 0, xcdrv);
+          CU_ASSERT_FATAL (dds_stream_write_sampleLE (&osle, &dds_cdrstream_default_allocator, &sample, &desc));
+          os = &osle.x;
+        }
+        const bool bswap = be ? (DDSRT_ENDIAN == DDSRT_LITTLE_ENDIAN) : (DDSRT_ENDIAN == DDSRT_BIG_ENDIAN);
+        uint32_t actual_size;
+        const enum dds_stream_normalize_result res = dds_stream_normalize (os->m_buffer, os->m_index, bswap, xcdrv, &desc, false, &actual_size);
+        CU_ASSERT_EQ (res == DDS_STREAM_NORMALIZE_SUCCESS, tests[i].valid);
+        dds_ostream_fini (os, &dds_cdrstream_default_allocator);
+      }
+    }
+  }
+  ddsrt_free (nodes);
+  dds_cdrstream_desc_fini (&desc, &dds_cdrstream_default_allocator);
 }
 #undef D
 

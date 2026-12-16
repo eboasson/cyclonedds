@@ -212,7 +212,15 @@ enum sample_data_state {
   SAMPLE_DATA_KEY_DEFAULT
 };
 
+/* The member lists of mutable types that dds_stream_get_ops_info is in */
+struct dds_cdrstream_ops_info_plc_frame {
+  const uint32_t *members;
+  bool base; /* reached as the base of the member list in up */
+  const struct dds_cdrstream_ops_info_plc_frame *up;
+};
+
 struct dds_cdrstream_ops_info {
+  const struct dds_cdrstream_ops_info_plc_frame *plc_frames;
   const uint32_t *toplevel_op;
   const uint32_t *ops_end;
   dds_data_type_properties_t data_types;
@@ -1906,8 +1914,19 @@ static void dds_stream_get_ops_info_count_mutable_member (struct dds_cdrstream_o
 }
 
 ddsrt_nonnull_all
-static const uint32_t *dds_stream_get_ops_info_plc_members (const uint32_t *ops, bool top_level_key_scope, struct dds_cdrstream_ops_info *info, bool in_recursive, uint32_t *mutable_member_count)
+static const uint32_t *dds_stream_get_ops_info_plc_members (const uint32_t *ops, bool top_level_key_scope, struct dds_cdrstream_ops_info *info, bool in_recursive, bool base, uint32_t *mutable_member_count)
 {
+  /* Recursion is recognized by a jump backwards, but the ops of members and
+     bases of mutable types can be anywhere, so that a type can be reached
+     from inside itself through forward jumps only, e.g., in a mutable "T1 {
+     sequence<T2> s; }" with "T2 : T1". Meeting a member list again that is
+     being looked at is recursion as well. */
+  for (const struct dds_cdrstream_ops_info_plc_frame *f = info->plc_frames; f != NULL && !in_recursive; f = f->up)
+    if (f->members == ops)
+      in_recursive = true;
+  const struct dds_cdrstream_ops_info_plc_frame frame = { .members = ops, .base = base, .up = info->plc_frames };
+  info->plc_frames = &frame;
+
   uint32_t insn;
   while (info->ops_valid && (insn = *ops) != DDS_OP_RTS)
   {
@@ -1918,9 +1937,17 @@ static const uint32_t *dds_stream_get_ops_info_plc_members (const uint32_t *ops,
         const uint32_t *plm_ops = ops + DDS_OP_ADR_PLM (insn);
         if (flags & DDS_OP_FLAG_BASE)
         {
-          assert (DDS_OP (plm_ops[0]) == DDS_OP_PLC);
+          /* A type that is its own base, directly or through other bases, is
+             malformed; following it would never end */
+          for (const struct dds_cdrstream_ops_info_plc_frame *f = &frame; f != NULL && info->ops_valid; f = f->base ? f->up : NULL)
+            if (f->members == plm_ops + 1)
+              info->ops_valid = false;
+          if (DDS_OP (plm_ops[0]) != DDS_OP_PLC)
+            info->ops_valid = false;
+          if (!info->ops_valid)
+            break;
           /* Inherited members share the derived type's normalization masks. */
-          (void) dds_stream_get_ops_info_plc_members (plm_ops + 1, top_level_key_scope, info, in_recursive, mutable_member_count);
+          (void) dds_stream_get_ops_info_plc_members (plm_ops + 1, top_level_key_scope, info, in_recursive, true, mutable_member_count);
         }
         else
         {
@@ -1935,12 +1962,14 @@ static const uint32_t *dds_stream_get_ops_info_plc_members (const uint32_t *ops,
       default:
         /* Only a list of (PLM, member-id) is supported. */
         info->ops_valid = false;
+        info->plc_frames = frame.up;
         return ops;
     }
   }
   /* The RTS ending the member list belongs to the ops, also for an empty base */
   if (info->ops_valid && ops + 1 > info->ops_end)
     info->ops_end = ops + 1;
+  info->plc_frames = frame.up;
   return ops;
 }
 
@@ -1960,7 +1989,7 @@ static const uint32_t *dds_stream_get_ops_info_plc (const uint32_t *ops, bool to
   }
 
   uint32_t mutable_member_count = 0;
-  return dds_stream_get_ops_info_plc_members (ops, top_level_key_scope, info, in_recursive, &mutable_member_count);
+  return dds_stream_get_ops_info_plc_members (ops, top_level_key_scope, info, in_recursive, false, &mutable_member_count);
 }
 
 ddsrt_nonnull_all
@@ -2119,6 +2148,7 @@ static void dds_stream_countops_keyoffset (const uint32_t *ops, uint32_t key_off
 ddsrt_nonnull_all
 static void dds_stream_get_ops_info (const uint32_t *ops, struct dds_cdrstream_ops_info *info)
 {
+  info->plc_frames = NULL;
   info->toplevel_op = NULL;
   info->ops_end = ops;
   info->data_types = DDS_DATA_TYPE_IS_MEMCPY_SAFE;
@@ -7488,6 +7518,28 @@ static bool dds_stream_pl_required_mask (const struct normalize_state *st, const
   return true;
 }
 
+/* As for any other backward jump, following a PLM that jumps backwards
+   counts towards the nesting depth: the base of a mutable type can refer back
+   to a type that contains it, so that the only backward jump in a cycle is in
+   a PLM (see dds_stream_get_ops_info_plc_members). Sets *PLM_ST to the state
+   for following the PLM INSN, which is NESTED if it counts. */
+static bool normalize_plm_state (struct normalize_state const * const st, const uint32_t insn, struct normalize_state *nested, const struct normalize_state **plm_st)
+{
+  if (DDS_OP_ADR_PLM (insn) > 0)
+  {
+    *plm_st = st;
+    return true;
+  }
+  if (st->depth >= NORMALIZE_MAX_DEPTH)
+  {
+    (void) normalize_recursion_error (st);
+    return false;
+  }
+  *nested = nested_normalize_state (st);
+  *plm_st = nested;
+  return true;
+}
+
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
 static enum normalize_pl_member_result dds_stream_normalize_pl_member (struct normalize_state const * const st, uint32_t * restrict const off, const uint32_t m_id, const uint32_t *ops, uint32_t *slot, uint32_t missing[MUTABLE_MEMBER_MASK_WORDS], uint32_t seen[MUTABLE_MEMBER_MASK_WORDS])
 {
@@ -7504,8 +7556,11 @@ static enum normalize_pl_member_result dds_stream_normalize_pl_member (struct no
       plm_ops++; /* skip PLC to go to first PLM from base type */
       if (plm_base_selected (flags, st->cdr_kind))
       {
-        struct normalize_state base_x;
-        const struct normalize_state *base_st = normalize_state_with_ctx (st, &base_x, construct_ctx_enter_base (normalize_construct_ctx (st), st->cdr_kind, flags));
+        struct normalize_state nested, base_x;
+        const struct normalize_state *plm_st;
+        if (!normalize_plm_state (st, insn, &nested, &plm_st))
+          return NPMR_ERROR;
+        const struct normalize_state *base_st = normalize_state_with_ctx (plm_st, &base_x, construct_ctx_enter_base (normalize_construct_ctx (plm_st), plm_st->cdr_kind, flags));
         result = dds_stream_normalize_pl_member (base_st, off, m_id, plm_ops, slot, missing, seen);
       }
     }
@@ -7515,7 +7570,11 @@ static enum normalize_pl_member_result dds_stream_normalize_pl_member (struct no
         return NPMR_ERROR;
       const uint32_t matched_slot = *slot;
       mutable_member_mask_set (seen, matched_slot);
-      enum dds_stream_normalize_result nres = stream_normalize_data_impl (st, off, &plm_ops, CDR_PL_MEMBER);
+      struct normalize_state nested;
+      const struct normalize_state *plm_st;
+      if (!normalize_plm_state (st, insn, &nested, &plm_st))
+        return NPMR_ERROR;
+      enum dds_stream_normalize_result nres = stream_normalize_data_impl (plm_st, off, &plm_ops, CDR_PL_MEMBER);
       switch (nres)
       {
         case DDS_STREAM_NORMALIZE_SUCCESS:

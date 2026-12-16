@@ -31,4 +31,10 @@ module CdrStreamDataTypeInfo {
   union  dti_union_seq switch (long) { case 1: sequence<long> f1; };
   union  dti_union_arr switch (long) { case 1: long f1[3]; };
   union  dti_union_struct switch (long) { case 1: dti_struct f1; };
+
+  // A mutable type with a sequence of a type derived from it, of which the
+  // ops are reached from inside it through forward jumps only
+  struct dti_derived;
+  @mutable struct dti_base_seq { sequence<dti_derived> f1; };
+  @mutable struct dti_derived : dti_base_seq { long f2; };
 };

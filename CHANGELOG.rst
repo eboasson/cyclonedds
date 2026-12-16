@@ -862,6 +862,18 @@ Noteworthy bug fixes:
   member. The writer copied such samples as a block of memory without the
   header, so that readers dropped them. Debug builds aborted on an
   assertion.
+* A mutable type that holds a sequence of a mutable type derived from it,
+  such as ``@mutable struct T1 { sequence<T2> s; }`` with ``@mutable
+  struct T2 : T1``, no longer makes idlc, topic creation or the type
+  builder recurse until the stack overflows when they inspect its
+  descriptor, so that such types can now be used. To bound the recursion,
+  normalizing received data now counts every reference to a member or base
+  of a mutable type of which the instructions come earlier in the
+  descriptor towards the limit of 100 on nesting, as it did for other
+  references to earlier instructions, so that data nested through more
+  than 100 such references is refused, also for a type that is not
+  recursive. Topic descriptors with a mutable type that is its own base,
+  directly or through other bases, are rejected.
 * A reader now drops a sample with a string or wide string in the key that
   contains a NUL character before its end, as IDL strings have none.
   Reading such a sample ended the string at the first NUL, but the key
