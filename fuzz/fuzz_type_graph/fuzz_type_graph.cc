@@ -22,12 +22,14 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
 extern "C" {
 #include "dds/dds.h"
 #include "dds/cdr/dds_cdrstream.h"
+#include "dds/ddsrt/endian.h"
 #include "dds/ddsrt/heap.h"
 #include "dds/ddsrt/string.h"
 #include "dds/ddsi/ddsi_domaingv.h"
@@ -35,6 +37,7 @@ extern "C" {
 #include "dds/ddsi/ddsi_entity_index.h"
 #include "dds/ddsi/ddsi_iid.h"
 #include "dds/ddsi/ddsi_init.h"
+#include "dds/ddsi/ddsi_typebuilder.h"
 #include "dds/ddsi/ddsi_typelib.h"
 #include "dds/ddsi/ddsi_typewrap.h"
 #include "dds/ddsi/ddsi_xt_typemap.h"
@@ -42,6 +45,10 @@ extern "C" {
 #include "ddsi__typelib.h"
 #include "ddsi__typewrap.h"
 #include "ddsi__xt_impl.h"
+
+// From dds__qos.h, which is C only
+dds_return_t dds_ensure_valid_data_representation(dds_qos_t *qos, uint32_t allowed_data_representations,
+  dds_data_type_properties_t data_type_props, dds_entity_kind_t entitykind);
 }
 
 namespace {
@@ -58,6 +65,12 @@ constexpr uint32_t kTypeBuiltinAnnotationFlag = 0x80u;
 constexpr uint32_t kTypeCustomAnnotationFlag = 0x100u;
 constexpr uint32_t kMemberBuiltinAnnotationFlag = 0x200u;
 constexpr uint32_t kMemberCustomAnnotationFlag = 0x400u;
+// Type flag of strings, sequences and maps: unbounded. Type flag of arrays and
+// member flag of array wrappers: a second dimension. Type flag of unions: the
+// discriminator is a key.
+constexpr uint32_t kTypeVariantFlag = 0x800u;
+// Member flag of sequence and map wrappers: unbounded.
+constexpr uint32_t kMemberUnboundedFlag = 0x1000u;
 constexpr uint32_t kRawRootSelectorMask = 0x0fu;
 constexpr int kActionRoundtripTypeInfoTypeMap = fuzz_type_graph::ACTION_ROUNDTRIP_TYPEINFO_TYPEMAP;
 constexpr int kActionImportTypeInfoTypeMap = fuzz_type_graph::ACTION_IMPORT_TYPEINFO_TYPEMAP;
@@ -65,6 +78,7 @@ constexpr int kActionRoundtripGeneratedTypeInfoTypeMap = fuzz_type_graph::ACTION
 constexpr int kActionAssignability = fuzz_type_graph::ACTION_ASSIGNABILITY;
 constexpr int kActionExerciseCollections = fuzz_type_graph::ACTION_EXERCISE_COLLECTIONS;
 constexpr int kActionInstallOrder = fuzz_type_graph::ACTION_INSTALL_ORDER;
+constexpr int kActionTypeBuilder = fuzz_type_graph::ACTION_TYPEBUILDER;
 
 struct OwnedType {
   ddsi_type type;
@@ -202,6 +216,22 @@ static DDS_XTypes_LBound valid_bound(uint32_t bound)
   return 1u + (bound % 16u);
 }
 
+static DDS_XTypes_LBound valid_bound(uint32_t bound, bool unbounded)
+{
+  return unbounded ? 0 : valid_bound(bound);
+}
+
+static void set_array_bounds(OwnedType &slot, uint32_t bound, bool two_dimensions)
+{
+  slot.bounds.push_back(valid_bound(bound));
+  if (two_dimensions)
+    slot.bounds.push_back(1u + ((bound >> 8) % 8u));
+  slot.type.xt._u.array.bounds._maximum = static_cast<uint32_t>(slot.bounds.size());
+  slot.type.xt._u.array.bounds._length = static_cast<uint32_t>(slot.bounds.size());
+  slot.type.xt._u.array.bounds._buffer = slot.bounds.data();
+  slot.type.xt._u.array.bounds._release = false;
+}
+
 static void set_string_typeid(DDS_XTypes_TypeIdentifier &type_id, uint8_t kind, DDS_XTypes_LBound bound)
 {
   if (kind == DDS_XTypes_TK_STRING8)
@@ -257,7 +287,9 @@ static uint8_t primitive_kind(uint32_t flags)
     DDS_XTypes_TK_FLOAT32,
     DDS_XTypes_TK_FLOAT64,
     DDS_XTypes_TK_CHAR8,
-    DDS_XTypes_TK_CHAR16
+    DDS_XTypes_TK_CHAR16,
+    DDS_XTypes_TK_BYTE,
+    DDS_XTypes_TK_FLOAT128
   };
   return primitives[flags % (sizeof(primitives) / sizeof(primitives[0]))];
 }
@@ -661,11 +693,7 @@ private:
       owned->type.xt._u.array.c.ek = DDS_XTypes_EK_COMPLETE;
       owned->type.xt._u.array.c.element_type = element;
       owned->type.xt._u.array.c.element_flags = valid_collection_flags(flags);
-      owned->bounds.push_back(valid_bound(bound));
-      owned->type.xt._u.array.bounds._maximum = static_cast<uint32_t>(owned->bounds.size());
-      owned->type.xt._u.array.bounds._length = static_cast<uint32_t>(owned->bounds.size());
-      owned->type.xt._u.array.bounds._buffer = owned->bounds.data();
-      owned->type.xt._u.array.bounds._release = false;
+      set_array_bounds(*owned, bound, (flags & kTypeVariantFlag) != 0);
       set_type_name(owned->type.xt._u.array.c.detail, "FuzzArray", index);
       attach_type_annotations(*owned, owned->type.xt._u.array.c.detail, flags, index);
       attach_member_annotations(*owned, owned->type.xt._u.array.c.element_annotations, flags, index);
@@ -678,7 +706,7 @@ private:
       owned->type.xt._u.map.c.element_type = element;
       owned->type.xt._u.map.key_flags = valid_collection_flags(flags >> 3);
       owned->type.xt._u.map.c.element_flags = valid_collection_flags(flags);
-      owned->type.xt._u.map.bound = valid_bound(bound);
+      owned->type.xt._u.map.bound = valid_bound(bound, (flags & kMemberUnboundedFlag) != 0);
       set_type_name(owned->type.xt._u.map.c.detail, "FuzzMap", index);
       attach_type_annotations(*owned, owned->type.xt._u.map.c.detail, flags, index);
       attach_member_annotations(*owned, owned->type.xt._u.map.c.element_annotations, flags, index);
@@ -690,7 +718,7 @@ private:
       owned->type.xt._u.seq.c.ek = DDS_XTypes_EK_COMPLETE;
       owned->type.xt._u.seq.c.element_type = element;
       owned->type.xt._u.seq.c.element_flags = valid_collection_flags(flags);
-      owned->type.xt._u.seq.bound = valid_bound(bound);
+      owned->type.xt._u.seq.bound = valid_bound(bound, (flags & kMemberUnboundedFlag) != 0);
       set_type_name(owned->type.xt._u.seq.c.detail, "FuzzSeq", index);
       attach_type_annotations(*owned, owned->type.xt._u.seq.c.detail, flags, index);
       attach_member_annotations(*owned, owned->type.xt._u.seq.c.element_annotations, flags, index);
@@ -771,13 +799,15 @@ private:
       case DDS_XTypes_TK_FLOAT64:
       case DDS_XTypes_TK_CHAR8:
       case DDS_XTypes_TK_CHAR16:
+      case DDS_XTypes_TK_BYTE:
+      case DDS_XTypes_TK_FLOAT128:
         type.xt.id.x._d = kind;
         type.xt.kind = DDSI_TYPEID_KIND_FULLY_DESCRIPTIVE;
         break;
       case DDS_XTypes_TK_STRING8:
       case DDS_XTypes_TK_STRING16:
       {
-        const DDS_XTypes_LBound bound = valid_bound(model.bound());
+        const DDS_XTypes_LBound bound = valid_bound(model.bound(), (model.flags() & kTypeVariantFlag) != 0);
         if ((model.flags() & 1u) != 0)
         {
           type.xt._d = DDS_XTypes_TK_STRING16;
@@ -820,7 +850,7 @@ private:
         type.xt._u.seq.c.ek = DDS_XTypes_EK_COMPLETE;
         type.xt._u.seq.c.element_type = resolve_acyclic_ref(model.related_type(), index);
         type.xt._u.seq.c.element_flags = valid_collection_flags(model.flags());
-        type.xt._u.seq.bound = valid_bound(model.bound());
+        type.xt._u.seq.bound = valid_bound(model.bound(), (model.flags() & kTypeVariantFlag) != 0);
         set_type_name(type.xt._u.seq.c.detail, "FuzzSeq", index);
         attach_type_annotations(slot, type.xt._u.seq.c.detail, model.flags(), index);
         attach_member_annotations(slot, type.xt._u.seq.c.element_annotations, model.flags(), index);
@@ -830,11 +860,7 @@ private:
         type.xt._u.array.c.ek = DDS_XTypes_EK_COMPLETE;
         type.xt._u.array.c.element_type = resolve_acyclic_ref(model.related_type(), index);
         type.xt._u.array.c.element_flags = valid_collection_flags(model.flags());
-        slot.bounds.push_back(valid_bound(model.bound()));
-        type.xt._u.array.bounds._maximum = static_cast<uint32_t>(slot.bounds.size());
-        type.xt._u.array.bounds._length = static_cast<uint32_t>(slot.bounds.size());
-        type.xt._u.array.bounds._buffer = slot.bounds.data();
-        type.xt._u.array.bounds._release = false;
+        set_array_bounds(slot, model.bound(), (model.flags() & kTypeVariantFlag) != 0);
         set_type_name(type.xt._u.array.c.detail, "FuzzArray", index);
         attach_type_annotations(slot, type.xt._u.array.c.detail, model.flags(), index);
         attach_member_annotations(slot, type.xt._u.array.c.element_annotations, model.flags(), index);
@@ -848,7 +874,7 @@ private:
         type.xt._u.map.c.element_type = resolve_acyclic_ref(model.related_type(), index);
         type.xt._u.map.key_flags = valid_collection_flags(model.flags());
         type.xt._u.map.c.element_flags = valid_collection_flags(model.flags() >> 3);
-        type.xt._u.map.bound = valid_bound(model.bound());
+        type.xt._u.map.bound = valid_bound(model.bound(), (model.flags() & kTypeVariantFlag) != 0);
         set_type_name(type.xt._u.map.c.detail, "FuzzMap", index);
         attach_type_annotations(slot, type.xt._u.map.c.detail, model.flags(), index);
         attach_member_annotations(slot, type.xt._u.map.c.element_annotations, model.flags(), index);
@@ -895,6 +921,8 @@ private:
       (model.flags() & kUseExternalTypeRefFlag) != 0 ?
       resolve_acyclic_ref(model.discriminator_type(), index) : &int32_type_;
     type.xt._u.union_type.disc_flags = DDS_XTypes_TRY_CONSTRUCT1;
+    if ((model.flags() & kTypeVariantFlag) != 0)
+      type.xt._u.union_type.disc_flags |= DDS_XTypes_IS_KEY;
     set_type_name(type.xt._u.union_type.detail, "FuzzUnion", index);
     attach_type_annotations(slot, type.xt._u.union_type.detail, model.flags(), index);
     attach_type_annotations(slot, type.xt._u.union_type.disc_annotations, model.flags(), index);
@@ -3473,6 +3501,944 @@ static void import_direct_typeinfo_typemap(const fuzz_type_graph::FuzzMsg &msg)
   fini_generated_typeinfo_typemap(generated);
 }
 
+// The type builder turns a resolved type from the type library into a topic
+// descriptor, so everything it produces must be acceptable to topic creation
+// and usable by the serializer. These checks abort on anything that cannot be
+// explained by the type, so that libFuzzer reports it.
+
+constexpr uint32_t kMaxTypeBuilderSampleSize = 64u * 1024u;
+constexpr size_t kMaxTypeBuilderData = 64u * 1024u;
+constexpr size_t kTypeBuilderPrintBuffer = 1024u;
+
+struct TypeBuilderStats {
+  uint64_t actions = 0;
+  uint64_t no_root = 0;
+  uint64_t invalid_root = 0;
+  uint64_t not_imported = 0;
+  uint64_t not_resolved = 0;
+  uint64_t built = 0;
+  uint64_t unsupported = 0;
+  uint64_t bad_parameter = 0;
+  uint64_t array_of_arrays = 0;
+  uint64_t too_large = 0;
+  uint64_t data_normalized[2] = {0, 0};
+  uint64_t data_discarded[2] = {0, 0};
+  uint64_t key_normalized[2] = {0, 0};
+  uint64_t unsupported_normalized[2] = {0, 0};
+  uint64_t read_into_filled = 0;
+  uint64_t other_representation = 0;
+  uint64_t xcdr1_normalize_differs = 0;
+};
+
+static TypeBuilderStats g_tb_stats;
+
+static void print_typebuilder_stats()
+{
+  const TypeBuilderStats &s = g_tb_stats;
+  std::fprintf(stderr,
+    "type builder: %llu actions, %llu without root, %llu invalid, %llu not imported, %llu unresolved, "
+    "%llu built (%llu with arrays of arrays, %llu too large for samples), %llu unsupported, %llu bad parameter; "
+    "data normalized XCDR1 %llu XCDR2 %llu, discarded XCDR1 %llu XCDR2 %llu; "
+    "keys normalized XCDR1 %llu XCDR2 %llu; normalized in an unsupported representation XCDR1 %llu XCDR2 %llu; "
+    "read into a filled sample %llu, through the other representation %llu; "
+    "XCDR1 normalization differs between builds %llu\n",
+    (unsigned long long) s.actions, (unsigned long long) s.no_root, (unsigned long long) s.invalid_root,
+    (unsigned long long) s.not_imported, (unsigned long long) s.not_resolved, (unsigned long long) s.built,
+    (unsigned long long) s.array_of_arrays, (unsigned long long) s.too_large, (unsigned long long) s.unsupported,
+    (unsigned long long) s.bad_parameter, (unsigned long long) s.data_normalized[0], (unsigned long long) s.data_normalized[1],
+    (unsigned long long) s.data_discarded[0], (unsigned long long) s.data_discarded[1],
+    (unsigned long long) s.key_normalized[0], (unsigned long long) s.key_normalized[1],
+    (unsigned long long) s.unsupported_normalized[0], (unsigned long long) s.unsupported_normalized[1],
+    (unsigned long long) s.read_into_filled, (unsigned long long) s.other_representation,
+    (unsigned long long) s.xcdr1_normalize_differs);
+}
+
+// FUZZ_TYPE_GRAPH_STATS=1 prints the counters at exit, =2 also the outcome
+// of every type builder action (useful when writing seeds).
+static int typebuilder_verbosity()
+{
+  static int verbosity = -1;
+  if (verbosity < 0)
+  {
+    const char *env = std::getenv("FUZZ_TYPE_GRAPH_STATS");
+    verbosity = env != nullptr ? std::atoi(env) : 0;
+    if (verbosity > 0)
+      std::atexit(print_typebuilder_stats);
+  }
+  return verbosity;
+}
+
+[[noreturn]] static void typebuilder_failure(const char *what)
+{
+  std::fprintf(stderr, "type builder: %s\n", what);
+  std::abort();
+}
+
+static void typebuilder_check(bool condition, const char *what)
+{
+  if (!condition)
+    typebuilder_failure(what);
+}
+
+using ByteVec = std::vector<unsigned char>;
+
+static const dds_cdrstream_allocator *tb_allocator()
+{
+  return &dds_cdrstream_default_allocator;
+}
+
+static int xcdr_index(enum dds_cdr_enc_version version)
+{
+  return version == DDSI_RTPS_CDR_ENC_VERSION_1 ? 0 : 1;
+}
+
+static uint32_t xcdr_flag(enum dds_cdr_enc_version version)
+{
+  return version == DDSI_RTPS_CDR_ENC_VERSION_1 ? DDS_DATA_REPRESENTATION_FLAG_XCDR1 : DDS_DATA_REPRESENTATION_FLAG_XCDR2;
+}
+
+// The serializer wants a buffer even for empty data
+static unsigned char *buffer_of(ByteVec &data)
+{
+  static unsigned char empty;
+  return data.empty() ? &empty : data.data();
+}
+
+static const unsigned char *buffer_of(const ByteVec &data)
+{
+  static const unsigned char empty = 0;
+  return data.empty() ? &empty : data.data();
+}
+
+static ByteVec ostream_bytes(const dds_ostream_t &os)
+{
+  return os.m_index == 0 ? ByteVec() : ByteVec(os.m_buffer, os.m_buffer + os.m_index);
+}
+
+class BuiltDescriptor {
+public:
+  BuiltDescriptor() = default;
+  BuiltDescriptor(const BuiltDescriptor &) = delete;
+  BuiltDescriptor &operator=(const BuiltDescriptor &) = delete;
+  ~BuiltDescriptor()
+  {
+    if (cdr_initialized)
+      dds_cdrstream_desc_fini(&cdr, tb_allocator());
+    if (built)
+      ddsi_topic_descriptor_fini(&desc);
+  }
+
+  dds_topic_descriptor_t desc{};
+  bool built = false;
+  dds_cdrstream_desc cdr{};
+  bool cdr_initialized = false;
+  uint32_t supported = 0;
+  uint32_t keysz_xcdr1 = 0;
+};
+
+static const ddsi_type *unalias_type(const ddsi_type *type)
+{
+  for (uint32_t depth = 0; type != nullptr && type->xt._d == DDS_XTypes_TK_ALIAS && depth <= kMaxTypes; depth++)
+    type = type->xt._u.alias.related_type;
+  return type;
+}
+
+// The legacy flag only changes the ops for an array of which the elements
+// are (an alias of) an array.
+static bool has_array_of_arrays(const ddsi_type *type, std::vector<const ddsi_type *> &seen)
+{
+  if (type == nullptr || std::find(seen.begin(), seen.end(), type) != seen.end())
+    return false;
+  seen.push_back(type);
+  if (type->xt._d == DDS_XTypes_TK_ARRAY)
+  {
+    const ddsi_type *element = unalias_type(type->xt._u.array.c.element_type);
+    if (element != nullptr && element->xt._d == DDS_XTypes_TK_ARRAY)
+      return true;
+  }
+  bool found = false;
+  for_each_type_dependency(type, [&](const ddsi_type *child) {
+    if (!found)
+      found = has_array_of_arrays(child, seen);
+  });
+  return found;
+}
+
+static enum dds_cdr_type_extensibility expected_extensibility(const ddsi_type *type)
+{
+  const uint16_t flags = type->xt._d == DDS_XTypes_TK_STRUCTURE ? type->xt._u.structure.flags : type->xt._u.union_type.flags;
+  if (flags & DDS_XTypes_IS_MUTABLE)
+    return DDS_CDR_TYPE_EXT_MUTABLE;
+  if (flags & DDS_XTypes_IS_APPENDABLE)
+    return DDS_CDR_TYPE_EXT_APPENDABLE;
+  return DDS_CDR_TYPE_EXT_FINAL;
+}
+
+// What dds_create_topic and the default sertype check before they use a
+// descriptor, plus the consistency of what the type builder fills in.
+static void check_descriptor(BuiltDescriptor &b, const ddsi_type *type)
+{
+  const dds_topic_descriptor_t &d = b.desc;
+  const ddsi_type *unaliased = unalias_type(type);
+  typebuilder_check(d.m_typename != nullptr && unaliased != nullptr, "missing type name");
+  typebuilder_check(std::strcmp(d.m_typename, unaliased->xt._d == DDS_XTypes_TK_STRUCTURE ?
+    unaliased->xt._u.structure.detail.type_name : unaliased->xt._u.union_type.detail.type_name) == 0, "wrong type name");
+  typebuilder_check(d.m_size > 0, "zero size");
+  typebuilder_check(d.m_align == 1 || d.m_align == 2 || d.m_align == 4 || d.m_align == 8 || d.m_align == 16, "invalid alignment");
+  typebuilder_check(d.m_size % d.m_align == 0, "size not a multiple of the alignment");
+  typebuilder_check((d.m_flagset & ~(DDS_TOPIC_XTYPES_METADATA | DDS_TOPIC_KEY_NO_ALLOC)) == 0, "unexpected descriptor flags");
+  typebuilder_check((d.m_flagset & DDS_TOPIC_XTYPES_METADATA) != 0, "no type information");
+  typebuilder_check(d.type_information.data != nullptr && d.type_information.sz > 0 &&
+    d.type_mapping.data != nullptr && d.type_mapping.sz > 0, "empty type information or mapping");
+  typebuilder_check(d.m_nops > 0 && d.m_ops != nullptr, "no ops");
+
+  ddsi_typeinfo_t *type_info = ddsi_typeinfo_deser(d.type_information.data, d.type_information.sz);
+  typebuilder_check(type_info != nullptr, "type information does not deserialize");
+  const ddsi_typeid_t *complete_id = ddsi_typeinfo_complete_typeid(type_info);
+  typebuilder_check(complete_id != nullptr && ddsi_typeid_compare(complete_id, &type->xt.id) == 0, "type information is for another type");
+  ddsi_typeinfo_free(type_info);
+
+  std::vector<bool> idx_seen(d.m_nkeys, false);
+  for (uint32_t k = 0; k < d.m_nkeys; k++)
+  {
+    const dds_key_descriptor_t &key = d.m_keys[k];
+    typebuilder_check(key.m_name != nullptr && key.m_name[0] != '\0', "key without name");
+    typebuilder_check(key.m_offset < d.m_nops && DDS_OP(d.m_ops[key.m_offset]) == DDS_OP_KOF, "key offset does not point to a KOF");
+    typebuilder_check(key.m_idx < d.m_nkeys && !idx_seen[key.m_idx], "key indices not a permutation");
+    idx_seen[key.m_idx] = true;
+    for (uint32_t j = 0; j < k; j++)
+      typebuilder_check(std::strcmp(d.m_keys[j].m_name, key.m_name) != 0, "duplicate key name");
+  }
+
+  enum dds_cdr_type_extensibility ext;
+  typebuilder_check(dds_stream_extensibility(d.m_ops, &ext), "no top-level extensibility");
+  typebuilder_check(ext == expected_extensibility(unaliased), "wrong top-level extensibility");
+
+  b.supported = dds_stream_supported_data_representations(d.m_ops);
+  typebuilder_check((b.supported & DDS_DATA_REPRESENTATION_FLAG_XCDR2) != 0, "XCDR2 not supported");
+
+  const dds_data_type_properties_t props = dds_stream_data_types(d.m_ops);
+  // A key made up of empty structs has no key fields
+  typebuilder_check(d.m_nkeys == 0 || (props & DDS_DATA_TYPE_CONTAINS_KEY) != 0, "keys and data type properties disagree");
+
+  // As dds_create_topic does without a data representation QoS: it chooses
+  // representations that the type supports
+  {
+    dds_qos_t *qos = dds_create_qos();
+    typebuilder_check(dds_ensure_valid_data_representation(qos, DDS_DATA_REPRESENTATION_RESTRICT_DEFAULT & b.supported, props, DDS_KIND_TOPIC) == DDS_RETCODE_OK,
+      "no valid data representation QoS");
+    uint32_t n_ids = 0;
+    dds_data_representation_id_t *ids = nullptr;
+    typebuilder_check(dds_qget_data_representation(qos, &n_ids, &ids) && n_ids > 0, "no data representation chosen");
+    for (uint32_t n = 0; n < n_ids; n++)
+      typebuilder_check(ids[n] < 32 && ((1u << ids[n]) & b.supported) != 0, "unsupported data representation chosen");
+    dds_free(ids);
+    dds_delete_qos(qos);
+  }
+
+  typebuilder_check(dds_cdrstream_desc_from_topic_desc(&b.cdr, &d) == DDS_RETCODE_OK, "ops refused by the serializer");
+  b.cdr_initialized = true;
+  typebuilder_check(b.cdr.size == d.m_size && b.cdr.align == d.m_align && b.cdr.keys.nkeys == d.m_nkeys, "serializer descriptor differs");
+  typebuilder_check(dds_stream_countops(d.m_ops, d.m_nkeys, d.m_keys) <= d.m_nops, "ops beyond m_nops");
+
+  // As the default sertype does. If the sample can be copied, the serialized
+  // form is the sample up to at most the tail padding.
+  b.cdr.opt_size_xcdr1 = (b.supported & DDS_DATA_REPRESENTATION_FLAG_XCDR1) ? dds_stream_check_optimize(&b.cdr, DDSI_RTPS_CDR_ENC_VERSION_1) : 0;
+  b.cdr.opt_size_xcdr2 = dds_stream_check_optimize(&b.cdr, DDSI_RTPS_CDR_ENC_VERSION_2);
+  for (const size_t opt_size : { b.cdr.opt_size_xcdr1, b.cdr.opt_size_xcdr2 })
+    typebuilder_check(opt_size == 0 || (opt_size <= b.cdr.size && b.cdr.size - opt_size < b.cdr.align), "copied size does not cover the sample");
+
+  uint32_t keysz_xcdr2;
+  typebuilder_check(dds_stream_descriptor_flags(&b.cdr, d.m_flagset, &b.keysz_xcdr1, &keysz_xcdr2) == b.cdr.flagset, "descriptor flags not reproducible");
+}
+
+static bool same_descriptor(const dds_topic_descriptor_t &a, const dds_topic_descriptor_t &b, bool compare_ops)
+{
+  if (a.m_size != b.m_size || a.m_align != b.m_align || a.m_flagset != b.m_flagset ||
+      std::strcmp(a.m_typename, b.m_typename) != 0 || a.m_nkeys != b.m_nkeys ||
+      a.type_information.sz != b.type_information.sz || a.type_mapping.sz != b.type_mapping.sz ||
+      std::memcmp(a.type_information.data, b.type_information.data, a.type_information.sz) != 0 ||
+      std::memcmp(a.type_mapping.data, b.type_mapping.data, a.type_mapping.sz) != 0)
+    return false;
+  for (uint32_t k = 0; k < a.m_nkeys; k++)
+  {
+    if (std::strcmp(a.m_keys[k].m_name, b.m_keys[k].m_name) != 0 || a.m_keys[k].m_idx != b.m_keys[k].m_idx)
+      return false;
+    if (compare_ops && a.m_keys[k].m_offset != b.m_keys[k].m_offset)
+      return false;
+  }
+  if (compare_ops && (a.m_nops != b.m_nops || std::memcmp(a.m_ops, b.m_ops, a.m_nops * sizeof(*a.m_ops)) != 0))
+    return false;
+  return true;
+}
+
+constexpr uint64_t kSizeBoundLimit = uint64_t(1) << 40;
+constexpr uint32_t kSizeBoundMaxDepth = 1000;
+
+static uint64_t size_bound_add(uint64_t a, uint64_t b)
+{
+  return std::min(a + b, kSizeBoundLimit);
+}
+
+static uint64_t size_bound_mul(uint64_t a, uint64_t b)
+{
+  return (b != 0 && a > kSizeBoundLimit / b) ? kSizeBoundLimit : a * b;
+}
+
+// An upper bound of the size of the C representation of a type, in which
+// every item gets the largest padding there can be. Validation excludes
+// inline recursion, so the depth limit only guards against surprises.
+static uint64_t inline_size_bound(const ddsi_type *type, uint32_t depth)
+{
+  constexpr uint64_t kPadding = 16, kPointer = 8, kSequence = 32, kLeaf = 16;
+  if (type == nullptr || depth > kSizeBoundMaxDepth)
+    return kSizeBoundLimit;
+  switch (type->xt._d)
+  {
+    case DDS_XTypes_TK_ALIAS:
+      return inline_size_bound(type->xt._u.alias.related_type, depth + 1);
+    case DDS_XTypes_TK_STRING8:
+      return type->xt._u.str8.bound == 0 ? kPointer : uint64_t(type->xt._u.str8.bound) + 1;
+    case DDS_XTypes_TK_STRING16:
+      return type->xt._u.str16.bound == 0 ? kPointer : (uint64_t(type->xt._u.str16.bound) + 1) * 4;
+    case DDS_XTypes_TK_SEQUENCE:
+    case DDS_XTypes_TK_MAP:
+      return kSequence;
+    case DDS_XTypes_TK_ARRAY:
+    {
+      uint64_t size = inline_size_bound(type->xt._u.array.c.element_type, depth + 1);
+      for (uint32_t n = 0; n < type->xt._u.array.bounds._length; n++)
+        size = size_bound_mul(size, type->xt._u.array.bounds._buffer[n]);
+      return size;
+    }
+    case DDS_XTypes_TK_STRUCTURE:
+    {
+      uint64_t size = kPadding;
+      if (type->xt._u.structure.base_type != nullptr)
+        size = size_bound_add(size, inline_size_bound(type->xt._u.structure.base_type, depth + 1) + kPadding);
+      for (uint32_t n = 0; n < type->xt._u.structure.members.length; n++)
+      {
+        const xt_struct_member &m = type->xt._u.structure.members.seq[n];
+        const bool indirect = (m.flags & (DDS_XTypes_IS_EXTERNAL | DDS_XTypes_IS_OPTIONAL)) != 0;
+        size = size_bound_add(size, (indirect ? kPointer : inline_size_bound(m.type, depth + 1)) + kPadding);
+      }
+      return size;
+    }
+    case DDS_XTypes_TK_UNION:
+    {
+      uint64_t largest = 0;
+      for (uint32_t n = 0; n < type->xt._u.union_type.members.length; n++)
+      {
+        const xt_union_member &m = type->xt._u.union_type.members.seq[n];
+        largest = std::max(largest, (m.flags & DDS_XTypes_IS_EXTERNAL) ? kPointer : inline_size_bound(m.type, depth + 1));
+      }
+      return size_bound_add(inline_size_bound(type->xt._u.union_type.disc_type, depth + 1) + 2 * kPadding, largest);
+    }
+    default:
+      return kLeaf;
+  }
+}
+
+// Failures that the type explains: unsupported constructs (maps, bitsets,
+// keys of unsupported types, negative labels of 64-bit discriminators,
+// recursion through external array elements, types too large for the
+// offsets in the ops) give UNSUPPORTED, and a sample that does not fit in
+// 32 bits gives BAD_PARAMETER. Anything else is a bug.
+static bool expected_build_failure(dds_return_t ret, const ddsi_type *type)
+{
+  if (ret == DDS_RETCODE_UNSUPPORTED)
+  {
+    g_tb_stats.unsupported++;
+    return true;
+  }
+  if (ret == DDS_RETCODE_BAD_PARAMETER)
+  {
+    g_tb_stats.bad_parameter++;
+    return inline_size_bound(type, 0) > UINT32_MAX;
+  }
+  return false;
+}
+
+static void tb_read_sample_into(const dds_cdrstream_desc &desc, void *sample, const ByteVec &data, enum dds_cdr_enc_version version)
+{
+  dds_istream_t is;
+  dds_istream_init_well_formed(&is, static_cast<uint32_t>(data.size()), buffer_of(data), version);
+  dds_stream_read_sample(&is, sample, tb_allocator(), &desc);
+  dds_istream_fini(&is);
+}
+
+static void *tb_read_sample(const dds_cdrstream_desc &desc, const ByteVec &data, enum dds_cdr_enc_version version)
+{
+  void *sample = ddsrt_calloc(1, desc.size);
+  tb_read_sample_into(desc, sample, data, version);
+  return sample;
+}
+
+static void *tb_read_key(const dds_cdrstream_desc &desc, const ByteVec &data, enum dds_cdr_enc_version version)
+{
+  void *sample = ddsrt_calloc(1, desc.size);
+  dds_istream_t is;
+  dds_istream_init_well_formed(&is, static_cast<uint32_t>(data.size()), buffer_of(data), version);
+  typebuilder_check(dds_stream_read_key(&is, static_cast<char *>(sample), tb_allocator(), &desc), "reading a normalized key failed");
+  dds_istream_fini(&is);
+  return sample;
+}
+
+static void tb_free_sample(const dds_cdrstream_desc &desc, void *sample)
+{
+  dds_stream_free_sample(sample, tb_allocator(), desc.ops.ops);
+  ddsrt_free(sample);
+}
+
+static ByteVec tb_write_sample(const dds_cdrstream_desc &desc, const void *sample, enum dds_cdr_enc_version version)
+{
+  dds_ostream_t os;
+  dds_ostream_init(&os, tb_allocator(), 0, version);
+  typebuilder_check(dds_stream_write_sample(&os, tb_allocator(), sample, &desc), "writing a sample that was read failed");
+  ByteVec out = ostream_bytes(os);
+  dds_ostream_fini(&os, tb_allocator());
+  return out;
+}
+
+static ByteVec tb_write_key(const dds_cdrstream_desc &desc, const void *sample, enum dds_cdr_key_serialization_kind kind, enum dds_cdr_enc_version version)
+{
+  dds_ostream_t os;
+  dds_ostream_init(&os, tb_allocator(), 0, version);
+  typebuilder_check(dds_stream_write_key(&os, kind, tb_allocator(), static_cast<const char *>(sample), &desc), "writing a key failed");
+  ByteVec out = ostream_bytes(os);
+  dds_ostream_fini(&os, tb_allocator());
+  return out;
+}
+
+static enum dds_stream_normalize_result tb_normalize(const dds_cdrstream_desc &desc, ByteVec &data, bool bswap,
+  enum dds_cdr_enc_version version, bool just_key)
+{
+  uint32_t actual_size = 0;
+  const enum dds_stream_normalize_result res =
+    dds_stream_normalize(buffer_of(data), static_cast<uint32_t>(data.size()), bswap, version, &desc, just_key, &actual_size);
+  if (res == DDS_STREAM_NORMALIZE_SUCCESS)
+  {
+    typebuilder_check(actual_size <= data.size(), "normalized size beyond the input");
+    data.resize(actual_size);
+  }
+  return res;
+}
+
+// Serializer output must be accepted by the serializer, in full.
+static void check_normalizes(const dds_cdrstream_desc &desc, const ByteVec &data, bool bswap, enum dds_cdr_enc_version version,
+  bool just_key, const ByteVec &expected, const char *what)
+{
+  ByteVec copy = data;
+  typebuilder_check(tb_normalize(desc, copy, bswap, version, just_key) == DDS_STREAM_NORMALIZE_SUCCESS, what);
+  typebuilder_check(copy == expected, what);
+}
+
+static void print_data(const dds_cdrstream_desc &desc, const ByteVec &data, enum dds_cdr_enc_version version, bool just_key)
+{
+  char buf[kTypeBuilderPrintBuffer];
+  dds_istream_t is;
+  dds_istream_init_well_formed(&is, static_cast<uint32_t>(data.size()), buffer_of(data), version);
+  if (just_key)
+    (void) dds_stream_print_key(&is, &desc, buf, sizeof(buf));
+  else
+    (void) dds_stream_print_sample(&is, &desc, buf, sizeof(buf));
+  dds_istream_fini(&is);
+}
+
+static constexpr bool kNativeLittleEndian = (DDSRT_ENDIAN == DDSRT_LITTLE_ENDIAN);
+
+static void check_keys_of_sample(const dds_cdrstream_desc &desc, const ByteVec &data, const void *sample, enum dds_cdr_enc_version version)
+{
+  // Key from the serialized data and key from the sample, in the
+  // representation of the data and in XCDR2 as a serdata keeps it
+  dds_istream_t is;
+  ByteVec key2;
+  for (enum dds_cdr_enc_version out_version : { version, DDSI_RTPS_CDR_ENC_VERSION_2 })
+  {
+    dds_ostream_t os;
+    dds_ostream_init(&os, tb_allocator(), 0, out_version);
+    dds_istream_init_well_formed(&is, static_cast<uint32_t>(data.size()), buffer_of(data), version);
+    typebuilder_check(dds_stream_extract_key_from_data(&is, &os, tb_allocator(), &desc), "extracting the key from normalized data failed");
+    dds_istream_fini(&is);
+    ByteVec extracted = ostream_bytes(os);
+    dds_ostream_fini(&os, tb_allocator());
+    typebuilder_check(extracted == tb_write_key(desc, sample, DDS_CDR_KEY_SERIALIZATION_SAMPLE, out_version),
+      "key extracted from data differs from key written from the sample");
+    typebuilder_check(dds_stream_getsize_key(static_cast<const char *>(sample), &desc, out_version) == extracted.size(),
+      "getsize of the key differs from the size written");
+    if (out_version == DDSI_RTPS_CDR_ENC_VERSION_2)
+      key2 = extracted;
+  }
+  if (desc.keys.nkeys == 0)
+    return;
+
+  // The XCDR2 key is valid key data, and converting it to a key once more
+  // changes nothing
+  check_normalizes(desc, key2, false, DDSI_RTPS_CDR_ENC_VERSION_2, true, key2, "extracted key does not normalize");
+  print_data(desc, key2, DDSI_RTPS_CDR_ENC_VERSION_2, true);
+  {
+    dds_ostream_t os;
+    dds_ostream_init(&os, tb_allocator(), 0, DDSI_RTPS_CDR_ENC_VERSION_2);
+    dds_istream_init_well_formed(&is, static_cast<uint32_t>(key2.size()), buffer_of(key2), DDSI_RTPS_CDR_ENC_VERSION_2);
+    typebuilder_check(dds_stream_extract_key_from_key(&is, &os, DDS_CDR_KEY_SERIALIZATION_SAMPLE, tb_allocator(), &desc), "key from key failed");
+    dds_istream_fini(&is);
+    typebuilder_check(ostream_bytes(os) == key2, "key from key changes the key");
+    dds_ostream_fini(&os, tb_allocator());
+  }
+
+  // The key hash input computed from the key, as a serdata does, and from
+  // the sample
+  ByteVec keyhash;
+  {
+    dds_ostreamBE_t os;
+    dds_ostreamBE_init(&os, tb_allocator(), 0, DDSI_RTPS_CDR_ENC_VERSION_2);
+    dds_istream_init_well_formed(&is, static_cast<uint32_t>(key2.size()), buffer_of(key2), DDSI_RTPS_CDR_ENC_VERSION_2);
+    typebuilder_check(dds_stream_extract_keyBE_from_key(&is, &os, DDS_CDR_KEY_SERIALIZATION_KEYHASH, tb_allocator(), &desc), "key hash from key failed");
+    dds_istream_fini(&is);
+    keyhash = ostream_bytes(os.x);
+    dds_ostreamBE_fini(&os, tb_allocator());
+  }
+  {
+    dds_ostreamBE_t os;
+    dds_ostreamBE_init(&os, tb_allocator(), 0, DDSI_RTPS_CDR_ENC_VERSION_2);
+    typebuilder_check(dds_stream_write_keyBE(&os, DDS_CDR_KEY_SERIALIZATION_KEYHASH, tb_allocator(), static_cast<const char *>(sample), &desc), "key hash from sample failed");
+    typebuilder_check(ostream_bytes(os.x) == keyhash, "key hash from key differs from key hash from sample");
+    dds_ostreamBE_fini(&os, tb_allocator());
+  }
+  if (desc.flagset & DDS_TOPIC_FIXED_KEY_XCDR2_KEYHASH)
+  {
+    // A key hash that is the key-holder itself must give the key back
+    typebuilder_check(keyhash.size() <= DDS_FIXED_KEY_MAX_SIZE, "fixed-size key hash too long");
+    unsigned char padded[DDS_FIXED_KEY_MAX_SIZE] = {0};
+    if (!keyhash.empty())
+      std::memcpy(padded, keyhash.data(), keyhash.size());
+    void *key_sample = ddsrt_calloc(1, desc.size);
+    typebuilder_check(dds_stream_read_keyhash(padded, key_sample, tb_allocator(), &desc, 0), "reading a computed key hash failed");
+    typebuilder_check(tb_write_key(desc, key_sample, DDS_CDR_KEY_SERIALIZATION_SAMPLE, DDSI_RTPS_CDR_ENC_VERSION_2) == key2,
+      "key read from the key hash differs");
+    tb_free_sample(desc, key_sample);
+  }
+}
+
+// The descriptor without the memcpy fast paths
+static dds_cdrstream_desc plain_desc(const dds_cdrstream_desc &desc)
+{
+  dds_cdrstream_desc plain = desc;
+  plain.opt_size_xcdr1 = plain.opt_size_xcdr2 = 0;
+  return plain;
+}
+
+// A reader that reuses its samples reads into one that holds another
+// value, which must give what reading into an empty sample gives. The other
+// value is the all-zero sample, if that can be written and read.
+static void check_read_into_filled_sample(const dds_cdrstream_desc &plain, const ByteVec &data, const ByteVec &plain_out,
+  enum dds_cdr_enc_version version)
+{
+  ByteVec zero_data;
+  {
+    // An all-zero sample holds no memory
+    void *zero = ddsrt_calloc(1, plain.size);
+    dds_ostream_t os;
+    dds_ostream_init(&os, tb_allocator(), 0, version);
+    const bool ok = dds_stream_write_sample(&os, tb_allocator(), zero, &plain);
+    zero_data = ostream_bytes(os);
+    dds_ostream_fini(&os, tb_allocator());
+    ddsrt_free(zero);
+    if (!ok || tb_normalize(plain, zero_data, false, version, false) != DDS_STREAM_NORMALIZE_SUCCESS)
+      return;
+  }
+  g_tb_stats.read_into_filled++;
+  void *sample = tb_read_sample(plain, zero_data, version);
+  const ByteVec zero_out = tb_write_sample(plain, sample, version);
+  tb_read_sample_into(plain, sample, data, version);
+  typebuilder_check(tb_write_sample(plain, sample, version) == plain_out, "reading into a filled sample differs from reading into an empty one");
+  tb_read_sample_into(plain, sample, zero_data, version);
+  typebuilder_check(tb_write_sample(plain, sample, version) == zero_out, "reading into a filled sample differs from reading into an empty one");
+  tb_free_sample(plain, sample);
+}
+
+// XCDR1 data written as XCDR2 and read back gives the same XCDR1. The other
+// way round only XCDR1 is stable: XCDR1 cannot tell an absent optional
+// member from a present one that serializes to nothing.
+static void check_other_representation(const dds_cdrstream_desc &plain, const void *sample, const ByteVec &plain_out,
+  enum dds_cdr_enc_version version, uint32_t supported)
+{
+  const enum dds_cdr_enc_version other = version == DDSI_RTPS_CDR_ENC_VERSION_1 ? DDSI_RTPS_CDR_ENC_VERSION_2 : DDSI_RTPS_CDR_ENC_VERSION_1;
+  if ((supported & xcdr_flag(other)) == 0)
+    return;
+  g_tb_stats.other_representation++;
+  const ByteVec other_out = tb_write_sample(plain, sample, other);
+  check_normalizes(plain, other_out, false, other, false, other_out, "data written in the other representation does not normalize");
+  void *copy = tb_read_sample(plain, other_out, other);
+  if (version == DDSI_RTPS_CDR_ENC_VERSION_1)
+    typebuilder_check(tb_write_sample(plain, copy, version) == plain_out, "XCDR1 data changes in a round trip through XCDR2");
+  else
+    typebuilder_check(tb_write_sample(plain, copy, other) == other_out, "XCDR1 written from XCDR2 data does not round trip");
+  tb_free_sample(plain, copy);
+}
+
+// Data that normalized: read, write, normalize again, read and write again.
+static void check_normalized_data(const dds_cdrstream_desc &desc, const ByteVec &data, enum dds_cdr_enc_version version, uint32_t supported)
+{
+  print_data(desc, data, version, false);
+  void *sample = tb_read_sample(desc, data, version);
+  const ByteVec out = tb_write_sample(desc, sample, version);
+
+  const size_t size = dds_stream_getsize_sample(static_cast<const char *>(sample), &desc, version);
+  typebuilder_check(size == out.size(), "getsize differs from the size written");
+
+  // Copying the sample also copies the padding between members, so the
+  // memcpy fast paths must write the same values, not the same bytes
+  const dds_cdrstream_desc plain = plain_desc(desc);
+  const ByteVec plain_out = tb_write_sample(plain, sample, version);
+  if (plain_out != out)
+  {
+    typebuilder_check((version == DDSI_RTPS_CDR_ENC_VERSION_1 ? desc.opt_size_xcdr1 : desc.opt_size_xcdr2) != 0 && plain_out.size() == out.size(),
+      "write differs without the memcpy fast path");
+    void *copy = tb_read_sample(plain, out, version);
+    typebuilder_check(tb_write_sample(plain, copy, version) == plain_out, "optimized write differs");
+    tb_free_sample(plain, copy);
+  }
+  check_read_into_filled_sample(plain, data, plain_out, version);
+  check_other_representation(plain, sample, plain_out, version, supported);
+
+  // Big-endian output normalizes to the native output
+  {
+    dds_ostreamBE_t os;
+    dds_ostreamBE_init(&os, tb_allocator(), 0, version);
+    typebuilder_check(dds_stream_write_sampleBE(&os, tb_allocator(), sample, &desc), "big-endian write failed");
+    check_normalizes(desc, ostream_bytes(os.x), kNativeLittleEndian, version, false, plain_out, "big-endian output does not normalize to the native output");
+    dds_ostreamBE_fini(&os, tb_allocator());
+  }
+
+  check_normalizes(desc, out, false, version, false, out, "written data does not normalize");
+  void *sample2 = tb_read_sample(desc, out, version);
+  typebuilder_check(tb_write_sample(desc, sample2, version) == out, "write after read after write differs");
+  tb_free_sample(desc, sample2);
+
+  check_keys_of_sample(desc, data, sample, version);
+  tb_free_sample(desc, sample);
+}
+
+// Key data that normalized: read the key, write it, and the same again.
+static void check_normalized_key(const dds_cdrstream_desc &desc, const ByteVec &data, enum dds_cdr_enc_version version)
+{
+  print_data(desc, data, version, true);
+  void *sample = tb_read_key(desc, data, version);
+  const ByteVec out = tb_write_key(desc, sample, DDS_CDR_KEY_SERIALIZATION_SAMPLE, version);
+  check_normalizes(desc, out, false, version, true, out, "written key does not normalize");
+  void *sample2 = tb_read_key(desc, out, version);
+  typebuilder_check(tb_write_key(desc, sample2, DDS_CDR_KEY_SERIALIZATION_SAMPLE, version) == out, "key write after read after write differs");
+  tb_free_sample(desc, sample2);
+
+  dds_ostream_t os;
+  dds_ostream_init(&os, tb_allocator(), 0, version);
+  dds_istream_t is;
+  dds_istream_init_well_formed(&is, static_cast<uint32_t>(data.size()), buffer_of(data), version);
+  typebuilder_check(dds_stream_extract_key_from_key(&is, &os, DDS_CDR_KEY_SERIALIZATION_SAMPLE, tb_allocator(), &desc), "key from key failed");
+  dds_istream_fini(&is);
+  typebuilder_check(ostream_bytes(os) == out, "key from key differs from writing the key that was read");
+  dds_ostream_fini(&os, tb_allocator());
+  tb_free_sample(desc, sample);
+}
+
+// The memory layout and the XCDR1 bytes do not depend on whether arrays of
+// arrays are nested, so a sample read with one descriptor can be written
+// with the other.
+static void check_xcdr1_across_builds(const dds_cdrstream_desc &def_opt, const dds_cdrstream_desc &legacy_opt, const ByteVec &data)
+{
+  // The memcpy fast paths of the two need not be the same
+  const dds_cdrstream_desc def = plain_desc(def_opt), legacy = plain_desc(legacy_opt);
+  const enum dds_cdr_enc_version v1 = DDSI_RTPS_CDR_ENC_VERSION_1;
+  void *sample = tb_read_sample(def, data, v1);
+  const ByteVec out = tb_write_sample(def, sample, v1);
+  typebuilder_check(tb_write_sample(legacy, sample, v1) == out, "XCDR1 differs between default and legacy builds");
+  typebuilder_check(tb_write_key(legacy, sample, DDS_CDR_KEY_SERIALIZATION_SAMPLE, v1) ==
+    tb_write_key(def, sample, DDS_CDR_KEY_SERIALIZATION_SAMPLE, v1), "XCDR1 key differs between default and legacy builds");
+  tb_free_sample(def, sample);
+
+  check_normalizes(legacy, out, false, v1, false, out, "XCDR1 data of the default build does not normalize with the legacy build");
+  void *legacy_sample = tb_read_sample(legacy, out, v1);
+  typebuilder_check(tb_write_sample(def, legacy_sample, v1) == out, "XCDR1 read with the legacy build differs when written with the default build");
+  tb_free_sample(legacy, legacy_sample);
+}
+
+// The receive path normalizes data in the representation its header gives,
+// whether the type supports it or not. What normalizes must be safe to use;
+// there is nothing to compare it with.
+static void exercise_unsupported_representation(const dds_cdrstream_desc &desc, const ByteVec &payload, bool bswap,
+  enum dds_cdr_enc_version version)
+{
+  for (const bool just_key : { false, true })
+  {
+    ByteVec data = payload;
+    if (tb_normalize(desc, data, bswap, version, just_key) != DDS_STREAM_NORMALIZE_SUCCESS)
+      continue;
+    g_tb_stats.unsupported_normalized[xcdr_index(version)]++;
+    print_data(desc, data, version, just_key);
+    void *sample = ddsrt_calloc(1, desc.size);
+    dds_istream_t is;
+    dds_istream_init_well_formed(&is, static_cast<uint32_t>(data.size()), buffer_of(data), version);
+    if (just_key)
+      (void) dds_stream_read_key(&is, static_cast<char *>(sample), tb_allocator(), &desc);
+    else
+      dds_stream_read_sample(&is, sample, tb_allocator(), &desc);
+    dds_istream_fini(&is);
+    dds_ostream_t os;
+    dds_ostream_init(&os, tb_allocator(), 0, version);
+    if (just_key)
+      (void) dds_stream_write_key(&os, DDS_CDR_KEY_SERIALIZATION_SAMPLE, tb_allocator(), static_cast<const char *>(sample), &desc);
+    else
+      (void) dds_stream_write_sample(&os, tb_allocator(), sample, &desc);
+    dds_ostream_fini(&os, tb_allocator());
+    tb_free_sample(desc, sample);
+    if (!just_key)
+    {
+      dds_ostream_init(&os, tb_allocator(), 0, DDSI_RTPS_CDR_ENC_VERSION_2);
+      dds_istream_init_well_formed(&is, static_cast<uint32_t>(data.size()), buffer_of(data), version);
+      (void) dds_stream_extract_key_from_data(&is, &os, tb_allocator(), &desc);
+      dds_istream_fini(&is);
+      dds_ostream_fini(&os, tb_allocator());
+    }
+  }
+}
+
+static bool has_lenient_try_construct(const ddsi_type *type, std::vector<const ddsi_type *> &seen)
+{
+  if (type == nullptr || std::find(seen.begin(), seen.end(), type) != seen.end())
+    return false;
+  seen.push_back(type);
+  bool found = false;
+  switch (type->xt._d)
+  {
+    case DDS_XTypes_TK_STRUCTURE:
+      for (uint32_t n = 0; n < type->xt._u.structure.members.length; n++)
+        found = found || (type->xt._u.structure.members.seq[n].flags & DDS_XTypes_TRY_CONSTRUCT2) != 0;
+      break;
+    case DDS_XTypes_TK_UNION:
+      found = (type->xt._u.union_type.disc_flags & DDS_XTypes_TRY_CONSTRUCT2) != 0;
+      for (uint32_t n = 0; n < type->xt._u.union_type.members.length; n++)
+        found = found || (type->xt._u.union_type.members.seq[n].flags & DDS_XTypes_TRY_CONSTRUCT2) != 0;
+      break;
+    case DDS_XTypes_TK_SEQUENCE:
+      found = (type->xt._u.seq.c.element_flags & DDS_XTypes_TRY_CONSTRUCT2) != 0;
+      break;
+    case DDS_XTypes_TK_ARRAY:
+      found = (type->xt._u.array.c.element_flags & DDS_XTypes_TRY_CONSTRUCT2) != 0;
+      break;
+    case DDS_XTypes_TK_MAP:
+      found = ((type->xt._u.map.c.element_flags | type->xt._u.map.key_flags) & DDS_XTypes_TRY_CONSTRUCT2) != 0;
+      break;
+    default:
+      break;
+  }
+  for_each_type_dependency(type, [&](const ddsi_type *child) {
+    if (!found)
+      found = has_lenient_try_construct(child, seen);
+  });
+  return found;
+}
+
+static void exercise_typebuilder_data(const BuiltDescriptor &def, const BuiltDescriptor *legacy, bool lenient, const std::string &input)
+{
+  // An encapsulation header as in RTPS selects the version and byte order
+  if (input.size() < 4 || input.size() > kMaxTypeBuilderData)
+    return;
+  const unsigned char *bytes = reinterpret_cast<const unsigned char *>(input.data());
+  const unsigned id = bytes[1] & 0x0fu;
+  const enum dds_cdr_enc_version version = id >= 6 ? DDSI_RTPS_CDR_ENC_VERSION_2 : DDSI_RTPS_CDR_ENC_VERSION_1;
+  const bool bswap = ((id & 1u) != 0) != kNativeLittleEndian;
+  const uint32_t padding = bytes[3] & DDS_CDR_HDR_PADDING_MASK;
+  if (input.size() - 4 < padding)
+    return;
+  const ByteVec payload(bytes + 4, bytes + input.size() - padding);
+  if ((def.supported & xcdr_flag(version)) == 0)
+  {
+    exercise_unsupported_representation(def.cdr, payload, bswap, version);
+    return;
+  }
+
+  for (const bool just_key : { false, true })
+  {
+    ByteVec data = payload;
+    const enum dds_stream_normalize_result res = tb_normalize(def.cdr, data, bswap, version, just_key);
+
+    if (legacy != nullptr && version == DDSI_RTPS_CDR_ENC_VERSION_1)
+    {
+      // Try-construct other than DISCARD can differ between the nested and
+      // flattened forms
+      ByteVec legacy_data = payload;
+      if (tb_normalize(legacy->cdr, legacy_data, bswap, version, just_key) != res ||
+          (res == DDS_STREAM_NORMALIZE_SUCCESS && legacy_data != data))
+      {
+        typebuilder_check(lenient, "XCDR1 normalization differs between default and legacy builds");
+        g_tb_stats.xcdr1_normalize_differs++;
+      }
+    }
+
+    if (res == DDS_STREAM_NORMALIZE_DISCARD && !just_key)
+      g_tb_stats.data_discarded[xcdr_index(version)]++;
+    if (res != DDS_STREAM_NORMALIZE_SUCCESS)
+      continue;
+    // Normalizing changes the byte order and fills in try-construct values,
+    // after which there is nothing left to change
+    check_normalizes(def.cdr, data, false, version, just_key, data, "normalizing normalized data changes it");
+    (just_key ? g_tb_stats.key_normalized : g_tb_stats.data_normalized)[xcdr_index(version)]++;
+    if (just_key)
+      check_normalized_key(def.cdr, data, version);
+    else
+    {
+      check_normalized_data(def.cdr, data, version, def.supported);
+      if (legacy != nullptr && version == DDSI_RTPS_CDR_ENC_VERSION_1)
+        check_xcdr1_across_builds(def.cdr, legacy->cdr, data);
+    }
+  }
+
+  // With nested arrays the legacy build has XCDR2 of its own
+  if (legacy != nullptr && version == DDSI_RTPS_CDR_ENC_VERSION_2)
+  {
+    for (const bool just_key : { false, true })
+    {
+      ByteVec data = payload;
+      if (tb_normalize(legacy->cdr, data, bswap, version, just_key) != DDS_STREAM_NORMALIZE_SUCCESS)
+        continue;
+      check_normalizes(legacy->cdr, data, false, version, just_key, data, "normalizing normalized data changes it");
+      if (just_key)
+        check_normalized_key(legacy->cdr, data, version);
+      else
+        check_normalized_data(legacy->cdr, data, version, legacy->supported);
+    }
+  }
+}
+
+static ddsi_type *typebuilder_root(TypeGraph &graph, uint32_t target)
+{
+  if (target == 0 && graph.root_is_dds_top_level())
+    return graph.root();
+  std::vector<ddsi_type *> candidates;
+  for (OwnedType &slot : graph.types())
+  {
+    if (TypeGraph::dds_top_level_type(&slot.type))
+      candidates.push_back(&slot.type);
+  }
+  if (candidates.empty())
+    return nullptr;
+  return candidates[bounded_index(target, static_cast<uint32_t>(candidates.size()))];
+}
+
+static void exercise_typebuilder(Runtime &runtime, TypeGraph &graph, const fuzz_type_graph::ActionEntry &entry)
+{
+  const int verbosity = typebuilder_verbosity();
+  g_tb_stats.actions++;
+  ddsi_type *root = typebuilder_root(graph, entry.target());
+  if (root == nullptr)
+  {
+    g_tb_stats.no_root++;
+    return;
+  }
+  if (graph.validate(root) != DDS_RETCODE_OK)
+  {
+    g_tb_stats.invalid_root++;
+    if (verbosity > 1)
+      std::fprintf(stderr, "type builder: root does not validate\n");
+    return;
+  }
+
+  // The type builder works on types in the type library
+  GeneratedTypeInfoTypeMap generated;
+  if (!build_direct_typeinfo_typemap(graph, root, generated))
+  {
+    g_tb_stats.not_imported++;
+    if (verbosity > 1)
+      std::fprintf(stderr, "type builder: no type information for the root\n");
+    return;
+  }
+  ddsi_domaingv *gv = runtime.gv();
+  ddsi_type_pair pair{};
+  const dds_return_t add_ret = ddsi_type_add(gv, &pair.minimal, &pair.complete, &generated.type_info, &generated.type_map);
+  fini_generated_typeinfo_typemap(generated);
+  if (add_ret != DDS_RETCODE_OK || pair.minimal == nullptr || pair.complete == nullptr)
+  {
+    g_tb_stats.not_imported++;
+    if (verbosity > 1)
+      std::fprintf(stderr, "type builder: adding the root to the type library failed: %d\n", add_ret);
+    if (pair.minimal != nullptr)
+      ddsi_type_unref(gv, pair.minimal);
+    if (pair.complete != nullptr)
+      ddsi_type_unref(gv, pair.complete);
+    return;
+  }
+  ddsi_type *type = pair.complete;
+  if (!ddsi_type_resolved(gv, type, DDSI_TYPE_INCLUDE_DEPS))
+  {
+    g_tb_stats.not_resolved++;
+    ddsi_type_unref(gv, pair.minimal);
+    ddsi_type_unref(gv, type);
+    return;
+  }
+
+  {
+    // Unknown flags and minimal types are refused before anything is built
+    dds_topic_descriptor_t unused{};
+    const uint32_t unknown_flag = 1u << (1u + entry.flags() % 31u);
+    static_assert((DDS_TOPIC_DESCRIPTOR_FLAGS_MASK & ~1u) == 0, "update the unknown flag");
+    typebuilder_check(ddsi_topic_descriptor_from_type_with_flags(gv, &unused, type, unknown_flag) == DDS_RETCODE_BAD_PARAMETER,
+      "unknown flag accepted");
+    typebuilder_check(ddsi_topic_descriptor_from_type(gv, &unused, pair.minimal) == DDS_RETCODE_BAD_PARAMETER,
+      "minimal type accepted");
+  }
+
+  BuiltDescriptor def, legacy;
+  const dds_return_t ret_def = ddsi_topic_descriptor_from_type(gv, &def.desc, type);
+  def.built = ret_def == DDS_RETCODE_OK;
+  const dds_return_t ret_legacy = ddsi_topic_descriptor_from_type_with_flags(gv, &legacy.desc, type, DDS_TOPIC_DESCRIPTOR_LEGACY_FLAT_TYPEDEF_ARRAYS);
+  legacy.built = ret_legacy == DDS_RETCODE_OK;
+  if (verbosity > 1)
+    std::fprintf(stderr, "type builder: %s: default %d legacy %d\n",
+      unalias_type(type)->xt._d == DDS_XTypes_TK_STRUCTURE ? "struct" : "union", ret_def, ret_legacy);
+
+  if (!def.built || !legacy.built)
+  {
+    typebuilder_check(def.built == legacy.built, "only one of the default and legacy builds failed");
+    typebuilder_check(ret_def == ret_legacy, "default and legacy builds fail differently");
+    typebuilder_check(expected_build_failure(ret_def, type), "unexpected type builder error");
+    ddsi_type_unref(gv, pair.minimal);
+    ddsi_type_unref(gv, type);
+    return;
+  }
+
+  g_tb_stats.built++;
+  {
+    BuiltDescriptor again;
+    again.built = ddsi_topic_descriptor_from_type(gv, &again.desc, type) == DDS_RETCODE_OK;
+    typebuilder_check(again.built && same_descriptor(def.desc, again.desc, true), "building a type twice gives different descriptors");
+  }
+  check_descriptor(def, type);
+  check_descriptor(legacy, type);
+
+  std::vector<const ddsi_type *> seen;
+  const bool array_of_arrays = has_array_of_arrays(type, seen);
+  if (array_of_arrays)
+    g_tb_stats.array_of_arrays++;
+  typebuilder_check(same_descriptor(def.desc, legacy.desc, !array_of_arrays),
+    array_of_arrays ? "legacy build differs in more than the ops" : "legacy build differs without arrays of arrays");
+  typebuilder_check((def.supported & DDS_DATA_REPRESENTATION_FLAG_XCDR1) == (legacy.supported & DDS_DATA_REPRESENTATION_FLAG_XCDR1),
+    "XCDR1 support differs between default and legacy builds");
+  typebuilder_check(def.keysz_xcdr1 == legacy.keysz_xcdr1, "XCDR1 key size differs between default and legacy builds");
+  typebuilder_check(def.cdr.opt_size_xcdr1 == legacy.cdr.opt_size_xcdr1, "XCDR1 copy size differs between default and legacy builds");
+
+  if (def.desc.m_size > kMaxTypeBuilderSampleSize)
+    g_tb_stats.too_large++;
+  else
+  {
+    seen.clear();
+    exercise_typebuilder_data(def, array_of_arrays ? &legacy : nullptr, has_lenient_try_construct(type, seen), entry.data());
+  }
+
+  ddsi_type_unref(gv, pair.minimal);
+  ddsi_type_unref(gv, type);
+}
+
 static void run_action(
   Runtime &runtime,
   TypeGraph &graph,
@@ -3512,6 +4478,11 @@ static void run_action(
 
 static void run_action(Runtime &runtime, TypeGraph &graph, const fuzz_type_graph::ActionEntry &entry, const fuzz_type_graph::FuzzMsg &msg)
 {
+  if (static_cast<int>(entry.action()) == kActionTypeBuilder)
+  {
+    exercise_typebuilder(runtime, graph, entry);
+    return;
+  }
   run_action(runtime, graph, static_cast<int>(entry.action()), entry.target(), entry.peer(), entry.flags(), msg);
 }
 
@@ -3535,6 +4506,7 @@ DEFINE_PROTO_FUZZER(const fuzz_type_graph::FuzzMsg &message)
     run_action(runtime, graph, 0, 0, 0, 0, message);
     run_action(runtime, graph, 1, 0, 0, 0, message);
     run_action(runtime, graph, kActionAssignability, 0, 0, 0, message);
+    exercise_typebuilder(runtime, graph, fuzz_type_graph::ActionEntry());
     return;
   }
 

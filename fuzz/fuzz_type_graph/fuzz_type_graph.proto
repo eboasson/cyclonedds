@@ -37,6 +37,13 @@ enum Action {
   // Otherwise use the resolved root's exported definitions.
   // target selects the permutation, and bit 0 of flags selects minimal types.
   ACTION_INSTALL_ORDER = 8;
+  // Build topic descriptors for a top-level type with the type builder,
+  // check them as topic creation does and with the legacy flattening of
+  // arrays of arrays, and run data through the serializer with them. data
+  // holds a serialized sample, preceded by an encapsulation header that
+  // selects the XCDR version and the byte order. target selects the root
+  // among the top-level types if the message's root is not one of them.
+  ACTION_TYPEBUILDER = 9;
 }
 
 enum MutationKind {
@@ -104,6 +111,7 @@ message ActionEntry {
   uint32 target = 2;
   uint32 peer = 3;
   uint32 flags = 4;
+  bytes data = 5;
 }
 
 message FuzzMsg {
