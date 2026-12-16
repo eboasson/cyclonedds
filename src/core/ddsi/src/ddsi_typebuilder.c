@@ -1329,7 +1329,6 @@ static dds_return_t push_op_impl (struct typebuilder_ops *ops, uint32_t op, uint
   assert (ops);
   while (index >= ops->maximum)
   {
-    assert (UINT16_MAX - OPS_CHUNK_SZ > ops->maximum);
     const uint32_t maximum = ops->maximum + OPS_CHUNK_SZ;
     uint32_t *tmp = ddsrt_realloc (ops->ops, sizeof (*tmp) * maximum);
     if (!tmp)
@@ -1362,6 +1361,32 @@ static void or_op (struct typebuilder_ops *ops, uint32_t index, uint32_t value)
   assert (ops);
   assert (index <= ops->index);
   ops->ops[index] |= value;
+}
+
+/* The ops of a descriptor can be more than 16 bits can address, but the ops
+   refer to each other with 16-bit fields, which a large type from a remote
+   peer can exceed. idlc refuses such types too. */
+
+/* Sets the signed 16-bit offset in the low half of the op at INDEX to the
+   distance from FROM to TO, if it fits */
+static dds_return_t or_op_offset16 (struct typebuilder_ops *ops, uint32_t index, uint32_t from, uint32_t to)
+{
+  const int64_t offs = (int64_t) to - (int64_t) from;
+  if (offs < INT16_MIN || offs > INT16_MAX)
+    return DDS_RETCODE_UNSUPPORTED;
+  or_op (ops, index, (uint16_t) (int16_t) offs);
+  return DDS_RETCODE_OK;
+}
+
+/* Sets the unsigned 16-bit offset of the next instruction in the high half
+   of the op at INDEX to the distance from FROM to TO, if it fits */
+static dds_return_t or_op_next_insn (struct typebuilder_ops *ops, uint32_t index, uint32_t from, uint32_t to)
+{
+  assert (to >= from);
+  if (to - from > UINT16_MAX)
+    return DDS_RETCODE_UNSUPPORTED;
+  or_op (ops, index, (to - from) << 16);
+  return DDS_RETCODE_OK;
 }
 
 static uint32_t typebuilder_enum_descriptor_max (const struct typebuilder_type *tb_type)
@@ -1518,7 +1543,8 @@ static dds_return_t get_ops_type (struct typebuilder_type *tb_type, uint32_t fla
           if ((ret = get_ops_type (element_type, flags & DDS_OP_FLAG_KEY, 0u, ops)) != DDS_RETCODE_OK)
             goto err;
           PUSH_OP (DDS_OP_RTS);
-          OR_OP (next_insn_idx, (uint32_t) (ops->index - adr_index) << 16u);
+          if ((ret = or_op_next_insn (ops, next_insn_idx, adr_index, ops->index)) != DDS_RETCODE_OK)
+            goto err;
           break;
         }
         case DDS_OP_VAL_EXT:
@@ -1582,7 +1608,8 @@ static dds_return_t get_ops_type (struct typebuilder_type *tb_type, uint32_t fla
           if ((ret = get_ops_type (element_type, flags & DDS_OP_FLAG_KEY, 0u, ops)) != DDS_RETCODE_OK)
             goto err;
           PUSH_OP (DDS_OP_RTS);
-          OR_OP (next_insn_idx, (uint32_t) (ops->index - adr_index) << 16u);
+          if ((ret = or_op_next_insn (ops, next_insn_idx, adr_index, ops->index)) != DDS_RETCODE_OK)
+            goto err;
           break;
         }
         case DDS_OP_VAL_EXT:
@@ -1734,7 +1761,8 @@ static dds_return_t get_ops_union_case (struct typebuilder_type *tb_type, uint32
 
       // set offset to inline type
       assert (inst_offs_idx < *inline_types_offs);
-      OR_OP (inst_offs_idx, *inline_types_offs - inst_offs_idx);
+      if ((ret = or_op_offset16 (ops, inst_offs_idx, inst_offs_idx, *inline_types_offs)) != DDS_RETCODE_OK)
+        return ret;
 
       if (include_inline_type)
       {
@@ -1830,8 +1858,7 @@ static dds_return_t get_ops_union (struct typebuilder_union *tb_union, uint16_t 
 
   // move ops index forward to end of inline ops
   ops->index = inline_types_offs;
-  OR_OP (next_insn_idx, (uint32_t) (ops->index - next_insn_offs) << 16u);
-  return ret;
+  return or_op_next_insn (ops, next_insn_idx, next_insn_offs, ops->index);
 }
 
 static dds_return_t get_ops_aggrtype (struct typebuilder_aggregated_type *tb_aggrtype, struct typebuilder_ops *ops)
@@ -1891,33 +1918,28 @@ static dds_return_t typebuilder_get_ops (struct typebuilder_data *tbd, struct ty
   return DDS_RETCODE_OK;
 }
 
-static void resolve_ops_offsets_type (const struct typebuilder_type *tb_type, struct typebuilder_ops *ops)
+static dds_return_t resolve_ops_offsets_type (const struct typebuilder_type *tb_type, struct typebuilder_ops *ops)
 {
   switch (tb_type->type_code)
   {
     case DDS_OP_VAL_ARR:
     case DDS_OP_VAL_BSQ:
     case DDS_OP_VAL_SEQ:
-      resolve_ops_offsets_type (tb_type->args.collection_args.element_type.type, ops);
-      break;
+      return resolve_ops_offsets_type (tb_type->args.collection_args.element_type.type, ops);
     case DDS_OP_VAL_UNI:
     case DDS_OP_VAL_STU:
     case DDS_OP_VAL_EXT: {
       const struct typebuilder_aggregated_type_ref *ref = &tb_type->args.external_type_args.external_type;
-      assert (ref->ref_insn <= INT16_MAX);
-      assert (ref->ref_base <= INT16_MAX);
-      assert (ref->type->insn_offs <= INT16_MAX);
-      const int16_t offs = (int16_t) (ref->type->insn_offs - ref->ref_base);
-      OR_OP (ref->ref_insn, (uint16_t) offs);
-      break;
+      return or_op_offset16 (ops, ref->ref_insn, ref->ref_base, ref->type->insn_offs);
     }
     default:
-      break;
+      return DDS_RETCODE_OK;
   }
 }
 
-static void resolve_ops_offsets_struct (const struct typebuilder_aggregated_type *tb_aggrtype, struct typebuilder_ops *ops)
+static dds_return_t resolve_ops_offsets_struct (const struct typebuilder_aggregated_type *tb_aggrtype, struct typebuilder_ops *ops)
 {
+  dds_return_t ret;
   const struct typebuilder_struct *tb_struct = &tb_aggrtype->detail._struct;
   if (tb_aggrtype->extensibility == DDS_XTypes_IS_MUTABLE)
   {
@@ -1926,7 +1948,8 @@ static void resolve_ops_offsets_struct (const struct typebuilder_aggregated_type
       const uint32_t plm_insn_idx = tb_aggrtype->insn_offs + 1;
       assert (DDS_OP (ops->ops[plm_insn_idx]) == DDS_OP_PLM);
       assert ((DDS_PLM_FLAGS (ops->ops[plm_insn_idx]) & ~DDS_PLM_FLAG_BASE_NOT_KEY) == DDS_OP_FLAG_BASE);
-      OR_OP (plm_insn_idx, (uint16_t) (tb_aggrtype->base_type->args.external_type_args.external_type.type->insn_offs - plm_insn_idx));
+      if ((ret = or_op_offset16 (ops, plm_insn_idx, plm_insn_idx, tb_aggrtype->base_type->args.external_type_args.external_type.type->insn_offs)) != DDS_RETCODE_OK)
+        return ret;
     }
     for (uint32_t m = 0; m < tb_struct->n_members; m++)
     {
@@ -1934,17 +1957,24 @@ static void resolve_ops_offsets_struct (const struct typebuilder_aggregated_type
       const uint32_t plm_insn_idx = tb_aggrtype->insn_offs + mem->plm_insn_offs;
       assert (DDS_OP (ops->ops[plm_insn_idx]) == DDS_OP_PLM);
       assert (ops->ops[plm_insn_idx + 1] == mem->member_id);
-      OR_OP (plm_insn_idx, (uint16_t) (mem->insn_offs - mem->plm_insn_offs));
+      if ((ret = or_op_offset16 (ops, plm_insn_idx, mem->plm_insn_offs, mem->insn_offs)) != DDS_RETCODE_OK)
+        return ret;
     }
   }
   else if (tb_aggrtype->base_type)
-    resolve_ops_offsets_type (tb_aggrtype->base_type, ops);
+  {
+    if ((ret = resolve_ops_offsets_type (tb_aggrtype->base_type, ops)) != DDS_RETCODE_OK)
+      return ret;
+  }
   for (uint32_t m = 0; m < tb_struct->n_members; m++)
-    resolve_ops_offsets_type (&tb_struct->members[m].type, ops);
+    if ((ret = resolve_ops_offsets_type (&tb_struct->members[m].type, ops)) != DDS_RETCODE_OK)
+      return ret;
+  return DDS_RETCODE_OK;
 }
 
-static void resolve_ops_offsets_union (const struct typebuilder_union *tb_union, struct typebuilder_ops *ops)
+static dds_return_t resolve_ops_offsets_union (const struct typebuilder_union *tb_union, struct typebuilder_ops *ops)
 {
+  dds_return_t ret;
   for (uint32_t m = 0; m < tb_union->n_cases; m++)
   {
     /* In case its not the last label and the member type is not an aggregated
@@ -1953,32 +1983,38 @@ static void resolve_ops_offsets_union (const struct typebuilder_union *tb_union,
        in the current JEQ4) */
     if (!tb_union->cases[m].is_last_label && tb_union->cases[m].type.type_code != DDS_OP_VAL_STU && tb_union->cases[m].type.type_code != DDS_OP_VAL_UNI)
       continue;
-    resolve_ops_offsets_type (&tb_union->cases[m].type, ops);
+    if ((ret = resolve_ops_offsets_type (&tb_union->cases[m].type, ops)) != DDS_RETCODE_OK)
+      return ret;
   }
+  return DDS_RETCODE_OK;
 }
 
-static void resolve_ops_offsets_aggrtype (const struct typebuilder_aggregated_type *tb_aggrtype, struct typebuilder_ops *ops)
+static dds_return_t resolve_ops_offsets_aggrtype (const struct typebuilder_aggregated_type *tb_aggrtype, struct typebuilder_ops *ops)
 {
   switch (tb_aggrtype->kind)
   {
     case DDS_XTypes_TK_STRUCTURE:
-      resolve_ops_offsets_struct (tb_aggrtype, ops);
-      break;
+      return resolve_ops_offsets_struct (tb_aggrtype, ops);
     case DDS_XTypes_TK_UNION:
-      resolve_ops_offsets_union (&tb_aggrtype->detail._union, ops);
-      break;
+      return resolve_ops_offsets_union (&tb_aggrtype->detail._union, ops);
     default:
       abort ();
   }
 }
 
-static void typebuilder_resolve_ops_offsets (struct typebuilder_data *tbd, struct typebuilder_ops *ops)
+/* Jumps between the ops of types are signed 16-bit offsets, which a large
+   type from a remote peer can exceed */
+static dds_return_t typebuilder_resolve_ops_offsets (struct typebuilder_data *tbd, struct typebuilder_ops *ops)
 {
   /* All aggregate instruction offsets are known after typebuilder_get_ops. */
-  resolve_ops_offsets_aggrtype (&tbd->toplevel_type, ops);
+  dds_return_t ret;
+  if ((ret = resolve_ops_offsets_aggrtype (&tbd->toplevel_type, ops)) != DDS_RETCODE_OK)
+    return ret;
   struct typebuilder_dep_types_iter it;
   for (struct typebuilder_aggregated_type *aggr = typebuilder_dep_types_iter_first (&tbd->dep_types, &it); aggr; aggr = typebuilder_dep_types_iter_next (&it))
-    resolve_ops_offsets_aggrtype (aggr, ops);
+    if ((ret = resolve_ops_offsets_aggrtype (aggr, ops)) != DDS_RETCODE_OK)
+      return ret;
+  return DDS_RETCODE_OK;
 }
 
 static uint32_t typebuilder_skip_sequence_insns (const uint32_t *ops)
@@ -2107,9 +2143,8 @@ static dds_return_t typebuilder_set_dlc_required_prefix_aggrtype (struct typebui
       abort ();
   }
 
-  assert (required_prefix <= UINT16_MAX);
   if (required_prefix > UINT16_MAX)
-    return DDS_RETCODE_BAD_PARAMETER;
+    return DDS_RETCODE_UNSUPPORTED;
   ops->ops[parent_insn_offs] = DDS_OP_DLC | required_prefix;
   return DDS_RETCODE_OK;
 }
@@ -2549,7 +2584,8 @@ static dds_return_t add_memberids_struct (struct typebuilder_data *tbd, struct t
     if ((member->is_optional || (tb_struct->needs_key_member_ids && member->is_key)) && !is_mutable_struct)
     {
       const uint32_t insn_offs = member->parent->insn_offs + member->insn_offs;
-      assert (insn_offs <= DDS_KOF_OFFSET_MASK);
+      if (insn_offs > DDS_MID_OFFSET_MASK)
+        return DDS_RETCODE_UNSUPPORTED;
       PUSH_OP (DDS_OP_MID | insn_offs);
       PUSH_ARG (member->member_id);
     }
@@ -2689,7 +2725,8 @@ static void free_enum_value_set_ids (struct typebuilder_enum_value_set_id *sets)
 static dds_return_t emit_enum_value_set (struct typebuilder_ops *ops, const struct typebuilder_type *tb_type, uint32_t setid)
 {
   dds_return_t ret;
-  assert (setid <= UINT16_MAX);
+  if (setid > UINT16_MAX)
+    return DDS_RETCODE_UNSUPPORTED;
   /* EVS default_value is the semantic int32 bit pattern for memory/defaulting.
      EVS values are unsigned CDR holder images for membership tests. */
   PUSH_OP (DDS_OP_EVS | setid);
@@ -2735,7 +2772,11 @@ static dds_return_t typebuilder_add_enum_value_metadata (struct typebuilder_data
   {
     struct typebuilder_enum_value_set_id *set = find_enum_value_set_id (sets, use->type);
     assert (set != NULL);
-    assert (use->insn_offs <= UINT16_MAX);
+    if (use->insn_offs > UINT16_MAX)
+    {
+      ret = DDS_RETCODE_UNSUPPORTED;
+      goto err;
+    }
     if ((ret = push_op (ops, DDS_OP_EVM | use->insn_offs)) != DDS_RETCODE_OK ||
         (ret = push_op_arg (ops, set->setid)) != DDS_RETCODE_OK)
       goto err;
@@ -2790,7 +2831,8 @@ static dds_return_t get_topic_descriptor (dds_topic_descriptor_t *desc, struct t
 
   if ((ret = typebuilder_get_ops (tbd, &ops)) != DDS_RETCODE_OK)
     goto err;
-  typebuilder_resolve_ops_offsets (tbd, &ops);
+  if ((ret = typebuilder_resolve_ops_offsets (tbd, &ops)) != DDS_RETCODE_OK)
+    goto err;
   if ((ret = typebuilder_set_dlc_required_prefixes (tbd, &ops)) != DDS_RETCODE_OK)
     goto err;
 

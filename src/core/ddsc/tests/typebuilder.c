@@ -1398,6 +1398,201 @@ CU_Test (ddsc_typebuilder, external_array_element_recursion, .init = typebuilder
   dds_dynamic_type_unref (&dstruct);
 }
 
+/* A union of int32 with one int32 member with labels 0 .. NLABELS-1, of which
+   the ops are 4 for each label */
+static dds_dynamic_type_t make_many_labels_union (const char *name, uint32_t nlabels, bool mutable)
+{
+  dds_dynamic_type_t u = dds_dynamic_type_create (g_participant, (dds_dynamic_type_descriptor_t) {
+    .kind = DDS_DYNAMIC_UNION, .name = name, .discriminator_type = DDS_DYNAMIC_TYPE_SPEC_PRIM (DDS_DYNAMIC_INT32)
+  });
+  CU_ASSERT_EQ_FATAL (u.ret, DDS_RETCODE_OK);
+  if (mutable)
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&u, DDS_DYNAMIC_TYPE_EXT_MUTABLE), DDS_RETCODE_OK);
+  int32_t *labels = ddsrt_malloc (nlabels * sizeof (*labels));
+  for (uint32_t i = 0; i < nlabels; i++)
+    labels[i] = (int32_t) i;
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&u, DDS_DYNAMIC_UNION_MEMBER_PRIM (DDS_DYNAMIC_INT32, "a", nlabels, labels)), DDS_RETCODE_OK);
+  ddsrt_free (labels);
+  return u;
+}
+
+/* A union with members "a" for labels 0 .. nlabels-2 and "b" of type LAST for
+   label nlabels-1, taking over the reference to LAST */
+static dds_dynamic_type_t make_many_labels_union_ending_in (const char *name, uint32_t nlabels, dds_dynamic_type_t last)
+{
+  dds_dynamic_type_t u = dds_dynamic_type_create (g_participant, (dds_dynamic_type_descriptor_t) {
+    .kind = DDS_DYNAMIC_UNION, .name = name, .discriminator_type = DDS_DYNAMIC_TYPE_SPEC_PRIM (DDS_DYNAMIC_INT32)
+  });
+  CU_ASSERT_EQ_FATAL (u.ret, DDS_RETCODE_OK);
+  int32_t *labels = ddsrt_malloc (nlabels * sizeof (*labels));
+  for (uint32_t i = 0; i < nlabels; i++)
+    labels[i] = (int32_t) i;
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&u, DDS_DYNAMIC_UNION_MEMBER_PRIM (DDS_DYNAMIC_INT32, "a", nlabels - 1, labels)), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&u, DDS_DYNAMIC_UNION_MEMBER (last, "b", 1, &labels[nlabels - 1])), DDS_RETCODE_OK);
+  ddsrt_free (labels);
+  return u;
+}
+
+static dds_return_t create_descriptor_for (dds_dynamic_type_t *type, dds_topic_descriptor_t **desc)
+{
+  dds_typeinfo_t *type_info;
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_register (type, &type_info), DDS_RETCODE_OK);
+  *desc = NULL;
+  const dds_return_t ret = dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, g_participant, type_info, 0, desc);
+  dds_free_typeinfo (type_info);
+  return ret;
+}
+
+CU_Test (ddsc_typebuilder, large_types, .init = typebuilder_init, .fini = typebuilder_fini, .timeout = 30)
+{
+  /* Offsets in the ops of the types are 16 bits wide, jumps between the ops
+     of types signed. A type from a remote peer can need more, which must
+     give an error rather than abort on an assertion or give ops that jump to
+     the wrong place. Short jumps in a large type work, and so do a member id
+     table that ends beyond what 16 bits can address and types that have
+     more ops than that in all. */
+  dds_dynamic_type_t small = dds_dynamic_type_create (g_participant, (dds_dynamic_type_descriptor_t) {
+    .kind = DDS_DYNAMIC_STRUCTURE, .name = "large_types_small"
+  });
+  CU_ASSERT_EQ_FATAL (small.ret, DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&small, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_UINT8, "x")), DDS_RETCODE_OK);
+
+  /* A keyed struct with a union with more than INT16_MAX ops, of which the
+     member ids of the mutable unions are in a table after the ops of the
+     types and of the key, and for the last one end beyond UINT16_MAX: this
+     works */
+  static const struct { const char *name; uint32_t nlabels; bool mutable; uint32_t min_nops; } oks[] = {
+    { "large_types_ok", 8300, false, INT16_MAX + 1 },
+    { "large_types_ok_m", 8300, true, INT16_MAX + 1 },
+    { "large_types_mid", 12000, true, UINT16_MAX + 1 }
+  };
+  for (size_t i = 0; i < sizeof (oks) / sizeof (oks[0]); i++)
+  {
+    char uname[32];
+    (void) snprintf (uname, sizeof (uname), "%s_u", oks[i].name);
+    dds_dynamic_type_t u = make_many_labels_union (uname, oks[i].nlabels, oks[i].mutable);
+    dds_dynamic_type_t top = dds_dynamic_type_create (g_participant, (dds_dynamic_type_descriptor_t) {
+      .kind = DDS_DYNAMIC_STRUCTURE, .name = oks[i].name
+    });
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&top, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_INT32, "k")), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_member_set_key (&top, 0, true), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&top, DDS_DYNAMIC_MEMBER (u, "u")), DDS_RETCODE_OK);
+    dds_topic_descriptor_t *desc;
+    CU_ASSERT_EQ_FATAL (create_descriptor_for (&top, &desc), DDS_RETCODE_OK);
+    CU_ASSERT_GEQ (desc->m_nops, oks[i].min_nops);
+    CU_ASSERT_EQ_FATAL (desc->m_size, 12);
+    const dds_entity_t topic = dds_create_topic (g_participant, desc, oks[i].name, NULL, NULL);
+    CU_ASSERT_GT_FATAL (topic, 0);
+    const dds_entity_t writer = dds_create_writer (g_participant, topic, NULL, NULL);
+    CU_ASSERT_GT_FATAL (writer, 0);
+    const dds_entity_t reader = dds_create_reader (g_participant, topic, NULL, NULL);
+    CU_ASSERT_GT_FATAL (reader, 0);
+    /* The label near the end of the ops of the union selects the member */
+    const int32_t sample[3] = { 42, (int32_t) oks[i].nlabels - 100, 1234 };
+    CU_ASSERT_EQ_FATAL (dds_write (writer, sample), DDS_RETCODE_OK);
+    void *raw = NULL;
+    dds_sample_info_t si;
+    CU_ASSERT_EQ_FATAL (dds_take (reader, &raw, &si, 1, 1), 1);
+    CU_ASSERT_MEMEQ (raw, sizeof (sample), sample, sizeof (sample));
+    CU_ASSERT_EQ (dds_return_loan (reader, &raw, 1), DDS_RETCODE_OK);
+    CU_ASSERT_EQ (dds_delete (topic), DDS_RETCODE_OK);
+    dds_delete_topic_descriptor (desc);
+    dds_dynamic_type_unref (&top);
+  }
+
+  /* More ops for the types than 16 bits can address, but all references are
+     short: the last label of the outer union selects the inner union, of
+     which the ops follow those of the outer one */
+  {
+    const uint32_t nlabels = 8300;
+    dds_dynamic_type_t inner = make_many_labels_union ("large_types_total_v", nlabels, false);
+    dds_dynamic_type_t outer = make_many_labels_union_ending_in ("large_types_total_u", nlabels, inner);
+    dds_dynamic_type_t top = dds_dynamic_type_create (g_participant, (dds_dynamic_type_descriptor_t) {
+      .kind = DDS_DYNAMIC_STRUCTURE, .name = "large_types_total"
+    });
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&top, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_INT32, "k")), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_member_set_key (&top, 0, true), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&top, DDS_DYNAMIC_MEMBER (outer, "u")), DDS_RETCODE_OK);
+    dds_topic_descriptor_t *desc;
+    CU_ASSERT_EQ_FATAL (create_descriptor_for (&top, &desc), DDS_RETCODE_OK);
+    CU_ASSERT_GT (desc->m_nops, UINT16_MAX);
+    CU_ASSERT_EQ_FATAL (desc->m_size, 16);
+    const dds_entity_t topic = dds_create_topic (g_participant, desc, "large_types_total", NULL, NULL);
+    CU_ASSERT_GT_FATAL (topic, 0);
+    const dds_entity_t writer = dds_create_writer (g_participant, topic, NULL, NULL);
+    CU_ASSERT_GT_FATAL (writer, 0);
+    const dds_entity_t reader = dds_create_reader (g_participant, topic, NULL, NULL);
+    CU_ASSERT_GT_FATAL (reader, 0);
+    /* { k, u._d, u._u.a } and { k, u._d, u._u.b._d, u._u.b._u.a } */
+    const int32_t samples[][4] = { { 42, 5, 1234, 0 }, { 43, (int32_t) nlabels - 1, 8000, 5678 } };
+    const size_t sizes[] = { 3 * sizeof (int32_t), 4 * sizeof (int32_t) };
+    for (size_t i = 0; i < sizeof (samples) / sizeof (samples[0]); i++)
+    {
+      CU_ASSERT_EQ_FATAL (dds_write (writer, samples[i]), DDS_RETCODE_OK);
+      void *raw = NULL;
+      dds_sample_info_t si;
+      CU_ASSERT_EQ_FATAL (dds_take (reader, &raw, &si, 1, 1), 1);
+      CU_ASSERT_MEMEQ (raw, sizes[i], samples[i], sizes[i]);
+      CU_ASSERT_EQ (dds_return_loan (reader, &raw, 1), DDS_RETCODE_OK);
+    }
+    CU_ASSERT_EQ (dds_delete (topic), DDS_RETCODE_OK);
+    dds_delete_topic_descriptor (desc);
+    dds_dynamic_type_unref (&top);
+  }
+
+  /* The jump from the struct to the type of its second member passes the
+     ops of the union */
+  {
+    dds_dynamic_type_t u = make_many_labels_union ("large_types_far_u", 8300, false);
+    dds_dynamic_type_t top = dds_dynamic_type_create (g_participant, (dds_dynamic_type_descriptor_t) {
+      .kind = DDS_DYNAMIC_STRUCTURE, .name = "large_types_far"
+    });
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&top, DDS_DYNAMIC_MEMBER (u, "u")), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&top, DDS_DYNAMIC_MEMBER (dds_dynamic_type_ref (&small), "s")), DDS_RETCODE_OK);
+    dds_topic_descriptor_t *desc;
+    CU_ASSERT_EQ (create_descriptor_for (&top, &desc), DDS_RETCODE_UNSUPPORTED);
+    CU_ASSERT (desc == NULL);
+    dds_dynamic_type_unref (&top);
+  }
+
+  /* The same with a struct with an optional member in the last label of the
+     inner union, of which the ops follow those of the inner union: its entry
+     in the member id table cannot refer to it */
+  {
+    dds_dynamic_type_t s = dds_dynamic_type_create (g_participant, (dds_dynamic_type_descriptor_t) {
+      .kind = DDS_DYNAMIC_STRUCTURE, .name = "large_types_mid_far_s"
+    });
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&s, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_INT32, "x")), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_member_set_optional (&s, 0, true), DDS_RETCODE_OK);
+    dds_dynamic_type_t inner = make_many_labels_union_ending_in ("large_types_mid_far_v", 8300, s);
+    dds_dynamic_type_t outer = make_many_labels_union_ending_in ("large_types_mid_far_u", 8300, inner);
+    dds_dynamic_type_t top = dds_dynamic_type_create (g_participant, (dds_dynamic_type_descriptor_t) {
+      .kind = DDS_DYNAMIC_STRUCTURE, .name = "large_types_mid_far"
+    });
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&top, DDS_DYNAMIC_MEMBER (outer, "u")), DDS_RETCODE_OK);
+    dds_topic_descriptor_t *desc;
+    CU_ASSERT_EQ (create_descriptor_for (&top, &desc), DDS_RETCODE_UNSUPPORTED);
+    CU_ASSERT (desc == NULL);
+    dds_dynamic_type_unref (&top);
+  }
+
+  /* A union of which the ops are more than 16 bits can skip */
+  {
+    dds_dynamic_type_t u = make_many_labels_union ("large_types_many_u", 17000, false);
+    dds_dynamic_type_t top = dds_dynamic_type_create (g_participant, (dds_dynamic_type_descriptor_t) {
+      .kind = DDS_DYNAMIC_STRUCTURE, .name = "large_types_many"
+    });
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&top, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_INT32, "k")), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_member_set_key (&top, 0, true), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&top, DDS_DYNAMIC_MEMBER (u, "u")), DDS_RETCODE_OK);
+    dds_topic_descriptor_t *desc;
+    CU_ASSERT_EQ (create_descriptor_for (&top, &desc), DDS_RETCODE_UNSUPPORTED);
+    CU_ASSERT (desc == NULL);
+    dds_dynamic_type_unref (&top);
+  }
+  dds_dynamic_type_unref (&small);
+}
+
 CU_Test(ddsc_typebuilder, union_discriminator_key, .init = typebuilder_init, .fini = typebuilder_fini)
 {
   dds_dynamic_type_t dtype = dds_dynamic_type_create (g_participant, (dds_dynamic_type_descriptor_t) {

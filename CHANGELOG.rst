@@ -880,6 +880,17 @@ Noteworthy bug fixes:
   ``DDS_RETCODE_UNSUPPORTED`` instead of ``DDS_RETCODE_BAD_PARAMETER``. The
   type is valid, but topic descriptors lay out the elements of an array
   inline.
+* Building a topic descriptor from type information now fails with
+  ``DDS_RETCODE_UNSUPPORTED`` for a type of which the instructions need a
+  reference that does not fit in its 16 bits: a jump between the
+  instructions of two types longer than 32767 instructions, a union or
+  collection of which the instructions span more than 65535, or an entry
+  in the member id table or the enum value metadata for an instruction
+  beyond instruction 65535. Release builds gave such types, which a
+  remote peer can send, instructions that jump to the wrong place, and
+  debug builds aborted on an assertion. Debug builds also aborted for
+  types with more than 32767 instructions, or more than 65535 in all, in
+  which every reference fits, which work.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------
