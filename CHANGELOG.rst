@@ -872,6 +872,11 @@ Noteworthy bug fixes:
   sequence of empty structs, up to 65536 elements in total. The key hash
   contains the key, but such key hashes were refused and the dispose or
   unregister dropped.
+* Building a topic descriptor from type information for a struct that
+  contains itself through an array of external elements now fails with
+  ``DDS_RETCODE_UNSUPPORTED`` instead of ``DDS_RETCODE_BAD_PARAMETER``. The
+  type is valid, but topic descriptors lay out the elements of an array
+  inline.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

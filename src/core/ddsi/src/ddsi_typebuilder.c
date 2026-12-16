@@ -290,6 +290,8 @@ struct typebuilder_layout
 struct typebuilder_layout_cache
 {
   struct typebuilder_layout_cache_entry *entries;
+  /* number of arrays of external elements on the path being laid out */
+  uint32_t external_elements;
 };
 
 struct typebuilder_data
@@ -521,6 +523,8 @@ struct typebuilder_layout_cache_entry
   struct typebuilder_layout layout;
   dds_return_t result;
   enum typebuilder_layout_state state;
+  /* the cache's external_elements when this entry was visited */
+  uint32_t external_elements;
 };
 
 static void typebuilder_layout_init (struct typebuilder_layout *layout)
@@ -668,8 +672,13 @@ static dds_return_t typebuilder_get_type_layout_impl (struct typebuilder_layout_
       break;
     case DDS_XTypes_TK_ALIAS:
       return typebuilder_get_type_layout (cache, type->xt._u.alias.related_type, false, layout);
-    case DDS_XTypes_TK_ARRAY:
-      if ((ret = typebuilder_get_type_layout (cache, type->xt._u.array.c.element_type, false, &result)) != DDS_RETCODE_OK)
+    case DDS_XTypes_TK_ARRAY: {
+      /* External elements are laid out inline all the same */
+      const bool external = (type->xt._u.array.c.element_flags & DDS_XTypes_IS_EXTERNAL) != 0;
+      cache->external_elements += external;
+      ret = typebuilder_get_type_layout (cache, type->xt._u.array.c.element_type, false, &result);
+      cache->external_elements -= external;
+      if (ret != DDS_RETCODE_OK)
         return ret;
       for (uint32_t n = 0; n < type->xt._u.array.bounds._length; n++)
       {
@@ -679,6 +688,7 @@ static dds_return_t typebuilder_get_type_layout_impl (struct typebuilder_layout_
         result.size = (uint32_t) size;
       }
       break;
+    }
     case DDS_XTypes_TK_STRUCTURE:
       typebuilder_layout_init (&result);
       if (type->xt._u.structure.base_type)
@@ -753,8 +763,12 @@ static dds_return_t typebuilder_get_type_layout (struct typebuilder_layout_cache
   {
     if (entry->type == type)
     {
+      /* A valid type contains itself only through an indirection. The
+         elements of an array are laid out inline even if they are external,
+         so a type that contains itself through those is not supported, and
+         one that contains itself otherwise is invalid. */
       if (entry->state == TYPEBUILDER_LAYOUT_VISITING)
-        return DDS_RETCODE_BAD_PARAMETER;
+        return (cache->external_elements > entry->external_elements) ? DDS_RETCODE_UNSUPPORTED : DDS_RETCODE_BAD_PARAMETER;
       if (entry->result != DDS_RETCODE_OK)
         return entry->result;
       *layout = entry->layout;
@@ -765,6 +779,7 @@ static dds_return_t typebuilder_get_type_layout (struct typebuilder_layout_cache
   if (entry == NULL)
     return DDS_RETCODE_OUT_OF_RESOURCES;
   entry->state = TYPEBUILDER_LAYOUT_VISITING;
+  entry->external_elements = cache->external_elements;
   entry->type = type;
   entry->next = cache->entries;
   cache->entries = entry;

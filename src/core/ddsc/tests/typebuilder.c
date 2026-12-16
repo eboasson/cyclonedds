@@ -1366,6 +1366,38 @@ CU_Test (ddsc_typebuilder, external_float128_layout, .init = typebuilder_init, .
   dds_dynamic_type_unref (&dtype);
 }
 
+CU_Test (ddsc_typebuilder, external_array_element_recursion, .init = typebuilder_init, .fini = typebuilder_fini)
+{
+  /* A struct that contains itself through an array of external elements is
+     valid, but the type builder lays out the elements of an array inline,
+     so it cannot be built: that is unsupported, not a bad parameter. The
+     Dynamic Type API has no setter for external elements, so this sets the
+     flag in the type before registering it. */
+  dds_dynamic_type_t dstruct = dds_dynamic_type_create (g_participant, (dds_dynamic_type_descriptor_t) {
+    .kind = DDS_DYNAMIC_STRUCTURE, .name = "external_array_element_recursion"
+  });
+  CU_ASSERT_EQ_FATAL (dstruct.ret, DDS_RETCODE_OK);
+  const uint32_t bounds[] = { 2 };
+  dds_dynamic_type_t darray = dds_dynamic_type_create (g_participant, (dds_dynamic_type_descriptor_t) {
+    .kind = DDS_DYNAMIC_ARRAY, .name = "external_array_element_recursion_array",
+    .element_type = DDS_DYNAMIC_TYPE_SPEC (dds_dynamic_type_ref (&dstruct)), .bounds = bounds, .num_bounds = 1
+  });
+  CU_ASSERT_EQ_FATAL (darray.ret, DDS_RETCODE_OK);
+  for (int i = 0; i < 2; i++)
+    if (darray.x[i] != NULL)
+      ((struct ddsi_type *) darray.x[i])->xt._u.array.c.element_flags |= DDS_XTypes_IS_EXTERNAL;
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&dstruct, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_INT32, "k")), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_member_set_key (&dstruct, 0, true), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&dstruct, DDS_DYNAMIC_MEMBER (darray, "children")), DDS_RETCODE_OK);
+  dds_typeinfo_t *type_info;
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_register (&dstruct, &type_info), DDS_RETCODE_OK);
+  dds_topic_descriptor_t *desc = NULL;
+  CU_ASSERT_EQ (dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, g_participant, type_info, 0, &desc), DDS_RETCODE_UNSUPPORTED);
+  CU_ASSERT (desc == NULL);
+  dds_free_typeinfo (type_info);
+  dds_dynamic_type_unref (&dstruct);
+}
+
 CU_Test(ddsc_typebuilder, union_discriminator_key, .init = typebuilder_init, .fini = typebuilder_fini)
 {
   dds_dynamic_type_t dtype = dds_dynamic_type_create (g_participant, (dds_dynamic_type_descriptor_t) {
