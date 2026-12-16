@@ -95,6 +95,7 @@ struct instructions {
   uint32_t size;        /**< available number of instructions */
   uint32_t count;       /**< used number of instructions */
   uint32_t offset;      /**< absolute offset in descriptor instructions array */
+  uint32_t max_count;   /**< maximum number of instructions, INT16_MAX if 0 */
   struct instruction *table;
 };
 

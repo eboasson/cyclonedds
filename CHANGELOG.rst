@@ -941,6 +941,9 @@ Noteworthy bug fixes:
 * ``idlc`` reports an error for IDL with a key that needs more
   instructions than it can generate, where it freed the memory for the
   keys twice and could crash.
+* ``idlc`` accepts keys that need up to 65535 instructions, as many as a
+  topic descriptor built from type information may have, where it refused
+  keys needing more than 32767.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

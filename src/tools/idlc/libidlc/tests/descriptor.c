@@ -740,39 +740,70 @@ CU_Test(idlc_descriptor, far_instructions, .timeout = 180)
 
 /* Appends "@nested @final struct l0 { long v; }; ... @topic @final struct
    top { @key lDEPTH k; };" with lk { l(k-1) a; l(k-1) b; } to IDL, a key of
-   2^DEPTH fields, each of which needs DEPTH + 2 instructions */
-static char *make_many_keys_idl (uint32_t depth)
+   2^DEPTH fields, each of which needs DEPTH + 3 instructions */
+/* IDL for nested structs lk { l(k-1) a; l(k-1) b; } for 0 < k <= depth, with
+   l0 { long v; }, and a topic type with the given members or else a key of
+   type l(depth) */
+static char *make_many_keys_idl (uint32_t depth, const char *top_members)
 {
-  const size_t size = 64 + 64 * (size_t) depth;
+  const size_t size = 64 + 64 * (size_t) depth + (top_members ? strlen (top_members) : 0);
   char *idl = malloc (size);
   CU_ASSERT_NEQ_FATAL (idl, NULL);
   size_t len = (size_t) snprintf (idl, size, "@nested @final struct l0 { long v; }; ");
   for (uint32_t k = 1; k <= depth; k++)
     len += (size_t) snprintf (idl + len, size - len, "@nested @final struct l%"PRIu32" { l%"PRIu32" a; l%"PRIu32" b; }; ", k, k - 1, k - 1);
-  len += (size_t) snprintf (idl + len, size - len, "@topic @final struct top { @key l%"PRIu32" k; };", depth);
+  if (top_members)
+    len += (size_t) snprintf (idl + len, size - len, "@topic @final struct top { %s };", top_members);
+  else
+    len += (size_t) snprintf (idl + len, size - len, "@topic @final struct top { @key l%"PRIu32" k; };", depth);
   CU_ASSERT_LT_FATAL (len, size);
   return idl;
 }
 
-/* Too many key fields for the descriptor is an error that releases the keys
-   once */
+/* The instructions for the key may number up to 65535, as in the type
+   builder, more than for a type: 4096 key fields of 15 instructions each are
+   fine, 8192 of 16 are not. Too many key fields for the descriptor is an
+   error that releases the keys once, also when the limit is reached at the
+   first instruction of a key field. */
 CU_Test(idlc_descriptor, too_many_keys)
 {
+#define MANY_KEYS_LAST "@key l12 k12; @key l8 k8; @key l6 k6a; @key l6 k6b; @key l4 k4; @key l1 k1; @key l0 k0; @key long f0; @key long f1;"
+  static const struct {
+    uint32_t depth;
+    const char *top_members;
+    idl_retcode_t ret;
+    uint32_t n_keys, n_key_offsets;
+  } tests[] = {
+    { 12, NULL, IDL_RETCODE_OK, 1u << 12, 15u << 12 },
+    { 13, NULL, IDL_RETCODE_OUT_OF_RANGE, 0, 0 },
+    /* 65535 instructions exactly */
+    { 12, MANY_KEYS_LAST, IDL_RETCODE_OK, 4501, 65535 },
+    /* then with no room for the first instruction of another key field */
+    { 12, MANY_KEYS_LAST " @key long f2;", IDL_RETCODE_OUT_OF_RANGE, 0, 0 }
+  };
+#undef MANY_KEYS_LAST
   uint32_t flags = IDL_FLAG_EXTENDED_DATA_TYPES |
                    IDL_FLAG_ANONYMOUS_TYPES |
                    IDL_FLAG_ANNOTATIONS;
-  char *idl = make_many_keys_idl (13);
-  idl_pstate_t *pstate = NULL;
-  struct descriptor descriptor;
-  idl_retcode_t ret = idl_create_pstate (flags, NULL, &pstate);
-  CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
-  memset (&descriptor, 0, sizeof (descriptor));
-  ret = generate_test_descriptor (pstate, idl, &descriptor);
-  CU_ASSERT_EQ (ret, IDL_RETCODE_OUT_OF_RANGE);
-  if (ret == IDL_RETCODE_OK)
-    descriptor_fini (&descriptor);
-  idl_delete_pstate (pstate);
-  free (idl);
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++) {
+    printf ("running test %zu: depth %"PRIu32"\n", i, tests[i].depth);
+    char *idl = make_many_keys_idl (tests[i].depth, tests[i].top_members);
+    idl_pstate_t *pstate = NULL;
+    struct descriptor descriptor;
+    idl_retcode_t ret = idl_create_pstate (flags, NULL, &pstate);
+    CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
+    memset (&descriptor, 0, sizeof (descriptor));
+    ret = generate_test_descriptor (pstate, idl, &descriptor);
+    CU_ASSERT_EQ (ret, tests[i].ret);
+    if (ret == IDL_RETCODE_OK)
+    {
+      CU_ASSERT_EQ (descriptor.n_keys, tests[i].n_keys);
+      CU_ASSERT_EQ (descriptor.key_offsets.count, tests[i].n_key_offsets);
+      descriptor_fini (&descriptor);
+    }
+    idl_delete_pstate (pstate);
+    free (idl);
+  }
 }
 
 CU_Test(idlc_descriptor, enum_bit_bound_one)

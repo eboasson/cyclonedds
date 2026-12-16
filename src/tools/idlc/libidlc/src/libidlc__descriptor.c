@@ -121,7 +121,7 @@ stash_instruction(
     return IDL_RETCODE_OK;
   }
 
-  if (instructions->count >= INT16_MAX) {
+  if (instructions->count >= (instructions->max_count ? instructions->max_count : INT16_MAX)) {
     idl_error(pstate, NULL, "Maximum number of serializer instructions reached");
     return IDL_RETCODE_OUT_OF_RANGE;
   }
@@ -4009,6 +4009,10 @@ generate_descriptor_impl_opts(
   assert(idl_is_struct(topic_node) || idl_is_union(topic_node));
 
   memset(descriptor, 0, sizeof(*descriptor));
+  /* the instructions of a type refer to each other with signed 16-bit
+     offsets, but nothing refers to the instructions for the key that way,
+     and the type builder allows as many */
+  descriptor->key_offsets.max_count = UINT16_MAX;
   descriptor->opts = *opts;
   descriptor->topic = topic_node;
   descriptor->flags = DDS_TOPIC_KEY_NO_ALLOC;
