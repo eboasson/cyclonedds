@@ -867,6 +867,11 @@ Noteworthy bug fixes:
   it writes the same way, now fails with ``DDS_RETCODE_BAD_PARAMETER``.
   Strings outside the key are accepted as before, and end at the first NUL
   when read.
+* A dispose or unregister that carries only a key hash is now accepted for
+  a topic built from type information whose key contains a nonempty
+  sequence of empty structs, up to 65536 elements in total. The key hash
+  contains the key, but such key hashes were refused and the dispose or
+  unregister dropped.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

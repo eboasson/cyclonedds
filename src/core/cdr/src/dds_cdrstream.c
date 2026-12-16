@@ -6412,12 +6412,7 @@ static enum dds_stream_normalize_result normalize_seq_arr_body (struct normalize
         return normalize_error ();
       uint32_t * const budget = native_size ? st1->empty_sequence_budget : NULL;
       if (budget)
-      {
-        /* Direct KeyHash recovery requires a nonzero per-element budget charge. */
-        if (elem_size == 0)
-          return normalize_error ();
         st1->sequence_element_size = native_size;
-      }
       if (DDS_OP_ADR_JSR ((*ops)[3 + x0 - x1]) <= 0 && st1->depth++ >= NORMALIZE_MAX_DEPTH)
         return normalize_recursion_error (st1);
       /* Reading skips the elements of a bounded sequence beyond its bound */
@@ -6453,10 +6448,12 @@ static enum dds_stream_normalize_result normalize_seq_arr_body (struct normalize
         {
           /* Identical elements at an unchanged offset have no more bytes to
              validate. A direct KeyHash can encode any number of these in its
-             length word, so also bound their native sequence storage. */
+             length word, so also bound their native sequence storage, and
+             the number of elements without storage (empty structs in a
+             descriptor from the type builder). */
           if (budget)
           {
-            const uint32_t size = *native_size;
+            const uint32_t size = *native_size > 0 ? *native_size : 1;
             if (num > *budget / size)
               return normalize_error ();
             *budget -= num * size;

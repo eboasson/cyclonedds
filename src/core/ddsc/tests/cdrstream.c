@@ -2341,8 +2341,10 @@ CU_Test(ddsc_cdrstream, standalone_key_ops_report_invalid_desc)
 
 CU_Test(ddsc_cdrstream, direct_keyhash_zero_stride_sequence)
 {
-  /* Direct KeyHash recovery requires a nonzero per-element budget charge.
-     A dynamically built descriptor can give an empty struct a zero stride. */
+  /* A descriptor from the type builder gives an empty struct a zero stride.
+     Its key fits in a key hash, which must give the key back, but direct
+     KeyHash recovery charges such an element one byte of its budget, as
+     reading it takes time and the length word can be anything. */
   static const uint32_t ops[] = {
     DDS_OP_ADR | DDS_OP_FLAG_KEY | DDS_OP_TYPE_SEQ | DDS_OP_SUBTYPE_STU, 0, 0, (4u << 16) + 5u,
     DDS_OP_RTS, DDS_OP_RTS
@@ -2352,15 +2354,18 @@ CU_Test(ddsc_cdrstream, direct_keyhash_zero_stride_sequence)
   struct dds_cdrstream_desc desc;
   CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_init_with_nops (&desc, a, sizeof (dds_sequence_t), dds_alignof (dds_sequence_t), 0,
     ops, sizeof (ops) / sizeof (ops[0]), keys, 1), DDS_RETCODE_OK);
-  for (uint32_t n = 0; n <= 1; n++)
+  static const uint32_t ns[] = { 0, 1, 65536, 65537, UINT32_MAX };
+  for (size_t i = 0; i < sizeof (ns) / sizeof (ns[0]); i++)
   {
+    const uint32_t n = ns[i];
+    const bool ok = n <= 65536;
     uint8_t placeholder = 0;
     dds_sequence_t src = { ._length = n, ._maximum = n, ._buffer = &placeholder }, dst = { 0 };
     unsigned char hash[DDS_FIXED_KEY_MAX_SIZE] = { 0 };
     write_empty_sequence_keyhash (hash, &src, &desc);
-    CU_ASSERT_EQ (dds_stream_read_keyhash (hash, &dst, a, &desc, DDS_STREAM_NORMALIZE_FLAG_NONE), n == 0);
-    CU_ASSERT_EQ (dst._length, 0);
-    CU_ASSERT (dst._buffer == NULL);
+    CU_ASSERT_EQ (dds_stream_read_keyhash (hash, &dst, a, &desc, DDS_STREAM_NORMALIZE_FLAG_NONE), ok);
+    CU_ASSERT_EQ (dst._length, ok ? n : 0);
+    CU_ASSERT ((dst._buffer == NULL) == (!ok || n == 0));
     dds_stream_free_sample (&dst, a, desc.ops.ops);
   }
   dds_cdrstream_desc_fini (&desc, a);
