@@ -1829,6 +1829,16 @@ static const uint32_t *dds_stream_get_ops_info_uni (const uint32_t *ops, bool to
   if (mutable_union)
     info->data_types |= DDS_DATA_TYPE_DEFAULTS_TO_XCDR2;
   const enum dds_stream_typecode disc_type = DDS_OP_SUBTYPE (*ops);
+  /* Normalizing, reading and writing a discriminator handle only these */
+  switch (disc_type)
+  {
+    case DDS_SOP_VAL_BLN: case DDS_SOP_VAL_1BY: case DDS_SOP_VAL_2BY: case DDS_SOP_VAL_4BY: case DDS_SOP_VAL_8BY:
+    case DDS_SOP_VAL_ENU: case DDS_SOP_VAL_BMK:
+      break;
+    default:
+      info->ops_valid = false;
+      return ops;
+  }
   const enum tryconstruct disc_tc = tryconstruct_mode (*ops, true);
   /* A discriminator cannot be trimmed. Neither idlc nor the type builder
      emits TRIM for one, and reading it would have to guess between

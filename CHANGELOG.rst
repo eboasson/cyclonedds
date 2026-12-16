@@ -874,6 +874,12 @@ Noteworthy bug fixes:
   than 100 such references is refused, also for a type that is not
   recursive. Topic descriptors with a mutable type that is its own base,
   directly or through other bases, are rejected.
+* Unions with a wide character discriminator are refused as unsupported:
+  by the type builder, by ``idlc``, which generated a topic descriptor
+  for one unless it had case labels and type information was generated,
+  and by topic creation, which fails with ``DDS_RETCODE_BAD_PARAMETER``
+  for a topic descriptor with one. Writing or normalizing samples of such
+  a union aborted the process.
 * A reader now drops a sample with a string or wide string in the key that
   contains a NUL character before its end, as IDL strings have none.
   Reading such a sample ended the string at the first NUL, but the key

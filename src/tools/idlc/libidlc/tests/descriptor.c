@@ -594,6 +594,38 @@ CU_Test(idlc_descriptor, key_valid_types)
   }
 }
 
+/* The serializer does not handle wchar discriminators, so that topic creation
+   refuses descriptors with one: idlc refuses them too, also without labels
+   other than default, which need no type information */
+CU_Test(idlc_descriptor, union_wchar_discriminator)
+{
+  static const struct {
+    bool valid;
+    const char *idl;
+  } tests[] = {
+    { true, "@topic union test switch(char) { default: long a; }; " },
+    { false, "@topic union test switch(wchar) { default: long a; }; " },
+    { false, "@nested union u switch(wchar) { default: long a; }; @topic struct test { u a; }; " },
+    { false, "typedef wchar w; @nested union u switch(w) { default: long a; }; @topic struct test { sequence<u> a; }; " }
+  };
+  uint32_t flags = IDL_FLAG_EXTENDED_DATA_TYPES |
+                   IDL_FLAG_ANONYMOUS_TYPES |
+                   IDL_FLAG_ANNOTATIONS;
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++) {
+    idl_pstate_t *pstate = NULL;
+    struct descriptor descriptor;
+    printf ("running test for idl: %s\n", tests[i].idl);
+    idl_retcode_t ret = idl_create_pstate (flags, NULL, &pstate);
+    CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
+    memset (&descriptor, 0, sizeof (descriptor));
+    ret = generate_test_descriptor (pstate, tests[i].idl, &descriptor);
+    CU_ASSERT_EQ (ret, tests[i].valid ? IDL_RETCODE_OK : IDL_RETCODE_UNSUPPORTED);
+    if (ret == IDL_RETCODE_OK)
+      descriptor_fini (&descriptor);
+    idl_delete_pstate (pstate);
+  }
+}
+
 CU_Test(idlc_descriptor, enum_bit_bound_one)
 {
   idl_pstate_t *pstate = NULL;

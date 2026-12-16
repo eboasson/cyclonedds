@@ -1398,6 +1398,24 @@ CU_Test (ddsc_typebuilder, external_array_element_recursion, .init = typebuilder
   dds_dynamic_type_unref (&dstruct);
 }
 
+CU_Test (ddsc_typebuilder, wchar_discriminator, .init = typebuilder_init, .fini = typebuilder_fini)
+{
+  /* A wide character discriminator is valid, but the serializer cannot
+     handle it, so the type builder must refuse it */
+  dds_dynamic_type_t dunion = dds_dynamic_type_create (g_participant, (dds_dynamic_type_descriptor_t) {
+    .kind = DDS_DYNAMIC_UNION, .name = "wchar_discriminator", .discriminator_type = DDS_DYNAMIC_TYPE_SPEC_PRIM (DDS_DYNAMIC_CHAR16)
+  });
+  CU_ASSERT_EQ_FATAL (dunion.ret, DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&dunion, DDS_DYNAMIC_UNION_MEMBER_PRIM (DDS_DYNAMIC_INT32, "a", 1, ((int32_t[]) { 'a' }))), DDS_RETCODE_OK);
+  dds_typeinfo_t *type_info;
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_register (&dunion, &type_info), DDS_RETCODE_OK);
+  dds_topic_descriptor_t *desc = NULL;
+  CU_ASSERT_EQ (dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, g_participant, type_info, 0, &desc), DDS_RETCODE_UNSUPPORTED);
+  CU_ASSERT (desc == NULL);
+  dds_free_typeinfo (type_info);
+  dds_dynamic_type_unref (&dunion);
+}
+
 /* A union of int32 with one int32 member with labels 0 .. NLABELS-1, of which
    the ops are 4 for each label */
 static dds_dynamic_type_t make_many_labels_union (const char *name, uint32_t nlabels, bool mutable)

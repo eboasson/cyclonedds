@@ -69,8 +69,8 @@ CU_Test(idlc_type_meta, union_max_label_value)
     { true, "int64",  INT32_MIN,               IDL_RETCODE_OUT_OF_RANGE,  0, 0 },
     { true, "int64",  (int64_t) INT64_MAX,     IDL_RETCODE_OUT_OF_RANGE,  IDL_RETCODE_OUT_OF_RANGE, 0 },
     { true, "int64",  (int64_t) INT64_MIN,     IDL_RETCODE_OUT_OF_RANGE,  IDL_RETCODE_OUT_OF_RANGE, 0 },
-    /* type information is not supported for wchar labels */
-    { true, "wchar",  1,                       IDL_RETCODE_OK,            IDL_RETCODE_OUT_OF_RANGE, 0 },
+    /* wchar discriminators are not supported */
+    { true, "wchar",  1,                       IDL_RETCODE_UNSUPPORTED,   0, 0 },
 
     { false, "uint32", (int64_t) INT32_MAX + 1, IDL_RETCODE_OK,           IDL_RETCODE_OK, 0 },
     { false, "int64",  (int64_t) INT64_MAX,     IDL_RETCODE_OUT_OF_RANGE, IDL_RETCODE_OK, 0 },

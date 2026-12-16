@@ -1633,6 +1633,14 @@ emit_switch_type_spec(
   const idl_union_t *union_spec = idl_parent(node);
   assert(idl_is_union(union_spec));
 
+  /* The serializer handles booleans, integers, characters, enums and
+     bitmasks as discriminators, and topic creation refuses a descriptor
+     with any other */
+  if (idl_type(type_spec) == IDL_WCHAR) {
+    idl_error(pstate, idl_location(union_spec), "Union '%s' has a wchar discriminator, which is not supported", idl_identifier(union_spec));
+    return IDL_RETCODE_UNSUPPORTED;
+  }
+
   if ((ret = push_field(descriptor, node, &field)))
     return ret;
 

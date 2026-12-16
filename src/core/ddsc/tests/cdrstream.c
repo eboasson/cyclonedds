@@ -6039,6 +6039,37 @@ CU_Test (ddsc_cdrstream, desc_rejects_malformed_metadata)
   }
 }
 
+CU_Test (ddsc_cdrstream, desc_rejects_union_discriminator_types)
+{
+  /* union switch (T) { case 1: long v; } for discriminator types T that
+     normalizing a union handles, and for some that it does not */
+#define OPS(disc) { \
+    DDS_OP_ADR | DDS_OP_TYPE_UNI | (disc), 0u, 1u, (8u << 16u) + 4u, \
+    DDS_OP_JEQ4 | DDS_OP_TYPE_4BY | DDS_OP_FLAG_SGN, 1u, 4u, 0u, \
+    DDS_OP_RTS }
+  const struct {
+    const char *descr;
+    uint32_t ops[9];
+    dds_return_t ret;
+  } tests[] = {
+    { "long", OPS (DDS_OP_SUBTYPE_4BY | DDS_OP_FLAG_SGN), DDS_RETCODE_OK },
+    { "octet", OPS (DDS_OP_SUBTYPE_1BY), DDS_RETCODE_OK },
+    { "boolean", OPS (DDS_OP_SUBTYPE_BLN), DDS_RETCODE_OK },
+    { "wchar", OPS (DDS_OP_SUBTYPE_WCHAR), DDS_RETCODE_BAD_PARAMETER },
+    { "string", OPS (DDS_OP_SUBTYPE_STR), DDS_RETCODE_BAD_PARAMETER }
+  };
+#undef OPS
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    tprintf ("running test %s\n", tests[i].descr);
+    struct dds_cdrstream_desc desc;
+    const dds_return_t ret = dds_cdrstream_desc_init_with_nops (&desc, &dds_cdrstream_default_allocator, 2 * sizeof (int32_t), dds_alignof (int32_t), 0, tests[i].ops, 9, NULL, 0);
+    CU_ASSERT_EQ (ret, tests[i].ret);
+    if (ret == DDS_RETCODE_OK)
+      dds_cdrstream_desc_fini (&desc, &dds_cdrstream_default_allocator);
+  }
+}
+
 CU_Test (ddsc_cdrstream, check_wstring_normalize)
 {
   // all illegal inputs, no need to worry much about unbounded/bounded, arrays or sequences:
