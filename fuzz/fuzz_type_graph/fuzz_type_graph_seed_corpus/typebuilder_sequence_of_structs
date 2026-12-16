@@ -1,0 +1,18 @@
+allow_recursive_types: true
+root: 2
+types {
+  kind: TYPE_PRIMITIVE
+  flags: 3
+}
+types {
+  kind: TYPE_STRUCT
+  members { id: 1 type: 0 }
+}
+types {
+  kind: TYPE_STRUCT
+  flags: 1
+  members { id: 1 type: 0 flags: 32 }
+  members { id: 2 type: 1 wrap: REF_SEQUENCE }
+}
+actions { action: ACTION_TYPEBUILDER data: "\000\001\000\000\001\000\000\000\002\000\000\000\012\000\000\000\013\000\000\000" }
+actions { action: ACTION_TYPEBUILDER data: "\000\007\000\000\024\000\000\000\001\000\000\000\014\000\000\000\002\000\000\000\012\000\000\000\013\000\000\000" }

@@ -1,0 +1,22 @@
+allow_recursive_types: true
+root: 3
+types {
+  kind: TYPE_PRIMITIVE
+  flags: 3
+}
+types {
+  kind: TYPE_PRIMITIVE
+  flags: 2
+}
+types {
+  kind: TYPE_STRUCT
+  flags: 2
+  members { id: 1 type: 0 flags: 48 }
+}
+types {
+  kind: TYPE_STRUCT
+  flags: 65
+  base_type: 2
+  members { id: 2 type: 1 }
+}
+actions { action: ACTION_TYPEBUILDER data: "\000\007\000\002\016\000\000\000\001\000\000\240\010\000\000\000\002\000\000\020\011\000\000\000" }

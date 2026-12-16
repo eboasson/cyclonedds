@@ -1,0 +1,51 @@
+allow_recursive_types: true
+root: 6
+types {
+  kind: TYPE_PRIMITIVE
+  flags: 3
+}
+types {
+  kind: TYPE_ENUM
+  bit_bound: 7
+  values { value: 0 }
+  values { value: 1 }
+  values { value: 2 }
+}
+types {
+  kind: TYPE_ENUM
+  bit_bound: 31
+  values { value: 0 }
+  values { value: 1 }
+  values { value: 2 }
+}
+types {
+  kind: TYPE_BITMASK
+  bit_bound: 15
+  values { value: 0 }
+  values { value: 9 }
+  values { value: 15 }
+}
+types {
+  kind: TYPE_BITMASK
+  bit_bound: 31
+  values { value: 0 }
+  values { value: 31 }
+}
+types {
+  kind: TYPE_BITMASK
+  bit_bound: 63
+  values { value: 1 }
+  values { value: 40 }
+  values { value: 63 }
+}
+types {
+  kind: TYPE_STRUCT
+  members { id: 1 type: 0 flags: 32 }
+  members { id: 32 type: 1 wrap: REF_ARRAY }
+  members { id: 63 type: 3 wrap: REF_ARRAY }
+  members { id: 93 type: 4 wrap: REF_ARRAY }
+  members { id: 125 type: 5 wrap: REF_ARRAY }
+  members { id: 157 type: 2 wrap: REF_ARRAY }
+}
+actions { action: ACTION_TYPEBUILDER data: "\000\001\000\000\011\000\000\000\002\000\000\000\001\000\000\000\001\200\000\002\001\000\000\200\000\000\000\000\000\000\000\000\000\001\000\200\002\000\000\000\000\000\000\000\002\000\000\000\000\000\000\000\001\000\000\000" }
+actions { action: ACTION_TYPEBUILDER data: "\000\007\000\000\011\000\000\000\002\000\000\000\002\001\000\000\004\000\000\000\001\200\000\002\004\000\000\000\001\000\000\200\020\000\000\000\000\000\000\000\000\001\000\200\002\000\000\000\000\000\000\000\014\000\000\000\002\000\000\000\000\000\000\000\001\000\000\000" }
