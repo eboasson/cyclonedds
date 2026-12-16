@@ -243,7 +243,10 @@ stash_key_offset(
   struct instruction inst = { KEY_OFFSET, { .key_offset = { .len = length } } };
   if (!(inst.data.key_offset.key_name = idl_strdup(key_name)))
     return IDL_RETCODE_NO_MEMORY;
-  return stash_instruction(pstate, instructions, index, &inst);
+  idl_retcode_t ret = stash_instruction(pstate, instructions, index, &inst);
+  if (ret < 0)
+    idl_free(inst.data.key_offset.key_name);
+  return ret;
 }
 
 static idl_retcode_t
@@ -3211,8 +3214,12 @@ static idl_retcode_t descriptor_add_key_recursive(const idl_pstate_t *pstate, st
       if ((ret = descriptor_add_key_recursive(pstate, descriptor, ctype_top_level, key->sub, name1, keylist, offs)) < 0)
         goto err_stash;
     } else {
-      uint32_t i = descriptor->n_keys;
-      descriptor->keys[i].name = idl_strdup(name1);
+      /* count the key right away, so that its name is released on failure */
+      uint32_t i = descriptor->n_keys++;
+      if ((descriptor->keys[i].name = idl_strdup(name1)) == NULL) {
+        ret = IDL_RETCODE_NO_MEMORY;
+        goto err_stash;
+      }
 
       /* Use the key order stored in the constructed_type_key object, which is the member
          id of this key member in its parent constructed_type. */
@@ -3222,7 +3229,6 @@ static idl_retcode_t descriptor_add_key_recursive(const idl_pstate_t *pstate, st
         if ((ret = stash_key_offset_val(pstate, &descriptor->key_offsets, nop, offs->val[n], offs->order[n])) < 0)
           goto err_stash;
       }
-      descriptor->n_keys++;
     }
     offs->n--;
    idl_free (name1);
@@ -3260,6 +3266,15 @@ static idl_retcode_t descriptor_add_keys(const idl_pstate_t *pstate, struct cons
   return IDL_RETCODE_OK;
 }
 
+static void descriptor_keys_free(struct key_meta_data *keys, uint32_t n_keys)
+{
+  for (uint32_t k = 0; k < n_keys; k++) {
+   idl_free (keys[k].name);
+   idl_free (keys[k].order);
+  }
+ idl_free (keys);
+}
+
 static idl_retcode_t descriptor_init_keys(const idl_pstate_t *pstate, struct constructed_type *ctype, struct constructed_type_key *ctype_keys, struct descriptor *descriptor, uint32_t n_keys, bool keylist)
 {
   idl_retcode_t ret;
@@ -3272,7 +3287,10 @@ static idl_retcode_t descriptor_init_keys(const idl_pstate_t *pstate, struct con
     return IDL_RETCODE_NO_MEMORY;
 
   if ((ret = descriptor_add_keys(pstate, ctype, ctype_keys, descriptor, n_keys, keylist)) < 0) {
-   idl_free (descriptor->keys);
+    /* descriptor_fini releases the keys of the descriptor as well */
+    descriptor_keys_free(descriptor->keys, descriptor->n_keys);
+    descriptor->keys = NULL;
+    descriptor->n_keys = 0;
     return ret;
   }
 
@@ -3284,7 +3302,8 @@ static idl_retcode_t descriptor_init_keys(const idl_pstate_t *pstate, struct con
       assert(descriptor->keys[key_index].name);
       assert(!strcmp(descriptor->keys[key_index].name, inst->data.key_offset.key_name));
       descriptor->keys[key_index].inst_offs = i;
-      descriptor->keys[key_index].order = idl_calloc(offs_len, sizeof (*descriptor->keys[key_index].order));
+      if (!(descriptor->keys[key_index].order = idl_calloc(offs_len, sizeof (*descriptor->keys[key_index].order))))
+        return IDL_RETCODE_NO_MEMORY;
       descriptor->keys[key_index].key_idx = key_index;
       key_index++;
     } else {
@@ -3304,18 +3323,6 @@ static idl_retcode_t descriptor_init_keys(const idl_pstate_t *pstate, struct con
   qsort(descriptor->keys, descriptor->n_keys, sizeof (*descriptor->keys), key_meta_data_cmp);
 
   return IDL_RETCODE_OK;
-}
-
-static void descriptor_keys_free(struct key_meta_data *keys, uint32_t n_keys)
-{
-  for (uint32_t k = 0; k < n_keys; k++) {
-    if (keys[k].order) {
-     idl_free (keys[k].name);
-     idl_free (keys[k].order);
-      keys[k].order = NULL;
-    }
-  }
- idl_free (keys);
 }
 
 static int print_keys(FILE *fp, struct descriptor *descriptor, uint32_t offset)
@@ -4038,9 +4045,10 @@ generate_descriptor_impl_opts(
   uint32_t n_keys = 0;
   if ((ret = get_ctype_keys(pstate, descriptor, ctype, &ctype_keys, &n_keys, false, 0, KEY_OFFSETS)) != IDL_RETCODE_OK)
     goto err;
-  if ((ret = descriptor_init_keys(pstate, ctype, ctype_keys, descriptor, n_keys, (pstate->config.flags & IDL_FLAG_KEYLIST) != 0)) < 0)
-    goto err;
+  ret = descriptor_init_keys(pstate, ctype, ctype_keys, descriptor, n_keys, (pstate->config.flags & IDL_FLAG_KEYLIST) != 0);
   free_ctype_keys(ctype_keys);
+  if (ret < 0)
+    goto err;
   if ((ret = set_dlc_required_prefixes(descriptor)) < 0)
     goto err;
 

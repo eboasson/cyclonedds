@@ -738,6 +738,43 @@ CU_Test(idlc_descriptor, far_instructions, .timeout = 180)
   }
 }
 
+/* Appends "@nested @final struct l0 { long v; }; ... @topic @final struct
+   top { @key lDEPTH k; };" with lk { l(k-1) a; l(k-1) b; } to IDL, a key of
+   2^DEPTH fields, each of which needs DEPTH + 2 instructions */
+static char *make_many_keys_idl (uint32_t depth)
+{
+  const size_t size = 64 + 64 * (size_t) depth;
+  char *idl = malloc (size);
+  CU_ASSERT_NEQ_FATAL (idl, NULL);
+  size_t len = (size_t) snprintf (idl, size, "@nested @final struct l0 { long v; }; ");
+  for (uint32_t k = 1; k <= depth; k++)
+    len += (size_t) snprintf (idl + len, size - len, "@nested @final struct l%"PRIu32" { l%"PRIu32" a; l%"PRIu32" b; }; ", k, k - 1, k - 1);
+  len += (size_t) snprintf (idl + len, size - len, "@topic @final struct top { @key l%"PRIu32" k; };", depth);
+  CU_ASSERT_LT_FATAL (len, size);
+  return idl;
+}
+
+/* Too many key fields for the descriptor is an error that releases the keys
+   once */
+CU_Test(idlc_descriptor, too_many_keys)
+{
+  uint32_t flags = IDL_FLAG_EXTENDED_DATA_TYPES |
+                   IDL_FLAG_ANONYMOUS_TYPES |
+                   IDL_FLAG_ANNOTATIONS;
+  char *idl = make_many_keys_idl (13);
+  idl_pstate_t *pstate = NULL;
+  struct descriptor descriptor;
+  idl_retcode_t ret = idl_create_pstate (flags, NULL, &pstate);
+  CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
+  memset (&descriptor, 0, sizeof (descriptor));
+  ret = generate_test_descriptor (pstate, idl, &descriptor);
+  CU_ASSERT_EQ (ret, IDL_RETCODE_OUT_OF_RANGE);
+  if (ret == IDL_RETCODE_OK)
+    descriptor_fini (&descriptor);
+  idl_delete_pstate (pstate);
+  free (idl);
+}
+
 CU_Test(idlc_descriptor, enum_bit_bound_one)
 {
   idl_pstate_t *pstate = NULL;

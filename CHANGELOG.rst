@@ -938,6 +938,9 @@ Noteworthy bug fixes:
   it aborted on an assertion or, in a release build, generated a
   descriptor with wrong references. Debug builds also aborted for member
   id table entries beyond instruction 32767, which work.
+* ``idlc`` reports an error for IDL with a key that needs more
+  instructions than it can generate, where it freed the memory for the
+  keys twice and could crash.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------
