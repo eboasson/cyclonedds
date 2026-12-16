@@ -851,6 +851,12 @@ Noteworthy bug fixes:
   They had the size and alignment of a 16-bit integer, so that the
   serializer read and wrote beyond these members, and beyond the sample if
   one was at its end.
+* Samples of a final type that ends with a struct member whose type also
+  occurs earlier in the topic type, such as ``struct S { P p; Q q; }`` with
+  ``struct Q { P a; P b; }``, are now written and read in full. The writer
+  and reader copy such samples as a block of memory, but left the members
+  of that type out of the size of the block, so that their values were
+  lost. Debug builds aborted on an assertion.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

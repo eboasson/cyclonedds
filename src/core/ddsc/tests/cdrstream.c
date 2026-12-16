@@ -1370,7 +1370,8 @@ CU_Test (ddsc_cdrstream, check_optimize)
     { D(t27),   16,    0, "inheritance, base members before derived type members, xcdr2 has 4 byte alignment for long long" },
     { D(t28),    0,    0, "array of booleans" },
     { D(t29),    0,    0, "boolean in extended struct" },
-    { D(t30),    0,    0, "boolean in base struct" }
+    { D(t30),    0,    0, "boolean in base struct" },
+    { D(t31),   24,   24, "nested struct reached by a backward jump" }
   };
 
   for (uint32_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
@@ -1387,6 +1388,110 @@ CU_Test (ddsc_cdrstream, check_optimize)
 }
 #undef D
 
+
+/* A nested struct of which the ops were emitted for an earlier member is
+   reached by a backward jump, and is as much part of the copied sample as
+   one reached by a forward jump: the bytes written by copying and those
+   written by following the ops must be the same, and read back the same */
+CU_Test (ddsc_cdrstream, check_optimize_backward_jump)
+{
+  static const CdrStreamOptimize_t31 sample = { .p = { 1, 2 }, .s = { .a = { 3, 4 }, .b = { 5, 6 } } };
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  struct dds_cdrstream_desc desc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, &CdrStreamOptimize_t31_desc), DDS_RETCODE_OK);
+  const size_t opt[2] = { dds_stream_check_optimize (&desc, XCDR1), dds_stream_check_optimize (&desc, XCDR2) };
+  CU_ASSERT_EQ (opt[0], sizeof (sample));
+  CU_ASSERT_EQ (opt[1], sizeof (sample));
+  for (int v = 0; v < 2; v++)
+  {
+    const enum dds_cdr_enc_version xcdrv = v ? XCDR2 : XCDR1;
+    dds_ostream_t os[2];
+    for (int copy = 0; copy < 2; copy++)
+    {
+      desc.opt_size_xcdr1 = copy ? opt[0] : 0;
+      desc.opt_size_xcdr2 = copy ? opt[1] : 0;
+      dds_ostream_init (&os[copy], a, 0, xcdrv);
+      CU_ASSERT_FATAL (dds_stream_write_sample (&os[copy], a, &sample, &desc));
+      CU_ASSERT_EQ (os[copy].m_index, sizeof (sample));
+      CdrStreamOptimize_t31 read;
+      memset (&read, 0xff, sizeof (read));
+      dds_istream_t is;
+      dds_istream_init_well_formed (&is, os[copy].m_index, os[copy].m_buffer, xcdrv);
+      dds_stream_read_sample (&is, &read, a, &desc);
+      CU_ASSERT_EQ (is.m_index, os[copy].m_index);
+      CU_ASSERT_MEMEQ (&read, sizeof (read), &sample, sizeof (sample));
+      dds_istream_fini (&is);
+    }
+    CU_ASSERT_MEMEQ (os[0].m_buffer, os[0].m_index, os[1].m_buffer, os[1].m_index);
+    dds_ostream_fini (&os[0], a);
+    dds_ostream_fini (&os[1], a);
+  }
+  dds_cdrstream_desc_fini (&desc, a);
+}
+
+/* Copying memory is limited to nesting through at most 100 backward jumps,
+   which only a malformed descriptor that has a struct inside itself takes
+   without end, but forward jumps do not count: xN of final structs xk {
+   int32 v; x(k-1) n; } for 0 < k <= N, with x0 { int32 v; }, is copied for
+   any depth */
+CU_Test (ddsc_cdrstream, check_optimize_depth)
+{
+  enum { N = 150 };
+  uint32_t ops[6 * N + 3], *op = ops;
+  for (uint32_t k = N; k > 0; k--)
+  {
+    *op++ = DDS_OP_ADR | DDS_OP_TYPE_4BY;
+    *op++ = 0;
+    *op++ = DDS_OP_ADR | DDS_OP_TYPE_EXT;
+    *op++ = 4;
+    *op++ = (3u << 16) | 4u;
+    *op++ = DDS_OP_RTS;
+  }
+  *op++ = DDS_OP_ADR | DDS_OP_TYPE_4BY;
+  *op++ = 0;
+  *op++ = DDS_OP_RTS;
+  struct dds_cdrstream_desc desc;
+  memset (&desc, 0, sizeof (desc));
+  desc.size = 4 * (N + 1);
+  desc.align = 4;
+  desc.ops.ops = ops;
+  desc.ops.nops = sizeof (ops) / sizeof (ops[0]);
+  CU_ASSERT_EQ (dds_stream_check_optimize (&desc, XCDR1), desc.size);
+  CU_ASSERT_EQ (dds_stream_check_optimize (&desc, XCDR2), desc.size);
+
+  /* A struct inside itself, through a backward jump to the struct */
+  static const uint32_t cycle[] = {
+    DDS_OP_ADR | DDS_OP_TYPE_4BY, 0,
+    DDS_OP_ADR | DDS_OP_TYPE_EXT, 4, (3u << 16) | (uint16_t) -2,
+    DDS_OP_RTS
+  };
+  desc.size = 8;
+  desc.ops.ops = (uint32_t *) cycle;
+  desc.ops.nops = sizeof (cycle) / sizeof (cycle[0]);
+  CU_ASSERT_EQ (dds_stream_check_optimize (&desc, XCDR1), 0);
+  CU_ASSERT_EQ (dds_stream_check_optimize (&desc, XCDR2), 0);
+
+  /* A cycle of K structs s_k { int32 v; s_(k+1) n; } joined by forward
+     jumps, of which the last one jumps back to s_0. Going round it over and
+     over before noticing would overflow the stack. */
+  enum { K = 1000 };
+  uint32_t *fwd = ddsrt_malloc ((6 * K) * sizeof (*fwd));
+  op = fwd;
+  for (uint32_t k = 0; k < K; k++)
+  {
+    *op++ = DDS_OP_ADR | DDS_OP_TYPE_4BY;
+    *op++ = 0;
+    *op++ = DDS_OP_ADR | DDS_OP_TYPE_EXT;
+    *op++ = 4;
+    *op++ = (3u << 16) | (k + 1 < K ? 4u : (uint16_t) -(int32_t) (6 * k + 2));
+    *op++ = DDS_OP_RTS;
+  }
+  desc.ops.ops = fwd;
+  desc.ops.nops = 6 * K;
+  CU_ASSERT_EQ (dds_stream_check_optimize (&desc, XCDR1), 0);
+  CU_ASSERT_EQ (dds_stream_check_optimize (&desc, XCDR2), 0);
+  ddsrt_free (fwd);
+}
 
 static bool write_with_opt_size (struct dds_cdrstream_desc *desc, const void *sample, enum dds_cdr_enc_version xcdr_version)
 {

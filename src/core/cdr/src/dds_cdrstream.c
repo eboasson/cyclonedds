@@ -1416,8 +1416,77 @@ static bool check_optimize_array_of_prim_arrays (const uint32_t *ops, bool conta
   return true;
 }
 
+/* The structs being checked, from the innermost outward. A struct cannot
+   contain itself without an external member in between, which is never
+   copied, but a malformed descriptor can, and checking it would then
+   recurse without end. Such a cycle includes a backward jump, because
+   forward jumps cannot form one, and going round it a second time takes
+   that jump to a struct that is still being checked. */
+struct check_optimize_path {
+  const uint32_t *ops;
+  const struct check_optimize_path *parent;
+};
+
+static bool check_optimize_on_path (const struct check_optimize_path *path, const uint32_t *ops)
+{
+  for (; path != NULL; path = path->parent)
+    if (path->ops == ops)
+      return true;
+  return false;
+}
+
+/* The outcome of checking a nested struct, which depends only on its ops,
+   whether it is contained (see check_optimize_enum_may_be_contained) and on
+   where it starts in the data relative to where it starts in memory and to
+   the largest alignment (8). Remembering it means a struct used for several
+   members is checked a few times rather than once for each member it ends up
+   in, which for structs nested in structs used more than once grows
+   exponentially with the depth of nesting. */
+struct check_optimize_visit {
+  const uint32_t *ops;
+  uint32_t ctx;   /* contained, offset in memory modulo 8 */
+  uint32_t start; /* offset in the data minus offset in memory at the start */
+  uint32_t end;   /* the same at the end, if ok */
+  bool ok;
+};
+
+static uint32_t check_optimize_visit_hash (const void *v)
+{
+  const struct check_optimize_visit *a = v;
+  return ddsrt_mh3 (&a->ops, sizeof (a->ops), a->ctx ^ (a->start << 4));
+}
+
+static bool check_optimize_visit_equal (const void *va, const void *vb)
+{
+  const struct check_optimize_visit *a = va, *b = vb;
+  return a->ops == b->ops && a->ctx == b->ctx && a->start == b->start;
+}
+
 ddsrt_nonnull_all
-static uint32_t dds_stream_check_optimize1 (const struct dds_cdrstream_desc *desc, enum dds_cdr_enc_version xcdr_version, const uint32_t *ops, uint32_t off, uint32_t member_offs, bool contained)
+static uint32_t dds_stream_check_optimize1 (const struct dds_cdrstream_desc *desc, enum dds_cdr_enc_version xcdr_version, const uint32_t *ops, uint32_t off, uint32_t member_offs, bool contained, const struct check_optimize_path *path, struct ddsrt_ehh **visits);
+
+ddsrt_nonnull_all
+static uint32_t dds_stream_check_optimize_nested (const struct dds_cdrstream_desc *desc, enum dds_cdr_enc_version xcdr_version, const uint32_t *ops, uint32_t off, uint32_t member_offs, bool contained, const struct check_optimize_path *path, struct ddsrt_ehh **visits)
+{
+  /* Offsets wrap around consistently, so unsigned differences suffice */
+  struct check_optimize_visit visit = {
+    .ops = ops, .ctx = ((member_offs % 8) << 1) | (uint32_t) contained, .start = off - member_offs
+  };
+  if (*visits == NULL)
+    *visits = ddsrt_ehh_new (sizeof (struct check_optimize_visit), 8, check_optimize_visit_hash, check_optimize_visit_equal);
+  const struct check_optimize_visit *prior = ddsrt_ehh_lookup (*visits, &visit);
+  if (prior != NULL)
+    return prior->ok ? member_offs + prior->end : 0;
+  const struct check_optimize_path nested_path = { .ops = ops, .parent = path };
+  off = dds_stream_check_optimize1 (desc, xcdr_version, ops, off, member_offs, contained, &nested_path, visits);
+  visit.ok = (off != 0);
+  visit.end = off - member_offs;
+  (void) ddsrt_ehh_add (*visits, &visit);
+  return off;
+}
+
+ddsrt_nonnull_all
+static uint32_t dds_stream_check_optimize1 (const struct dds_cdrstream_desc *desc, enum dds_cdr_enc_version xcdr_version, const uint32_t *ops, uint32_t off, uint32_t member_offs, bool contained, const struct check_optimize_path *path, struct ddsrt_ehh **visits)
 {
   uint32_t insn;
   while ((insn = *ops) != DDS_OP_RTS)
@@ -1503,10 +1572,15 @@ static uint32_t dds_stream_check_optimize1 (const struct dds_cdrstream_desc *des
         }
         break;
       case DDS_SOP_VAL_EXT: {
+        /* The nested struct is part of the sample also when its ops were
+           emitted for an earlier member and are reached by a backward jump,
+           unless the struct is inside itself (see check_optimize_path) */
         const uint32_t *jsr_ops = ops + DDS_OP_ADR_JSR (ops[2]);
         const uint32_t jmp = DDS_OP_ADR_JMP (ops[2]);
-        if (DDS_OP_ADR_JSR (ops[2]) > 0)
-          off = dds_stream_check_optimize1 (desc, xcdr_version, jsr_ops, off, member_offs + ops[1], contained || tryconstruct_mode (insn, false) == TC_USE_DEFAULT);
+        const bool backward = DDS_OP_ADR_JSR (ops[2]) <= 0;
+        if (backward && check_optimize_on_path (path, jsr_ops))
+          return 0;
+        off = dds_stream_check_optimize_nested (desc, xcdr_version, jsr_ops, off, member_offs + ops[1], contained || tryconstruct_mode (insn, false) == TC_USE_DEFAULT, path, visits);
         ops += jmp ? jmp : 3;
         break;
       }
@@ -1531,7 +1605,11 @@ size_t dds_stream_check_optimize (const struct dds_cdrstream_desc *desc, enum dd
 {
   if (desc->member_ids.enum_value_sets != NULL)
     return 0;
-  size_t opt_size = dds_stream_check_optimize1 (desc, xcdr_version, desc->ops.ops, 0, 0, false);
+  struct ddsrt_ehh *visits = NULL;
+  const struct check_optimize_path path = { .ops = desc->ops.ops, .parent = NULL };
+  const size_t opt_size = dds_stream_check_optimize1 (desc, xcdr_version, desc->ops.ops, 0, 0, false, &path, &visits);
+  if (visits)
+    ddsrt_ehh_free (visits);
   // off < desc can occur if desc->size includes "trailing" padding
   assert (opt_size <= desc->size);
   return opt_size;

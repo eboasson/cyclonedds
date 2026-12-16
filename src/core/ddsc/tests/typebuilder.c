@@ -1265,6 +1265,63 @@ CU_Test (ddsc_typebuilder, recursive_pointer_layout, .init = typebuilder_init, .
   dds_dynamic_type_unref (&link);
 }
 
+/* Creates final structs x0 { octet v; } and xk { x(k-1) a, b; } for 0 < k <= n,
+   in which following the members of xn visits 2^n octets */
+static void create_shared_nested_structs (dds_dynamic_type_t *level, int n)
+{
+  level[0] = dds_dynamic_type_create (g_participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "x0" });
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&level[0], DDS_DYNAMIC_TYPE_EXT_FINAL), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&level[0], DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_UINT8, "v")), DDS_RETCODE_OK);
+  for (int k = 1; k <= n; k++)
+  {
+    char name[8];
+    (void) snprintf (name, sizeof (name), "x%d", k);
+    level[k] = dds_dynamic_type_create (g_participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = name });
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&level[k], DDS_DYNAMIC_TYPE_EXT_FINAL), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&level[k], DDS_DYNAMIC_MEMBER (dds_dynamic_type_ref (&level[k - 1]), "a")), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&level[k], DDS_DYNAMIC_MEMBER (dds_dynamic_type_ref (&level[k - 1]), "b")), DDS_RETCODE_OK);
+  }
+}
+
+/* The type has a member of every level, so the members of a level jump back
+   to the ops of the level below. Checking whether a sample can be copied as
+   a block of memory would take 2^29 steps if a nested struct were checked
+   once for each member it ends up in. */
+CU_Test (ddsc_typebuilder, check_optimize_shared_nested_structs, .init = typebuilder_init, .fini = typebuilder_fini)
+{
+  enum { N = 28 };
+  dds_dynamic_type_t level[N + 1];
+  create_shared_nested_structs (level, N);
+  dds_dynamic_type_t dtype = dds_dynamic_type_create (g_participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "t" });
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&dtype, DDS_DYNAMIC_TYPE_EXT_FINAL), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&dtype, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_INT32, "first")), DDS_RETCODE_OK);
+  for (int k = 0; k <= N; k++)
+  {
+    char name[8];
+    (void) snprintf (name, sizeof (name), "m%d", k);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&dtype, DDS_DYNAMIC_MEMBER (dds_dynamic_type_ref (&level[k]), name)), DDS_RETCODE_OK);
+  }
+  dds_typeinfo_t *type_info;
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_register (&dtype, &type_info), DDS_RETCODE_OK);
+  dds_topic_descriptor_t *desc;
+  CU_ASSERT_EQ_FATAL (dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, g_participant, type_info, 0, &desc), DDS_RETCODE_OK);
+  /* An int32, then 2^29 - 1 octets */
+  const uint32_t size = 4 + (UINT32_C (1) << (N + 1)) - 1;
+  CU_ASSERT_EQ (desc->m_size, size + 1);
+  struct dds_cdrstream_desc cdrstream_desc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&cdrstream_desc, desc), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (dds_stream_check_optimize (&cdrstream_desc, DDSI_RTPS_CDR_ENC_VERSION_1), size);
+  CU_ASSERT_EQ (dds_stream_check_optimize (&cdrstream_desc, DDSI_RTPS_CDR_ENC_VERSION_2), size);
+  dds_cdrstream_desc_fini (&cdrstream_desc, &dds_cdrstream_default_allocator);
+  const dds_entity_t topic = dds_create_topic (g_participant, desc, "check_optimize_shared_nested_structs", NULL, NULL);
+  CU_ASSERT_GT (topic, 0);
+  dds_delete_topic_descriptor (desc);
+  dds_free_typeinfo (type_info);
+  dds_dynamic_type_unref (&dtype);
+  for (int k = 0; k <= N; k++)
+    dds_dynamic_type_unref (&level[k]);
+}
+
 CU_Test (ddsc_typebuilder, external_float128_layout, .init = typebuilder_init, .fini = typebuilder_fini)
 {
   /* IDLC does not map FLOAT128 to C, but an external member occupies a pointer. */

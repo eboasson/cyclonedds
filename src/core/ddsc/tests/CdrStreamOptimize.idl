@@ -96,6 +96,12 @@ module CdrStreamOptimize {
 
   @nested @final struct b30 { boolean b1; };
   @final struct t30 : b30 { long f1; };
+
+  // p31's ops are emitted once, for t31.p, and the members of s31 jump back
+  // to them
+  @nested @final struct p31 { long x; long y; };
+  @nested @final struct s31 { p31 a; p31 b; };
+  @final struct t31 { p31 p; s31 s; };
 };
 
 // Copying the memory of a sample would bypass the writer's refusal of bits
