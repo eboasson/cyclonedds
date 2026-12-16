@@ -424,7 +424,16 @@ public:
   explicit Runtime(bool allow_recursive_types)
   {
     ddsi_iid_init();
-    ddsi_thread_states_init();
+    // The thread states outlive the inputs: initializing them gives this
+    // thread a slot with a cleanup handler that only goes away when the
+    // thread terminates, and libFuzzer stops checking for leaks when an
+    // input leaves memory allocated
+    static bool thread_states_initialized = false;
+    if (!thread_states_initialized)
+    {
+      ddsi_thread_states_init();
+      thread_states_initialized = true;
+    }
 
     thrst_ = ddsi_lookup_thread_state();
     assert(thrst_->state == DDSI_THREAD_STATE_LAZILY_CREATED);
@@ -446,8 +455,8 @@ public:
   {
     ddsi_fini(&gv_);
     ddsi_config_domain_fini(&gv_, g_cfgst);
+    ddsrt_atomic_stvoidp(&thrst_->gv, nullptr);
     thrst_->state = DDSI_THREAD_STATE_LAZILY_CREATED;
-    ddsi_thread_states_fini();
     ddsi_iid_fini();
   }
 
