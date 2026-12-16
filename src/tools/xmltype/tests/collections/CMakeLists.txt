@@ -53,9 +53,10 @@ set(primitive Collections::NestedPrimitive/Collections::NestedPrimitiveShort)
 xmltype_case(collection_nested_primitive_bounds_ignored -e nested-primitive.xml primitive.xml ${primitive} nested-primitive.xml)
 xmltype_case(collection_nested_primitive_bounds_checked TCE 01001 -q type-consistency primitive.xml ${primitive})
 
-# Appendable elements are delimited only in XCDR2. When XCDR1 topic creation
-# is supported the equivalent control must deliver and the changed types must
-# report incompatibility. Otherwise the XCDR1 experiment is skipped.
+# Appendable elements are delimited only in XCDR2. XCDR1 has nothing that
+# marks the end of an appendable element of a collection, so it cannot
+# encode these types, and topic creation must refuse it, also for the
+# identical-type control.
 function(collection_appendable name type expected input)
   set(ext_arg -E XMLTYPE_EXTENSIBILITY=appendable)
   set(args -e ${expected} ${types} ${type} ${input})
@@ -63,8 +64,7 @@ function(collection_appendable name type expected input)
   if(type MATCHES "/")
     set(args -q type-consistency ${types} ${type})
   endif()
-  xmltype_case(collection_${name} XCDR 1 ${ext_arg} ${args})
-  set_tests_properties(xmltype_collection_${name}_xcdr1 PROPERTIES SKIP_RETURN_CODE 77)
+  xmltype_expect_unavailable(collection_${name} 1 ${ext_arg} ${args})
 endfunction()
 
 collection_appendable(seq_appendable_added Collections::SeqAdded/Collections::SeqBase flat.xml flat-added.xml)

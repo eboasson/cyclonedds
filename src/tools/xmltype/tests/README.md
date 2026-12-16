@@ -116,10 +116,11 @@ which leaves out member names that the reader ignores when it compares
 minimal identifiers, so with `Compatibility/StrictAssignability` the pair
 reports type inconsistency.
 
-Cyclone currently excludes XCDR1 for collections of appendable structs,
-including an identical-type control. Only those XCDR1 tests treat exit
-status 77 as a CTest skip. If topic creation becomes supported, the
-control must deliver and the evolved pairs must report type inconsistency.
+XCDR1 cannot encode collections of appendable structs: nothing marks the
+end of an element, so a reader with another element type could not find
+the next one. Topic creation refuses XCDR1 for these types, including an
+identical-type control, and the XCDR1 tests check that xmltype reports the
+representation as unavailable.
 
 Run this experiment with
 `ctest --test-dir build -R '^xmltype_collection_' --output-on-failure`.
