@@ -931,6 +931,13 @@ Noteworthy bug fixes:
   through external members, which has infinitely many key fields, now
   gives ``DDS_RETCODE_BAD_PARAMETER`` where collecting them overflowed the
   stack.
+* ``idlc`` reports an error for IDL of which the topic descriptor needs a
+  reference from the instructions of one type to those of another that is
+  longer than 32767 instructions, or a reference from the member id table
+  or enum value metadata to an instruction beyond instruction 65535, where
+  it aborted on an assertion or, in a release build, generated a
+  descriptor with wrong references. Debug builds also aborted for member
+  id table entries beyond instruction 32767, which work.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

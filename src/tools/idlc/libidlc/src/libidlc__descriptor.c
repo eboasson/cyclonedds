@@ -1219,7 +1219,7 @@ close_mutable_member(
 
 static idl_retcode_t
 stash_member_id(
-  const idl_pstate_t *pstate, struct instructions *instructions, uint32_t index, int16_t offs, const char *type, const char *member)
+  const idl_pstate_t *pstate, struct instructions *instructions, uint32_t index, uint16_t offs, const char *type, const char *member)
 {
   struct instruction inst = { MEMBER_ID, { .member_id = { .addr_offs = offs, .type = type, .member = member } } };
   return stash_instruction(pstate, instructions, index, &inst);
@@ -1236,9 +1236,12 @@ add_member_id_entry(
   assert(mid->ctype->offset <= INT32_MAX);
   assert(mid->ctype->offset < (uint32_t) (INT32_MAX - mid->rel_offs));
   int32_t offs = ((int32_t)mid->ctype->offset + mid->rel_offs);
-  assert(offs >= INT16_MIN);
-  assert(offs <= INT16_MAX);
-  if ((ret = stash_member_id(pstate, &descriptor->member_ids, nop, (int16_t) offs, mid->type, mid->member)) ||
+  /* the member id table holds the unsigned 16-bit index of the instruction */
+  if (offs < 0 || offs > UINT16_MAX) {
+    idl_error(pstate, idl_location(mid->ctype->node), "Member '%s.%s' needs an entry in the member id table, which cannot refer to its instruction beyond instruction %d", mid->type, mid->member, UINT16_MAX);
+    return IDL_RETCODE_OUT_OF_RANGE;
+  }
+  if ((ret = stash_member_id(pstate, &descriptor->member_ids, nop, (uint16_t) offs, mid->type, mid->member)) ||
       (ret = stash_single(pstate, &descriptor->member_ids, nop, mid->value)))
     return ret;
   return IDL_RETCODE_OK;
@@ -1370,9 +1373,8 @@ static idl_retcode_t emit_enum_value_set (const idl_pstate_t *pstate, struct des
 
 static uint32_t enum_metadata_offset (const struct constructed_type_enummeta *em)
 {
-  const uint32_t rel_offs = (uint32_t) em->rel_offs;
-  assert (em->rel_offs >= 0 && em->ctype->offset <= UINT16_MAX - rel_offs);
-  return em->ctype->offset + rel_offs;
+  assert (em->rel_offs >= 0);
+  return em->ctype->offset + (uint32_t) em->rel_offs;
 }
 
 static void order_enum_metadata (struct descriptor *descriptor)
@@ -1431,6 +1433,13 @@ static idl_retcode_t add_enum_metadata_entries (const idl_pstate_t *pstate, stru
   {
     struct enum_value_set_id *set = find_enum_value_set_id (sets, em->type);
     assert (set != NULL);
+    /* the enum value map holds the unsigned 16-bit index of the instruction */
+    if (enum_metadata_offset (em) > UINT16_MAX)
+    {
+      idl_error (pstate, idl_location (em->ctype->node), "Enum '%s' needs value metadata, which cannot refer to its instruction beyond instruction %d", idl_identifier (em->type), UINT16_MAX);
+      free_enum_value_set_ids (sets);
+      return IDL_RETCODE_OUT_OF_RANGE;
+    }
     if ((ret = stash_opcode (pstate, &descriptor->member_ids, nop, DDS_OP_EVM | enum_metadata_offset (em), 0u)) < 0 ||
         (ret = stash_single (pstate, &descriptor->member_ids, nop, set->setid)) < 0)
     {
@@ -3749,10 +3758,13 @@ static void order_mutable_bases(struct descriptor *descriptor)
 }
 
 static idl_retcode_t
-resolve_offsets(struct descriptor *descriptor)
+resolve_offsets(const idl_pstate_t *pstate, struct descriptor *descriptor)
 {
   order_mutable_bases(descriptor);
-  /* set instruction offset for each type in descriptor */
+  /* set instruction offset for each type in descriptor: each type has fewer
+     than INT16_MAX instructions, but together they can have more, and then
+     the signed 16-bit offsets in the instructions of one type can be too
+     small to refer to those of another */
   {
     uint32_t offs = 0;
     for (struct constructed_type *ctype = descriptor->constructed_types; ctype; ctype = ctype->next) {
@@ -3773,8 +3785,10 @@ resolve_offsets(struct descriptor *descriptor)
         assert (ctype1);
         assert(ctype1->offset <= INT32_MAX);
         int32_t offs = (int32_t)ctype1->offset - ((int32_t)ctype->offset + inst->data.inst_offset.addr_offs);
-        assert(offs >= INT16_MIN);
-        assert(offs <= INT16_MAX);
+        if (offs < INT16_MIN || offs > INT16_MAX) {
+          idl_error(pstate, idl_location(ctype->node), "Serializer instructions of type '%s' refer to those of type '%s' more than the maximum of %d instructions away", idl_identifier(ctype->node), idl_identifier(ctype1->node), INT16_MAX);
+          return IDL_RETCODE_OUT_OF_RANGE;
+        }
         inst->data.inst_offset.elem_offs = (int16_t)offs;
       }
     }
@@ -4016,7 +4030,7 @@ generate_descriptor_impl_opts(
     }
     goto err;
   }
-  if ((ret = resolve_offsets(descriptor)) < 0)
+  if ((ret = resolve_offsets(pstate, descriptor)) < 0)
     goto err;
   struct constructed_type_key *ctype_keys;
   struct constructed_type *ctype = find_ctype(descriptor, descriptor->topic);

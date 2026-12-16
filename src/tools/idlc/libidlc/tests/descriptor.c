@@ -379,7 +379,6 @@ CU_Test(idlc_descriptor, mutable_union_member_ids)
     if (mid->type != MEMBER_ID)
       continue;
     CU_ASSERT_EQ_FATAL (descriptor.member_ids.table[n + 1].type, SINGLE);
-    CU_ASSERT_FATAL (mid->data.member_id.addr_offs >= 0);
     CU_ASSERT_LT_FATAL ((uint32_t) mid->data.member_id.addr_offs, ctype->instructions.count);
     CU_ASSERT_EQ_FATAL (ctype->instructions.table[mid->data.member_id.addr_offs].type, OPCODE);
     CU_ASSERT_EQ_FATAL (DDS_OP (ctype->instructions.table[mid->data.member_id.addr_offs].data.opcode.code), DDS_OP_JEQ4);
@@ -623,6 +622,119 @@ CU_Test(idlc_descriptor, union_wchar_discriminator)
     if (ret == IDL_RETCODE_OK)
       descriptor_fini (&descriptor);
     idl_delete_pstate (pstate);
+  }
+}
+
+/* Appends "@nested @final struct NAME { sequence<...<long>...> m0; ...
+   LAST };" to IDL, with 200 members of 10 nested sequences, of which the
+   instructions number 48 for each member */
+static void append_many_instructions_struct (char **idl, size_t *len, const char *name, const char *last)
+{
+  const size_t end = *len + strlen (name) + strlen (last) + 64 + 200 * 128;
+  *idl = realloc (*idl, end);
+  CU_ASSERT_NEQ_FATAL (*idl, NULL);
+  *len += (size_t) snprintf (*idl + *len, end - *len, "@nested @final struct %s { ", name);
+  for (uint32_t i = 0; i < 200; i++)
+  {
+    for (uint32_t k = 0; k < 10; k++)
+      *len += (size_t) snprintf (*idl + *len, end - *len, "sequence<");
+    *len += (size_t) snprintf (*idl + *len, end - *len, "long");
+    for (uint32_t k = 0; k < 10; k++)
+      *len += (size_t) snprintf (*idl + *len, end - *len, ">");
+    *len += (size_t) snprintf (*idl + *len, end - *len, " m%"PRIu32"; ", i);
+  }
+  *len += (size_t) snprintf (*idl + *len, end - *len, "%s }; ", last);
+  CU_ASSERT_LT_FATAL (*len, end);
+}
+
+/* The instructions of a type refer to those of other types with signed 16-bit
+   offsets, and the member id table and the enum value metadata to the
+   instructions with unsigned 16-bit indices: other references are refused,
+   rather than abort on an assertion or give an offset that is cut off. The
+   instructions can number more than 65535 in all. */
+CU_Test(idlc_descriptor, far_instructions, .timeout = 180)
+{
+  static const struct {
+    uint32_t nstructs; /* s0 .. s(n-1) */
+    const char *last; /* last member of the last struct */
+    const char *idl; /* following the structs */
+    idl_retcode_t ret;
+    bool mid; /* the member id table refers to the optional member z */
+  } tests[] = {
+    /* more than 32767 instructions, but no reference spans more than 32767 */
+    { 4, "", "@topic @final struct top { s0 a; s1 b; s2 c; s3 d; };", IDL_RETCODE_OK, false },
+    /* the member id table refers to the optional member at the end of s3,
+       beyond instruction 32767 */
+    { 4, "@optional long z;", "@topic @final struct top { s0 a; s1 b; s2 c; s3 d; };", IDL_RETCODE_OK, true },
+    /* the jump to x spans all four structs */
+    { 4, "", "@nested @final struct x { long z; }; @topic @final struct top { s0 a; s1 b; s2 c; s3 d; x e; };", IDL_RETCODE_OUT_OF_RANGE, false },
+    /* more than 65535 instructions in a chain of structs, with short jumps */
+    { 7, "",
+      "@nested @final struct t6 { s6 a; }; @nested @final struct t5 { s5 a; t6 b; }; @nested @final struct t4 { s4 a; t5 b; }; "
+      "@nested @final struct t3 { s3 a; t4 b; }; @nested @final struct t2 { s2 a; t3 b; }; @nested @final struct t1 { s1 a; t2 b; }; "
+      "@topic @final struct top { s0 a; t1 b; };", IDL_RETCODE_OK, false },
+    /* and then an optional member beyond instruction 65535 */
+    { 7, "@optional long z;",
+      "@nested @final struct t6 { s6 a; }; @nested @final struct t5 { s5 a; t6 b; }; @nested @final struct t4 { s4 a; t5 b; }; "
+      "@nested @final struct t3 { s3 a; t4 b; }; @nested @final struct t2 { s2 a; t3 b; }; @nested @final struct t1 { s1 a; t2 b; }; "
+      "@topic @final struct top { s0 a; t1 b; };", IDL_RETCODE_OUT_OF_RANGE, false },
+    /* or an enum with value metadata */
+    { 7, "e z;",
+      "@nested @final struct t6 { s6 a; }; @nested @final struct t5 { s5 a; t6 b; }; @nested @final struct t4 { s4 a; t5 b; }; "
+      "@nested @final struct t3 { s3 a; t4 b; }; @nested @final struct t2 { s2 a; t3 b; }; @nested @final struct t1 { s1 a; t2 b; }; "
+      "@topic @final struct top { s0 a; t1 b; };", IDL_RETCODE_OUT_OF_RANGE, false }
+  };
+  uint32_t flags = IDL_FLAG_EXTENDED_DATA_TYPES |
+                   IDL_FLAG_ANONYMOUS_TYPES |
+                   IDL_FLAG_ANNOTATIONS;
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++) {
+    static const char enum_idl[] = "enum e { @value(1) e1, @value(3) e3 }; ";
+    char *idl = strdup (enum_idl);
+    CU_ASSERT_NEQ_FATAL (idl, NULL);
+    size_t len = strlen (idl);
+    for (uint32_t k = 0; k < tests[i].nstructs; k++)
+    {
+      char name[8];
+      (void) snprintf (name, sizeof (name), "s%"PRIu32, k);
+      append_many_instructions_struct (&idl, &len, name, k + 1 == tests[i].nstructs ? tests[i].last : "");
+    }
+    idl = realloc (idl, len + strlen (tests[i].idl) + 1);
+    CU_ASSERT_NEQ_FATAL (idl, NULL);
+    memcpy (idl + len, tests[i].idl, strlen (tests[i].idl) + 1);
+    printf ("running test %zu: %s\n", i, tests[i].idl);
+    idl_pstate_t *pstate = NULL;
+    struct descriptor descriptor;
+    idl_retcode_t ret = idl_create_pstate (flags, NULL, &pstate);
+    CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
+    memset (&descriptor, 0, sizeof (descriptor));
+    ret = generate_test_descriptor (pstate, idl, &descriptor);
+    CU_ASSERT_EQ (ret, tests[i].ret);
+    if (ret == IDL_RETCODE_OK)
+    {
+      uint32_t ninsn = 0;
+      for (struct constructed_type *ctype = descriptor.constructed_types; ctype; ctype = ctype->next)
+        ninsn += ctype->instructions.count;
+      CU_ASSERT_GT (ninsn, tests[i].nstructs > 4 ? UINT16_MAX : INT16_MAX);
+      if (tests[i].mid)
+      {
+        /* the index is that of the instruction for z in the last struct */
+        CU_ASSERT_EQ_FATAL (descriptor.member_ids.table[0].type, MEMBER_ID);
+        const uint32_t mid = descriptor.member_ids.table[0].data.member_id.addr_offs;
+        CU_ASSERT_GT (mid, INT16_MAX);
+        const struct constructed_type *ctype = descriptor.constructed_types;
+        while (ctype && !(ctype->offset <= mid && mid < ctype->offset + ctype->instructions.count))
+          ctype = ctype->next;
+        CU_ASSERT_NEQ_FATAL (ctype, NULL);
+        CU_ASSERT_STREQ (idl_identifier (ctype->node), "s3");
+        const struct instruction *inst = &ctype->instructions.table[mid - ctype->offset];
+        CU_ASSERT_EQ_FATAL (inst->type, OPCODE);
+        CU_ASSERT_EQ (DDS_OP (inst->data.opcode.code), DDS_OP_ADR);
+        CU_ASSERT_NEQ (inst->data.opcode.code & DDS_OP_FLAG_OPT, 0);
+      }
+      descriptor_fini (&descriptor);
+    }
+    idl_delete_pstate (pstate);
+    free (idl);
   }
 }
 

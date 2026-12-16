@@ -84,7 +84,7 @@ struct instruction {
       uint32_t order; /**< in xcdr2 the member id is used for ordening keys */
     } key_offset_val;
     struct {
-      int16_t addr_offs;
+      uint16_t addr_offs;
       const char *type;
       const char *member;
     } member_id;
