@@ -1085,7 +1085,12 @@ static dds_return_t typebuilder_add_type_metadata (struct typebuilder_data *tbd,
           ret = DDS_RETCODE_OUT_OF_RESOURCES;
           goto err;
         }
-        typebuilder_dep_types_append (&tbd->dep_types, aggrtype);
+        if (typebuilder_dep_types_append (&tbd->dep_types, aggrtype) == NULL)
+        {
+          ddsrt_free (aggrtype);
+          ret = DDS_RETCODE_OUT_OF_RESOURCES;
+          goto err;
+        }
         if ((ret = typebuilder_add_aggrtype (tbd, aggrtype, type)) != DDS_RETCODE_OK)
           return ret;
       }
@@ -1325,14 +1330,12 @@ static dds_return_t push_op_impl (struct typebuilder_ops *ops, uint32_t op, uint
   while (index >= ops->maximum)
   {
     assert (UINT16_MAX - OPS_CHUNK_SZ > ops->maximum);
-    ops->maximum += OPS_CHUNK_SZ;
-    uint32_t *tmp = ddsrt_realloc (ops->ops, sizeof (*tmp) * ops->maximum);
+    const uint32_t maximum = ops->maximum + OPS_CHUNK_SZ;
+    uint32_t *tmp = ddsrt_realloc (ops->ops, sizeof (*tmp) * maximum);
     if (!tmp)
-    {
-      typebuilder_ops_fini (ops);
       return DDS_RETCODE_OUT_OF_RESOURCES;
-    }
     ops->ops = tmp;
+    ops->maximum = maximum;
   }
   ops->ops[index] = op;
   ops->n_ops++;
@@ -2404,10 +2407,12 @@ static char *typebuilder_get_keys_make_name (const struct typebuilder_key *key)
   return name;
 }
 
+/* On failure, *key_desc is what is to be freed: an array of n_keys entries
+   of which the names are allocated or a null pointer, or a null pointer */
 static dds_return_t typebuilder_get_keys_build_descriptor (const struct typebuilder_data *tbd, struct typebuilder_key **keys_by_id, struct dds_key_descriptor **key_desc)
 {
   // build key descriptor list (keys sorted by member id)
-  if (!(*key_desc = ddsrt_malloc (tbd->n_keys * sizeof (**key_desc))))
+  if (!(*key_desc = ddsrt_calloc (tbd->n_keys, sizeof (**key_desc))))
     return DDS_RETCODE_OUT_OF_RESOURCES;
   for (uint32_t k = 0; k < tbd->n_keys; k++)
   {
@@ -2418,12 +2423,7 @@ static dds_return_t typebuilder_get_keys_build_descriptor (const struct typebuil
       .m_idx = key->key_index
     };
     if (!(*key_desc)[k].m_name)
-    {
-      for (uint32_t i = 0; i < k; i++)
-        ddsrt_free ((char *) (*key_desc)[i].m_name); // cast const away, inherited from ye olden days
-      ddsrt_free (*key_desc);
       return DDS_RETCODE_OUT_OF_RESOURCES;
-    }
   }
   return DDS_RETCODE_OK;
 }
@@ -2626,7 +2626,8 @@ static dds_return_t add_memberids_aggrtype (struct typebuilder_data *tbd, struct
       va = va->next;
     else
     {
-      va->next = ddsrt_calloc (1, sizeof (*va->next));
+      if ((va->next = ddsrt_calloc (1, sizeof (*va->next))) == NULL)
+        return DDS_RETCODE_OUT_OF_RESOURCES;
       va->next->aggrtype = tb_aggrtype;
       break;
     }
@@ -2727,22 +2728,25 @@ static dds_return_t typebuilder_add_enum_value_metadata (struct typebuilder_data
       }
     }
   }
-  if (sets != NULL)
-    PUSH_OP (DDS_OP_RTS);
+  if (sets != NULL && (ret = push_op (ops, DDS_OP_RTS)) != DDS_RETCODE_OK)
+    goto err;
 
   for (const struct typebuilder_enum_use *use = tbd->enum_uses; use; use = use->next)
   {
     struct typebuilder_enum_value_set_id *set = find_enum_value_set_id (sets, use->type);
     assert (set != NULL);
     assert (use->insn_offs <= UINT16_MAX);
-    PUSH_OP (DDS_OP_EVM | use->insn_offs);
-    PUSH_ARG (set->setid);
+    if ((ret = push_op (ops, DDS_OP_EVM | use->insn_offs)) != DDS_RETCODE_OK ||
+        (ret = push_op_arg (ops, set->setid)) != DDS_RETCODE_OK)
+      goto err;
   }
-  if (sets != NULL)
-    PUSH_OP (DDS_OP_RTS);
+  if (sets != NULL && (ret = push_op (ops, DDS_OP_RTS)) != DDS_RETCODE_OK)
+    goto err;
+  ret = DDS_RETCODE_OK;
 
+err:
   free_enum_value_set_ids (sets);
-  return DDS_RETCODE_OK;
+  return ret;
 }
 
 static dds_return_t typebuilder_add_mid_table (struct typebuilder_data *tbd, struct typebuilder_ops *ops)
@@ -2751,11 +2755,9 @@ static dds_return_t typebuilder_add_mid_table (struct typebuilder_data *tbd, str
   uint32_t old_idx = ops->index;
   struct visited_aggrtype visited_aggrtypes = { NULL, NULL };
 
-  if ((ret = add_memberids_aggrtype (tbd, ops, &tbd->toplevel_type, &visited_aggrtypes)) != DDS_RETCODE_OK)
-    return ret;
-
-  if (ops->index > old_idx)
-    PUSH_OP (DDS_OP_RTS);
+  ret = add_memberids_aggrtype (tbd, ops, &tbd->toplevel_type, &visited_aggrtypes);
+  if (ret == DDS_RETCODE_OK && ops->index > old_idx)
+    ret = push_op (ops, DDS_OP_RTS);
 
   struct visited_aggrtype *va = visited_aggrtypes.next;
   while (va != NULL)
@@ -2764,6 +2766,8 @@ static dds_return_t typebuilder_add_mid_table (struct typebuilder_data *tbd, str
     ddsrt_free (va);
     va = van;
   }
+  if (ret != DDS_RETCODE_OK)
+    return ret;
 
   return typebuilder_add_enum_value_metadata (tbd, ops);
 }
@@ -2775,6 +2779,8 @@ static dds_return_t get_topic_descriptor (dds_topic_descriptor_t *desc, struct t
   unsigned char *typeinfo_data = NULL, *typemap_data = NULL;
   uint32_t typeinfo_sz, typemap_sz;
   struct typebuilder_ops ops = { NULL, 0, 0, 0, tbd };
+  struct dds_key_descriptor *key_desc = NULL;
+  char *type_name = NULL;
 
   if ((ret = ddsi_type_get_typeinfo_ser (tbd->gv, tbd->type, &typeinfo_data, &typeinfo_sz)) != DDS_RETCODE_OK)
     goto err;
@@ -2788,19 +2794,24 @@ static dds_return_t get_topic_descriptor (dds_topic_descriptor_t *desc, struct t
   if ((ret = typebuilder_set_dlc_required_prefixes (tbd, &ops)) != DDS_RETCODE_OK)
     goto err;
 
-  struct dds_key_descriptor *key_desc = NULL;
   if ((ret = typebuilder_get_keys (tbd, &ops, &key_desc)) != DDS_RETCODE_OK)
     goto err;
 
   if ((ret = typebuilder_add_mid_table (tbd, &ops)) != DDS_RETCODE_OK)
     goto err;
 
+  if ((type_name = ddsrt_strdup (tbd->toplevel_type.type_name)) == NULL)
+  {
+    ret = DDS_RETCODE_OUT_OF_RESOURCES;
+    goto err;
+  }
+
   const dds_topic_descriptor_t d =
   {
     .m_size = allocated_aggregate_size (&tbd->toplevel_type),
     .m_align = (uint32_t) tbd->toplevel_type.align,
     .m_flagset = tbd->flags,
-    .m_typename = ddsrt_strdup (tbd->toplevel_type.type_name),
+    .m_typename = type_name,
     .m_nkeys = tbd->n_keys,
     .m_keys = key_desc,
     .m_nops = ops.n_ops,
@@ -2812,19 +2823,17 @@ static dds_return_t get_topic_descriptor (dds_topic_descriptor_t *desc, struct t
     .type_mapping.sz = typemap_sz,
     .restrict_data_representation = 0
   };
-  if (d.m_typename == NULL)
-  {
-    ddsrt_free ((void *) d.m_typename);
-    ddsrt_free ((void *) d.type_information.data);
-    ddsrt_free ((void *) d.type_mapping.data);
-    ret = DDS_RETCODE_OUT_OF_RESOURCES;
-    goto err;
-  }
   // coverity[store_writes_const_field]
   memcpy (desc, &d, sizeof (*desc));
   return DDS_RETCODE_OK;
 
 err:
+  if (key_desc != NULL)
+  {
+    for (uint32_t n = 0; n < tbd->n_keys; n++)
+      ddsrt_free ((void *) key_desc[n].m_name);
+    ddsrt_free (key_desc);
+  }
   typebuilder_ops_fini (&ops);
   ddsrt_free (typeinfo_data);
   ddsrt_free (typemap_data);

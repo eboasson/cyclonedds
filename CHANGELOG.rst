@@ -872,6 +872,9 @@ Noteworthy bug fixes:
   sequence of empty structs, up to 65536 elements in total. The key hash
   contains the key, but such key hashes were refused and the dispose or
   unregister dropped.
+* Building a topic descriptor from type information no longer leaks the
+  key descriptors and a list of types when adding the member id table
+  fails, which a remote peer could cause with its type information.
 * Building a topic descriptor from type information for a struct that
   contains itself through an array of external elements now fails with
   ``DDS_RETCODE_UNSUPPORTED`` instead of ``DDS_RETCODE_BAD_PARAMETER``. The
