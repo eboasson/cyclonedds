@@ -25,6 +25,7 @@
 #include "dds/cdr/dds_cdrstream.h"
 
 #define OPS_CHUNK_SZ 100u
+#define TYPEBUILDER_MAX_KEY_OPS UINT16_MAX
 #define XCDR1_MAX_ALIGN 8
 #define XCDR2_MAX_ALIGN 4
 #define STRUCT_BASE_MEMBER_NAME "parent"
@@ -230,6 +231,7 @@ struct typebuilder_aggregated_type
   uint32_t ops_dependencies;  // original visit and mutable derived types still pending
   bool implicit_keys_visited[2][IMPLICIT_KEY_PROJECTED + 1]; // indexed by is_toplevel and scope
   bool has_explicit_key;      // has the @key annotation set on one or more members
+  uint8_t key_fields[2];      // indexed by parent_is_key, see aggrtype_key_fields
   union {
     struct typebuilder_struct _struct;
     struct typebuilder_union _union;
@@ -302,6 +304,8 @@ struct typebuilder_data
   struct typebuilder_dep_types dep_types;
   uint32_t flags;
   uint32_t n_keys;
+  uint32_t keys_size; /* allocated entries of keys */
+  uint32_t n_key_ops; /* ops that the keys need, see add_key_path */
   struct typebuilder_key *keys;
   struct typebuilder_enum_use *enum_uses;
   struct typebuilder_layout_cache layouts;
@@ -2226,12 +2230,98 @@ static dds_return_t extend_path_union_disc (struct typebuilder_key_path **dst, c
 
 static dds_return_t add_key_path (struct typebuilder_data *tbd, struct typebuilder_key_path *path)
 {
-  struct typebuilder_key *tmp;
-  if (!(tmp = ddsrt_realloc (tbd->keys, (tbd->n_keys + 1) * sizeof (*tbd->keys))))
-    return DDS_RETCODE_OUT_OF_RESOURCES;
-  tbd->n_keys++;
-  tbd->keys = tmp;
-  tbd->keys[tbd->n_keys - 1].path = path;
+  /* A key takes a KOF and an operand for each part of its path but a mutable
+     base. A type in which nested structs that are keys are used more than
+     once has a number of keys exponential in the depth of nesting, so stop
+     collecting them once they need more ops than the limit, rather than run
+     out of time or memory. */
+  uint32_t nops = 1;
+  for (uint32_t n = 0; n < path->n_parts; n++)
+    if (path->parts[n].kind != KEY_PATH_PART_INHERIT_MUTABLE)
+      nops++;
+  if (nops > TYPEBUILDER_MAX_KEY_OPS - tbd->n_key_ops)
+    return DDS_RETCODE_UNSUPPORTED;
+  if (tbd->n_keys == tbd->keys_size)
+  {
+    const uint32_t size = tbd->keys_size ? 2 * tbd->keys_size : 4;
+    struct typebuilder_key *tmp;
+    if (!(tmp = ddsrt_realloc (tbd->keys, size * sizeof (*tbd->keys))))
+      return DDS_RETCODE_OUT_OF_RESOURCES;
+    tbd->keys = tmp;
+    tbd->keys_size = size;
+  }
+  tbd->keys[tbd->n_keys++].path = path;
+  tbd->n_key_ops += nops;
+  return DDS_RETCODE_OK;
+}
+
+#define KEY_FIELDS_DONE 1u     /* the others are set */
+#define KEY_FIELDS_VISITING 2u
+#define KEY_FIELDS_SOME 4u     /* get_keys_aggrtype finds a key field */
+#define KEY_FIELDS_ALLOC 8u    /* and it clears DDS_TOPIC_KEY_NO_ALLOC */
+#define KEY_FIELDS_RECURSIVE 16u /* it would not end */
+
+/* What get_keys_aggrtype finds in TB_AGGRTYPE. A key can hold structs
+   without a key field, such as empty structs, and a type in which those are
+   used more than once has exponentially many of them. The search for keys
+   skips the parts without a key field, so that every step it takes leads to
+   a key field, and add_key_path bounds the number of key fields.
+
+   A key that holds itself, through external members, has infinitely many key
+   fields. Meeting a type that is still being visited means the search for
+   keys would go round that cycle forever, and so would it for every type
+   that leads to it, which is what is remembered for those. */
+static uint8_t aggrtype_key_fields (struct typebuilder_aggregated_type *tb_aggrtype, bool parent_is_key)
+{
+  uint8_t * const state = &tb_aggrtype->key_fields[parent_is_key];
+  if (*state & KEY_FIELDS_DONE)
+    return *state;
+  if (*state & KEY_FIELDS_VISITING)
+    return KEY_FIELDS_RECURSIVE;
+  *state = KEY_FIELDS_VISITING;
+  uint8_t found = 0;
+  if (tb_aggrtype->base_type && tb_aggrtype->detail._struct.base_is_key)
+    found |= aggrtype_key_fields (tb_aggrtype->base_type->args.external_type_args.external_type.type, parent_is_key);
+  switch (tb_aggrtype->kind)
+  {
+    case DDS_XTypes_TK_STRUCTURE: {
+      const struct typebuilder_struct *tb_struct = &tb_aggrtype->detail._struct;
+      const bool has_explicit_keys = aggrtype_has_key (tb_aggrtype);
+      for (uint32_t n = 0; n < tb_struct->n_members; n++)
+      {
+        const struct typebuilder_struct_member *member = &tb_struct->members[n];
+        if (!(member->is_key || (parent_is_key && !has_explicit_keys)))
+          continue;
+        if (dds_op_key_member_may_allocate (member->type.type_code, member->is_external))
+          found |= KEY_FIELDS_ALLOC;
+        if (member->type.type_code != DDS_OP_VAL_EXT)
+          found |= KEY_FIELDS_SOME;
+        else
+          found |= aggrtype_key_fields (member->type.args.external_type_args.external_type.type, true);
+      }
+      break;
+    }
+    case DDS_XTypes_TK_UNION:
+      if (parent_is_key || tb_aggrtype->detail._union.disc_is_key)
+        found |= KEY_FIELDS_SOME | KEY_FIELDS_ALLOC;
+      break;
+    default:
+      abort ();
+  }
+  *state = (uint8_t) (KEY_FIELDS_DONE | (found & (KEY_FIELDS_SOME | KEY_FIELDS_ALLOC | KEY_FIELDS_RECURSIVE)));
+  return *state;
+}
+
+/* Whether get_keys_aggrtype needs to look at TB_AGGRTYPE, doing what it would
+   do to the flags otherwise, or DDS_RETCODE_BAD_PARAMETER if it would not end */
+static dds_return_t get_keys_needed (struct typebuilder_data *tbd, struct typebuilder_aggregated_type *tb_aggrtype, bool parent_is_key, bool *needed)
+{
+  const uint8_t found = aggrtype_key_fields (tb_aggrtype, parent_is_key);
+  if (found & KEY_FIELDS_RECURSIVE)
+    return DDS_RETCODE_BAD_PARAMETER;
+  *needed = (found & KEY_FIELDS_SOME) != 0;
+  if (!*needed && (found & KEY_FIELDS_ALLOC))
+    tbd->flags &= ~DDS_TOPIC_KEY_NO_ALLOC;
   return DDS_RETCODE_OK;
 }
 
@@ -2245,6 +2335,14 @@ static dds_return_t get_keys_struct (struct typebuilder_data *tbd, struct typebu
     {
       if (dds_op_key_member_may_allocate (member->type.type_code, member->is_external))
         tbd->flags &= ~DDS_TOPIC_KEY_NO_ALLOC;
+      if (member->type.type_code == DDS_OP_VAL_EXT)
+      {
+        bool needed;
+        if ((ret = get_keys_needed (tbd, member->type.args.external_type_args.external_type.type, true, &needed)) != DDS_RETCODE_OK)
+          goto err;
+        if (!needed)
+          continue;
+      }
       struct typebuilder_key_path *member_path;
       if ((ret = extend_path (&member_path, path, member->member_name, member, false)) != DDS_RETCODE_OK)
         goto err;
@@ -2276,7 +2374,11 @@ static dds_return_t get_keys_aggrtype (struct typebuilder_data *tbd, struct type
 
   /* A keyless base of a struct that declares a key contributes nothing,
      even if its members are implicit keys along another path */
-  if (tb_aggrtype->base_type && tb_aggrtype->detail._struct.base_is_key)
+  bool base_needed = false;
+  if (tb_aggrtype->base_type && tb_aggrtype->detail._struct.base_is_key &&
+      (ret = get_keys_needed (tbd, tb_aggrtype->base_type->args.external_type_args.external_type.type, parent_is_key, &base_needed)) != DDS_RETCODE_OK)
+    return ret;
+  if (base_needed)
   {
     struct typebuilder_key_path *base_path;
     const bool mut = tb_aggrtype->extensibility == DDS_XTypes_IS_MUTABLE;

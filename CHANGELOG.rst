@@ -920,6 +920,17 @@ Noteworthy bug fixes:
   whether such structs are in the key or not, directly or as the elements
   of arrays or sequences. A remote peer could stall a reader built from
   discovered types this way.
+* Building a topic descriptor from type information for a type of which
+  the key fields need more than 65535 instructions, as a type whose key
+  contains nested structs that are used more than once easily does, now
+  fails with ``DDS_RETCODE_UNSUPPORTED`` right away. It collected all key
+  fields first, taking time and memory exponential in the depth of
+  nesting, which a remote peer could exploit. Looking for key fields in
+  such nested structs that have none, such as empty structs, no longer
+  takes exponential time either. A type with a key that holds itself
+  through external members, which has infinitely many key fields, now
+  gives ``DDS_RETCODE_BAD_PARAMETER`` where collecting them overflowed the
+  stack.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

@@ -1352,6 +1352,111 @@ CU_Test (ddsc_typebuilder, ops_info_shared_nested_structs, .init = typebuilder_i
     dds_dynamic_type_unref (&level[k]);
 }
 
+/* Creates a keyed struct NAME with an int32 and a key member of type MEMBER */
+static dds_dynamic_type_t create_keyed_struct (const char *name, dds_dynamic_type_t *member)
+{
+  dds_dynamic_type_t dtype = dds_dynamic_type_create (g_participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = name });
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&dtype, DDS_DYNAMIC_TYPE_EXT_FINAL), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&dtype, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_INT32, "first")), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&dtype, DDS_DYNAMIC_MEMBER (dds_dynamic_type_ref (member), "m")), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_member_set_key (&dtype, 1, true), DDS_RETCODE_OK);
+  return dtype;
+}
+
+/* Every octet in a key of a type of N levels is a key field, so there are
+   2^N. A descriptor holds 4096 with a path of 14 parts, but not 2^28, and
+   collecting them all before finding out would take exponential time and
+   memory. */
+CU_Test (ddsc_typebuilder, keys_shared_nested_structs, .init = typebuilder_init, .fini = typebuilder_fini)
+{
+  enum { N = 28 };
+  dds_dynamic_type_t level[N + 1];
+  create_shared_nested_structs (level, N);
+  static const struct { int level; dds_return_t ret; } tests[] = {
+    { 12, DDS_RETCODE_OK }, { 13, DDS_RETCODE_UNSUPPORTED }, { N, DDS_RETCODE_UNSUPPORTED }
+  };
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    char name[16];
+    (void) snprintf (name, sizeof (name), "keyed%d", tests[i].level);
+    dds_dynamic_type_t dtype = create_keyed_struct (name, &level[tests[i].level]);
+    dds_typeinfo_t *type_info;
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_register (&dtype, &type_info), DDS_RETCODE_OK);
+    dds_topic_descriptor_t *desc = NULL;
+    CU_ASSERT_EQ (dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, g_participant, type_info, 0, &desc), tests[i].ret);
+    if (tests[i].ret == DDS_RETCODE_OK)
+    {
+      CU_ASSERT_EQ (desc->m_nkeys, 1u << tests[i].level);
+      const dds_entity_t topic = dds_create_topic (g_participant, desc, name, NULL, NULL);
+      CU_ASSERT_GT (topic, 0);
+      dds_delete_topic_descriptor (desc);
+    }
+    else
+    {
+      CU_ASSERT_EQ (desc, NULL);
+    }
+    dds_free_typeinfo (type_info);
+    dds_dynamic_type_unref (&dtype);
+  }
+  for (int k = 0; k <= N; k++)
+    dds_dynamic_type_unref (&level[k]);
+}
+
+/* A key of nested structs that are used more than once but have no key field,
+   because the structs at the bottom are empty or because the key fields of
+   the structs are structs: the key has no key fields, but looking for them
+   in every struct it holds would take 2^28 steps. A member of the key that
+   is external needs memory all the same, also in a struct without key
+   fields. */
+CU_Test (ddsc_typebuilder, keys_shared_nested_structs_without_key_fields, .init = typebuilder_init, .fini = typebuilder_fini)
+{
+  enum { N = 28 };
+  for (int variant = 0; variant < 3; variant++)
+  {
+    /* variant 0: y0 is empty, yk is { y(k-1) a, b; }
+       variant 1: as 0, but yk is { @key y(k-1) a, b; octet v; }
+       variant 2: as 0, but yN is { @external y(N-1) a; y(N-1) b; } */
+    dds_dynamic_type_t level[N + 1];
+    level[0] = dds_dynamic_type_create (g_participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "y0" });
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&level[0], DDS_DYNAMIC_TYPE_EXT_FINAL), DDS_RETCODE_OK);
+    for (int k = 1; k <= N; k++)
+    {
+      char name[8];
+      (void) snprintf (name, sizeof (name), "y%d", k);
+      level[k] = dds_dynamic_type_create (g_participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = name });
+      CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&level[k], DDS_DYNAMIC_TYPE_EXT_FINAL), DDS_RETCODE_OK);
+      CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&level[k], DDS_DYNAMIC_MEMBER (dds_dynamic_type_ref (&level[k - 1]), "a")), DDS_RETCODE_OK);
+      CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&level[k], DDS_DYNAMIC_MEMBER (dds_dynamic_type_ref (&level[k - 1]), "b")), DDS_RETCODE_OK);
+      if (variant == 1)
+      {
+        CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&level[k], DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_UINT8, "v")), DDS_RETCODE_OK);
+        CU_ASSERT_EQ_FATAL (dds_dynamic_member_set_key (&level[k], 0, true), DDS_RETCODE_OK);
+        CU_ASSERT_EQ_FATAL (dds_dynamic_member_set_key (&level[k], 1, true), DDS_RETCODE_OK);
+      }
+      else if (variant == 2 && k == N)
+      {
+        CU_ASSERT_EQ_FATAL (dds_dynamic_member_set_external (&level[k], 0, true), DDS_RETCODE_OK);
+      }
+    }
+    char name[32];
+    (void) snprintf (name, sizeof (name), "keyed_without_key_fields%d", variant);
+    dds_dynamic_type_t dtype = create_keyed_struct (name, &level[N]);
+    dds_typeinfo_t *type_info;
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_register (&dtype, &type_info), DDS_RETCODE_OK);
+    dds_topic_descriptor_t *desc = NULL;
+    CU_ASSERT_EQ_FATAL (dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, g_participant, type_info, 0, &desc), DDS_RETCODE_OK);
+    CU_ASSERT_EQ (desc->m_nkeys, 0);
+    CU_ASSERT_EQ ((desc->m_flagset & DDS_TOPIC_KEY_NO_ALLOC) != 0, variant != 2);
+    const dds_entity_t topic = dds_create_topic (g_participant, desc, name, NULL, NULL);
+    CU_ASSERT_GT (topic, 0);
+    dds_delete_topic_descriptor (desc);
+    dds_free_typeinfo (type_info);
+    dds_dynamic_type_unref (&dtype);
+    for (int k = 0; k <= N; k++)
+      dds_dynamic_type_unref (&level[k]);
+  }
+}
+
 CU_Test (ddsc_typebuilder, external_float128_layout, .init = typebuilder_init, .fini = typebuilder_fini)
 {
   /* IDLC does not map FLOAT128 to C, but an external member occupies a pointer. */
@@ -1426,6 +1531,48 @@ CU_Test (ddsc_typebuilder, external_array_element_recursion, .init = typebuilder
   CU_ASSERT (desc == NULL);
   dds_free_typeinfo (type_info);
   dds_dynamic_type_unref (&dstruct);
+}
+
+CU_Test (ddsc_typebuilder, recursive_key, .init = typebuilder_init, .fini = typebuilder_fini)
+{
+  /* struct A; struct B { @key @external A a; };
+     struct A { @key @external B b; @key long x; };
+     struct T { @key A a; long v; };
+     A key that holds itself has infinitely many key fields, whichever of A
+     and T is the topic type. With T, B is first met while A is visited as a
+     key, which once made it look as if B had no key fields. */
+  for (int top_is_a = 0; top_is_a <= 1; top_is_a++)
+  {
+    tprintf ("running test top_is_a %d\n", top_is_a);
+    char name[3][40];
+    for (int i = 0; i < 3; i++)
+      (void) snprintf (name[i], sizeof (name[i]), "recursive_key_%c%d", "ABT"[i], top_is_a);
+    dds_dynamic_type_t a = dds_dynamic_type_create (g_participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = name[0] });
+    dds_dynamic_type_t b = dds_dynamic_type_create (g_participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = name[1] });
+    dds_dynamic_type_t t = dds_dynamic_type_create (g_participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = name[2] });
+    CU_ASSERT_EQ_FATAL (a.ret, DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (b.ret, DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (t.ret, DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&b, DDS_DYNAMIC_MEMBER (dds_dynamic_type_ref (&a), "a")), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_member_set_key (&b, 0, true), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_member_set_external (&b, 0, true), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&a, DDS_DYNAMIC_MEMBER (b, "b")), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_member_set_key (&a, 0, true), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_member_set_external (&a, 0, true), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&a, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_INT32, "x")), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_member_set_key (&a, 1, true), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&t, DDS_DYNAMIC_MEMBER (dds_dynamic_type_ref (&a), "a")), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_member_set_key (&t, 0, true), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&t, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_INT32, "v")), DDS_RETCODE_OK);
+    dds_typeinfo_t *type_info;
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_register (top_is_a ? &a : &t, &type_info), DDS_RETCODE_OK);
+    dds_topic_descriptor_t *desc = NULL;
+    CU_ASSERT_EQ (dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, g_participant, type_info, 0, &desc), DDS_RETCODE_BAD_PARAMETER);
+    CU_ASSERT (desc == NULL);
+    dds_free_typeinfo (type_info);
+    dds_dynamic_type_unref (&a);
+    dds_dynamic_type_unref (&t);
+  }
 }
 
 CU_Test (ddsc_typebuilder, wchar_discriminator, .init = typebuilder_init, .fini = typebuilder_fini)
