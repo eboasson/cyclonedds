@@ -914,6 +914,12 @@ Noteworthy bug fixes:
   debug builds aborted on an assertion. Debug builds also aborted for
   types with more than 32767 instructions, or more than 65535 in all, in
   which every reference fits, which work.
+* Creating a topic for a type in which nested structs are used more than
+  once, such as ``struct L1 { L0 a, b; }; struct L2 { L1 a, b; }; ...``,
+  no longer takes time that grows exponentially with the depth of nesting,
+  whether such structs are in the key or not, directly or as the elements
+  of arrays or sequences. A remote peer could stall a reader built from
+  discovered types this way.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

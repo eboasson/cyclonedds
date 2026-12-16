@@ -6070,6 +6070,179 @@ CU_Test (ddsc_cdrstream, desc_rejects_union_discriminator_types)
   }
 }
 
+enum shared_nested_member {
+  SNM_DIRECT, /* xk */
+  SNM_ARRAY, /* xk[1] */
+  SNM_BSEQ /* sequence<xk,1> */
+};
+
+/* Ops for a struct with an int32 and a key member of type xN, in which xk is
+   { @key x(k-1) a, b; } for 0 < k <= N, and, with PAD, an octet, while x0 is
+   empty or, with PAD, { octet pad; }. The key has no key fields, so that its
+   size stays zero, but following its members visits 2^N structs. With ARRAY,
+   the key member is an array of one xN, and MEMBER says whether a and b are
+   an x(k-1), an array of one or a sequence of at most one. */
+static uint32_t *make_keyed_shared_nested_structs (uint32_t n, bool pad, bool array, enum shared_nested_member member, uint32_t *nops, uint32_t *size)
+{
+  const uint32_t msize = member == SNM_DIRECT ? 3 : 5; /* instructions for a or b */
+  const uint32_t top = array ? 8 : 6, level = 2 * msize + (pad ? 3 : 1), last = pad ? 3 : 1;
+  *nops = top + n * level + last;
+  uint32_t *ops = ddsrt_malloc (*nops * sizeof (*ops)), *op = ops;
+  /* size of xk, for k = 0 .. n */
+  uint32_t *xsize = ddsrt_malloc ((n + 1) * sizeof (*xsize));
+  xsize[0] = pad ? 1 : 0;
+  for (uint32_t k = 1; k <= n; k++)
+  {
+    if (member == SNM_BSEQ)
+      xsize[k] = 2 * (uint32_t) sizeof (dds_sequence_t) + (pad ? (uint32_t) dds_alignof (dds_sequence_t) : 0);
+    else
+      xsize[k] = pad ? 2 * xsize[k - 1] + 1 : 0;
+  }
+  *size = 4 + xsize[n];
+  *op++ = DDS_OP_ADR | DDS_OP_TYPE_4BY;
+  *op++ = 0;
+  if (array)
+  {
+    *op++ = DDS_OP_ADR | DDS_OP_FLAG_KEY | DDS_OP_TYPE_ARR | DDS_OP_SUBTYPE_STU;
+    *op++ = 4;
+    *op++ = 1;
+    *op++ = (5u << 16) | 6u;
+    *op++ = xsize[n];
+  }
+  else
+  {
+    *op++ = DDS_OP_ADR | DDS_OP_FLAG_KEY | DDS_OP_TYPE_EXT;
+    *op++ = 4;
+    *op++ = (3u << 16) | 4u;
+  }
+  *op++ = DDS_OP_RTS;
+  for (uint32_t k = n; k > 0; k--)
+  {
+    const uint32_t sub = member == SNM_BSEQ ? (uint32_t) sizeof (dds_sequence_t) : xsize[k - 1]; /* size of a */
+    for (uint32_t m = 0; m < 2; m++)
+    {
+      const uint32_t jsr = level - m * msize;
+      switch (member)
+      {
+        case SNM_DIRECT:
+          *op++ = DDS_OP_ADR | DDS_OP_FLAG_KEY | DDS_OP_TYPE_EXT;
+          *op++ = m * sub;
+          *op++ = (3u << 16) | jsr;
+          break;
+        case SNM_ARRAY:
+          *op++ = DDS_OP_ADR | DDS_OP_FLAG_KEY | DDS_OP_TYPE_ARR | DDS_OP_SUBTYPE_STU;
+          *op++ = m * sub;
+          *op++ = 1;
+          *op++ = (5u << 16) | jsr;
+          *op++ = xsize[k - 1];
+          break;
+        case SNM_BSEQ:
+          *op++ = DDS_OP_ADR | DDS_OP_FLAG_KEY | DDS_OP_TYPE_BSQ | DDS_OP_SUBTYPE_STU;
+          *op++ = m * sub;
+          *op++ = 1;
+          *op++ = xsize[k - 1];
+          *op++ = (5u << 16) | jsr;
+          break;
+      }
+    }
+    if (pad)
+    {
+      *op++ = DDS_OP_ADR | DDS_OP_TYPE_1BY;
+      *op++ = 2 * sub;
+    }
+    *op++ = DDS_OP_RTS;
+  }
+  if (pad)
+  {
+    *op++ = DDS_OP_ADR | DDS_OP_TYPE_1BY;
+    *op++ = 0;
+  }
+  *op++ = DDS_OP_RTS;
+  assert (op == ops + *nops);
+  ddsrt_free (xsize);
+  return ops;
+}
+
+/* Computing the size of the key, as initializing a descriptor does, would
+   take 2^28 steps if a nested struct, or the elements of a key collection,
+   were looked at once for every member they end up in */
+CU_Test (ddsc_cdrstream, key_size_shared_nested_structs)
+{
+  static const char *member_names[] = { "direct", "array", "sequence" };
+  for (int member = SNM_DIRECT; member <= SNM_BSEQ; member++)
+  {
+    for (int pad = 0; pad <= 1; pad++)
+    {
+      for (int array = 0; array <= 1; array++)
+      {
+        tprintf ("running test %s pad %d array %d\n", member_names[member], pad, array);
+        uint32_t nops, size;
+        uint32_t *ops = make_keyed_shared_nested_structs (28, pad, array, (enum shared_nested_member) member, &nops, &size);
+        struct dds_cdrstream_desc desc;
+        CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_init_with_nops (&desc, &dds_cdrstream_default_allocator, size, 4, 0, ops, nops, NULL, 0), DDS_RETCODE_OK);
+        /* XCDR2 has a DHEADER for each array of structs at all 28 levels,
+           and both have the lengths of the sequences, while the one DHEADER
+           of the top-level array fits */
+        CU_ASSERT_EQ ((desc.flagset & DDS_TOPIC_FIXED_KEY) != 0, member != SNM_BSEQ);
+        CU_ASSERT_EQ ((desc.flagset & DDS_TOPIC_FIXED_KEY_XCDR2) != 0, member == SNM_DIRECT);
+        dds_cdrstream_desc_fini (&desc, &dds_cdrstream_default_allocator);
+        ddsrt_free (ops);
+      }
+    }
+  }
+}
+
+struct key_size_empty_cycle_E { dds_sequence_t s; };
+struct key_size_empty_cycle_X { struct key_size_empty_cycle_E e[1]; };
+struct key_size_empty_cycle_U { int32_t _d; union { struct key_size_empty_cycle_X w, x; } _u; };
+
+/* A key sequence with bound 0 has no elements, so that it adds only its
+   length to the key even if its element type holds it. The key size must
+   not depend on whether that element type was met before: here the union
+   arms W and X are both an array of one E, which holds a sequence of X with
+   bound 0, and the key is the same with the arms in either order. */
+CU_Test (ddsc_cdrstream, key_size_empty_collection_cycle)
+{
+  const uint32_t esz = (uint32_t) sizeof (struct key_size_empty_cycle_E);
+  const uint32_t xsz = (uint32_t) sizeof (struct key_size_empty_cycle_X);
+  const uint32_t usz = (uint32_t) sizeof (struct key_size_empty_cycle_U);
+  const uint32_t uoff = (uint32_t) offsetof (struct key_size_empty_cycle_U, _u);
+  for (int x_first = 0; x_first <= 1; x_first++)
+  {
+    tprintf ("running test x_first %d\n", x_first);
+    /* first arm at 17, second arm at 29, E at 23 */
+    const uint32_t a1_to_e = 6, a2_to_e = 65530, e_to_x = x_first ? 65530 : 6;
+    const uint32_t ops[] = {
+      DDS_OP_ADR | DDS_OP_FLAG_KEY | DDS_OP_TYPE_EXT, 0, (3u << 16) | 4u,
+      DDS_OP_RTS,
+      /* U */
+      DDS_OP_ADR | DDS_OP_FLAG_MU | DDS_OP_TYPE_UNI | DDS_OP_SUBTYPE_4BY | DDS_OP_FLAG_SGN, 0, 2, (12u << 16) | 4u,
+      DDS_OP_JEQ4 | DDS_OP_TYPE_STU | 9, 0, uoff, xsz,
+      DDS_OP_JEQ4 | DDS_OP_TYPE_STU | 17, 1, uoff, xsz,
+      DDS_OP_RTS,
+      /* first arm: W, or X if x_first */
+      DDS_OP_ADR | DDS_OP_FLAG_KEY | DDS_OP_TYPE_ARR | DDS_OP_SUBTYPE_STU, 0, 1, (5u << 16) | a1_to_e, esz,
+      DDS_OP_RTS,
+      /* E */
+      DDS_OP_ADR | DDS_OP_FLAG_KEY | DDS_OP_TYPE_BSQ | DDS_OP_SUBTYPE_STU, 0, 0, xsz, (5u << 16) | e_to_x,
+      DDS_OP_RTS,
+      /* second arm: X, or W if x_first */
+      DDS_OP_ADR | DDS_OP_FLAG_KEY | DDS_OP_TYPE_ARR | DDS_OP_SUBTYPE_STU, 0, 1, (5u << 16) | a2_to_e, esz,
+      DDS_OP_RTS,
+      /* member IDs, for the key structs in collections */
+      DDS_OP_MID | 17, 0, DDS_OP_MID | 23, 0, DDS_OP_MID | 29, 0,
+      DDS_OP_RTS
+    };
+    struct dds_cdrstream_desc desc;
+    CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_init_with_nops (&desc, &dds_cdrstream_default_allocator, usz, 8, 0, ops, (uint32_t) (sizeof (ops) / sizeof (ops[0])), NULL, 0), DDS_RETCODE_OK);
+    /* discriminator and sequence length, plus in XCDR2 the DHEADERs of the
+       array and the sequence: 8 and 16 bytes */
+    const uint32_t fixed = DDS_TOPIC_FIXED_KEY | DDS_TOPIC_FIXED_KEY_XCDR2 | DDS_TOPIC_FIXED_KEY_XCDR2_KEYHASH;
+    CU_ASSERT_EQ (desc.flagset & fixed, fixed);
+    dds_cdrstream_desc_fini (&desc, &dds_cdrstream_default_allocator);
+  }
+}
+
 CU_Test (ddsc_cdrstream, check_wstring_normalize)
 {
   // all illegal inputs, no need to worry much about unbounded/bounded, arrays or sequences:

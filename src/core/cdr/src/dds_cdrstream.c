@@ -168,6 +168,8 @@ struct key_props {
   struct keyholder_builder *builder; /* prepare projected struct layouts on descriptor initialization */
   const struct key_size_path *path;
   struct ddsrt_ehh *union_arms;
+  struct ddsrt_ehh *elements; /* see add_key_size_for_elements */
+  struct ddsrt_ehh *nested; /* see key_size_nested, for the current path */
   uint32_t sz_xcdrv1;
   uint32_t sz_xcdrv2;
   uint32_t supported_data_representations;
@@ -212,7 +214,8 @@ enum sample_data_state {
   SAMPLE_DATA_KEY_DEFAULT
 };
 
-/* The member lists of mutable types that dds_stream_get_ops_info is in */
+/* The member lists of mutable types that dds_stream_get_ops_info is in, for
+   recognizing a type that is its own base */
 struct dds_cdrstream_ops_info_plc_frame {
   const uint32_t *members;
   bool base; /* reached as the base of the member list in up */
@@ -228,7 +231,7 @@ struct dds_cdrstream_ops_info {
   uint32_t descriptor_flags;
   bool mutable_member_counts_within_limit;
   bool ops_valid; /* false if an instruction is malformed or not allowed in its position */
-  struct ddsrt_ehh *union_arms;
+  struct ddsrt_ehh *visited; /* see dds_stream_get_ops_info_nested */
 };
 
 enum tryconstruct {
@@ -1663,6 +1666,42 @@ static struct ddsrt_ehh *union_arm_cache (struct ddsrt_ehh **cache, uint32_t nla
 ddsrt_nonnull_all
 static void dds_stream_get_ops_info1 (const uint32_t *ops, bool top_level_key_scope, struct dds_cdrstream_ops_info *info, bool in_xcdr1_delimited_scope, uint32_t value_bound_xcdrv, uint32_t tail_bound_xcdrv, bool in_recursive);
 
+/* Looking at the ops of a nested type adds the same to the info every time
+   it is done in the same context, so it is done once for each context. Doing
+   it for every member a type ends up in takes time exponential in the depth
+   of nesting when types are used more than once, as in "struct L1 { L0 a, b;
+   }; struct L2 { L1 a, b; }; ...". */
+struct ops_info_visit {
+  const uint32_t *ops;
+  uint32_t context;
+};
+
+static uint32_t ops_info_visit_hash (const void *v)
+{
+  const struct ops_info_visit *a = v;
+  return ddsrt_mh3 (&a->ops, sizeof (a->ops), a->context);
+}
+
+static bool ops_info_visit_equal (const void *va, const void *vb)
+{
+  const struct ops_info_visit *a = va, *b = vb;
+  return a->ops == b->ops && a->context == b->context;
+}
+
+ddsrt_nonnull_all
+static void dds_stream_get_ops_info_nested (const uint32_t *ops, bool top_level_key_scope, struct dds_cdrstream_ops_info *info, bool in_xcdr1_delimited_scope, uint32_t value_bound_xcdrv, uint32_t tail_bound_xcdrv, bool in_recursive)
+{
+  DDSRT_STATIC_ASSERT ((XCDR12_REP & ~(uint32_t) 0xff) == 0);
+  const struct ops_info_visit visit = {
+    .ops = ops,
+    .context = ((uint32_t) top_level_key_scope << 18) | ((uint32_t) in_xcdr1_delimited_scope << 17) | ((uint32_t) in_recursive << 16) | (value_bound_xcdrv << 8) | tail_bound_xcdrv
+  };
+  if (info->visited == NULL)
+    info->visited = ddsrt_ehh_new (sizeof (struct ops_info_visit), 8, ops_info_visit_hash, ops_info_visit_equal);
+  if (ddsrt_ehh_add (info->visited, &visit))
+    dds_stream_get_ops_info1 (ops, top_level_key_scope, info, in_xcdr1_delimited_scope, value_bound_xcdrv, tail_bound_xcdrv, in_recursive);
+}
+
 /* TRIM only applies to failures caused by a length (XTypes 1.3 Table 11).
    An enum value has none, and DEF|TRIM is reject (final enums), so TRIM
    alone on an enum is invalid. Neither idlc nor the type builder emits it. */
@@ -1740,7 +1779,7 @@ static const uint32_t *dds_stream_get_ops_info_seq (const uint32_t *ops, uint32_
         info->ops_end = ops + 4 + bound_op;
       bool recursive = DDS_OP_ADR_JSR (ops[3 + bound_op]) <= 0;
       if (!in_recursive)
-        dds_stream_get_ops_info1 (jsr_ops, top_level_key_scope && !(subtype == DDS_SOP_VAL_UNI || subtype == DDS_SOP_VAL_STU), info, false, 0, 0, recursive);
+        dds_stream_get_ops_info_nested (jsr_ops, top_level_key_scope && !(subtype == DDS_SOP_VAL_UNI || subtype == DDS_SOP_VAL_STU), info, false, 0, 0, recursive);
       ops += (jmp ? jmp : (4 + bound_op)); /* FIXME: why would jmp be 0? */
       break;
     }
@@ -1804,7 +1843,7 @@ static const uint32_t *dds_stream_get_ops_info_arr (const uint32_t *ops, uint32_
         info->ops_end = ops + 5;
       bool recursive = DDS_OP_ADR_JSR (ops[3]) <= 0;
       if (!in_recursive)
-        dds_stream_get_ops_info1 (jsr_ops, top_level_key_scope && !(subtype == DDS_SOP_VAL_UNI || subtype == DDS_SOP_VAL_STU), info, false, 0, 0, recursive);
+        dds_stream_get_ops_info_nested (jsr_ops, top_level_key_scope && !(subtype == DDS_SOP_VAL_UNI || subtype == DDS_SOP_VAL_STU), info, false, 0, 0, recursive);
       ops += (jmp ? jmp : 5);
       break;
     }
@@ -1894,10 +1933,7 @@ static const uint32_t *dds_stream_get_ops_info_uni (const uint32_t *ops, bool to
           const uint32_t *target = jeq_op + DDS_OP_ADR_JSR (jeq_op[0]);
           const bool recursive = DDS_OP_ADR_JSR (jeq_op[0]) <= 0;
           const bool key_scope = top_level_key_scope && !(valtype == DDS_SOP_VAL_UNI || valtype == DDS_SOP_VAL_STU);
-          const struct union_arm_visit visit = { .ops = target, .context = (union_bound_xcdrv << 2) | ((uint32_t) key_scope << 1) | (uint32_t) recursive };
-          struct ddsrt_ehh *cache = union_arm_cache (&info->union_arms, numcases);
-          if (cache == NULL || ddsrt_ehh_add (cache, &visit))
-            dds_stream_get_ops_info1 (target, key_scope, info, false, 0, union_bound_xcdrv, recursive);
+          dds_stream_get_ops_info_nested (target, key_scope, info, false, 0, union_bound_xcdrv, recursive);
         }
         break;
       }
@@ -1929,11 +1965,9 @@ static const uint32_t *dds_stream_get_ops_info_plc_members (const uint32_t *ops,
   /* Recursion is recognized by a jump backwards, but the ops of members and
      bases of mutable types can be anywhere, so that a type can be reached
      from inside itself through forward jumps only, e.g., in a mutable "T1 {
-     sequence<T2> s; }" with "T2 : T1". Meeting a member list again that is
-     being looked at is recursion as well. */
-  for (const struct dds_cdrstream_ops_info_plc_frame *f = info->plc_frames; f != NULL && !in_recursive; f = f->up)
-    if (f->members == ops)
-      in_recursive = true;
+     sequence<T2> s; }" with "T2 : T1". Such a cycle always passes through a
+     nested type, which dds_stream_get_ops_info_nested looks at once in each
+     context, and that ends it. */
   const struct dds_cdrstream_ops_info_plc_frame frame = { .members = ops, .base = base, .up = info->plc_frames };
   info->plc_frames = &frame;
 
@@ -1964,7 +1998,7 @@ static const uint32_t *dds_stream_get_ops_info_plc_members (const uint32_t *ops,
           dds_stream_get_ops_info_count_mutable_member (info, mutable_member_count);
           /* A parameter header bounds this member in both representations. */
           if (!in_recursive)
-            dds_stream_get_ops_info1 (plm_ops, top_level_key_scope, info, true, XCDR12_REP, 0, in_recursive);
+            dds_stream_get_ops_info_nested (plm_ops, top_level_key_scope, info, true, XCDR12_REP, 0, in_recursive);
         }
         ops += 2;
         break;
@@ -2090,7 +2124,7 @@ static void dds_stream_get_ops_info1 (const uint32_t *ops, bool top_level_key_sc
             const uint32_t ext_tail_bound_xcdrv = adr_value_bound_xcdrv | (at_tail ? tail_bound_xcdrv : 0u);
             bool recursive = DDS_OP_ADR_JSR (ops[2]) <= 0;
             if (!in_recursive)
-              dds_stream_get_ops_info1 (jsr_ops, false, info, xcdr1_delimited, 0, ext_tail_bound_xcdrv, recursive);
+              dds_stream_get_ops_info_nested (jsr_ops, false, info, xcdr1_delimited, 0, ext_tail_bound_xcdrv, recursive);
             ops = next_ops;
             break;
           }
@@ -2106,7 +2140,7 @@ static void dds_stream_get_ops_info1 (const uint32_t *ops, bool top_level_key_sc
         const bool at_tail = ops[1] == DDS_OP_RTS;
         const uint32_t jsr_tail_bound_xcdrv = at_tail ? (value_bound_xcdrv | tail_bound_xcdrv) : 0u;
         if (!in_recursive)
-          dds_stream_get_ops_info1 (ops + DDS_OP_JUMP (insn), top_level_key_scope, info, in_xcdr1_delimited_scope, 0, jsr_tail_bound_xcdrv, recursive);
+          dds_stream_get_ops_info_nested (ops + DDS_OP_JUMP (insn), top_level_key_scope, info, in_xcdr1_delimited_scope, 0, jsr_tail_bound_xcdrv, recursive);
         ops++;
         break;
       }
@@ -2166,10 +2200,10 @@ static void dds_stream_get_ops_info (const uint32_t *ops, struct dds_cdrstream_o
   info->descriptor_flags = DDS_TOPIC_FIXED_SIZE;
   info->mutable_member_counts_within_limit = true;
   info->ops_valid = true;
-  info->union_arms = NULL;
+  info->visited = NULL;
   dds_stream_get_ops_info1 (ops, true, info, true, 0, XCDR12_REP, false);
-  if (info->union_arms)
-    ddsrt_ehh_free (info->union_arms);
+  if (info->visited)
+    ddsrt_ehh_free (info->visited);
 }
 
 #ifndef NDEBUG
@@ -10174,8 +10208,48 @@ static void set_key_size_unbounded (struct key_props *k)
   k->sz_xcdrv2 = DDS_FIXED_KEY_MAX_SIZE + 1;
 }
 
+/* What the elements of a key collection add to the key sizes depends only
+   on their ops, their type, the number of elements and the sizes before
+   them, which are capped at 17, so the outcome is remembered for the whole
+   pass. Otherwise a struct that has key collections of a struct that has
+   key collections, and so on, is looked at once for every path to it, and
+   the number of paths grows exponentially with the depth of nesting when
+   the same struct is used more than once.
+
+   The check for recursion below depends on the path, but not its outcome.
+   Collections without elements are not looked into, so a cycle only counts
+   if it goes through collections that have elements. If the elements are
+   on such a cycle, looking at them always meets either the elements
+   themselves or an element type that was already on the path, and so ends
+   with the sizes in use saturated. If they are not on a cycle, they cannot
+   meet an element type that is on the path, because each element type on
+   the path leads to them. The other key properties accumulate over the
+   whole pass and were collected the first time. */
+struct key_size_elements_visit {
+  const uint32_t *ops;
+  uint32_t bound;
+  uint32_t context;
+  uint32_t end1, end2;
+};
+
+static uint32_t key_size_elements_hash (const void *v)
+{
+  const struct key_size_elements_visit *a = v;
+  return ddsrt_mh3 (&a->ops, sizeof (a->ops), a->context ^ a->bound);
+}
+
+static bool key_size_elements_equal (const void *va, const void *vb)
+{
+  const struct key_size_elements_visit *a = va, *b = vb;
+  return a->ops == b->ops && a->bound == b->bound && a->context == b->context;
+}
+
 static void add_key_size_for_elements (struct key_props *k, const uint32_t *element_ops, uint32_t bound, enum dds_stream_typecode type)
 {
+  /* Elements that cannot exist add nothing, even if they hold the
+     collection */
+  if (bound == 0)
+    return;
   const struct key_size_path path = { .element_ops = element_ops, .parent = k->path };
   for (const struct key_size_path *p = path.parent; p != NULL; p = p->parent)
   {
@@ -10187,7 +10261,26 @@ static void add_key_size_for_elements (struct key_props *k, const uint32_t *elem
     }
   }
 
+  DDSRT_STATIC_ASSERT (DDS_FIXED_KEY_MAX_SIZE + 1 <= 0xff);
+  struct key_size_elements_visit visit = {
+    .ops = element_ops, .bound = bound, .context = ((uint32_t) type << 16) | (k->sz_xcdrv1 << 8) | k->sz_xcdrv2
+  };
+  if (k->elements == NULL)
+    k->elements = ddsrt_ehh_new (sizeof (struct key_size_elements_visit), 8, key_size_elements_hash, key_size_elements_equal);
+  const struct key_size_elements_visit *prior = ddsrt_ehh_lookup (k->elements, &visit);
+  if (prior)
+  {
+    k->sz_xcdrv1 = prior->end1;
+    k->sz_xcdrv2 = prior->end2;
+    return;
+  }
+
+  /* Whether an external member has an empty key is only noted outside key
+     collections, so what is remembered for nested structs inside one must
+     not stand in for them outside it */
+  struct ddsrt_ehh * const nested = k->nested;
   k->path = &path;
+  k->nested = NULL;
   for (uint32_t i = 0; i < bound; i++)
   {
     const uint32_t sz1 = k->sz_xcdrv1, sz2 = k->sz_xcdrv2;
@@ -10197,7 +10290,62 @@ static void add_key_size_for_elements (struct key_props *k, const uint32_t *elem
     if (k->sz_xcdrv1 == sz1 && k->sz_xcdrv2 == sz2)
       break;
   }
+  if (k->nested)
+    ddsrt_ehh_free (k->nested);
   k->path = path.parent;
+  k->nested = nested;
+  visit.end1 = k->sz_xcdrv1;
+  visit.end2 = k->sz_xcdrv2;
+  (void) ddsrt_ehh_add (k->elements, &visit);
+}
+
+/* What the key fields in a nested struct add to the key sizes depends only
+   on its ops, its scope and the sizes before it, which are capped at 17, and
+   the remaining key properties accumulate. Remembering the outcome means a
+   struct used for several members is looked at once for each combination
+   of sizes, rather than once for each member it ends up in, which grows
+   exponentially with the depth of nesting when the structs add nothing, as
+   for empty structs or structs without key fields. */
+struct key_size_nested_visit {
+  const uint32_t *ops;
+  uint32_t context;
+  uint32_t end1, end2;
+  bool has_key_leaf;
+};
+
+static uint32_t key_size_nested_hash (const void *v)
+{
+  const struct key_size_nested_visit *a = v;
+  return ddsrt_mh3 (&a->ops, sizeof (a->ops), a->context);
+}
+
+static bool key_size_nested_equal (const void *va, const void *vb)
+{
+  const struct key_size_nested_visit *a = va, *b = vb;
+  return a->ops == b->ops && a->context == b->context;
+}
+
+static void key_size_nested (struct key_props *k, const uint32_t *ops, enum cdr_member_scope scope)
+{
+  DDSRT_STATIC_ASSERT (DDS_FIXED_KEY_MAX_SIZE + 1 <= 0xff);
+  struct key_size_nested_visit visit = {
+    .ops = ops, .context = ((uint32_t) scope << 16) | (k->sz_xcdrv1 << 8) | k->sz_xcdrv2
+  };
+  if (k->nested == NULL)
+    k->nested = ddsrt_ehh_new (sizeof (struct key_size_nested_visit), 8, key_size_nested_hash, key_size_nested_equal);
+  const struct key_size_nested_visit *prior = ddsrt_ehh_lookup (k->nested, &visit);
+  if (prior)
+  {
+    k->sz_xcdrv1 = prior->end1;
+    k->sz_xcdrv2 = prior->end2;
+    k->has_key_leaf = prior->has_key_leaf;
+    return;
+  }
+  (void) dds_stream_key_size (ops, k, scope);
+  visit.end1 = k->sz_xcdrv1;
+  visit.end2 = k->sz_xcdrv2;
+  visit.has_key_leaf = k->has_key_leaf;
+  (void) ddsrt_ehh_add (k->nested, &visit);
 }
 
 static void add_keyholder_layout (struct keyholder_builder *builder, const uint32_t *ops, enum keyholder_id_policy id_policy);
@@ -10449,7 +10597,7 @@ static const uint32_t *dds_stream_key_size_adr (const uint32_t *ops, uint32_t in
 
       const bool prev_has_key_leaf = k->has_key_leaf;
       k->has_key_leaf = false;
-      (void) dds_stream_key_size (jsr_ops, k, key_scope_for_value (CDR_KIND_KEY, jsr_ops));
+      key_size_nested (k, jsr_ops, key_scope_for_value (CDR_KIND_KEY, jsr_ops));
       if (!k->has_key_leaf && op_type_external (insn) && k->builder && k->path == NULL)
         k->builder->table->has_empty_key_external = true;
       k->has_key_leaf |= prev_has_key_leaf;
@@ -10697,6 +10845,10 @@ static uint32_t dds_stream_descriptor_flags_impl (struct dds_cdrstream_desc *des
     (void) dds_stream_key_size (desc->ops.ops, &key_properties, CDR_FIELDS);
     if (key_properties.union_arms)
       ddsrt_ehh_free (key_properties.union_arms);
+    if (key_properties.elements)
+      ddsrt_ehh_free (key_properties.elements);
+    if (key_properties.nested)
+      ddsrt_ehh_free (key_properties.nested);
 
     if (keysz_xcdrv1 != NULL)
       *keysz_xcdrv1 = key_props_supports_xcdr1 (&key_properties) ? key_properties.sz_xcdrv1 : 0;
@@ -10725,6 +10877,10 @@ static uint32_t dds_stream_descriptor_flags_impl (struct dds_cdrstream_desc *des
     dds_stream_key_size_keyhash (desc, &hash_key_properties);
     if (hash_key_properties.union_arms)
       ddsrt_ehh_free (hash_key_properties.union_arms);
+    if (hash_key_properties.elements)
+      ddsrt_ehh_free (hash_key_properties.elements);
+    if (hash_key_properties.nested)
+      ddsrt_ehh_free (hash_key_properties.nested);
     if (builder)
       builder->table->keyhash_needs_projection = hash_key_properties.stripped_union_header || builder->table->has_keyholder_layouts;
 

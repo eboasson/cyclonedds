@@ -1322,6 +1322,36 @@ CU_Test (ddsc_typebuilder, check_optimize_shared_nested_structs, .init = typebui
     dds_dynamic_type_unref (&level[k]);
 }
 
+/* The type has one member, of the deepest level, so the members of every
+   level jump forward to the ops of the level below. Looking at the ops of a
+   nested struct once for every member it ends up in, as is done when
+   creating a topic, would take 2^28 steps. */
+CU_Test (ddsc_typebuilder, ops_info_shared_nested_structs, .init = typebuilder_init, .fini = typebuilder_fini)
+{
+  enum { N = 28 };
+  dds_dynamic_type_t level[N + 1];
+  create_shared_nested_structs (level, N);
+  dds_dynamic_type_t dtype = dds_dynamic_type_create (g_participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "t" });
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&dtype, DDS_DYNAMIC_TYPE_EXT_FINAL), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&dtype, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_INT32, "first")), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&dtype, DDS_DYNAMIC_MEMBER (dds_dynamic_type_ref (&level[N]), "m")), DDS_RETCODE_OK);
+  dds_typeinfo_t *type_info;
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_register (&dtype, &type_info), DDS_RETCODE_OK);
+  dds_topic_descriptor_t *desc;
+  CU_ASSERT_EQ_FATAL (dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, g_participant, type_info, 0, &desc), DDS_RETCODE_OK);
+  const dds_entity_t topic = dds_create_topic (g_participant, desc, "ops_info_shared_nested_structs", NULL, NULL);
+  CU_ASSERT_GT_FATAL (topic, 0);
+  const dds_entity_t writer = dds_create_writer (g_participant, topic, NULL, NULL);
+  CU_ASSERT_GT_FATAL (writer, 0);
+  const dds_entity_t reader = dds_create_reader (g_participant, topic, NULL, NULL);
+  CU_ASSERT_GT_FATAL (reader, 0);
+  dds_delete_topic_descriptor (desc);
+  dds_free_typeinfo (type_info);
+  dds_dynamic_type_unref (&dtype);
+  for (int k = 0; k <= N; k++)
+    dds_dynamic_type_unref (&level[k]);
+}
+
 CU_Test (ddsc_typebuilder, external_float128_layout, .init = typebuilder_init, .fini = typebuilder_fini)
 {
   /* IDLC does not map FLOAT128 to C, but an external member occupies a pointer. */
