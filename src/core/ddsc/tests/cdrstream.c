@@ -1371,7 +1371,8 @@ CU_Test (ddsc_cdrstream, check_optimize)
     { D(t28),    0,    0, "array of booleans" },
     { D(t29),    0,    0, "boolean in extended struct" },
     { D(t30),    0,    0, "boolean in base struct" },
-    { D(t31),   24,   24, "nested struct reached by a backward jump" }
+    { D(t31),   24,   24, "nested struct reached by a backward jump" },
+    { D(t32),    0,    0, "empty appendable struct at the start" }
   };
 
   for (uint32_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)

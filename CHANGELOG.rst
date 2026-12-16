@@ -857,6 +857,11 @@ Noteworthy bug fixes:
   and reader copy such samples as a block of memory, but left the members
   of that type out of the size of the block, so that their values were
   lost. Debug builds aborted on an assertion.
+* Samples of a final type of which the first member is an empty
+  appendable or mutable struct are now written with the header of that
+  member. The writer copied such samples as a block of memory without the
+  header, so that readers dropped them. Debug builds aborted on an
+  assertion.
 * A reader now drops a sample with a string or wide string in the key that
   contains a NUL character before its end, as IDL strings have none.
   Reading such a sample ended the string at the first NUL, but the key

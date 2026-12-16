@@ -102,6 +102,11 @@ module CdrStreamOptimize {
   @nested @final struct p31 { long x; long y; };
   @nested @final struct s31 { p31 a; p31 b; };
   @final struct t31 { p31 p; s31 s; };
+
+  // An empty struct that cannot be copied at the start: what is left of
+  // the sample starts where the empty struct does
+  @nested @appendable struct e32 { };
+  @final struct t32 { e32 e; long x; };
 };
 
 // Copying the memory of a sample would bypass the writer's refusal of bits

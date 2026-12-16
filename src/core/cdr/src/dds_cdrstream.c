@@ -1463,55 +1463,60 @@ static bool check_optimize_visit_equal (const void *va, const void *vb)
 }
 
 ddsrt_nonnull_all
-static uint32_t dds_stream_check_optimize1 (const struct dds_cdrstream_desc *desc, enum dds_cdr_enc_version xcdr_version, const uint32_t *ops, uint32_t off, uint32_t member_offs, bool contained, const struct check_optimize_path *path, struct ddsrt_ehh **visits);
+static bool dds_stream_check_optimize1 (const struct dds_cdrstream_desc *desc, enum dds_cdr_enc_version xcdr_version, const uint32_t *ops, uint32_t *off, uint32_t member_offs, bool contained, const struct check_optimize_path *path, struct ddsrt_ehh **visits);
 
 ddsrt_nonnull_all
-static uint32_t dds_stream_check_optimize_nested (const struct dds_cdrstream_desc *desc, enum dds_cdr_enc_version xcdr_version, const uint32_t *ops, uint32_t off, uint32_t member_offs, bool contained, const struct check_optimize_path *path, struct ddsrt_ehh **visits)
+static bool dds_stream_check_optimize_nested (const struct dds_cdrstream_desc *desc, enum dds_cdr_enc_version xcdr_version, const uint32_t *ops, uint32_t *off, uint32_t member_offs, bool contained, const struct check_optimize_path *path, struct ddsrt_ehh **visits)
 {
   /* Offsets wrap around consistently, so unsigned differences suffice */
   struct check_optimize_visit visit = {
-    .ops = ops, .ctx = ((member_offs % 8) << 1) | (uint32_t) contained, .start = off - member_offs
+    .ops = ops, .ctx = ((member_offs % 8) << 1) | (uint32_t) contained, .start = *off - member_offs
   };
   if (*visits == NULL)
     *visits = ddsrt_ehh_new (sizeof (struct check_optimize_visit), 8, check_optimize_visit_hash, check_optimize_visit_equal);
   const struct check_optimize_visit *prior = ddsrt_ehh_lookup (*visits, &visit);
   if (prior != NULL)
-    return prior->ok ? member_offs + prior->end : 0;
+  {
+    if (prior->ok)
+      *off = member_offs + prior->end;
+    return prior->ok;
+  }
   const struct check_optimize_path nested_path = { .ops = ops, .parent = path };
-  off = dds_stream_check_optimize1 (desc, xcdr_version, ops, off, member_offs, contained, &nested_path, visits);
-  visit.ok = (off != 0);
-  visit.end = off - member_offs;
+  visit.ok = dds_stream_check_optimize1 (desc, xcdr_version, ops, off, member_offs, contained, &nested_path, visits);
+  visit.end = *off - member_offs;
   (void) ddsrt_ehh_add (*visits, &visit);
-  return off;
+  return visit.ok;
 }
 
+/* Advances *off past the members in ops if memory can be copied for them,
+   and returns false if it cannot. An empty struct leaves *off as it is. */
 ddsrt_nonnull_all
-static uint32_t dds_stream_check_optimize1 (const struct dds_cdrstream_desc *desc, enum dds_cdr_enc_version xcdr_version, const uint32_t *ops, uint32_t off, uint32_t member_offs, bool contained, const struct check_optimize_path *path, struct ddsrt_ehh **visits)
+static bool dds_stream_check_optimize1 (const struct dds_cdrstream_desc *desc, enum dds_cdr_enc_version xcdr_version, const uint32_t *ops, uint32_t *off, uint32_t member_offs, bool contained, const struct check_optimize_path *path, struct ddsrt_ehh **visits)
 {
   uint32_t insn;
   while ((insn = *ops) != DDS_OP_RTS)
   {
     if (DDS_OP (insn) != DDS_OP_ADR)
-      return 0;
+      return false;
 
     if (op_type_external (insn))
-      return 0;
+      return false;
 
     switch (DDS_OP_TYPE (insn))
     {
       case DDS_SOP_VAL_BLN:
         // rejecting "memcpy" if there's a boolean, because we want to guarantee true comes out as 1, not something != 0
-        return 0;
+        return false;
       case DDS_SOP_VAL_1BY: case DDS_SOP_VAL_2BY: case DDS_SOP_VAL_4BY: case DDS_SOP_VAL_8BY: case DDS_SOP_VAL_16BY:
-        if (!check_optimize_impl (xcdr_version, ops, get_primitive_size (DDS_OP_TYPE (insn)), 1, &off, member_offs))
-          return 0;
+        if (!check_optimize_impl (xcdr_version, ops, get_primitive_size (DDS_OP_TYPE (insn)), 1, off, member_offs))
+          return false;
         ops += 2;
         break;
       case DDS_SOP_VAL_ENU:
         if (check_optimize_enum_may_be_contained (contained, insn, false))
-          return 0;
-        if (DDS_OP_TYPE_SZ (insn) != 4 || !check_optimize_impl (xcdr_version, ops, sizeof (uint32_t), 1, &off, member_offs))
-          return 0;
+          return false;
+        if (DDS_OP_TYPE_SZ (insn) != 4 || !check_optimize_impl (xcdr_version, ops, sizeof (uint32_t), 1, off, member_offs))
+          return false;
         ops += 3;
         break;
       case DDS_SOP_VAL_BMK:
@@ -1519,9 +1524,9 @@ static uint32_t dds_stream_check_optimize1 (const struct dds_cdrstream_desc *des
            bitmask that leaves a bit of its holder unnamed must go through
            the ops */
         if (!bitmask_covers_holder (DDS_OP_TYPE_SZ (insn), bitmask_bits_hl (ops[2], ops[3])))
-          return 0;
-        if (!check_optimize_impl (xcdr_version, ops, DDS_OP_TYPE_SZ (insn), 1, &off, member_offs))
-          return 0;
+          return false;
+        if (!check_optimize_impl (xcdr_version, ops, DDS_OP_TYPE_SZ (insn), 1, off, member_offs))
+          return false;
         ops += 4;
         break;
       case DDS_SOP_VAL_ARR:
@@ -1529,46 +1534,46 @@ static uint32_t dds_stream_check_optimize1 (const struct dds_cdrstream_desc *des
         {
           case DDS_SOP_VAL_BLN:
             // rejecting "memcpy" if there's a boolean, because we want to guarantee true comes out as 1, not something != 0
-            return 0;
+            return false;
           case DDS_SOP_VAL_1BY: case DDS_SOP_VAL_2BY: case DDS_SOP_VAL_4BY: case DDS_SOP_VAL_8BY: case DDS_SOP_VAL_16BY:
-            if (!check_optimize_impl (xcdr_version, ops, get_primitive_size (DDS_OP_SUBTYPE (insn)), ops[2], &off, member_offs))
-              return 0;
+            if (!check_optimize_impl (xcdr_version, ops, get_primitive_size (DDS_OP_SUBTYPE (insn)), ops[2], off, member_offs))
+              return false;
             ops += 3;
             break;
           case DDS_SOP_VAL_ENU:
             if (xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_2) /* xcdr2 arrays have a dheader for non-primitive types */
-              return 0;
+              return false;
             if (check_optimize_enum_may_be_contained (contained || tryconstruct_mode (insn, false) == TC_USE_DEFAULT, insn, true))
-              return 0;
-            if (DDS_OP_TYPE_SZ (insn) != 4 || !check_optimize_impl (xcdr_version, ops, sizeof (uint32_t), ops[2], &off, member_offs))
-              return 0;
+              return false;
+            if (DDS_OP_TYPE_SZ (insn) != 4 || !check_optimize_impl (xcdr_version, ops, sizeof (uint32_t), ops[2], off, member_offs))
+              return false;
             ops += 4;
             break;
           case DDS_SOP_VAL_BMK:
             if (xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_2) /* xcdr2 arrays have a dheader for non-primitive types */
-              return 0;
+              return false;
             if (!bitmask_covers_holder (DDS_OP_TYPE_SZ (insn), bitmask_bits_hl (ops[3], ops[4])))
-              return 0;
-            if (!check_optimize_impl (xcdr_version, ops, DDS_OP_TYPE_SZ (insn), ops[2], &off, member_offs))
-              return 0;
+              return false;
+            if (!check_optimize_impl (xcdr_version, ops, DDS_OP_TYPE_SZ (insn), ops[2], off, member_offs))
+              return false;
             ops += 5;
             break;
           case DDS_SOP_VAL_ARR: {
             /* xcdr2 arrays have a dheader for non-primitive types, an array
                of arrays of primitives in xcdr1 is one array of primitives */
             if (xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_2)
-              return 0;
+              return false;
             uint32_t prim_size, num;
             if (!check_optimize_array_of_prim_arrays (ops, contained || tryconstruct_mode (insn, false) == TC_USE_DEFAULT, &prim_size, &num))
-              return 0;
-            if (!check_optimize_impl (xcdr_version, ops, prim_size, num, &off, member_offs))
-              return 0;
+              return false;
+            if (!check_optimize_impl (xcdr_version, ops, prim_size, num, off, member_offs))
+              return false;
             const uint32_t jmp = DDS_OP_ADR_JMP (ops[3]);
             ops += jmp ? jmp : 5;
             break;
           }
           default:
-            return 0;
+            return false;
         }
         break;
       case DDS_SOP_VAL_EXT: {
@@ -1578,9 +1583,9 @@ static uint32_t dds_stream_check_optimize1 (const struct dds_cdrstream_desc *des
         const uint32_t *jsr_ops = ops + DDS_OP_ADR_JSR (ops[2]);
         const uint32_t jmp = DDS_OP_ADR_JMP (ops[2]);
         const bool backward = DDS_OP_ADR_JSR (ops[2]) <= 0;
-        if (backward && check_optimize_on_path (path, jsr_ops))
-          return 0;
-        off = dds_stream_check_optimize_nested (desc, xcdr_version, jsr_ops, off, member_offs + ops[1], contained || tryconstruct_mode (insn, false) == TC_USE_DEFAULT, path, visits);
+        if ((backward && check_optimize_on_path (path, jsr_ops)) ||
+            !dds_stream_check_optimize_nested (desc, xcdr_version, jsr_ops, off, member_offs + ops[1], contained || tryconstruct_mode (insn, false) == TC_USE_DEFAULT, path, visits))
+          return false;
         ops += jmp ? jmp : 3;
         break;
       }
@@ -1593,10 +1598,10 @@ static uint32_t dds_stream_check_optimize1 (const struct dds_cdrstream_desc *des
       case DDS_SOP_VAL_WCHAR:
       case DDS_SOP_VAL_STU:
       case DDS_SOP_VAL_UNI:
-        return 0;
+        return false;
     }
   }
-  return off;
+  return true;
 #undef ALLOW_ENUM
 }
 
@@ -1605,9 +1610,10 @@ size_t dds_stream_check_optimize (const struct dds_cdrstream_desc *desc, enum dd
 {
   if (desc->member_ids.enum_value_sets != NULL)
     return 0;
+  uint32_t off = 0;
   struct ddsrt_ehh *visits = NULL;
   const struct check_optimize_path path = { .ops = desc->ops.ops, .parent = NULL };
-  const size_t opt_size = dds_stream_check_optimize1 (desc, xcdr_version, desc->ops.ops, 0, 0, false, &path, &visits);
+  const size_t opt_size = dds_stream_check_optimize1 (desc, xcdr_version, desc->ops.ops, &off, 0, false, &path, &visits) ? off : 0;
   if (visits)
     ddsrt_ehh_free (visits);
   // off < desc can occur if desc->size includes "trailing" padding
