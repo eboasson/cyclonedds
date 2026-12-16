@@ -857,6 +857,16 @@ Noteworthy bug fixes:
   and reader copy such samples as a block of memory, but left the members
   of that type out of the size of the block, so that their values were
   lost. Debug builds aborted on an assertion.
+* A reader now drops a sample with a string or wide string in the key that
+  contains a NUL character before its end, as IDL strings have none.
+  Reading such a sample ended the string at the first NUL, but the key
+  taken from the received data kept the characters that follow it, so that
+  instances that the application could not tell apart had different keys
+  and key hashes. Writing such a key through ``dds_writecdr`` or
+  ``dds_forwardcdr``, or through the Python binding, which checks the data
+  it writes the same way, now fails with ``DDS_RETCODE_BAD_PARAMETER``.
+  Strings outside the key are accepted as before, and end at the first NUL
+  when read.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

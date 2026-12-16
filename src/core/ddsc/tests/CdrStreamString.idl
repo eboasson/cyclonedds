@@ -75,3 +75,19 @@ module CdrStreamStringWstring {
     @key uint32 k;
   };
 };
+
+module CdrStreamStringNul {
+  @final struct t1 {
+    @key string<8> k;
+    @key wstring kw;
+    string s;
+    @try_construct(TRIM) string<3> tr;
+    @try_construct(USE_DEFAULT) string<3> df;
+    wstring w;
+  };
+  @final struct t2 {
+    @key string ka[2];
+    string a[2];
+    sequence<string> q;
+  };
+};

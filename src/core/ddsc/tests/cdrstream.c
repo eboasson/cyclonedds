@@ -5956,6 +5956,143 @@ CU_Test (ddsc_cdrstream, check_wstring_normalize)
   }
 }
 
+/* A string in the key must not contain a NUL character. Reading it would end
+   it at the first, while a key taken from the data keeps what follows, so
+   that the instance would differ from what the application sees. Elsewhere
+   reading just ends the string at the first NUL, as it always has: other
+   implementations send such strings. A struct of strings is the same in
+   XCDR1 and XCDR2. */
+CU_Test (ddsc_cdrstream, string_nul_character)
+{
+#define K(...) STR(__VA_ARGS__)
+  const struct {
+    bool valid;
+    const char *s, *tr, *df;
+    const wchar_t *w;
+    uint32_t cdrsize;
+    const uint8_t *cdr;
+  } tests[] = {
+    { true,  "def", "ghi", "jkl", L"mn", CDR(K('a','b','c'), WSTR('x','y'), STR('d','e','f'), STR('g','h','i'), STR('j','k','l'), WSTR('m','n')) },
+    // in the key
+    { false, NULL, NULL, NULL, NULL,     CDR(K('a',0,'c'), WSTR('x','y'), STR('d','e','f'), STR('g','h','i'), STR('j','k','l'), WSTR('m','n')) },
+    { false, NULL, NULL, NULL, NULL,     CDR(K(0,'b','c'), WSTR('x','y'), STR('d','e','f'), STR('g','h','i'), STR('j','k','l'), WSTR('m','n')) },
+    { false, NULL, NULL, NULL, NULL,     CDR(K('a','b','c'), WSTR('x',0), STR('d','e','f'), STR('g','h','i'), STR('j','k','l'), WSTR('m','n')) },
+    // elsewhere, the string ends at the first NUL
+    { true,  "d", "ghi", "jkl", L"mn",   CDR(K('a','b','c'), WSTR('x','y'), STR('d',0,'f'), STR('g','h','i'), STR('j','k','l'), WSTR('m','n')) },
+    { true,  "def", "g", "jkl", L"mn",   CDR(K('a','b','c'), WSTR('x','y'), STR('d','e','f'), STR('g',0,'i'), STR('j','k','l'), WSTR('m','n')) },
+    { true,  "def", "ghi", "", L"mn",    CDR(K('a','b','c'), WSTR('x','y'), STR('d','e','f'), STR('g','h','i'), STR(0,'k','l'), WSTR('m','n')) },
+    { true,  "def", "ghi", "jkl", L"m",  CDR(K('a','b','c'), WSTR('x','y'), STR('d','e','f'), STR('g','h','i'), STR('j','k','l'), WSTR('m',0)) },
+    // beyond the bound, with TRIM and USE_DEFAULT
+    { true,  "def", "ghi", "jkl", L"mn", CDR(K('a','b','c'), WSTR('x','y'), STR('d','e','f'), STR('g','h','i',0,'x','y','z'), STR('j','k','l'), WSTR('m','n')) },
+    { true,  "def", "g", "jkl", L"mn",   CDR(K('a','b','c'), WSTR('x','y'), STR('d','e','f'), STR('g',0,'i','x','y','z','w'), STR('j','k','l'), WSTR('m','n')) },
+    { true,  "def", "ghi", "", L"mn",    CDR(K('a','b','c'), WSTR('x','y'), STR('d','e','f'), STR('g','h','i'), STR('j',0,'l','m','n','o','p'), WSTR('m','n')) },
+  };
+#undef K
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  struct dds_cdrstream_desc desc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, &CdrStreamStringNul_t1_desc), DDS_RETCODE_OK);
+  for (int v = 0; v < 2; v++)
+  {
+    const enum dds_cdr_enc_version xcdrv = v ? XCDR2 : XCDR1;
+    for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+    {
+      tprintf ("running test %d %zu\n", v, i);
+      unsigned char *cdr = ddsrt_memdup (tests[i].cdr, tests[i].cdrsize);
+      uint32_t size1, size2;
+      const enum dds_stream_normalize_result res = dds_stream_normalize (cdr, tests[i].cdrsize, false, xcdrv, &desc, false, &size1);
+      CU_ASSERT_EQ_FATAL (res == DDS_STREAM_NORMALIZE_SUCCESS, tests[i].valid);
+      if (tests[i].valid)
+      {
+        unsigned char * const once = ddsrt_memdup (cdr, size1);
+        CU_ASSERT_EQ_FATAL (dds_stream_normalize (cdr, size1, false, xcdrv, &desc, false, &size2), DDS_STREAM_NORMALIZE_SUCCESS);
+        CU_ASSERT_EQ (size2, size1);
+        CU_ASSERT_EQ (memcmp (cdr, once, size1), 0);
+        ddsrt_free (once);
+
+        CdrStreamStringNul_t1 sample;
+        memset (&sample, 0, sizeof (sample));
+        dds_istream_t is;
+        dds_istream_init_well_formed (&is, size1, cdr, xcdrv);
+        dds_stream_read_sample (&is, &sample, a, &desc);
+        dds_istream_fini (&is);
+        CU_ASSERT_STREQ (sample.k, "abc");
+        CU_ASSERT_EQ (wcscmp (sample.kw, L"xy"), 0);
+        CU_ASSERT_STREQ (sample.s, tests[i].s);
+        CU_ASSERT_STREQ (sample.tr, tests[i].tr);
+        CU_ASSERT_STREQ (sample.df, tests[i].df);
+        CU_ASSERT_EQ (wcscmp (sample.w, tests[i].w), 0);
+        dds_stream_free_sample (&sample, a, desc.ops.ops);
+      }
+      ddsrt_free (cdr);
+    }
+
+    // The same for key-only data
+    const struct {
+      bool valid;
+      uint32_t cdrsize;
+      const uint8_t *cdr;
+    } keys[] = {
+      { true, CDR(STR('a','b','c'), WSTR('x','y')) },
+      { false, CDR(STR('a',0,'c'), WSTR('x','y')) },
+      { false, CDR(STR(0,'b','c'), WSTR('x','y')) },
+      { false, CDR(STR('a','b','c'), WSTR(0,'y')) }
+    };
+    for (size_t i = 0; i < sizeof (keys) / sizeof (keys[0]); i++)
+    {
+      tprintf ("running key test %d %zu\n", v, i);
+      unsigned char *cdr = ddsrt_memdup (keys[i].cdr, keys[i].cdrsize);
+      uint32_t size1;
+      const enum dds_stream_normalize_result res = dds_stream_normalize (cdr, keys[i].cdrsize, false, xcdrv, &desc, true, &size1);
+      CU_ASSERT_EQ (res == DDS_STREAM_NORMALIZE_SUCCESS, keys[i].valid);
+      ddsrt_free (cdr);
+    }
+  }
+  dds_cdrstream_desc_fini (&desc, a);
+}
+
+/* The same for strings in arrays and sequences, in XCDR2 */
+CU_Test (ddsc_cdrstream, string_nul_character_collections)
+{
+  const struct {
+    bool valid;
+    const char *a0, *q1;
+    uint32_t cdrsize;
+    const uint8_t *cdr;
+  } tests[] = {
+    { true, "ghi", "pqr", CDR(32,16, STR('a','b','c'), STR('d','e','f'), 32,16, STR('g','h','i'), STR('j','k','l'), 32,20, 32,2, STR('m','n','o'), STR('p','q','r')) },
+    { false, NULL, NULL,  CDR(32,16, STR('a','b','c'), STR('d',0,'f'), 32,16, STR('g','h','i'), STR('j','k','l'), 32,20, 32,2, STR('m','n','o'), STR('p','q','r')) },
+    { true, "g", "pqr",   CDR(32,16, STR('a','b','c'), STR('d','e','f'), 32,16, STR('g',0,'i'), STR('j','k','l'), 32,20, 32,2, STR('m','n','o'), STR('p','q','r')) },
+    { true, "ghi", "p",   CDR(32,16, STR('a','b','c'), STR('d','e','f'), 32,16, STR('g','h','i'), STR('j','k','l'), 32,20, 32,2, STR('m','n','o'), STR('p',0,'r')) },
+  };
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  struct dds_cdrstream_desc desc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, &CdrStreamStringNul_t2_desc), DDS_RETCODE_OK);
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    tprintf ("running test %zu\n", i);
+    unsigned char *cdr = ddsrt_memdup (tests[i].cdr, tests[i].cdrsize);
+    uint32_t size1;
+    const enum dds_stream_normalize_result res = dds_stream_normalize (cdr, tests[i].cdrsize, false, XCDR2, &desc, false, &size1);
+    CU_ASSERT_EQ_FATAL (res == DDS_STREAM_NORMALIZE_SUCCESS, tests[i].valid);
+    if (tests[i].valid)
+    {
+      CdrStreamStringNul_t2 sample;
+      memset (&sample, 0, sizeof (sample));
+      dds_istream_t is;
+      dds_istream_init_well_formed (&is, size1, cdr, XCDR2);
+      dds_stream_read_sample (&is, &sample, a, &desc);
+      dds_istream_fini (&is);
+      CU_ASSERT_STREQ (sample.ka[1], "def");
+      CU_ASSERT_STREQ (sample.a[0], tests[i].a0);
+      CU_ASSERT_EQ_FATAL (sample.q._length, 2);
+      CU_ASSERT_STREQ (sample.q._buffer[1], tests[i].q1);
+      dds_stream_free_sample (&sample, a, desc.ops.ops);
+    }
+    ddsrt_free (cdr);
+  }
+  dds_cdrstream_desc_fini (&desc, a);
+}
+
 static void run_test_normalize (
     const dds_topic_descriptor_t *tdesc, const uint8_t *cdr, uint32_t cdrsize,
     enum dds_cdr_enc_version xcdr_version, bool valid, uint32_t flags, uint32_t *act_size)

@@ -5872,7 +5872,7 @@ static enum dds_stream_normalize_result normalize_bitmask (struct normalize_stat
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
-static enum dds_stream_normalize_result normalize_string (struct normalize_state const * const st, uint32_t * restrict const off, const size_t maxsz, const enum tryconstruct tc)
+static enum dds_stream_normalize_result normalize_string (struct normalize_state const * const st, uint32_t * restrict const off, const size_t maxsz, const enum tryconstruct tc, const bool key)
 {
   // maxsz = character count, includes terminating '\0' that is in-memory and on the wire
   uint32_t sz;
@@ -5884,6 +5884,14 @@ static enum dds_stream_normalize_result normalize_string (struct normalize_state
     return normalize_error ();
   const uint32_t start = *off;
   *off += sz;
+  // A string in the key must not contain a NUL character: reading ends it at
+  // the first, but a key taken from the data keeps what follows. Elsewhere
+  // reading ending the string there is all there is to it, and senders that
+  // do not check exist. A key is never trimmed or defaulted, so a key string
+  // beyond its bound is refused below anyway.
+  assert (!key || tc == TC_REJECT || tc == TC_DISCARD);
+  if (key && sz <= maxsz && memchr (st->data + start, 0, sz - 1) != NULL)
+    return normalize_error ();
   if (sz > maxsz)
   {
     switch (tc)
@@ -5925,7 +5933,7 @@ static inline bool normalize_wchar (struct normalize_state const * const st, uin
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
-static enum dds_stream_normalize_result normalize_wstring (struct normalize_state const * const st, uint32_t * restrict const off, const size_t maxsz, const enum tryconstruct tc)
+static enum dds_stream_normalize_result normalize_wstring (struct normalize_state const * const st, uint32_t * restrict const off, const size_t maxsz, const enum tryconstruct tc, const bool key)
 {
   // maxsz = character count, includes terminating L'\0' that is in-memory
   // CDR stream contains number of bytes (so must be even), excluding termating L'\0'
@@ -5962,6 +5970,15 @@ static enum dds_stream_normalize_result normalize_wstring (struct normalize_stat
   }
   const uint32_t start = *off;
   *off += sz;
+  // As for strings, a key must not contain a NUL character
+  assert (!key || tc == TC_REJECT || tc == TC_DISCARD);
+  if (key && sz / 2 <= maxsz - 1)
+  {
+    const uint16_t *str = (const uint16_t *) (st->data + start);
+    for (uint32_t i = 0; i < sz / 2; i++)
+      if (str[i] == 0)
+        return normalize_error ();
+  }
   if (sz / 2 > maxsz - 1)
   {
     switch (tc)
@@ -6338,7 +6355,8 @@ static enum dds_stream_normalize_result normalize_seq_arr_body (struct normalize
     }
     case DDS_SOP_VAL_STR: case DDS_SOP_VAL_BST: {
       // Note: tc is meaningless for unbounded string
-      const enum tryconstruct tc = normalize_leaf_tryconstruct (st1, normalize_leaf_role (st1, **ops), tryconstruct_mode (**ops, true));
+      const enum normalize_leaf_role role = normalize_leaf_role (st1, **ops);
+      const enum tryconstruct tc = normalize_leaf_tryconstruct (st1, role, tryconstruct_mode (**ops, true));
       size_t maxsz;
       if (subtype == DDS_SOP_VAL_STR)
       {
@@ -6352,13 +6370,14 @@ static enum dds_stream_normalize_result normalize_seq_arr_body (struct normalize
         maxsz = (*ops)[2 + x0 + x1];
       *ops += ((subtype == DDS_SOP_VAL_STR) ? 2 : (3 + x1)) + x0;
       for (uint32_t i = 0; i < num; i++)
-        if ((res = normalize_string (st1, off, maxsz, tc)) != DDS_STREAM_NORMALIZE_SUCCESS)
+        if ((res = normalize_string (st1, off, maxsz, tc, role == LEAF_TOPIC_KEY)) != DDS_STREAM_NORMALIZE_SUCCESS)
           return res;
       break;
     }
     case DDS_SOP_VAL_WSTR: case DDS_SOP_VAL_BWSTR: {
       // Note: tc is meaningless for unbounded string
-      const enum tryconstruct tc = normalize_leaf_tryconstruct (st1, normalize_leaf_role (st1, **ops), tryconstruct_mode (**ops, true));
+      const enum normalize_leaf_role role = normalize_leaf_role (st1, **ops);
+      const enum tryconstruct tc = normalize_leaf_tryconstruct (st1, role, tryconstruct_mode (**ops, true));
       size_t maxsz;
       if (subtype == DDS_SOP_VAL_WSTR)
       {
@@ -6372,7 +6391,7 @@ static enum dds_stream_normalize_result normalize_seq_arr_body (struct normalize
         maxsz = (*ops)[2 + x0 + x1];
       *ops += ((subtype == DDS_SOP_VAL_WSTR) ? 2 : (3 + x1)) + x0;
       for (uint32_t i = 0; i < num; i++)
-        if ((res = normalize_wstring (st1, off, maxsz, tc)) != DDS_STREAM_NORMALIZE_SUCCESS)
+        if ((res = normalize_wstring (st1, off, maxsz, tc, role == LEAF_TOPIC_KEY)) != DDS_STREAM_NORMALIZE_SUCCESS)
           return res;
       break;
     }
@@ -6642,9 +6661,9 @@ static enum dds_stream_normalize_result normalize_union_case_value_impl (struct 
         return normalize_error ();
       return normalize_success ();
     case DDS_SOP_VAL_STR:
-      return normalize_string (st, off, SIZE_MAX, TC_REJECT);
+      return normalize_string (st, off, SIZE_MAX, TC_REJECT, normalize_case_value_role (st) == LEAF_TOPIC_KEY);
     case DDS_SOP_VAL_WSTR:
-      return normalize_wstring (st, off, SIZE_MAX, TC_REJECT);
+      return normalize_wstring (st, off, SIZE_MAX, TC_REJECT, normalize_case_value_role (st) == LEAF_TOPIC_KEY);
     case DDS_SOP_VAL_ENU: {
       const uint32_t max = jeq_op[3];
       return normalize_enum (st, off, jeq_op, max, false, normalize_case_value_role (st));
@@ -7095,23 +7114,29 @@ static enum dds_stream_normalize_result normalize_member_value (struct normalize
         return normalize_error ();
       *ops += 2;
       return normalize_success ();
-    case DDS_SOP_VAL_STR:
+    case DDS_SOP_VAL_STR: {
+      const bool key = normalize_leaf_role (st, **ops) == LEAF_TOPIC_KEY;
       *ops += 2;
-      return normalize_string (st, off, SIZE_MAX, TC_REJECT);
-    case DDS_SOP_VAL_WSTR:
+      return normalize_string (st, off, SIZE_MAX, TC_REJECT, key);
+    }
+    case DDS_SOP_VAL_WSTR: {
+      const bool key = normalize_leaf_role (st, **ops) == LEAF_TOPIC_KEY;
       *ops += 2;
-      return normalize_wstring (st, off, SIZE_MAX, TC_REJECT);
+      return normalize_wstring (st, off, SIZE_MAX, TC_REJECT, key);
+    }
     case DDS_SOP_VAL_BST: {
-      const enum tryconstruct tc = normalize_leaf_tryconstruct (st, normalize_member_value_role (st, **ops), tryconstruct_mode (**ops, false));
+      const enum normalize_leaf_role role = normalize_member_value_role (st, **ops);
+      const enum tryconstruct tc = normalize_leaf_tryconstruct (st, role, tryconstruct_mode (**ops, false));
       const uint32_t maxsz = (*ops)[2];
       *ops += 3;
-      return normalize_string (st, off, maxsz, tc);
+      return normalize_string (st, off, maxsz, tc, role == LEAF_TOPIC_KEY);
     }
     case DDS_SOP_VAL_BWSTR: {
-      const enum tryconstruct tc = normalize_leaf_tryconstruct (st, normalize_member_value_role (st, **ops), tryconstruct_mode (**ops, false));
+      const enum normalize_leaf_role role = normalize_member_value_role (st, **ops);
+      const enum tryconstruct tc = normalize_leaf_tryconstruct (st, role, tryconstruct_mode (**ops, false));
       const uint32_t maxsz = (*ops)[2];
       *ops += 3;
-      return normalize_wstring (st, off, maxsz, tc);
+      return normalize_wstring (st, off, maxsz, tc, role == LEAF_TOPIC_KEY);
     }
     case DDS_SOP_VAL_WCHAR: {
       if (!normalize_wchar (st, off))
@@ -7907,10 +7932,10 @@ static enum dds_stream_normalize_result stream_normalize_key_impl (struct normal
     case DDS_SOP_VAL_BMK: if ((res = normalize_bitmask (st, offs, ops, bitmask_bits_hl (ops[2], ops[3]), false, LEAF_TOPIC_KEY)) != DDS_STREAM_NORMALIZE_SUCCESS) return res; break;
     case DDS_SOP_VAL_8BY: if (!normalize_uint64 (st, offs)) return normalize_error (); break;
     case DDS_SOP_VAL_16BY: if (!normalize_uint128 (st, offs)) return normalize_error (); break;
-    case DDS_SOP_VAL_STR: if ((res = normalize_string (st, offs, SIZE_MAX, TC_REJECT)) != DDS_STREAM_NORMALIZE_SUCCESS) return res; break;
-    case DDS_SOP_VAL_WSTR: if ((res = normalize_wstring (st, offs, SIZE_MAX, TC_REJECT)) != DDS_STREAM_NORMALIZE_SUCCESS) return res; break;
-    case DDS_SOP_VAL_BST: if ((res = normalize_string (st, offs, ops[2], normalize_leaf_tryconstruct (st, LEAF_TOPIC_KEY, tryconstruct_mode (insn, false)))) != DDS_STREAM_NORMALIZE_SUCCESS) return res; break;
-    case DDS_SOP_VAL_BWSTR: if ((res = normalize_wstring (st, offs, ops[2], normalize_leaf_tryconstruct (st, LEAF_TOPIC_KEY, tryconstruct_mode (insn, false)))) != DDS_STREAM_NORMALIZE_SUCCESS) return res; break;
+    case DDS_SOP_VAL_STR: if ((res = normalize_string (st, offs, SIZE_MAX, TC_REJECT, true)) != DDS_STREAM_NORMALIZE_SUCCESS) return res; break;
+    case DDS_SOP_VAL_WSTR: if ((res = normalize_wstring (st, offs, SIZE_MAX, TC_REJECT, true)) != DDS_STREAM_NORMALIZE_SUCCESS) return res; break;
+    case DDS_SOP_VAL_BST: if ((res = normalize_string (st, offs, ops[2], normalize_leaf_tryconstruct (st, LEAF_TOPIC_KEY, tryconstruct_mode (insn, false)), true)) != DDS_STREAM_NORMALIZE_SUCCESS) return res; break;
+    case DDS_SOP_VAL_BWSTR: if ((res = normalize_wstring (st, offs, ops[2], normalize_leaf_tryconstruct (st, LEAF_TOPIC_KEY, tryconstruct_mode (insn, false)), true)) != DDS_STREAM_NORMALIZE_SUCCESS) return res; break;
     case DDS_SOP_VAL_WCHAR: if (!normalize_wchar (st, offs)) return normalize_error (); break;
     case DDS_SOP_VAL_ARR: if ((res = normalize_arr (st, offs, &ops)) != DDS_STREAM_NORMALIZE_SUCCESS) return res; break;
     case DDS_SOP_VAL_EXT: {
