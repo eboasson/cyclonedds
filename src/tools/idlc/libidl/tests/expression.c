@@ -62,6 +62,7 @@
 #define INT64(value) LITERAL(IDL_INT64, .int64 = (value))
 #define UINT64(value) LITERAL(IDL_UINT64, .uint64 = (value))
 #define STRING(value) LITERAL(IDL_STRING, .str = (char *) (value))
+#define DOUBLE(value) LITERAL(IDL_DOUBLE, .dbl = (value))
 
 static void
 test_expr(
@@ -169,4 +170,29 @@ CU_Test(idl_expression, octet)
   const size_t n = (sizeof(oct_exprs)/sizeof(oct_exprs[0]));
   for (size_t i=0; i < n; i++)
     test_expr(oct_exprs[i].str, oct_exprs[i].ret, oct_exprs[i].val);
+}
+
+#define x "const double x"
+#define y "const octet y"
+static struct expr flt_exprs[] = {
+  {  x " = 1.5;",                  ok,                 &DOUBLE(1.5) },
+  {  x " = 1 + 2.5;",              ok,                 &DOUBLE(3.5) },
+  {  y " = 3; " x " = y;",         ok,                 &DOUBLE(3.0) },
+  /* characters, booleans and strings are not numbers */
+  {  x " = 'a';",                  illegal_expression, NULL         },
+  {  x " = TRUE;",                 illegal_expression, NULL         },
+  {  x " = \"a\";",                illegal_expression, NULL         },
+  {  x " = 1.0 + 'a';",            illegal_expression, NULL         },
+  {  "const char c = 'a'; " x " = c;", illegal_expression, NULL    },
+  {  "const float x = 'a';",       illegal_expression, NULL         },
+  {  "const long double x = 'a';", illegal_expression, NULL         }
+};
+#undef x
+#undef y
+
+CU_Test(idl_expression, floating_point)
+{
+  const size_t n = (sizeof(flt_exprs)/sizeof(flt_exprs[0]));
+  for (size_t i=0; i < n; i++)
+    test_expr(flt_exprs[i].str, flt_exprs[i].ret, flt_exprs[i].val);
 }

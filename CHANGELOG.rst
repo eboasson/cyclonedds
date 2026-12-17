@@ -947,6 +947,10 @@ Noteworthy bug fixes:
   it aborted on an assertion or, in a release build, generated a
   descriptor with wrong references. Debug builds also aborted for member
   id table entries beyond instruction 32767, which work.
+* ``idlc`` reports an error for a floating point constant of which the
+  value contains a character, a boolean or a string, where debug builds
+  aborted on an assertion and release builds gave the constant a
+  meaningless value.
 * ``idlc`` reports an error for IDL with a key that needs more
   instructions than it can generate, where it freed the memory for the
   keys twice and could crash.

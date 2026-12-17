@@ -664,14 +664,20 @@ eval_float_expr(
   idl_type_t type,
   idl_floatval_t *valp)
 {
+  idl_mask_t mask;
   if (idl_mask(expr) & IDL_CONST)
     expr = ((const idl_const_t *)expr)->const_expr;
 
-  if (idl_mask(expr) & IDL_BINARY_OPERATOR) {
+  mask = idl_mask(expr);
+  if (mask & IDL_BINARY_OPERATOR) {
     return eval_binary_float_expr(pstate, expr, type, valp);
-  } else if (idl_mask(expr) & IDL_UNARY_OPERATOR) {
+  } else if (mask & IDL_UNARY_OPERATOR) {
     return eval_unary_float_expr(pstate, expr, type, valp);
-  } else if (idl_mask(expr) & (IDL_LITERAL|IDL_FLOATING_PT_TYPE)) {
+  } else if ((mask & (IDL_LITERAL|IDL_OCTET)) == (IDL_LITERAL|IDL_OCTET) ||
+             (mask & (IDL_LITERAL|IDL_INTEGER_TYPE)) == (IDL_LITERAL|IDL_INTEGER_TYPE) ||
+             (mask & (IDL_LITERAL|IDL_FLOATING_PT_TYPE)) == (IDL_LITERAL|IDL_FLOATING_PT_TYPE))
+  {
+    /* characters, booleans and strings are not numbers */
     *valp = floatval(expr);
     return IDL_RETCODE_OK;
   }
