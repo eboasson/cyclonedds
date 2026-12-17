@@ -898,6 +898,18 @@ static inline bool dds_op_key_member_may_allocate (enum dds_stream_typecode type
  */
 #define DDS_FIXED_KEY_MAX_SIZE (16)
 
+/**
+ * @anchor DDS_MAX_INHERITANCE_DEPTH
+ * @brief Maximum number of base types of a struct
+ *
+ * A struct may have at most this many direct and indirect base types. Type
+ * validation refuses deeper chains of inheritance, whether the types come
+ * from a peer or from a topic descriptor, and so do the Dynamic Type API
+ * when creating a struct and idlc. This bounds the recursion along base
+ * types in everything that handles a type.
+ */
+#define DDS_MAX_INHERITANCE_DEPTH (32)
+
 #if defined(__cplusplus)
 }
 #endif

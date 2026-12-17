@@ -17,6 +17,7 @@
 #include "idl/heap.h"
 #include "idl/processor.h"
 #include "idl/string.h"
+#include "dds/ddsc/dds_opcodes.h"
 
 #include "annotation.h"
 #include "directive.h"
@@ -1600,6 +1601,19 @@ parse_struct_inherit_spec(
     idl_error(pstate, idl_location(scoped_name), fmt, scoped_name->identifier);
     ret = IDL_RETCODE_SEMANTIC_ERROR;
     goto err;
+  }
+  /* Cyclone DDS refuses types with longer chains of inheritance, and so
+     does idlc, so that it never generates a type that cannot be used. Each
+     base was checked when it was declared. */
+  uint32_t depth = 0;
+  for (const idl_struct_t *base = (const idl_struct_t *)node; base; ) {
+    if (++depth > DDS_MAX_INHERITANCE_DEPTH) {
+      idl_error(pstate, idl_location(scoped_name),
+        "Struct types are limited to %d base types, directly or indirectly", DDS_MAX_INHERITANCE_DEPTH);
+      ret = IDL_RETCODE_SEMANTIC_ERROR;
+      goto err;
+    }
+    base = base->inherit_spec ? idl_unalias(base->inherit_spec->base) : NULL;
   }
 
   node = idl_reference_node(node);

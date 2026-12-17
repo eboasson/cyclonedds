@@ -1384,6 +1384,29 @@ static dds_return_t xt_valid_struct_inheritance (struct ddsi_domaingv *gv, const
   return DDS_RETCODE_OK;
 }
 
+/* Everything that handles a struct, from validation to serializing a
+   sample and freeing the type, follows its base types, often recursively,
+   so the chain is limited. A missing base ends it for now, its arrival
+   causes another validation. */
+static dds_return_t xt_valid_struct_inheritance_depth (struct ddsi_domaingv *gv, const struct xt_type *t)
+{
+  assert (ddsi_xt_has_definition (t) && t->_d == DDS_XTypes_TK_STRUCTURE);
+  uint32_t depth = 0;
+  dds_return_t ret;
+  for (const struct xt_type *b = t; b != NULL; )
+  {
+    if ((ret = xt_resolve_valid_struct_base_type (gv, b, &b)) != DDS_RETCODE_OK)
+      return ret;
+    if (b != NULL && ++depth > DDS_MAX_INHERITANCE_DEPTH)
+    {
+      XT_WARN_INVALID_TYPE (t, "type " PTYPEIDFMT " %s: more than %d base types\n",
+          PTYPEID (t->id.x), t->_u.structure.detail.type_name, DDS_MAX_INHERITANCE_DEPTH);
+      return DDS_RETCODE_BAD_PARAMETER;
+    }
+  }
+  return DDS_RETCODE_OK;
+}
+
 static int xt_member_name_cmp (const void *va, const void *vb)
 {
   const char * const *a = va, * const *b = vb;
@@ -2177,6 +2200,7 @@ static dds_return_t xt_validate_impl (struct ddsi_domaingv *gv, struct xt_valida
          struct is */
       if ((ret = xt_valid_type_flags (gv, t->_u.structure.flags, t->_d))
           || (ret = xt_valid_struct_member_flags_raw (gv, t))
+          || (ret = xt_valid_struct_inheritance_depth (gv, t))
           || (t->_u.structure.base_type && (ret = xt_validate_impl (gv, context, &t->_u.structure.base_type->xt, in_key && !xt_struct_has_key (t), XT_VALIDATE_EDGE_AGGREGATE, false, depth + 1)))
           || (ret = xt_valid_struct_inheritance (gv, t))
           || (ret = xt_valid_struct_members (gv, t)))

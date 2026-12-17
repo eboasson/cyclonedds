@@ -635,6 +635,35 @@ bool ddsi_dynamic_type_is_constructing (const struct ddsi_type *type)
   return (type->state == DDSI_TYPE_CONSTRUCTING);
 }
 
+bool ddsi_dynamic_type_valid_base (const struct ddsi_type *base)
+{
+  /* A struct derived from BASE has BASE and the base types of BASE as base
+     types. Each struct in the chain was checked like this when it was
+     created, so this ends after at most DDS_MAX_INHERITANCE_DEPTH + 1 structs,
+     and registration, which follows the chain recursively, never sees a
+     longer one. Whether BASE is a struct at all is checked on registration. */
+  struct ddsi_domaingv * const gv = base->gv;
+  uint32_t depth = 0;
+  bool valid = true;
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  while (base != NULL && valid)
+  {
+    if (base->state == DDSI_TYPE_REPLACED)
+      base = base->replacement;
+    else if (base->xt._d == DDS_XTypes_TK_ALIAS)
+      base = base->xt._u.alias.related_type;
+    else if (base->xt._d == DDS_XTypes_TK_STRUCTURE)
+    {
+      valid = (++depth <= DDS_MAX_INHERITANCE_DEPTH);
+      base = base->xt._u.structure.base_type;
+    }
+    else
+      break;
+  }
+  ddsrt_mutex_unlock (&gv->typelib_lock);
+  return valid;
+}
+
 dds_return_t ddsi_dynamic_type_create_struct (struct ddsi_domaingv *gv, struct ddsi_type **type, const char *type_name, struct ddsi_type **base_type)
 {
   dds_return_t ret = DDS_RETCODE_OK;

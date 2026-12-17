@@ -984,6 +984,13 @@ Noteworthy bug fixes:
   hash is the same as with the descriptor of ``idlc``: the length in
   bytes and the UTF-16 code units in big-endian order, or the MD5 hash
   of them.
+* A struct may have at most 32 base types, directly or indirectly,
+  ``DDS_MAX_INHERITANCE_DEPTH``. Type validation refuses types with longer
+  chains of inheritance, whether from a peer or a topic descriptor, the
+  Dynamic Type API refuses to create a struct with a longer one, and
+  ``idlc`` reports an error for them. Nothing but, in some cases, the
+  recursion limit of validation limited such chains, through which
+  everything that handles a type recurses.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

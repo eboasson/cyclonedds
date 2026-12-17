@@ -471,6 +471,69 @@ CU_Theory ((int extensibility, bool base_first), ddsc_dynamic_type, derived_inhe
   dds_dynamic_type_unref (&base);
 }
 
+/* A struct may have up to DDS_MAX_INHERITANCE_DEPTH base types, creating
+   one with more is refused, also when the base is an alias, and leaves the
+   base with the caller */
+CU_Test (ddsc_dynamic_type, inheritance_depth, .init = dynamic_type_init, .fini = dynamic_type_fini)
+{
+  dds_dynamic_type_t types[DDS_MAX_INHERITANCE_DEPTH + 1];
+  for (uint32_t i = 0; i < DDS_MAX_INHERITANCE_DEPTH + 1; i++)
+  {
+    char name[20];
+    (void) snprintf (name, sizeof (name), "S%"PRIu32, i);
+    if (i == 0)
+      types[i] = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = name });
+    else
+      types[i] = create_derived_struct (name, dds_dynamic_type_ref (&types[i - 1]));
+    CU_ASSERT_EQ_FATAL (types[i].ret, DDS_RETCODE_OK);
+    (void) snprintf (name, sizeof (name), "m%"PRIu32, i);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&types[i], DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_UINT32, name)), DDS_RETCODE_OK);
+  }
+
+  dds_dynamic_type_t base = dds_dynamic_type_ref (&types[DDS_MAX_INHERITANCE_DEPTH]);
+  dds_dynamic_type_t derived = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) {
+    .kind = DDS_DYNAMIC_STRUCTURE, .name = "TooDeep", .base_type = DDS_DYNAMIC_TYPE_SPEC (base) });
+  CU_ASSERT_EQ (derived.ret, DDS_RETCODE_BAD_PARAMETER);
+  dds_dynamic_type_unref (&base);
+  dds_dynamic_type_t alias = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) {
+    .kind = DDS_DYNAMIC_ALIAS, .name = "Alias", .base_type = DDS_DYNAMIC_TYPE_SPEC (dds_dynamic_type_ref (&types[DDS_MAX_INHERITANCE_DEPTH])) });
+  CU_ASSERT_EQ_FATAL (alias.ret, DDS_RETCODE_OK);
+  derived = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) {
+    .kind = DDS_DYNAMIC_STRUCTURE, .name = "TooDeep", .base_type = DDS_DYNAMIC_TYPE_SPEC (alias) });
+  CU_ASSERT_EQ (derived.ret, DDS_RETCODE_BAD_PARAMETER);
+  dds_dynamic_type_unref (&alias);
+  /* one level less through an alias is fine */
+  alias = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) {
+    .kind = DDS_DYNAMIC_ALIAS, .name = "Alias", .base_type = DDS_DYNAMIC_TYPE_SPEC (dds_dynamic_type_ref (&types[DDS_MAX_INHERITANCE_DEPTH - 1])) });
+  CU_ASSERT_EQ_FATAL (alias.ret, DDS_RETCODE_OK);
+  derived = create_derived_struct ("Deepest", alias);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&derived, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_UINT32, "x")), DDS_RETCODE_OK);
+  dds_typeinfo_t *type_info = NULL;
+  CU_ASSERT_EQ (dds_dynamic_type_register (&derived, &type_info), DDS_RETCODE_OK);
+  dds_free_typeinfo (type_info);
+  dds_dynamic_type_unref (&derived);
+
+  type_info = NULL;
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_register (&types[DDS_MAX_INHERITANCE_DEPTH], &type_info), DDS_RETCODE_OK);
+  dds_topic_descriptor_t *descriptor;
+  CU_ASSERT_EQ_FATAL (dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, participant, type_info, 0, &descriptor), DDS_RETCODE_OK);
+  char topic_name[100];
+  create_unique_topic_name ("ddsc_dynamic_type", topic_name, sizeof (topic_name));
+  dds_entity_t topic = dds_create_topic (participant, descriptor, topic_name, NULL, NULL);
+  CU_ASSERT_GT (topic, 0);
+  dds_delete_topic_descriptor (descriptor);
+  dds_free_typeinfo (type_info);
+
+  /* still refused once the base is registered */
+  base = dds_dynamic_type_ref (&types[DDS_MAX_INHERITANCE_DEPTH]);
+  derived = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) {
+    .kind = DDS_DYNAMIC_STRUCTURE, .name = "TooDeep", .base_type = DDS_DYNAMIC_TYPE_SPEC (base) });
+  CU_ASSERT_EQ (derived.ret, DDS_RETCODE_BAD_PARAMETER);
+  dds_dynamic_type_unref (&base);
+  for (uint32_t i = 0; i < DDS_MAX_INHERITANCE_DEPTH + 1; i++)
+    dds_dynamic_type_unref (&types[i]);
+}
+
 /* Setting another extensibility is an error, which is found on registration */
 CU_Test (ddsc_dynamic_type, derived_extensibility_mismatch, .init = dynamic_type_init, .fini = dynamic_type_fini)
 {

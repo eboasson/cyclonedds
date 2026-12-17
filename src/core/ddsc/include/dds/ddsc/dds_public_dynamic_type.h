@@ -348,7 +348,9 @@ typedef struct dds_dynamic_enum_literal_value {
  * @retval DDS_RETCODE_OK
  *            The type is created successfully.
  * @retval DDS_RETCODE_BAD_PARAMETER
- *            One or more of the provided parameters are invalid.
+ *            One or more of the provided parameters are invalid, or a structure would
+ *            have more than @ref DDS_MAX_INHERITANCE_DEPTH base types, directly or
+ *            indirectly. The ownership of the types in the descriptor is not transferred.
  * @retval DDS_RETCODE_UNSUPPORTED
  *            The provided type kind is not supported.
  * @retval DDS_RETCODE_OUT_OF_RESOURCES
@@ -718,7 +720,8 @@ DDS_EXPORT dds_return_t dds_dynamic_member_set_try_construct (dds_dynamic_type_t
  * @retval DDS_RETCODE_OK
  *            The type was successfully registered.
  * @retval DDS_RETCODE_BAD_PARAMETER
- *            One or more of the provided parameters are invalid.
+ *            One or more of the provided parameters are invalid, or the type
+ *            is not valid.
  * @retval DDS_RETCODE_PRECONDITION_NOT_MET
  *            The provided type cannot be finalized.
  * @retval DDS_RETCODE_OUT_OF_RESOURCES

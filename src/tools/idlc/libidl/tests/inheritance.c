@@ -14,6 +14,7 @@
 #include <string.h>
 
 #include "idl/processor.h"
+#include "dds/ddsc/dds_opcodes.h"
 
 #include "CUnit/Test.h"
 
@@ -256,5 +257,42 @@ CU_Test(idl_inheritance, empty_structs)
     CU_ASSERT_EQ (ids, 0);
     CU_ASSERT_EQ (fields, tests[i].ids);
     idl_delete_pstate(pstate);
+  }
+}
+
+/* Writes a chain of NBASES + 1 structs, each deriving from the previous,
+   through a typedef if VIA_TYPEDEF */
+static char *inheritance_chain(int nbases, bool via_typedef)
+{
+  const size_t size = (size_t)(nbases + 1) * 80;
+  char *str = malloc(size);
+  size_t pos = 0;
+  if (str == NULL)
+    return NULL;
+  pos += (size_t)snprintf(str + pos, size - pos, "struct s0 { long m0; };\n");
+  for (int i = 1; i <= nbases; i++) {
+    if (via_typedef)
+      pos += (size_t)snprintf(str + pos, size - pos, "typedef s%d t%d; struct s%d : t%d { long m%d; };\n", i - 1, i - 1, i, i - 1, i);
+    else
+      pos += (size_t)snprintf(str + pos, size - pos, "struct s%d : s%d { long m%d; };\n", i, i - 1, i);
+  }
+  return str;
+}
+
+/* Cyclone DDS limits the number of base types of a struct */
+CU_Test(idl_inheritance, depth)
+{
+  for (int via_typedef = 0; via_typedef <= 1; via_typedef++) {
+    for (int nbases = DDS_MAX_INHERITANCE_DEPTH - 1; nbases <= DDS_MAX_INHERITANCE_DEPTH + 1; nbases++) {
+      char *str = inheritance_chain(nbases, via_typedef);
+      CU_ASSERT_NEQ_FATAL (str, NULL);
+      idl_pstate_t *pstate = NULL;
+      idl_retcode_t ret = parse_string(IDL_FLAG_ANNOTATIONS, str, &pstate);
+      printf("%d base types%s: %d\n", nbases, via_typedef ? " through typedefs" : "", (int)ret);
+      CU_ASSERT_EQ (ret, (nbases <= DDS_MAX_INHERITANCE_DEPTH) ? IDL_RETCODE_OK : IDL_RETCODE_SEMANTIC_ERROR);
+      if (ret == IDL_RETCODE_OK)
+        idl_delete_pstate(pstate);
+      free(str);
+    }
   }
 }

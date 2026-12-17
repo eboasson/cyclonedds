@@ -222,6 +222,8 @@ dds_dynamic_type_t dds_dynamic_type_create (dds_entity_t entity, dds_dynamic_typ
     case DDS_DYNAMIC_STRUCTURE: {
       if (!typespec_valid (descriptor.base_type, true) || !typename_valid (descriptor.name))
         goto err_bad_param;
+      if (descriptor.base_type.kind == DDS_DYNAMIC_TYPE_KIND_DEFINITION && !ddsi_dynamic_type_valid_base (get_dtype_complete (&descriptor.base_type.type.type)))
+        goto err_bad_param;
       dds_dynamic_type_t base_type = dyntype_from_typespec (gv, descriptor.base_type);
       type.ret = ddsi_dynamic_type_create_struct (gv, get_dtype_complete_addr (&type), descriptor.name, get_dtype_complete_addr (&base_type));
       break;
