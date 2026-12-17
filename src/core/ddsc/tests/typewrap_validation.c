@@ -16,6 +16,7 @@
 #include "dds/ddsrt/atomics.h"
 #include "dds/ddsrt/heap.h"
 #include "dds/ddsrt/string.h"
+#include "dds/ddsrt/threads.h"
 #include "dds/ddsi/ddsi_domaingv.h"
 #include "ddsi__typelib.h"
 #include "ddsi__typewrap.h"
@@ -2538,6 +2539,92 @@ CU_Theory ((bool base_first), ddsc_typewrap, inheritance_depth, .init = typewrap
   ddsrt_mutex_unlock (&gv->typelib_lock);
   for (uint32_t n = 0; n < NTYPES; n++)
     ddsi_type_unref (gv, types[n]);
+}
+
+struct unref_type_arg {
+  struct ddsi_domaingv *gv;
+  struct ddsi_type *type;
+};
+
+static uint32_t unref_type_thread (void *varg)
+{
+  struct unref_type_arg *arg = varg;
+  ddsi_type_unref (arg->gv, arg->type);
+  return 0;
+}
+
+/* A chain of nested types from a peer can be arbitrarily long, as
+   validating a type does not look into the types it contains again once
+   they are valid, and a chain of derived types that is too long is still
+   in the type library until the peer goes away. Freeing such a chain does
+   not recurse through it, and so works on a small stack.
+
+   When the base arrives first, a derived type of which the chain of base
+   types is too long is refused on arrival and does not refer to its base,
+   but when the most derived type arrives first, the whole chain is there
+   when it is refused. */
+CU_TheoryDataPoints (ddsc_typewrap, free_deep_chain) = {
+  CU_DataPoints (bool, false, true, true),
+  CU_DataPoints (bool, false, false, true)
+};
+CU_Theory ((bool inherit, bool derived_first), ddsc_typewrap, free_deep_chain, .init = typewrap_init, .fini = typewrap_fini)
+{
+  enum { NTYPES = 1000 };
+  const ddsi_typeid_t int32_id = { .x = { ._d = DDS_XTypes_TK_INT32 } };
+  struct DDS_XTypes_TypeObject *objects = ddsrt_malloc (NTYPES * sizeof (*objects));
+  struct DDS_XTypes_CompleteStructMember *members = ddsrt_malloc (NTYPES * sizeof (*members));
+  ddsi_typeid_t *ids = ddsrt_malloc (NTYPES * sizeof (*ids));
+  for (uint32_t n = 0; n < NTYPES; n++)
+  {
+    const ddsi_typeid_t *member_type = (n == 0 || inherit) ? &int32_id : &ids[n - 1];
+    init_struct_typeobject (&objects[n], &members[n], "Deep", DDS_XTypes_IS_FINAL, n, member_type, (n > 0 && inherit) ? &ids[n - 1] : NULL);
+    CU_ASSERT_EQ_FATAL (ddsi_typeobj_get_hash_id (&objects[n], &ids[n]), DDS_RETCODE_OK);
+  }
+
+  struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+  struct ddsi_type **types = ddsrt_malloc (NTYPES * sizeof (*types));
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  for (uint32_t i = 0; i < NTYPES; i++)
+  {
+    const uint32_t n = derived_first ? NTYPES - 1 - i : i;
+    CU_ASSERT_EQ_FATAL (ddsi_type_ref_id_locked (gv, &types[n], &ids[n]), DDS_RETCODE_OK);
+    /* a derived type that arrives before its base is validated, and if
+       its chain is too long refused, only when the base arrives */
+    const bool refused_on_arrival = inherit && !derived_first && n > DDS_MAX_INHERITANCE_DEPTH;
+    CU_ASSERT_EQ_FATAL (ddsi_type_add_typeobj (gv, types[n], &objects[n]), refused_on_arrival ? DDS_RETCODE_BAD_PARAMETER : DDS_RETCODE_OK);
+    if (!derived_first && n > 0)
+      ddsi_type_unref_locked (gv, types[n - 1]);
+  }
+  for (uint32_t n = 0; n < NTYPES; n++)
+  {
+    if (!derived_first && n < NTYPES - 1)
+      continue;
+    const bool valid = !inherit || n <= DDS_MAX_INHERITANCE_DEPTH;
+    CU_ASSERT_EQ_FATAL (types[n]->state, valid ? DDSI_TYPE_RESOLVED : DDSI_TYPE_INVALID);
+    /* only a type refused on arrival does not refer to its base */
+    if (n > 0 && (derived_first || valid))
+      CU_ASSERT_EQ_FATAL (inherit ? types[n]->xt._u.structure.base_type : types[n]->xt._u.structure.members.seq[0].type, types[n - 1]);
+  }
+  if (derived_first)
+  {
+    for (uint32_t n = 0; n < NTYPES - 1; n++)
+      ddsi_type_unref_locked (gv, types[n]);
+  }
+  ddsrt_mutex_unlock (&gv->typelib_lock);
+  for (uint32_t n = 0; n < NTYPES; n++)
+    ddsi_typeid_fini (&ids[n]);
+
+  struct unref_type_arg arg = { .gv = gv, .type = types[NTYPES - 1] };
+  ddsrt_threadattr_t tattr;
+  ddsrt_threadattr_init (&tattr);
+  tattr.stackSize = 256 * 1024;
+  ddsrt_thread_t tid;
+  CU_ASSERT_EQ_FATAL (ddsrt_thread_create (&tid, "unref", &tattr, unref_type_thread, &arg), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (ddsrt_thread_join (tid, NULL), DDS_RETCODE_OK);
+  ddsrt_free (types);
+  ddsrt_free (ids);
+  ddsrt_free (members);
+  ddsrt_free (objects);
 }
 
 /* A discriminator has no length, so TRIM has no meaning for it (XTypes 1.3

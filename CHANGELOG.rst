@@ -991,6 +991,11 @@ Noteworthy bug fixes:
   ``idlc`` reports an error for them. Nothing but, in some cases, the
   recursion limit of validation limited such chains, through which
   everything that handles a type recurses.
+* Freeing a type in the type library no longer recurses through the
+  types it depends on. Types from a peer are added before validation, and
+  a chain of nested types need not even be invalid, so a peer could make
+  the process run out of stack space when the last reference to such a
+  chain was dropped, for example when the peer went away.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

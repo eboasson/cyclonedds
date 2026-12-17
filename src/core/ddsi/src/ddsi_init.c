@@ -1490,6 +1490,11 @@ int ddsi_init (struct ddsi_domaingv *gv, struct ddsi_psmx_instance_locators *psm
   ddsrt_mutex_init (&gv->typelib_warned_lock);
   gv->typelib_warned = NULL;
   gv->typelib_warned_count = 0;
+  gv->typelib_fini_types = NULL;
+  gv->typelib_fini_sccs = NULL;
+  gv->typelib_free_types = NULL;
+  gv->typelib_free_sccs = NULL;
+  gv->typelib_freeing = false;
 #endif
   ddsrt_mutex_init (&gv->new_topic_lock);
   ddsrt_cond_etime_init (&gv->new_topic_cond);

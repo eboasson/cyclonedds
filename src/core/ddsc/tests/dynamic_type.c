@@ -534,6 +534,35 @@ CU_Test (ddsc_dynamic_type, inheritance_depth, .init = dynamic_type_init, .fini 
     dds_dynamic_type_unref (&types[i]);
 }
 
+static uint32_t unref_dynamic_type_thread (void *varg)
+{
+  dds_dynamic_type_unref (varg);
+  return 0;
+}
+
+/* Freeing a type does not recurse through its dependencies, so that a long
+   chain of nested types can be freed on a small stack. Chains of derived
+   types this long cannot be created. */
+CU_Test (ddsc_dynamic_type, free_deep_chain, .init = dynamic_type_init, .fini = dynamic_type_fini)
+{
+  dds_dynamic_type_t type = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "Deep" });
+  CU_ASSERT_EQ_FATAL (type.ret, DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&type, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_UINT32, "m")), DDS_RETCODE_OK);
+  for (uint32_t i = 0; i < 20000; i++)
+  {
+    dds_dynamic_type_t outer = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "Deep" });
+    CU_ASSERT_EQ_FATAL (outer.ret, DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&outer, DDS_DYNAMIC_MEMBER (type, "m")), DDS_RETCODE_OK);
+    type = outer;
+  }
+  ddsrt_threadattr_t tattr;
+  ddsrt_threadattr_init (&tattr);
+  tattr.stackSize = 256 * 1024;
+  ddsrt_thread_t tid;
+  CU_ASSERT_EQ_FATAL (ddsrt_thread_create (&tid, "unref", &tattr, unref_dynamic_type_thread, &type), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (ddsrt_thread_join (tid, NULL), DDS_RETCODE_OK);
+}
+
 /* Setting another extensibility is an error, which is found on registration */
 CU_Test (ddsc_dynamic_type, derived_extensibility_mismatch, .init = dynamic_type_init, .fini = dynamic_type_fini)
 {

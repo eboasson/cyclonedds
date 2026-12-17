@@ -3819,46 +3819,103 @@ DDS_XTypes_TypeKind ddsi_type_get_kind (const struct ddsi_type *type)
   return type->xt._d;
 }
 
-static void ddsi_type_scc_free_locked (struct ddsi_domaingv *gv, struct ddsi_type_scc *scc)
-{
-  const uint32_t n_types = scc->n_types;
-  struct ddsi_type **types = ddsrt_malloc (n_types * sizeof (*types));
-  memcpy (types, scc->types, n_types * sizeof (*types));
+/* Freeing a type releases its dependencies, which can free those in turn.
+   Doing that recursively would take stack space proportional to the depth
+   of nesting or inheritance, which a peer controls, as it controls the type
+   objects that are added to the type library before validation refuses
+   them. Instead, types and type components of which the last reference is
+   dropped are queued, and the outermost unref finalizes everything queued,
+   including what that queues, before freeing it all. A finalized type that
+   another type still refers to without owning a reference, as in a
+   recursive dynamic type, thus remains addressable until then, as it did
+   while it was being finalized. */
+static void ddsi_typelib_free_queued_locked (struct ddsi_domaingv *gv);
 
+static void ddsi_type_scc_queue_free_locked (struct ddsi_domaingv *gv, struct ddsi_type_scc *scc)
+{
   /* Same-SCC fields are non-owning back-pointers after activation.  Keep all
      member objects addressable until every member has been finalized. */
   scc->freeing = true;
+  for (uint32_t n = 0; n < scc->n_types; n++)
+  {
+    struct ddsi_type * const type = scc->types[n];
+    if (type == NULL)
+      continue;
+    type->freeing = true;
+    if (!ddsi_typeid_is_none (&type->xt.id) && ddsi_type_lookup_locked (gv, &type->xt.id) == type)
+      ddsrt_avl_delete (&ddsi_typelib_treedef, &gv->typelib, type);
+  }
+  scc->free_next = gv->typelib_fini_sccs;
+  gv->typelib_fini_sccs = scc;
+  ddsi_typelib_free_queued_locked (gv);
+}
 
+static void ddsi_type_scc_fini_locked (struct ddsi_domaingv *gv, struct ddsi_type_scc *scc)
+{
+  assert (scc->freeing);
   struct ddsi_type *generated_minimal_ref = scc->generated_minimal_ref;
   scc->generated_minimal_ref = NULL;
   assert (generated_minimal_ref == NULL || generated_minimal_ref->scc != scc);
   if (generated_minimal_ref != NULL)
     ddsi_type_unref_locked (gv, generated_minimal_ref);
 
+  const uint32_t n_types = scc->n_types;
   for (uint32_t n = 0; n < n_types; n++)
   {
-    if (types[n] == NULL)
-      continue;
-    types[n]->freeing = true;
-    if (!ddsi_typeid_is_none (&types[n]->xt.id) && ddsi_type_lookup_locked (gv, &types[n]->xt.id) == types[n])
-      ddsrt_avl_delete (&ddsi_typelib_treedef, &gv->typelib, types[n]);
+    if (scc->types[n] != NULL)
+      ddsi_type_fini (scc->types[n], false);
   }
   for (uint32_t n = 0; n < n_types; n++)
   {
-    if (types[n] != NULL)
-      ddsi_type_fini (types[n], false);
-  }
-  for (uint32_t n = 0; n < n_types; n++)
-  {
-    if (types[n] != NULL)
+    struct ddsi_type * const type = scc->types[n];
+    if (type != NULL)
     {
-      ddsi_type_scc_detach (types[n]);
-      ddsrt_free (types[n]);
+      /* An active component is not freed when its last type leaves it */
+      ddsi_type_scc_detach (type);
+      type->free_next = gv->typelib_free_types;
+      gv->typelib_free_types = type;
     }
   }
-  ddsrt_free (types);
-  ddsrt_free (scc->types);
-  ddsrt_free (scc);
+  scc->free_next = gv->typelib_free_sccs;
+  gv->typelib_free_sccs = scc;
+}
+
+static void ddsi_typelib_free_queued_locked (struct ddsi_domaingv *gv)
+{
+  if (gv->typelib_freeing)
+    return;
+  gv->typelib_freeing = true;
+  while (gv->typelib_fini_types != NULL || gv->typelib_fini_sccs != NULL)
+  {
+    if (gv->typelib_fini_types != NULL)
+    {
+      struct ddsi_type * const type = gv->typelib_fini_types;
+      gv->typelib_fini_types = type->free_next;
+      ddsi_type_fini (type, true);
+      type->free_next = gv->typelib_free_types;
+      gv->typelib_free_types = type;
+    }
+    else
+    {
+      struct ddsi_type_scc * const scc = gv->typelib_fini_sccs;
+      gv->typelib_fini_sccs = scc->free_next;
+      ddsi_type_scc_fini_locked (gv, scc);
+    }
+  }
+  while (gv->typelib_free_types != NULL)
+  {
+    struct ddsi_type * const type = gv->typelib_free_types;
+    gv->typelib_free_types = type->free_next;
+    ddsrt_free (type);
+  }
+  while (gv->typelib_free_sccs != NULL)
+  {
+    struct ddsi_type_scc * const scc = gv->typelib_free_sccs;
+    gv->typelib_free_sccs = scc->free_next;
+    ddsrt_free (scc->types);
+    ddsrt_free (scc);
+  }
+  gv->typelib_freeing = false;
 }
 
 static void ddsi_type_scc_unref_locked (struct ddsi_domaingv *gv, struct ddsi_type_scc *scc)
@@ -3872,7 +3929,7 @@ static void ddsi_type_scc_unref_locked (struct ddsi_domaingv *gv, struct ddsi_ty
   if (--scc->refc == 0)
   {
     TYPELIB_TRACE (" scc %p refc 0 remove type component ", scc);
-    ddsi_type_scc_free_locked (gv, scc);
+    ddsi_type_scc_queue_free_locked (gv, scc);
   }
   else
     TYPELIB_TRACE (" scc %p refc %" PRIu32 " ", scc, scc->refc);
@@ -3888,8 +3945,9 @@ static void ddsi_type_unref_impl_locked (struct ddsi_domaingv *gv, struct ddsi_t
   if (type->freeing)
   {
     /* Recursive dynamic types can contain non-owning back-pointers to a type
-       currently being finalized.  The object is still valid until ddsi_type_free
-       returns, but its reference count has already reached zero. */
+       currently being finalized.  The object is still valid until the
+       outermost unref has finalized everything, but its reference count has
+       already reached zero. */
     assert (type->refc == 0);
     return;
   }
@@ -3900,7 +3958,9 @@ static void ddsi_type_unref_impl_locked (struct ddsi_domaingv *gv, struct ddsi_t
     TYPELIB_TRACE (" refc 0 remove type ");
     if (!ddsi_typeid_is_none (&type->xt.id) && ddsi_type_lookup_locked (gv, &type->xt.id) == type)
       ddsrt_avl_delete (&ddsi_typelib_treedef, &gv->typelib, type);
-    ddsi_type_free (type);
+    type->free_next = gv->typelib_fini_types;
+    gv->typelib_fini_types = type;
+    ddsi_typelib_free_queued_locked (gv);
   }
   else
     TYPELIB_TRACE (" refc %" PRIu32 " ", type->refc);

@@ -50,6 +50,8 @@ struct dds_security_context;
 struct dds_security_match_index;
 struct ddsi_hsadmin;
 struct spdp_admin;
+struct ddsi_type;
+struct ddsi_type_scc;
 
 struct ddsi_config_in_addr_node {
    ddsi_locator_t loc;
@@ -317,6 +319,14 @@ struct ddsi_domaingv {
   ddsrt_mutex_t typelib_warned_lock; // protects typelib_warned and typelib_warned_count
   struct ddsrt_ehh *typelib_warned; // ids of invalid types already warned about, created on first use
   uint32_t typelib_warned_count;
+  /* Types and type components of which the last reference was dropped, and
+     those already finalized, which the outermost unref frees, so that
+     freeing a type does not recurse through its dependencies */
+  struct ddsi_type *typelib_fini_types;
+  struct ddsi_type_scc *typelib_fini_sccs;
+  struct ddsi_type *typelib_free_types;
+  struct ddsi_type_scc *typelib_free_sccs;
+  bool typelib_freeing;
 #endif
 #ifdef DDS_HAS_TOPIC_DISCOVERY
   ddsrt_mutex_t topic_defs_lock;

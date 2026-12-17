@@ -303,6 +303,7 @@ struct ddsi_type_scc {
   struct ddsi_type *generated_minimal_ref; // representative ref keeping the generated minimal SCC cache alive
   bool active;                  // true once refs/unrefs are managed by the SCC
   bool freeing;                 // set while finalizing all types owned by the SCC
+  struct ddsi_type_scc *free_next; // next in the gv's list of components to finalize or free
 };
 
 struct ddsi_type {
@@ -314,6 +315,7 @@ struct ddsi_type {
   bool retry_validation;                      /* validation ran out of resources; definition is retained */
   struct ddsi_type *replacement;              /* canonical type replacing this dynamic construction record */
   bool freeing;                               /* set while finalizing, so recursive back-edges can be ignored */
+  struct ddsi_type *free_next;                /* next in the gv's list of types to finalize or free */
   ddsi_seqno_t request_seqno;                        /* sequence number of the last type lookup request message */
   struct ddsi_type_proxy_guid_list proxy_guids; /* administration for proxy endpoints (not proxy topics) that are using this type */
   uint32_t refc;                                /* refcount for this record */
