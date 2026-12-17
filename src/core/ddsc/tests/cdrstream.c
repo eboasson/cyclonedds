@@ -6157,7 +6157,7 @@ CU_Test (ddsc_cdrstream, desc_rejects_malformed_metadata)
 CU_Test (ddsc_cdrstream, desc_rejects_union_discriminator_types)
 {
   /* union switch (T) { case 1: long v; } for discriminator types T that
-     normalizing a union handles, and for some that it does not */
+     XTypes allows, and for some that it does not */
 #define OPS(disc) { \
     DDS_OP_ADR | DDS_OP_TYPE_UNI | (disc), 0u, 1u, (8u << 16u) + 4u, \
     DDS_OP_JEQ4 | DDS_OP_TYPE_4BY | DDS_OP_FLAG_SGN, 1u, 4u, 0u, \
@@ -6170,7 +6170,8 @@ CU_Test (ddsc_cdrstream, desc_rejects_union_discriminator_types)
     { "long", OPS (DDS_OP_SUBTYPE_4BY | DDS_OP_FLAG_SGN), DDS_RETCODE_OK },
     { "octet", OPS (DDS_OP_SUBTYPE_1BY), DDS_RETCODE_OK },
     { "boolean", OPS (DDS_OP_SUBTYPE_BLN), DDS_RETCODE_OK },
-    { "wchar", OPS (DDS_OP_SUBTYPE_WCHAR), DDS_RETCODE_BAD_PARAMETER },
+    { "wchar", OPS (DDS_OP_SUBTYPE_WCHAR), DDS_RETCODE_OK },
+    { "float128", OPS (DDS_OP_SUBTYPE_16BY), DDS_RETCODE_BAD_PARAMETER },
     { "string", OPS (DDS_OP_SUBTYPE_STR), DDS_RETCODE_BAD_PARAMETER }
   };
 #undef OPS

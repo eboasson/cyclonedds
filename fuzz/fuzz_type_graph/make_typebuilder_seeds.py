@@ -564,6 +564,24 @@ def wide_characters():
     return seed(types, 3, [sample(1), sample(2)])
 
 
+def wchar_discriminator():
+    # final union U switch (@key wchar) { case L'a': long a; case L'\u20ac': wstring<4> b; }
+    types = [prim(CHAR16), prim(INT32), string(4, flags=1),
+             {"kind": "TYPE_UNION", "flags": VARIANT | EXT_REF | 0, "discriminator_type": 0, "members": [
+                 member(1, 1, labels=[0x61]), member(2, 2, labels=[0x20ac])]}]
+    assert (VARIANT | EXT_REF | 0) % 3 == FINAL
+
+    def sample(version, le, disc):
+        w = Writer(version, le).u16(disc)
+        if disc == 0x61:
+            w.i32(5)
+        elif disc == 0x20ac:
+            w.wstring([0x78, 0xe9])
+        return w.payload()
+    # the last has a discriminator without a case
+    return seed(types, 3, [sample(2, True, 0x61), sample(2, False, 0x20ac), sample(2, True, 0x62)])
+
+
 def enum_and_bitmask_arrays():
     # enum E8 : 8 bits { 0, 1, 2 }; enum E32 { 0, 1, 2 };
     # bitmask B16 { 0, 9, 15 }; bitmask B32 { 0, 31 }; bitmask B64 { 1, 40, 63 };
@@ -668,6 +686,7 @@ SEEDS = {
     "typebuilder_try_construct_optional": try_construct_optional,
     "typebuilder_xcdr1_mutable_union": xcdr1_mutable_union,
     "typebuilder_wide_characters": wide_characters,
+    "typebuilder_wchar_discriminator": wchar_discriminator,
     "typebuilder_enum_and_bitmask_arrays": enum_and_bitmask_arrays,
     "typebuilder_enum_discriminators": enum_discriminators,
     "typebuilder_nested_mutable_inheritance": nested_mutable_inheritance,

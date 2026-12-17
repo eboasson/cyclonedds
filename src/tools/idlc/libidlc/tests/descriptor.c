@@ -593,19 +593,18 @@ CU_Test(idlc_descriptor, key_valid_types)
   }
 }
 
-/* The serializer does not handle wchar discriminators, so that topic creation
-   refuses descriptors with one: idlc refuses them too, also without labels
-   other than default, which need no type information */
+/* A wchar discriminator is a wchar_t, with the labels the UTF-16 code
+   units in the JEQ4 instructions */
 CU_Test(idlc_descriptor, union_wchar_discriminator)
 {
   static const struct {
-    bool valid;
     const char *idl;
+    uint32_t labels[2];
   } tests[] = {
-    { true, "@topic union test switch(char) { default: long a; }; " },
-    { false, "@topic union test switch(wchar) { default: long a; }; " },
-    { false, "@nested union u switch(wchar) { default: long a; }; @topic struct test { u a; }; " },
-    { false, "typedef wchar w; @nested union u switch(w) { default: long a; }; @topic struct test { sequence<u> a; }; " }
+    { "@topic union test switch(wchar) { default: long a; }; ", { 0 } },
+    { "@topic union test switch(wchar) { case L'a': long a; case L'\\u20ac': short b; }; ", { 0x61, 0x20ac } },
+    { "@nested union u switch(wchar) { case L'\\uffff': long a; }; @topic struct test { u a; }; ", { 0xffff } },
+    { "typedef wchar w; @nested union u switch(w) { case 'a': long a; default: short b; }; @topic struct test { sequence<u> a; }; ", { 0x61, 0 } }
   };
   uint32_t flags = IDL_FLAG_EXTENDED_DATA_TYPES |
                    IDL_FLAG_ANONYMOUS_TYPES |
@@ -618,9 +617,28 @@ CU_Test(idlc_descriptor, union_wchar_discriminator)
     CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
     memset (&descriptor, 0, sizeof (descriptor));
     ret = generate_test_descriptor (pstate, tests[i].idl, &descriptor);
-    CU_ASSERT_EQ (ret, tests[i].valid ? IDL_RETCODE_OK : IDL_RETCODE_UNSUPPORTED);
-    if (ret == IDL_RETCODE_OK)
-      descriptor_fini (&descriptor);
+    CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
+    size_t n = 0, nuni = 0;
+    for (const struct constructed_type *ctype = descriptor.constructed_types; ctype; ctype = ctype->next) {
+      for (uint32_t op = 0; op < ctype->instructions.count; op++) {
+        const struct instruction *inst = &ctype->instructions.table[op];
+        if (inst->type != OPCODE)
+          continue;
+        if (DDS_OP (inst->data.opcode.code) == DDS_OP_ADR && DDS_OP_TYPE (inst->data.opcode.code) == DDS_OP_VAL_UNI) {
+          CU_ASSERT_EQ (DDS_OP_SUBTYPE (inst->data.opcode.code), DDS_OP_VAL_WCHAR);
+          nuni++;
+        } else if (DDS_OP (inst->data.opcode.code) == DDS_OP_JEQ4) {
+          CU_ASSERT_FATAL (n < sizeof (tests[i].labels) / sizeof (tests[i].labels[0]));
+          const struct instruction *label = &ctype->instructions.table[op + 1];
+          CU_ASSERT_EQ_FATAL (label->type, CONSTANT);
+          const char *value = label->data.constant.value ? label->data.constant.value : "0";
+          CU_ASSERT_EQ (strtoul (value, NULL, 10), tests[i].labels[n]);
+          n++;
+        }
+      }
+    }
+    CU_ASSERT_EQ (nuni, 1);
+    descriptor_fini (&descriptor);
     idl_delete_pstate (pstate);
   }
 }

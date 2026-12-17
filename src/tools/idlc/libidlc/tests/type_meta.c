@@ -121,6 +121,41 @@ CU_Test(idlc_type_meta, union_max_label_value)
   }
 }
 
+/* The labels of a wchar discriminator are the UTF-16 code units */
+CU_Test(idlc_type_meta, union_wchar_label_value)
+{
+  const char *idl = "union u switch(wchar) { case L'a': case L'\\uffff': long l; case 'b': short s; };";
+  const int32_t labels[2][2] = { { 0x61, 0xffff }, { 0x62, 0 } };
+  uint32_t flags = IDL_FLAG_EXTENDED_DATA_TYPES | IDL_FLAG_ANONYMOUS_TYPES | IDL_FLAG_ANNOTATIONS;
+  idl_pstate_t *pstate = NULL;
+  struct descriptor descriptor;
+  struct descriptor_type_meta dtm;
+  CU_ASSERT_EQ_FATAL (idl_create_pstate (flags, NULL, &pstate), IDL_RETCODE_OK);
+  memset (&descriptor, 0, sizeof (descriptor));
+  CU_ASSERT_EQ_FATAL (generate_test_descriptor (pstate, idl, &descriptor), IDL_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (generate_descriptor_type_meta (pstate, descriptor.topic, &dtm), IDL_RETCODE_OK);
+  const DDS_XTypes_CompleteUnionType *cu = &dtm.admin->to_complete->_u.complete._u.union_type;
+  const DDS_XTypes_MinimalUnionType *mu = &dtm.admin->to_minimal->_u.minimal._u.union_type;
+  CU_ASSERT_EQ (cu->discriminator.common.type_id._d, DDS_XTypes_TK_CHAR16);
+  CU_ASSERT_EQ (mu->discriminator.common.type_id._d, DDS_XTypes_TK_CHAR16);
+  CU_ASSERT_EQ_FATAL (cu->member_seq._length, 2);
+  CU_ASSERT_EQ_FATAL (mu->member_seq._length, 2);
+  for (uint32_t m = 0; m < 2; m++)
+  {
+    const uint32_t nlabels = m == 0 ? 2 : 1;
+    CU_ASSERT_EQ_FATAL (cu->member_seq._buffer[m].common.label_seq._length, nlabels);
+    CU_ASSERT_EQ_FATAL (mu->member_seq._buffer[m].common.label_seq._length, nlabels);
+    for (uint32_t l = 0; l < nlabels; l++)
+    {
+      CU_ASSERT_EQ (cu->member_seq._buffer[m].common.label_seq._buffer[l], labels[m][l]);
+      CU_ASSERT_EQ (mu->member_seq._buffer[m].common.label_seq._buffer[l], labels[m][l]);
+    }
+  }
+  descriptor_type_meta_fini (&dtm);
+  descriptor_fini (&descriptor);
+  idl_delete_pstate (pstate);
+}
+
 /* Type information lists the labels of a union case in increasing order of
    the int32 that a type object holds for them (XTypes 1.3 Annex B), unless
    legacy_union_label_order is set, which keeps the declared order. The

@@ -532,6 +532,13 @@ static bool dds_stream_write_union_discriminantBO (RESTRICT_OSTREAM_T *os, const
       *disc = *((const uint64_t *) addr);
       dds_os_put8BO (os, allocator, *disc);
       break;
+    case DDS_SOP_VAL_WCHAR: {
+      const wchar_t val = *((const wchar_t *) addr);
+      *disc = (uint32_t) val;
+      if (!dds_stream_write_wcharBO (os, allocator, val))
+        return false;
+      break;
+    }
     case DDS_SOP_VAL_ENU: {
       const uint32_t val = *((const uint32_t *) addr);
       uint32_t image;

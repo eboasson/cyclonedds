@@ -1477,3 +1477,42 @@ module TypeBuilderExternalArrayCases {
   };
   @final struct t { u x; };
 };
+
+// Unions with a wide character discriminator: a UTF-16 code unit as for a
+// wchar member, so labels are wide character literals of the Basic
+// Multilingual Plane, and a wchar_t in C
+module TypeBuilderWide {
+  @final union uf switch (wchar) {
+    case L'a': long a;
+    case L'\u00e9': case L'\u20ac': string b;
+    default: short c;
+  };
+  @appendable union ua switch (wchar) {
+    case L'a': long a;
+    case L'\uffff': octet b;
+  };
+  @mutable union um switch (wchar) {
+    case L'a': long a;
+    case L'z': wstring w;
+    default: double d;
+  };
+  typedef wchar wc;
+  @final union ud switch (@key wc) {
+    case L'x': long x;
+    case L'y': sequence<long> y;
+  };
+  @topic @final struct t { @key long k; uf f; ua a; um m; ud d; };
+  @topic @final struct tkf { @key uf u; long v; };
+  @topic @appendable struct tka { @key ua u; long v; };
+  @topic @mutable struct tkm { @key um u; long v; };
+  @topic @final struct tkd { @key ud u; long v; };
+  // A final type, of which the key is read through its list of keys
+  @topic @final struct kwf { @key wchar a; @key wchar b[2]; long v; };
+
+  // A case value that cannot be constructed gives the union its default,
+  // without a case for the default discriminator 0
+  @final union uw switch (wchar) { case L'a': string<8> s; case L'b': long l; };
+  @final union ur switch (wchar) { case L'a': string<2> s; case L'b': long l; };
+  @topic @final struct tcw { uw u; long v; };
+  @topic @final struct tcr { @try_construct(USE_DEFAULT) ur u; long v; };
+};

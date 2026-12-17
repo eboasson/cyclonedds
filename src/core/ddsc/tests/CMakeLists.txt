@@ -67,7 +67,7 @@ if(ENABLE_TYPELIB)
   configure_file(TypeBuilderTypes.idl TypeBuilderTypesLegacy.idl COPYONLY)
   set(_tb_modules TypeBuilderTypes TypeBuilderTrim TypeBuilderAggregateTryConstruct TypeBuilderArrayTryConstruct
     TypeBuilderArrayTcNested TypeBuilderNestedCollectionKey TypeBuilderNestedArrays TypeBuilderUnionLabelOrder
-    TypeBuilderDerivedKeys TypeBuilderExternalArrayCases)
+    TypeBuilderDerivedKeys TypeBuilderExternalArrayCases TypeBuilderWide)
   set(_tb_defines "")
   foreach(_m ${_tb_modules})
     list(APPEND _tb_defines "${_m}=${_m}Legacy")
@@ -200,6 +200,7 @@ if(ENABLE_TYPELIB)
     "xtypes_typeinfo.c"
     "data_representation.c"
     "typebuilder.c"
+    "cdrstream_wide.c"
     "derived_keys.c"
     "dynamic_type.c"
     "typewrap.c"

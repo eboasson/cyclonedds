@@ -1,0 +1,24 @@
+allow_recursive_types: true
+root: 3
+types {
+  kind: TYPE_PRIMITIVE
+  flags: 12
+}
+types {
+  kind: TYPE_PRIMITIVE
+  flags: 3
+}
+types {
+  kind: TYPE_STRING
+  flags: 1
+  bound: 3
+}
+types {
+  kind: TYPE_UNION
+  flags: 2112
+  members { id: 1 type: 1 labels { value: 97 } }
+  members { id: 2 type: 2 labels { value: 8364 } }
+}
+actions { action: ACTION_TYPEBUILDER data: "\000\007\000\000\141\000\000\000\005\000\000\000" }
+actions { action: ACTION_TYPEBUILDER data: "\000\006\000\000\040\254\000\000\000\000\000\004\000\170\000\351" }
+actions { action: ACTION_TYPEBUILDER data: "\000\007\000\002\142\000\000\000" }

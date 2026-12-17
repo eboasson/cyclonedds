@@ -181,7 +181,10 @@ CU_TheoryDataPoints (ddsc_typebuilder, topic_desc) = {
                  &TypeBuilderUnionLabelOrder_ul_desc, &TypeBuilderUnionLabelOrder_uu_desc,
                  &TypeBuilderUnionLabelOrder_us_desc, &TypeBuilderUnionLabelOrder_ue_desc,
                  &TypeBuilderUnionLabelOrder_uc_desc, &TypeBuilderUnionLabelOrder_uo_desc,
-                 &TypeBuilderUnionLabelOrder_ub_desc, &TypeBuilderUnionLabelOrder_s_desc ),
+                 &TypeBuilderUnionLabelOrder_ub_desc, &TypeBuilderUnionLabelOrder_s_desc,
+                 &TypeBuilderWide_t_desc, &TypeBuilderWide_tkf_desc, &TypeBuilderWide_tka_desc,
+                 &TypeBuilderWide_tkm_desc, &TypeBuilderWide_tkd_desc, &TypeBuilderWide_tcw_desc,
+                 &TypeBuilderWide_tcr_desc ),
 };
 #undef D
 
@@ -643,7 +646,10 @@ CU_TheoryDataPoints (ddsc_typebuilder, legacy_flat_topic_desc) = {
                  &TypeBuilderLegacyArrays_levels_desc, &TypeBuilderLegacyArrays_seqs_desc,
                  &TypeBuilderLegacyArrays_u_desc, &TypeBuilderLegacyArrays_tu_desc,
                  &TypeBuilderLegacyArrays_key_desc, &TypeBuilderLegacyArrays_app_desc,
-                 &TypeBuilderLegacyArrays_tc_desc ),
+                 &TypeBuilderLegacyArrays_tc_desc,
+                 &TypeBuilderWideLegacy_t_desc, &TypeBuilderWideLegacy_tkf_desc, &TypeBuilderWideLegacy_tka_desc,
+                 &TypeBuilderWideLegacy_tkm_desc, &TypeBuilderWideLegacy_tkd_desc, &TypeBuilderWideLegacy_tcw_desc,
+                 &TypeBuilderWideLegacy_tcr_desc ),
 };
 #undef D
 
@@ -1577,8 +1583,8 @@ CU_Test (ddsc_typebuilder, recursive_key, .init = typebuilder_init, .fini = type
 
 CU_Test (ddsc_typebuilder, wchar_discriminator, .init = typebuilder_init, .fini = typebuilder_fini)
 {
-  /* A wide character discriminator is valid, but the serializer cannot
-     handle it, so the type builder must refuse it */
+  /* A wide character discriminator is a wchar_t, with the labels the code
+     units, as idlc generates for one */
   dds_dynamic_type_t dunion = dds_dynamic_type_create (g_participant, (dds_dynamic_type_descriptor_t) {
     .kind = DDS_DYNAMIC_UNION, .name = "wchar_discriminator", .discriminator_type = DDS_DYNAMIC_TYPE_SPEC_PRIM (DDS_DYNAMIC_CHAR16)
   });
@@ -1587,8 +1593,25 @@ CU_Test (ddsc_typebuilder, wchar_discriminator, .init = typebuilder_init, .fini 
   dds_typeinfo_t *type_info;
   CU_ASSERT_EQ_FATAL (dds_dynamic_type_register (&dunion, &type_info), DDS_RETCODE_OK);
   dds_topic_descriptor_t *desc = NULL;
-  CU_ASSERT_EQ (dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, g_participant, type_info, 0, &desc), DDS_RETCODE_UNSUPPORTED);
-  CU_ASSERT (desc == NULL);
+  CU_ASSERT_EQ_FATAL (dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, g_participant, type_info, 0, &desc), DDS_RETCODE_OK);
+  struct layout { wchar_t _d; union { int32_t a; } _u; };
+  CU_ASSERT_EQ (desc->m_size, sizeof (struct layout));
+  CU_ASSERT_EQ (desc->m_align, dds_alignof (struct layout));
+  const uint32_t *adr = desc->m_ops;
+  while (DDS_OP (*adr) != DDS_OP_ADR)
+    adr++;
+  CU_ASSERT_EQ (DDS_OP_TYPE (*adr), DDS_OP_VAL_UNI);
+  CU_ASSERT_EQ (DDS_OP_SUBTYPE (*adr), DDS_OP_VAL_WCHAR);
+  CU_ASSERT_EQ (adr[1], offsetof (struct layout, _d));
+  const uint32_t *jeq = adr + DDS_OP_ADR_JSR (adr[3]);
+  CU_ASSERT_EQ (DDS_OP (jeq[0]), DDS_OP_JEQ4);
+  CU_ASSERT_EQ (jeq[1], (uint32_t) 'a');
+  CU_ASSERT_EQ (jeq[2], offsetof (struct layout, _u.a));
+  char topic_name[100];
+  create_unique_topic_name ("ddsc_typebuilder", topic_name, sizeof (topic_name));
+  dds_entity_t topic = dds_create_topic (g_participant, desc, topic_name, NULL, NULL);
+  CU_ASSERT_GT (topic, 0);
+  dds_delete_topic_descriptor (desc);
   dds_free_typeinfo (type_info);
   dds_dynamic_type_unref (&dunion);
 }

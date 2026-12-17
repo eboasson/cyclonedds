@@ -967,9 +967,6 @@ get_union_case_label(const idl_pstate_t *pstate, const idl_type_spec_t *switch_t
     case IDL_BITMASK:
       idl_error (pstate, idl_location (cl), "Case label value must be in range 0..UINT32_MAX (inclusive) when generating type meta-data");
       break;
-    case IDL_WCHAR:
-      idl_error (pstate, idl_location (cl), "Case labels of a wchar discriminator are not supported when generating type meta-data");
-      break;
     case IDL_ULLONG: case IDL_UINT64:
       idl_error (pstate, idl_location (cl), "Case label value of a 64-bit discriminator must be in range 0..INT32_MAX (inclusive) when generating type meta-data, as XTypes 1.3 type objects cannot represent other values");
       break;

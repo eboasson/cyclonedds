@@ -1138,6 +1138,8 @@ static bool supported_key_type (const struct typebuilder_type *tb_type)
 {
   if (tb_type->type_code == DDS_OP_VAL_EXT || tb_type->type_code == DDS_OP_VAL_STU || tb_type->type_code == DDS_OP_VAL_STR || tb_type->type_code == DDS_OP_VAL_BST)
     return true;
+  if (tb_type->type_code == DDS_OP_VAL_WCHAR)
+    return true;
   if (tb_type->type_code == DDS_OP_VAL_UNI)
     return true;
   if (tb_type->type_code <= DDS_OP_VAL_8BY || tb_type->type_code == DDS_OP_VAL_BLN || tb_type->type_code == DDS_OP_VAL_ENU || tb_type->type_code == DDS_OP_VAL_BMK)
@@ -1246,17 +1248,6 @@ static dds_return_t typebuilder_add_union (struct typebuilder_data *tbd, struct 
   enum typebuilder_try_construct tc = typebuilder_tc_for (type->xt._u.union_type.disc_flags, type->xt._u.union_type.disc_type, DDSI_XT_TC_DISCRIMINATOR);
   if ((ret = typebuilder_add_type (tbd, &tb_aggrtype->detail._union.disc_type, type->xt._u.union_type.disc_type, false, false, tc)) != DDS_RETCODE_OK)
     goto err;
-  /* The serializer handles the discriminator types of IDL except wide
-     characters, which idlc refuses as well */
-  switch (tb_aggrtype->detail._union.disc_type.type_code)
-  {
-    case DDS_OP_VAL_BLN: case DDS_OP_VAL_1BY: case DDS_OP_VAL_2BY: case DDS_OP_VAL_4BY: case DDS_OP_VAL_8BY:
-    case DDS_OP_VAL_ENU: case DDS_OP_VAL_BMK:
-      break;
-    default:
-      ret = DDS_RETCODE_UNSUPPORTED;
-      goto err;
-  }
   tb_aggrtype->detail._union.disc_size = tb_aggrtype->detail._union.disc_type.size;
   tb_aggrtype->detail._union.disc_is_key = type->xt._u.union_type.disc_flags & DDS_XTypes_IS_KEY;
   if (tb_aggrtype->detail._union.disc_is_key && !supported_key_type (&tb_aggrtype->detail._union.disc_type))

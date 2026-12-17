@@ -573,6 +573,9 @@ stash_case_label32(
       case IDL_CHAR:
         cnt = idl_asprintf(strp, "%" PRIu8, (uint8_t) literal->value.chr);
         break;
+      case IDL_WCHAR:
+        cnt = idl_asprintf(strp, "%" PRIu16, literal->value.uint16);
+        break;
       case IDL_BOOL:
         cnt = idl_asprintf(strp, "%s", literal->value.bln ? "true" : "false");
         break;
@@ -1644,14 +1647,6 @@ emit_switch_type_spec(
   assert(!idl_is_typedef(type_spec) && !idl_is_array(type_spec));
   const idl_union_t *union_spec = idl_parent(node);
   assert(idl_is_union(union_spec));
-
-  /* The serializer handles booleans, integers, characters, enums and
-     bitmasks as discriminators, and topic creation refuses a descriptor
-     with any other */
-  if (idl_type(type_spec) == IDL_WCHAR) {
-    idl_error(pstate, idl_location(union_spec), "Union '%s' has a wchar discriminator, which is not supported", idl_identifier(union_spec));
-    return IDL_RETCODE_UNSUPPORTED;
-  }
 
   if ((ret = push_field(descriptor, node, &field)))
     return ret;

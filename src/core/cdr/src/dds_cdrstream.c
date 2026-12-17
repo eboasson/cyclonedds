@@ -1868,11 +1868,12 @@ static const uint32_t *dds_stream_get_ops_info_uni (const uint32_t *ops, bool to
   if (mutable_union)
     info->data_types |= DDS_DATA_TYPE_DEFAULTS_TO_XCDR2;
   const enum dds_stream_typecode disc_type = DDS_OP_SUBTYPE (*ops);
-  /* Normalizing, reading and writing a discriminator handle only these */
+  /* The discriminator types of XTypes 1.3 (7.2.2.4.4.3), floating point
+     numbers and strings are not */
   switch (disc_type)
   {
     case DDS_SOP_VAL_BLN: case DDS_SOP_VAL_1BY: case DDS_SOP_VAL_2BY: case DDS_SOP_VAL_4BY: case DDS_SOP_VAL_8BY:
-    case DDS_SOP_VAL_ENU: case DDS_SOP_VAL_BMK:
+    case DDS_SOP_VAL_WCHAR: case DDS_SOP_VAL_ENU: case DDS_SOP_VAL_BMK:
       break;
     default:
       info->ops_valid = false;
@@ -2456,6 +2457,7 @@ static uint64_t read_union_discriminant (dds_istream_t *is, uint32_t insn)
     case DDS_SOP_VAL_1BY:
       return dds_is_get1 (is);
     case DDS_SOP_VAL_2BY:
+    case DDS_SOP_VAL_WCHAR:
       return dds_is_get2 (is);
     case DDS_SOP_VAL_4BY:
       return dds_is_get4 (is);
@@ -2482,6 +2484,7 @@ static uint32_t get_union_discriminant_size (uint32_t insn)
     case DDS_SOP_VAL_2BY:
     case DDS_SOP_VAL_4BY:
     case DDS_SOP_VAL_8BY:
+    case DDS_SOP_VAL_WCHAR:
       return get_primitive_size (type);
     case DDS_SOP_VAL_ENU:
     case DDS_SOP_VAL_BMK:
@@ -2653,6 +2656,8 @@ static uint64_t load_union_discriminant (const char *discaddr, uint32_t insn)
     case DDS_SOP_VAL_2BY: return *((const uint16_t *) discaddr);
     case DDS_SOP_VAL_4BY: return *((const uint32_t *) discaddr);
     case DDS_SOP_VAL_8BY: return *((const uint64_t *) discaddr);
+    /* the code unit, which a 32-bit wchar_t may exceed */
+    case DDS_SOP_VAL_WCHAR: return (uint32_t) *((const wchar_t *) discaddr);
     case DDS_SOP_VAL_ENU: return dds_stream_enum_value_image (&insn, *((const uint32_t *) discaddr));
     case DDS_SOP_VAL_BMK:
       switch (DDS_OP_TYPE_SZ (insn))
@@ -2697,6 +2702,9 @@ static inline uint32_t const * stream_union_switch_case (uint32_t insn, uint64_t
       break;
     case DDS_SOP_VAL_8BY:
       *((uint64_t *) discaddr) = (uint64_t) disc;
+      break;
+    case DDS_SOP_VAL_WCHAR:
+      *((wchar_t *) discaddr) = (wchar_t) disc;
       break;
     case DDS_SOP_VAL_BMK:
       switch (DDS_OP_TYPE_SZ (insn))
@@ -3414,6 +3422,16 @@ static bool dds_stream_getsize_union_discriminant (struct getsize_state *st, uin
       *disc = *((const uint64_t *) addr);
       getsize_reserve (st, 8);
       break;
+    case DDS_SOP_VAL_WCHAR: {
+      /* as for writing it, which fails for a surrogate or a value outside
+         the 16 bits of a code unit */
+      const uint32_t val = (uint32_t) *((const wchar_t *) addr);
+      if (val > 0xffff || (val >= 0xd800 && val < 0xe000))
+        return false;
+      *disc = val;
+      getsize_reserve (st, 2);
+      break;
+    }
     case DDS_SOP_VAL_ENU: {
       uint32_t image = 0;
       if (!dds_stream_enum_value_image_from_memory (&insn, *((const uint32_t *) addr), &image))
@@ -6656,6 +6674,14 @@ static enum dds_stream_normalize_result read_normalize_uni_disc (struct normaliz
       if (!read_and_normalize_uint64 (st, off, &val64))
         return normalize_error ();
       *val = val64;
+      return normalize_success ();
+    }
+    case DDS_SOP_VAL_WCHAR: {
+      /* a UTF-16 code unit, as for a wchar member, so not a surrogate */
+      uint16_t val16;
+      if (!read_and_normalize_uint16 (st, off, &val16) || (val16 >= 0xd800 && val16 < 0xe000))
+        return normalize_error ();
+      *val = val16;
       return normalize_success ();
     }
     case DDS_SOP_VAL_ENU: {

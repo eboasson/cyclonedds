@@ -602,6 +602,11 @@ Limitations on backwards compatibility:
   Python binding has no such option. Like the ``idlc`` option, it is only
   for interoperating with Cyclone DDS 11.1 and earlier, and will be
   deprecated in the next major release.
+* Readers in Cyclone DDS 11.1 and earlier abort the process on receiving
+  a sample of a type with a union with a wide character discriminator,
+  which writers of this version can now write. Such readers can have a
+  topic descriptor built from type information, or one that ``idlc``
+  generated for a union of which the only case is the default one.
 
 Noteworthy bug fixes:
 
@@ -874,12 +879,17 @@ Noteworthy bug fixes:
   than 100 such references is refused, also for a type that is not
   recursive. Topic descriptors with a mutable type that is its own base,
   directly or through other bases, are rejected.
-* Unions with a wide character discriminator are refused as unsupported:
-  by the type builder, by ``idlc``, which generated a topic descriptor
-  for one unless it had case labels and type information was generated,
-  and by topic creation, which fails with ``DDS_RETCODE_BAD_PARAMETER``
-  for a topic descriptor with one. Writing or normalizing samples of such
-  a union aborted the process.
+* Unions with a wide character discriminator are supported. ``idlc``
+  gave every case label of such a union the value 0, in the topic
+  descriptor and in the type information, where debug builds aborted on
+  an assertion, and writing or normalizing a sample of one aborted the
+  process. The discriminator is a ``wchar_t`` in C, its case labels are
+  wide character literals, and it is serialized as a UTF-16 code unit
+  like any ``wchar``. The type builder also accepts ``wchar`` keys, as
+  ``idlc`` does, including a discriminator that is a key. Topic creation
+  fails with ``DDS_RETCODE_BAD_PARAMETER`` for a topic descriptor with a
+  discriminator of a type that XTypes does not allow, which also aborted
+  the process.
 * A reader now drops a sample with a string or wide string in the key that
   contains a NUL character before its end, as IDL strings have none.
   Reading such a sample ended the string at the first NUL, but the key
