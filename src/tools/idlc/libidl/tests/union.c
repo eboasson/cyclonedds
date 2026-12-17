@@ -540,7 +540,8 @@ CU_Test(idl_union, default_discriminator_large_domains)
     { "union u switch(uint64) { default: char x; };", UINT64_MAX },
     { "union u switch(uint64) { case 0: char x; default: char y; };", UINT64_MAX },
     { "union u switch(uint64) { case 0: case 1: char x; };", UINT64_MAX - 1 },
-    { "union u switch(wchar) { default: char x; };", UINT64_C(65536) }
+    /* the surrogates are not valid wide characters */
+    { "union u switch(wchar) { default: char x; };", UINT64_C(65536) - 2048 }
   };
   for (size_t i = 0; i < sizeof(tests)/sizeof(tests[0]); i++) {
     idl_pstate_t *pstate = NULL;
@@ -780,8 +781,10 @@ CU_Test(idl_union, label_order_warning)
     { "union u switch(long) { case 1: case 2: default: long a; case 0: short b; };", false, 0 },
     /* labels in separate cases are not reordered */
     { "union u switch(long) { case 2: long a; case 1: short b; };", false, 0 },
-    /* no type information for wchar labels */
-    { "union u switch(wchar) { case 2: case 1: long a; };", false, 0 }
+    /* code units of wide characters */
+    { "union u switch(wchar) { case L'b': case L'a': long a; };", false, 1 },
+    { "union u switch(wchar) { case L'\\uffff': case 'a': long a; };", false, 1 },
+    { "union u switch(wchar) { case L'b': case L'a': long a; };", true, 0 }
   };
   for (size_t i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {
     idl_pstate_t *pstate = NULL;
@@ -795,6 +798,62 @@ CU_Test(idl_union, label_order_warning)
     CU_ASSERT_EQ (ret, IDL_RETCODE_OK);
     printf ("%s: %"PRIu32" warnings\n", tests[i].str, union_label_order_warnings);
     CU_ASSERT_EQ (union_label_order_warnings, tests[i].warnings);
+    idl_delete_pstate(pstate);
+  }
+}
+
+/* A wide character label is a wide character literal, or a character
+   literal, which is ISO 8859-1 and so the same code point, or a constant of
+   either. The value is a UTF-16 code unit, which cannot be a surrogate. */
+CU_Test(idl_union, wide_character_labels)
+{
+  static const struct {
+    const char *idl;
+    idl_retcode_t result;
+    int64_t values[3];
+  } tests[] = {
+    { "union u switch(wchar) { case L'a': case 'b': case L'\\x41': long a; };", IDL_RETCODE_OK, { 0x61, 0x62, 0x41 } },
+    { "union u switch(wchar) { case L'\\u20ac': case L'\\uffff': case L'\\0': long a; };", IDL_RETCODE_OK, { 0x20ac, 0xffff, 0 } },
+    { "union u switch(wchar) { case L'\xc3\xa9': case '\xe9': long a; };", IDL_RETCODE_SEMANTIC_ERROR, { 0 } },
+    { "union u switch(wchar) { case L'\xe2\x82\xac': case L'\\377': case L'\\n': long a; };", IDL_RETCODE_OK, { 0x20ac, 0xff, 0x0a } },
+    { "typedef wchar w; const w c = L'\\ud7ff'; union u switch(w) { case c: case L'\\ue000': long a; };", IDL_RETCODE_OK, { 0xd7ff, 0xe000 } },
+    { "union u switch(wchar) { case L'\\u20ac': case L'\\u20AC': long a; };", IDL_RETCODE_SEMANTIC_ERROR, { 0 } },
+    /* not a wide character literal */
+    { "union u switch(wchar) { case 1: long a; };", IDL_RETCODE_ILLEGAL_EXPRESSION, { 0 } },
+    { "union u switch(wchar) { case L'a' + 1: long a; };", IDL_RETCODE_ILLEGAL_EXPRESSION, { 0 } },
+    { "union u switch(wchar) { case \"a\": long a; };", IDL_RETCODE_ILLEGAL_EXPRESSION, { 0 } },
+    { "union u switch(char) { case L'a': long a; };", IDL_RETCODE_ILLEGAL_EXPRESSION, { 0 } },
+    /* not a single valid code unit */
+    { "union u switch(wchar) { case L'\\ud800': long a; };", IDL_RETCODE_SYNTAX_ERROR, { 0 } },
+    { "union u switch(wchar) { case L'\\udfff': long a; };", IDL_RETCODE_SYNTAX_ERROR, { 0 } },
+    { "union u switch(wchar) { case L'\\xd800': long a; };", IDL_RETCODE_SYNTAX_ERROR, { 0 } },
+    { "union u switch(wchar) { case L'ab': long a; };", IDL_RETCODE_SYNTAX_ERROR, { 0 } },
+    { "union u switch(wchar) { case L'': long a; };", IDL_RETCODE_SYNTAX_ERROR, { 0 } },
+    { "union u switch(wchar) { case L'\\u': long a; };", IDL_RETCODE_SYNTAX_ERROR, { 0 } },
+    { "union u switch(wchar) { case L'\\q': long a; };", IDL_RETCODE_SYNTAX_ERROR, { 0 } },
+    { "union u switch(wchar) { case L'\xf0\x9f\x98\x80': long a; };", IDL_RETCODE_SYNTAX_ERROR, { 0 } },
+    { "union u switch(wchar) { case L'\xc0\x80': long a; };", IDL_RETCODE_SYNTAX_ERROR, { 0 } },
+    { "union u switch(wchar) { case L'\xff': long a; };", IDL_RETCODE_SYNTAX_ERROR, { 0 } },
+    { "union u switch(wchar) { case L'a: long a; };", IDL_RETCODE_SYNTAX_ERROR, { 0 } }
+  };
+  for (size_t i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {
+    idl_pstate_t *pstate = NULL;
+    printf("%s\n", tests[i].idl);
+    const idl_retcode_t ret = parse_string(tests[i].idl, &pstate);
+    CU_ASSERT_EQ (ret, tests[i].result);
+    if (ret != IDL_RETCODE_OK)
+      continue;
+    const idl_union_t *u = (const idl_union_t *)pstate->root;
+    while (!idl_is_union(u))
+      u = idl_next(u);
+    size_t n = 0;
+    for (const idl_case_label_t *cl = u->cases->labels; cl; cl = idl_next(cl), n++) {
+      CU_ASSERT_FATAL (n < sizeof(tests[i].values) / sizeof(tests[i].values[0]));
+      CU_ASSERT_EQ (idl_case_label_intvalue(cl), tests[i].values[n]);
+      int32_t label;
+      CU_ASSERT (idl_case_label_typeobject_value(u->switch_type_spec->type_spec, cl, &label));
+      CU_ASSERT_EQ (label, (int32_t)tests[i].values[n]);
+    }
     idl_delete_pstate(pstate);
   }
 }

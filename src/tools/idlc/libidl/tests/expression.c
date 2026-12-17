@@ -45,6 +45,7 @@
   (idl_literal_t){ .node = NODE(type), .value = { assignment } }
 
 #define CHAR(value) LITERAL(IDL_CHAR, .chr = (value))
+#define WCHAR(value) LITERAL(IDL_WCHAR, .uint16 = (value))
 #define BOOL(value) LITERAL(IDL_BOOL, .bln = (value))
 #define OCTET(value) LITERAL(IDL_OCTET, .uint8 = (value))
 #define SHORT(value) LITERAL(IDL_SHORT, .int16 = (value))
@@ -121,7 +122,11 @@ static struct expr chr_exprs[] = {
   {  x " = '\\xFF';",  ok,                &CHAR('\xff') },
   {  x " = '\\351';",  ok,                &CHAR('\xe9') },
   {  x " = '\\xg';",   syntax_error,      NULL       },
-  {  x " = \"c\";",  illegal_expression,   NULL       }
+  {  x " = \"c\";",  illegal_expression,   NULL       },
+  /* \u is for wide characters, and too long for a character literal */
+  {  x " = '\\u20ac';", syntax_error,     NULL       },
+  {  x " = 'abcde';",  syntax_error,       NULL       },
+  {  x " = L'c';",     illegal_expression, NULL       }
 };
 #undef x
 
@@ -130,6 +135,31 @@ CU_Test(idl_expression, character)
   const size_t n = (sizeof(chr_exprs)/sizeof(chr_exprs[0]));
   for (size_t i=0; i < n; i++)
     test_expr(chr_exprs[i].str, chr_exprs[i].ret, chr_exprs[i].val);
+}
+
+/* A wide character is a wide character literal or a character literal,
+   which is ISO 8859-1 and so the same code point, and not an integer */
+#define x "const wchar x"
+static struct expr wchr_exprs[] = {
+  {  x " = L'c';",        ok,                 &WCHAR('c')    },
+  {  x " = L'\\u20ac';",  ok,                 &WCHAR(0x20ac) },
+  {  x " = 'c';",         ok,                 &WCHAR('c')    },
+  {  x " = '\\xe9';",     ok,                 &WCHAR(0xe9)   },
+  {  "const wchar y = L'\\uffff'; " x " = y;", ok, &WCHAR(0xffff) },
+  {  "typedef wchar w; const w x = L'\\0';", ok, &WCHAR(0)    },
+  {  x " = 99;",          illegal_expression, NULL           },
+  {  x " = L'c' + 1;",    illegal_expression, NULL           },
+  {  x " = \"c\";",       illegal_expression, NULL           },
+  {  x " = L'\\ud800';",  syntax_error,       NULL           },
+  {  "const long x = L'c';", illegal_expression, NULL        }
+};
+#undef x
+
+CU_Test(idl_expression, wide_character)
+{
+  const size_t n = (sizeof(wchr_exprs)/sizeof(wchr_exprs[0]));
+  for (size_t i=0; i < n; i++)
+    test_expr(wchr_exprs[i].str, wchr_exprs[i].ret, wchr_exprs[i].val);
 }
 
 #define x "const string x"
@@ -180,11 +210,15 @@ static struct expr flt_exprs[] = {
   {  y " = 3; " x " = y;",         ok,                 &DOUBLE(3.0) },
   /* characters, booleans and strings are not numbers */
   {  x " = 'a';",                  illegal_expression, NULL         },
+  {  x " = L'a';",                 illegal_expression, NULL         },
   {  x " = TRUE;",                 illegal_expression, NULL         },
   {  x " = \"a\";",                illegal_expression, NULL         },
   {  x " = 1.0 + 'a';",            illegal_expression, NULL         },
+  {  x " = -L'a';",                illegal_expression, NULL         },
   {  "const char c = 'a'; " x " = c;", illegal_expression, NULL    },
+  {  "const wchar c = L'a'; " x " = c;", illegal_expression, NULL  },
   {  "const float x = 'a';",       illegal_expression, NULL         },
+  {  "const float x = L'a';",      illegal_expression, NULL         },
   {  "const long double x = 'a';", illegal_expression, NULL         }
 };
 #undef x

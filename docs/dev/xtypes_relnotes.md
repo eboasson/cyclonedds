@@ -21,8 +21,7 @@ TypeIdentifiers in IDL and XML with the default settings.
 
 - IDLC and the runtime C topic descriptor builder cannot map a type containing
   a map or bitset to a C sample. The IDLC C backend also rejects IDL
-  `long double`. IDLC does not accept `const wchar` or `const wstring`
-  declarations.
+  `long double`. IDLC does not accept `const wstring` declarations.
 - Union inheritance is unsupported.
 - IDLC ignores `@external` on collection elements such as
   `sequence<@external T>`. Its C backend ignores explicit member `@default`

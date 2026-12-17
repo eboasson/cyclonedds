@@ -764,6 +764,8 @@ static const char *describe_literal(const void *ptr)
   type = idl_type(ptr);
   if (type == IDL_CHAR)
     return "character literal";
+  if (type == IDL_WCHAR)
+    return "wide character literal";
   if (type == IDL_BOOL)
     return "boolean literal";
   if (type == IDL_OCTET)
@@ -2427,6 +2429,9 @@ static idl_retcode_t union_label_domain(
       *last_index = UINT8_MAX;
       break;
     case IDL_WCHAR:
+      /* a UTF-16 code unit that is not a surrogate */
+      *last_index = UINT16_MAX - 0x800;
+      break;
     case IDL_SHORT:
     case IDL_USHORT:
     case IDL_INT16:
@@ -2488,14 +2493,11 @@ static int compare_label(const void *lhs, const void *rhs)
    must fit an int32, as 1.3 cannot represent a larger label. */
 bool idl_case_label_typeobject_value(const idl_type_spec_t *switch_type, const idl_case_label_t *case_label, int32_t *label)
 {
-  /* idl_case_label_intvalue does not know wchar values */
-  if (idl_type(switch_type) == IDL_WCHAR)
-    return false;
   /* The value of a uint64 label of 2^63 or more is negative here */
   const int64_t val = idl_case_label_intvalue(case_label);
   switch (idl_type(switch_type)) {
     case IDL_OCTET: case IDL_CHAR: case IDL_UINT8:
-    case IDL_USHORT: case IDL_UINT16:
+    case IDL_USHORT: case IDL_UINT16: case IDL_WCHAR:
     case IDL_ULONG: case IDL_UINT32:
     case IDL_BITMASK:
       if (val < 0 || val > UINT32_MAX)
@@ -2575,6 +2577,10 @@ static void increment_union_label(idl_literal_t *literal, uint64_t allowed_bits)
     case IDL_USHORT:
     case IDL_UINT16:
       literal->value.uint16++;
+      break;
+    case IDL_WCHAR:
+      /* surrogates are not valid wide characters */
+      literal->value.uint16 = (literal->value.uint16 == 0xd7ff) ? 0xe000 : (uint16_t)(literal->value.uint16 + 1);
       break;
     case IDL_LONG:
     case IDL_INT32:
@@ -3071,7 +3077,9 @@ err_node:
 bool idl_is_case_label(const void *ptr)
 {
 #if !defined(NDEBUG)
-  static const idl_mask_t mask = IDL_LITERAL | IDL_ENUMERATOR;
+  /* an expression or a reference to a constant until it is evaluated, which
+     may fail */
+  static const idl_mask_t mask = IDL_EXPRESSION | IDL_ENUMERATOR | IDL_CONST;
 #endif
   const idl_case_label_t *node = ptr;
 
@@ -3159,6 +3167,9 @@ int64_t idl_case_label_intvalue(const void *ptr)
   } else if (type == IDL_CHAR) {
     idl_literal_t *literal = node->const_expr;
     return (uint8_t)literal->value.chr;
+  } else if (type == IDL_WCHAR) {
+    idl_literal_t *literal = node->const_expr;
+    return literal->value.uint16;
   } else if (type == IDL_BOOL) {
     idl_literal_t *literal = node->const_expr;
     return literal->value.bln;

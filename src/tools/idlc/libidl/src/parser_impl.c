@@ -733,6 +733,33 @@ parse_char_literal_expr(
 }
 
 static idl_retcode_t
+parse_wide_char_literal_expr(
+  idl_parser_stream_t *stream,
+  idl_const_expr_t **const_exprp,
+  idl_location_t *locationp)
+{
+  idl_literal_t *literal = NULL;
+  idl_retcode_t ret;
+
+  assert(stream->token.code == IDL_TOKEN_WIDE_CHAR_LITERAL);
+  ret = idl_create_literal(
+    stream->pstate, &stream->token.location, IDL_WCHAR, &literal);
+  if (ret != IDL_RETCODE_OK)
+    return ret;
+  assert(stream->token.value.ullng <= UINT16_MAX);
+  literal->value.uint16 = (uint16_t)stream->token.value.ullng;
+  *locationp = stream->token.location;
+
+  if ((ret = stream_advance(stream)) != IDL_RETCODE_OK) {
+    idl_unreference_node(literal);
+    return ret;
+  }
+
+  *const_exprp = (idl_const_expr_t *) literal;
+  return IDL_RETCODE_OK;
+}
+
+static idl_retcode_t
 parse_floating_literal_expr(
   idl_parser_stream_t *stream,
   idl_const_expr_t **const_exprp,
@@ -904,6 +931,7 @@ parse_unknown_literal_expr(
   assert(stream->token.code == IDL_TOKEN_INTEGER_LITERAL ||
          stream->token.code == IDL_TOKEN_FLOATING_PT_LITERAL ||
          stream->token.code == IDL_TOKEN_CHAR_LITERAL ||
+         stream->token.code == IDL_TOKEN_WIDE_CHAR_LITERAL ||
          stream->token.code == IDL_TOKEN_STRING_LITERAL ||
          stream->token.code == IDL_TOKEN_TRUE ||
          stream->token.code == IDL_TOKEN_FALSE);
@@ -929,6 +957,7 @@ parse_primary_expr(
       (stream->token.code == IDL_TOKEN_INTEGER_LITERAL ||
        stream->token.code == IDL_TOKEN_FLOATING_PT_LITERAL ||
        stream->token.code == IDL_TOKEN_CHAR_LITERAL ||
+       stream->token.code == IDL_TOKEN_WIDE_CHAR_LITERAL ||
        stream->token.code == IDL_TOKEN_STRING_LITERAL ||
        stream->token.code == IDL_TOKEN_TRUE ||
        stream->token.code == IDL_TOKEN_FALSE))
@@ -939,6 +968,8 @@ parse_primary_expr(
     return parse_floating_literal_expr(stream, const_exprp, locationp);
   if (stream->token.code == IDL_TOKEN_CHAR_LITERAL)
     return parse_char_literal_expr(stream, const_exprp, locationp);
+  if (stream->token.code == IDL_TOKEN_WIDE_CHAR_LITERAL)
+    return parse_wide_char_literal_expr(stream, const_exprp, locationp);
   if (stream->token.code == IDL_TOKEN_STRING_LITERAL)
     return parse_string_literal_expr(stream, const_exprp, locationp);
   if (stream->token.code == IDL_TOKEN_TRUE ||
@@ -1248,12 +1279,6 @@ parse_positive_int_const(
   return ret;
 }
 
-static bool
-token_starts_const_base_type(int32_t code)
-{
-  return code != IDL_TOKEN_WCHAR && token_starts_base_type(code);
-}
-
 static idl_retcode_t
 parse_scoped_const_type(
   idl_parser_stream_t *stream,
@@ -1297,7 +1322,7 @@ parse_const_type(
   idl_parser_stream_t *stream,
   idl_type_spec_t **type_specp)
 {
-  if (token_starts_const_base_type(stream->token.code))
+  if (token_starts_base_type(stream->token.code))
     return parse_base_type_spec(stream, type_specp);
   if (stream->token.code == IDL_TOKEN_STRING)
     return parse_string_type(stream, type_specp);

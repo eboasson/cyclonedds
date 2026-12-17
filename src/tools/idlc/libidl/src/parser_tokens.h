@@ -70,7 +70,8 @@ enum idl_token_kind {
   IDL_TOKEN_TRUE = 306,
   IDL_TOKEN_FALSE = 307,
   IDL_TOKEN_LSHIFT = 308,
-  IDL_TOKEN_RSHIFT = 309
+  IDL_TOKEN_RSHIFT = 309,
+  IDL_TOKEN_WIDE_CHAR_LITERAL = 310
 };
 typedef enum idl_token_kind idl_token_kind_t;
 #endif

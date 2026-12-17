@@ -787,7 +787,19 @@ idl_evaluate(
     literal = ((idl_const_t *)const_expr)->const_expr;
   else if (idl_is_literal(const_expr))
     literal = const_expr;
-  assert(literal);
+  if (!literal) {
+    /* operators apply to integers and floating point numbers only */
+    const char *kind = "constant";
+    switch (implicit) {
+      case IDL_CHAR: kind = "character"; break;
+      case IDL_WCHAR: kind = "wide character"; break;
+      case IDL_BOOL: kind = "boolean"; break;
+      case IDL_STRING: kind = "string"; break;
+      default: break;
+    }
+    idl_error(pstate, idl_location(const_expr), fmt, idl_construct(const_expr), kind);
+    return IDL_RETCODE_ILLEGAL_EXPRESSION;
+  }
 
   memset(&temporary, 0, sizeof(temporary));
   if (implicit == IDL_CHAR) {
@@ -796,6 +808,18 @@ idl_evaluate(
     } else {
       const char *constr = idl_construct(const_expr);
       idl_error(pstate, idl_location(const_expr), fmt, constr, "character");
+      return IDL_RETCODE_ILLEGAL_EXPRESSION;
+    }
+  } else if (implicit == IDL_WCHAR) {
+    /* A character literal is ISO 8859-1, of which the code points are the
+       first 256 of Unicode */
+    if (idl_type(literal) == IDL_WCHAR) {
+      temporary.value.uint16 = literal->value.uint16;
+    } else if (idl_type(literal) == IDL_CHAR) {
+      temporary.value.uint16 = (unsigned char)literal->value.chr;
+    } else {
+      const char *constr = idl_construct(const_expr);
+      idl_error(pstate, idl_location(const_expr), fmt, constr, "wide character");
       return IDL_RETCODE_ILLEGAL_EXPRESSION;
     }
   } else if (implicit == IDL_BOOL) {
@@ -1035,6 +1059,20 @@ compare_char(const idl_const_expr_t *lhs, const idl_const_expr_t *rhs)
   return (lval == rval ? IDL_EQUAL : (lval < rval ? IDL_LESS : IDL_GREATER));
 }
 
+static uint16_t wcharval(const idl_const_expr_t *const_expr)
+{
+  assert(idl_type(const_expr) == IDL_WCHAR);
+  assert(idl_is_literal(const_expr));
+  return ((const idl_literal_t *)const_expr)->value.uint16;
+}
+
+static idl_equality_t
+compare_wchar(const idl_const_expr_t *lhs, const idl_const_expr_t *rhs)
+{
+  uint16_t lval = wcharval(lhs), rval = wcharval(rhs);
+  return (lval == rval ? IDL_EQUAL : (lval < rval ? IDL_LESS : IDL_GREATER));
+}
+
 static bool boolval(const idl_const_expr_t *const_expr)
 {
   assert(idl_type(const_expr) == IDL_BOOL);
@@ -1106,6 +1144,8 @@ idl_compare(const void *lhs, const void *rhs)
     return IDL_MISMATCH; /* incompatible types */
   else if (ltype == IDL_CHAR)
     return compare_char(lhs, rhs);
+  else if (ltype == IDL_WCHAR)
+    return compare_wchar(lhs, rhs);
   else if (ltype == IDL_BOOL)
     return compare_bool(lhs, rhs);
   else if (ltype == IDL_ENUM)

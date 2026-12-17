@@ -957,6 +957,17 @@ Noteworthy bug fixes:
 * ``idlc`` accepts keys that need up to 65535 instructions, as many as a
   topic descriptor built from type information may have, where it refused
   keys needing more than 32767.
+* IDL accepts wide character literals, such as ``L'a'``, ``L'\u20ac'``
+  and ``L'\x41'``, as case labels of a ``wchar`` discriminator, as
+  ``@default`` values of ``wchar`` members, and as values of ``wchar``
+  constants and of ``wchar`` members of annotations, of which the
+  declarations were a syntax error. Character literals are accepted
+  there too, and integers are refused: ``idlc`` accepted any literal
+  there but gave all of them the value 0, so that case labels could not
+  be told apart. A case label that is an expression, such as ``'a' + 1``,
+  gives an error where debug builds of ``idlc`` aborted, as does a
+  character literal with more than four characters between the quotes,
+  such as ``'\u20ac'``.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

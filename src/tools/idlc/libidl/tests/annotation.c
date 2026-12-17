@@ -139,6 +139,9 @@ static void test_default(
           case IDL_CHAR:
             CU_ASSERT_EQ (def->value.chr, *(const char*)test.default_val_ptr);
             break;
+          case IDL_WCHAR:
+            CU_ASSERT_EQ (def->value.uint16, *(const uint16_t*)test.default_val_ptr);
+            break;
           case IDL_STRING:
             CU_ASSERT_STREQ (def->value.str, *(const char**)test.default_val_ptr);
             break;
@@ -165,6 +168,7 @@ CU_Test(idl_annotation, idl_default)
   static const char *t5 = "hello world!";
   static const uint32_t t6 = 123456789;
   static const double t7 = 123456789;
+  static const uint16_t t8 = 0x20ac;
   static const idl_default_test_t tests[] = {
     {"struct s { long l; };",                                IDL_RETCODE_OK,                  false, IDL_NULL,    NULL}, //no default whatsoever
     {"struct s { @default(-123456789) long l; };",           IDL_RETCODE_OK,                  true,  IDL_LONG,    &t1},  //default long
@@ -174,6 +178,8 @@ CU_Test(idl_annotation, idl_default)
     {"struct s { @default(\"hello world!\") string str; };", IDL_RETCODE_OK,                  true,  IDL_STRING,  &t5},  //default string
     {"struct s { @default(123456789) unsigned long l; };",   IDL_RETCODE_OK,                  true,  IDL_ULONG,   &t6},  //default unsigned long
     {"struct s { @default(123456789) double l; };",          IDL_RETCODE_OK,                  true,  IDL_DOUBLE,  &t7},  //setting a double member to integer default
+    {"struct s { @default(L'\\u20ac') wchar w; };",           IDL_RETCODE_OK,                  true,  IDL_WCHAR,   &t8},  //default wchar
+    {"struct s { @default(8364) wchar w; };",                IDL_RETCODE_ILLEGAL_EXPRESSION,  false, IDL_NULL,    NULL}, //parameter type mismatch (int vs wchar)
     {"struct s { @default(123) @optional long l; };",        IDL_RETCODE_SEMANTIC_ERROR,      false, IDL_NULL,    NULL}, //mixing default and optional
     {"struct s { @default long l; };",                       IDL_RETCODE_SEMANTIC_ERROR,      false, IDL_NULL,    NULL}, //misssing parameter
     {"struct s { @default(123) string str; };",              IDL_RETCODE_ILLEGAL_EXPRESSION,  false, IDL_NULL,    NULL}, //parameter type mismatch (int vs string)
@@ -586,6 +592,29 @@ CU_Test(idl_annotation, redefinition)
       CU_ASSERT (pstate && pstate->builtin_root);
     }
     idl_delete_pstate(pstate);
+  }
+}
+
+CU_Test(idl_annotation, wchar_member)
+{
+  static const struct {
+    const char *str;
+    idl_retcode_t ret;
+  } tests[] = {
+    { "@annotation wa { wchar w default L'a'; };"
+      "struct s { @wa(w=L'\\u20ac') long x; @wa long y; @wa(w='c') long z; };", IDL_RETCODE_OK },
+    { "@annotation wa { wchar w default 97; }; struct s { @wa long y; };", IDL_RETCODE_ILLEGAL_EXPRESSION },
+    { "@annotation wa { wchar w; }; struct s { @wa(w=97) long y; };", IDL_RETCODE_ILLEGAL_EXPRESSION },
+    { "@annotation wa { wchar w; }; struct s { @wa(w=\"a\") long y; };", IDL_RETCODE_ILLEGAL_EXPRESSION }
+  };
+  static const size_t n = sizeof(tests)/sizeof(tests[0]);
+
+  for (size_t i = 0; i < n; i++) {
+    idl_pstate_t *pstate = NULL;
+    idl_retcode_t ret = parse_string(IDL_FLAG_ANNOTATIONS, tests[i].str, &pstate);
+    CU_ASSERT_EQ (ret, tests[i].ret);
+    if (pstate)
+      idl_delete_pstate(pstate);
   }
 }
 
