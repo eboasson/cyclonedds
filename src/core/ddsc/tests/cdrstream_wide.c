@@ -348,6 +348,125 @@ CU_Test (ddsc_wide_types, union_discriminator)
 }
 #undef C
 
+static bool wseq_eq (const dds_sequence_wstring *a, const dds_sequence_wstring *b)
+{
+  if (a->_length != b->_length)
+    return false;
+  for (uint32_t i = 0; i < a->_length; i++)
+    if (wcscmp (a->_buffer[i], b->_buffer[i]) != 0)
+      return false;
+  return true;
+}
+
+static bool eq_key_kw (const void *va, const void *vb)
+{
+  const W(kw) *a = va, *b = vb;
+  return wcscmp (a->a, b->a) == 0;
+}
+
+static bool eq_kw (const void *va, const void *vb)
+{
+  const W(kw) *a = va, *b = vb;
+  return eq_key_kw (a, b) && a->v == b->v;
+}
+
+static bool eq_key_kbw (const void *va, const void *vb)
+{
+  const W(kbw) *a = va, *b = vb;
+  return wcscmp (a->a, b->a) == 0;
+}
+
+static bool eq_kbw (const void *va, const void *vb)
+{
+  const W(kbw) *a = va, *b = vb;
+  return eq_key_kbw (a, b) && a->v == b->v;
+}
+
+static bool eq_key_kwc (const void *va, const void *vb)
+{
+  const W(kwc) *a = va, *b = vb;
+  return a->a == b->a && memcmp (a->b, b->b, sizeof (a->b)) == 0;
+}
+
+static bool eq_kwc (const void *va, const void *vb)
+{
+  const W(kwc) *a = va, *b = vb;
+  return eq_key_kwc (a, b) && a->v == b->v;
+}
+
+static bool eq_key_kwcoll (const void *va, const void *vb)
+{
+  const W(kwcoll) *a = va, *b = vb;
+  return wseq_eq (&a->a, &b->a) && wcscmp (a->b[0], b->b[0]) == 0 && wcscmp (a->b[1], b->b[1]) == 0;
+}
+
+static bool eq_kwcoll (const void *va, const void *vb)
+{
+  const W(kwcoll) *a = va, *b = vb;
+  return eq_key_kwcoll (a, b) && a->v == b->v;
+}
+
+static wchar_t *wstrs[] = { (wchar_t *) L"", (wchar_t *) L"a\u20acb", (wchar_t *) L"\U0001f600" };
+
+#define C(t, ...) { &W(t##_desc), &(W(t)) { __VA_ARGS__ }, eq_##t, eq_key_##t }
+CU_Test (ddsc_wide_types, wstring_key)
+{
+  /* a wchar_t is 2 bytes on Windows, where U+1F600 is a surrogate pair in
+     memory as well */
+  const struct wide_case cases[] = {
+    C(kw, .a = (wchar_t *) L"", .v = 1),
+    C(kw, .a = (wchar_t *) L"\u00e9t\u00e9 \U0001f600", .v = 2),
+    C(kbw, .a = L"abcde", .v = 3),
+    C(kbw, .a = L"\u20ac", .v = 4),
+    C(kwc, .a = L'a', .b = { 0x20ac, 0xffff, 0 }, .v = 5),
+    C(kwcoll, .a = { ._length = 3, ._maximum = 3, ._buffer = wstrs }, .b = { L"xyz", L"" }, .v = 6),
+    C(kwcoll, .a = { ._length = 0 }, .b = { L"\u00e9", L"\U0001f600" }, .v = 7)
+  };
+  wide_run (cases, sizeof (cases) / sizeof (cases[0]));
+}
+#undef C
+
+/* The key hash of a wide string key is its XCDR2 big-endian
+   representation: the length in bytes and the UTF-16 code units, which
+   only fits in 16 bytes if the string is bounded and short enough */
+CU_Test (ddsc_wide_types, wstring_keyhash)
+{
+  const dds_entity_t pp = dds_create_participant (DDS_DOMAIN_DEFAULT, NULL, NULL);
+  CU_ASSERT_GT_FATAL (pp, 0);
+  char name[100];
+  unsigned char kh[16];
+  struct dds_cdrstream_desc desc;
+
+  create_unique_topic_name ("ddsc_wide_types", name, sizeof (name));
+  dds_entity_t tp = dds_create_topic (pp, &W(kbw_desc), name, NULL, NULL);
+  CU_ASSERT_GT_FATAL (tp, 0);
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, &W(kbw_desc)), DDS_RETCODE_OK);
+  CU_ASSERT (desc.flagset & DDS_TOPIC_FIXED_KEY_XCDR2_KEYHASH);
+  const W(kbw) kbw = { .a = L"a\u20ac", .v = 2 };
+  const unsigned char kbw_kh[16] = { 0, 0, 0, 4, 0x00, 0x61, 0x20, 0xac };
+  wide_keyhash (tp, &kbw, &desc, kh);
+  CU_ASSERT_MEMEQ (kh, 16, kbw_kh, 16);
+  dds_cdrstream_desc_fini (&desc, alloc);
+  dds_delete (tp);
+
+  create_unique_topic_name ("ddsc_wide_types", name, sizeof (name));
+  tp = dds_create_topic (pp, &W(kw_desc), name, NULL, NULL);
+  CU_ASSERT_GT_FATAL (tp, 0);
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, &W(kw_desc)), DDS_RETCODE_OK);
+  CU_ASSERT (!(desc.flagset & DDS_TOPIC_FIXED_KEY_XCDR2_KEYHASH));
+  const W(kw) kw = { .a = (wchar_t *) L"\U0001f600", .v = 2 };
+  const unsigned char kw_key[] = { 0, 0, 0, 4, 0xd8, 0x3d, 0xde, 0x00 };
+  unsigned char kw_kh[16];
+  ddsrt_md5_state_t md5st;
+  ddsrt_md5_init (&md5st);
+  ddsrt_md5_append (&md5st, kw_key, sizeof (kw_key));
+  ddsrt_md5_finish (&md5st, kw_kh);
+  wide_keyhash (tp, &kw, &desc, kh);
+  CU_ASSERT_MEMEQ (kh, 16, kw_kh, 16);
+  dds_cdrstream_desc_fini (&desc, alloc);
+  dds_delete (pp);
+}
+
 /* The key hash of a key that is a discriminator, and of a union key that
    is not of fixed size */
 CU_Test (ddsc_wide_types, union_discriminator_keyhash)

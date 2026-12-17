@@ -1138,7 +1138,7 @@ static bool supported_key_type (const struct typebuilder_type *tb_type)
 {
   if (tb_type->type_code == DDS_OP_VAL_EXT || tb_type->type_code == DDS_OP_VAL_STU || tb_type->type_code == DDS_OP_VAL_STR || tb_type->type_code == DDS_OP_VAL_BST)
     return true;
-  if (tb_type->type_code == DDS_OP_VAL_WCHAR)
+  if (tb_type->type_code == DDS_OP_VAL_WSTR || tb_type->type_code == DDS_OP_VAL_BWSTR || tb_type->type_code == DDS_OP_VAL_WCHAR)
     return true;
   if (tb_type->type_code == DDS_OP_VAL_UNI)
     return true;

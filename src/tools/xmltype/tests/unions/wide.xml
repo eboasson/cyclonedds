@@ -1,0 +1,24 @@
+<dds>
+  <types>
+    <module name="Wide">
+      <union name="Text" extensibility="appendable">
+        <discriminator type="char16"/>
+        <case>
+          <caseDiscriminator value="97"/>
+          <member name="text" type="wstring" stringMaxLength="4"/>
+        </case>
+        <case>
+          <caseDiscriminator value="8364"/>
+          <caseDiscriminator value="default"/>
+          <member name="other" type="int32"/>
+        </case>
+      </union>
+      <struct name="Keyed" extensibility="final">
+        <member name="name" type="wstring" key="true"/>
+        <member name="code" type="char16" key="true"/>
+        <member name="choice" type="nonBasic" nonBasicTypeName="Text" key="true"/>
+        <member name="value" type="int32"/>
+      </struct>
+    </module>
+  </types>
+</dds>

@@ -978,6 +978,12 @@ Noteworthy bug fixes:
   gives an error where debug builds of ``idlc`` aborted, as does a
   character literal with more than four characters between the quotes,
   such as ``'\u20ac'``.
+* The type builder accepts keys of wide strings, bounded and unbounded,
+  and of arrays and sequences of them, as ``idlc`` does, where it refused
+  to make a topic descriptor for such a type as unsupported. Their key
+  hash is the same as with the descriptor of ``idlc``: the length in
+  bytes and the UTF-16 code units in big-endian order, or the MD5 hash
+  of them.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

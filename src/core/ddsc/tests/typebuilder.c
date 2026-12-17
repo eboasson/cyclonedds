@@ -184,7 +184,8 @@ CU_TheoryDataPoints (ddsc_typebuilder, topic_desc) = {
                  &TypeBuilderUnionLabelOrder_ub_desc, &TypeBuilderUnionLabelOrder_s_desc,
                  &TypeBuilderWide_t_desc, &TypeBuilderWide_tkf_desc, &TypeBuilderWide_tka_desc,
                  &TypeBuilderWide_tkm_desc, &TypeBuilderWide_tkd_desc, &TypeBuilderWide_tcw_desc,
-                 &TypeBuilderWide_tcr_desc ),
+                 &TypeBuilderWide_tcr_desc, &TypeBuilderWide_kw_desc, &TypeBuilderWide_kbw_desc,
+                 &TypeBuilderWide_kwc_desc, &TypeBuilderWide_kwcoll_desc ),
 };
 #undef D
 
@@ -649,7 +650,8 @@ CU_TheoryDataPoints (ddsc_typebuilder, legacy_flat_topic_desc) = {
                  &TypeBuilderLegacyArrays_tc_desc,
                  &TypeBuilderWideLegacy_t_desc, &TypeBuilderWideLegacy_tkf_desc, &TypeBuilderWideLegacy_tka_desc,
                  &TypeBuilderWideLegacy_tkm_desc, &TypeBuilderWideLegacy_tkd_desc, &TypeBuilderWideLegacy_tcw_desc,
-                 &TypeBuilderWideLegacy_tcr_desc ),
+                 &TypeBuilderWideLegacy_tcr_desc, &TypeBuilderWideLegacy_kw_desc, &TypeBuilderWideLegacy_kbw_desc,
+                 &TypeBuilderWideLegacy_kwc_desc, &TypeBuilderWideLegacy_kwcoll_desc ),
 };
 #undef D
 

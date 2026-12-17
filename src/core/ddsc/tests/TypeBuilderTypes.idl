@@ -1515,4 +1515,11 @@ module TypeBuilderWide {
   @final union ur switch (wchar) { case L'a': string<2> s; case L'b': long l; };
   @topic @final struct tcw { uw u; long v; };
   @topic @final struct tcr { @try_construct(USE_DEFAULT) ur u; long v; };
+
+  // Wide strings and characters as keys, as such and as elements of
+  // collections
+  @topic @final struct kw { @key wstring a; long v; };
+  @topic @appendable struct kbw { @key wstring<5> a; long v; };
+  @topic @mutable struct kwc { @key wchar a; @key wchar b[3]; long v; };
+  @topic @final struct kwcoll { @key sequence<wstring> a; @key wstring<3> b[2]; long v; };
 };

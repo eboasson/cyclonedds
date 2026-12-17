@@ -582,6 +582,23 @@ def wchar_discriminator():
     return seed(types, 3, [sample(2, True, 0x61), sample(2, False, 0x20ac), sample(2, True, 0x62)])
 
 
+def wide_string_keys():
+    # struct { @key wstring w; @key wstring<3> b; @key wchar c; long v; }
+    types = [string(flags=1 | VARIANT), string(3, flags=1), prim(CHAR16), prim(INT32),
+             {"kind": "TYPE_STRUCT", "flags": APPENDABLE, "members": [
+                 member(1, 0, KEY), member(2, 1, KEY), member(3, 2, KEY), member(4, 3)]}]
+
+    def sample(version, le):
+        w = Writer(version, le)
+        if version == 2:
+            w.begin_dheader()
+        w.wstring([0xd83d, 0xde00]).wstring([0x61, 0x62]).u16(0xffff).i32(7)
+        if version == 2:
+            w.end_dheader()
+        return w.payload()
+    return seed(types, 4, [sample(2, True), sample(2, False)])
+
+
 def enum_and_bitmask_arrays():
     # enum E8 : 8 bits { 0, 1, 2 }; enum E32 { 0, 1, 2 };
     # bitmask B16 { 0, 9, 15 }; bitmask B32 { 0, 31 }; bitmask B64 { 1, 40, 63 };
@@ -687,6 +704,7 @@ SEEDS = {
     "typebuilder_xcdr1_mutable_union": xcdr1_mutable_union,
     "typebuilder_wide_characters": wide_characters,
     "typebuilder_wchar_discriminator": wchar_discriminator,
+    "typebuilder_wide_string_keys": wide_string_keys,
     "typebuilder_enum_and_bitmask_arrays": enum_and_bitmask_arrays,
     "typebuilder_enum_discriminators": enum_discriminators,
     "typebuilder_nested_mutable_inheritance": nested_mutable_inheritance,
