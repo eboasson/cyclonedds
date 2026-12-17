@@ -2668,6 +2668,121 @@ CU_Test(ddsc_cdrstream, key_flags_ext)
 }
 #undef D
 
+/* A wide character is a UTF-16 code unit in the CDR and a wchar_t in
+   memory, also in an array in the key of a final type, which is read and
+   sized through the key list of the descriptor */
+CU_Test (ddsc_cdrstream, key_wchar_final)
+{
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  const CdrStreamKeyExt_wkn s = { .v = 1, .n = { .a = L'a', .b = { 0x20ac, 0xffff }, .v = 2 } };
+  const uint16_t expected[] = { 0x61, 0x20ac, 0xffff };
+  const unsigned char expectedBE[] = { 0x00, 0x61, 0x20, 0xac, 0xff, 0xff };
+  struct dds_cdrstream_desc desc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, &CdrStreamKeyExt_wkn_desc), DDS_RETCODE_OK);
+  CU_ASSERT_FATAL (!(desc.flagset & (DDS_TOPIC_KEY_APPENDABLE | DDS_TOPIC_KEY_MUTABLE | DDS_TOPIC_KEY_ARRAY_NONPRIM)));
+  for (int v = 0; v < 2; v++)
+  {
+    const enum dds_cdr_enc_version xv = v ? XCDR2 : XCDR1;
+    dds_ostream_t os;
+    dds_ostream_init (&os, a, 0, xv);
+    CU_ASSERT_FATAL (dds_stream_write_key (&os, DDS_CDR_KEY_SERIALIZATION_SAMPLE, a, (const char *) &s, &desc));
+    CU_ASSERT_MEMEQ (os.m_buffer, os.m_index, expected, sizeof (expected));
+    CU_ASSERT_EQ (dds_stream_getsize_key ((const char *) &s, &desc, xv), sizeof (expected));
+    uint32_t actsize;
+    CU_ASSERT_EQ_FATAL (dds_stream_normalize (os.m_buffer, os.m_index, false, xv, &desc, true, &actsize), DDS_STREAM_NORMALIZE_SUCCESS);
+    dds_istream_t is;
+    dds_istream_init_well_formed (&is, actsize, os.m_buffer, xv);
+    CdrStreamKeyExt_wkn r;
+    memset (&r, 0, sizeof (r));
+    CU_ASSERT (dds_stream_read_key (&is, (char *) &r, a, &desc));
+    CU_ASSERT_EQ (is.m_index, actsize);
+    CU_ASSERT_EQ (r.n.a, s.n.a);
+    CU_ASSERT_EQ (r.n.b[0], s.n.b[0]);
+    CU_ASSERT_EQ (r.n.b[1], s.n.b[1]);
+    dds_ostream_fini (&os, a);
+
+    /* The same in big-endian, byte-swapped by normalizing it */
+    dds_ostreamBE_t osbe;
+    dds_ostreamBE_init (&osbe, a, 0, xv);
+    CU_ASSERT_FATAL (dds_stream_write_keyBE (&osbe, DDS_CDR_KEY_SERIALIZATION_SAMPLE, a, (const char *) &s, &desc));
+    CU_ASSERT_MEMEQ (osbe.x.m_buffer, osbe.x.m_index, expectedBE, sizeof (expectedBE));
+    CU_ASSERT_EQ_FATAL (dds_stream_normalize (osbe.x.m_buffer, osbe.x.m_index, DDSRT_ENDIAN == DDSRT_LITTLE_ENDIAN, xv, &desc, true, &actsize), DDS_STREAM_NORMALIZE_SUCCESS);
+    dds_istream_init_well_formed (&is, actsize, osbe.x.m_buffer, xv);
+    memset (&r, 0, sizeof (r));
+    CU_ASSERT (dds_stream_read_key (&is, (char *) &r, a, &desc));
+    CU_ASSERT_EQ (is.m_index, actsize);
+    CU_ASSERT_EQ (r.n.a, s.n.a);
+    CU_ASSERT_EQ (r.n.b[0], s.n.b[0]);
+    CU_ASSERT_EQ (r.n.b[1], s.n.b[1]);
+    dds_ostreamBE_fini (&osbe, a);
+  }
+
+  /* The key hash is the big-endian key, padded with zeros */
+  {
+    dds_ostreamBE_t hash;
+    dds_ostreamBE_init (&hash, a, 0, XCDR2);
+    CU_ASSERT_FATAL (dds_stream_write_keyBE (&hash, DDS_CDR_KEY_SERIALIZATION_KEYHASH, a, (const char *) &s, &desc));
+    CU_ASSERT_MEMEQ_FATAL (hash.x.m_buffer, hash.x.m_index, expectedBE, sizeof (expectedBE));
+    unsigned char keyhash[DDS_FIXED_KEY_MAX_SIZE] = { 0 };
+    memcpy (keyhash, expectedBE, sizeof (expectedBE));
+    CdrStreamKeyExt_wkn r;
+    memset (&r, 0, sizeof (r));
+    CU_ASSERT_FATAL (dds_stream_read_keyhash (keyhash, &r, a, &desc, DDS_STREAM_NORMALIZE_FLAG_NONE));
+    CU_ASSERT_EQ (r.n.a, s.n.a);
+    CU_ASSERT_EQ (r.n.b[0], s.n.b[0]);
+    CU_ASSERT_EQ (r.n.b[1], s.n.b[1]);
+    dds_ostreamBE_fini (&hash, a);
+  }
+  dds_cdrstream_desc_fini (&desc, a);
+
+  /* Taking the invalid sample of a dispose of an instance that the reader
+     has not seen reads the key */
+  const dds_entity_t pp = dds_create_participant (DDS_DOMAIN_DEFAULT, NULL, NULL);
+  CU_ASSERT_GT_FATAL (pp, 0);
+  char name[100];
+  create_unique_topic_name ("ddsc_cdrstream", name, sizeof (name));
+  const dds_entity_t tp = dds_create_topic (pp, &CdrStreamKeyExt_wkn_desc, name, NULL, NULL);
+  CU_ASSERT_GT_FATAL (tp, 0);
+  const dds_entity_t reader = dds_create_reader (pp, tp, NULL, NULL);
+  CU_ASSERT_GT_FATAL (reader, 0);
+  const dds_entity_t writer = dds_create_writer (pp, tp, NULL, NULL);
+  CU_ASSERT_GT_FATAL (writer, 0);
+  CU_ASSERT_EQ_FATAL (dds_dispose (writer, &s), DDS_RETCODE_OK);
+  void *ptrs[1] = { NULL };
+  dds_sample_info_t si;
+  CU_ASSERT_EQ_FATAL (dds_take (reader, ptrs, &si, 1, 1), 1);
+  CU_ASSERT (!si.valid_data);
+  CU_ASSERT_EQ (si.instance_state, DDS_NOT_ALIVE_DISPOSED_INSTANCE_STATE);
+  const CdrStreamKeyExt_wkn *r = ptrs[0];
+  CU_ASSERT_EQ (r->n.a, s.n.a);
+  CU_ASSERT_EQ (r->n.b[0], s.n.b[0]);
+  CU_ASSERT_EQ (r->n.b[1], s.n.b[1]);
+  CU_ASSERT_EQ (dds_return_loan (reader, ptrs, 1), DDS_RETCODE_OK);
+  dds_delete (pp);
+}
+
+/* An error in the size of a key that is sized by going through all
+   instructions, here a bounded string without a terminator, gives
+   SIZE_MAX, as for keys sized through the key list */
+CU_Test (ddsc_cdrstream, key_size_error)
+{
+  const CdrStreamKeyExt_bk s = { .s = { 'a', 'b', 'c', 'd' }, .v = 1 };
+  struct dds_cdrstream_desc desc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, &CdrStreamKeyExt_bk_desc), DDS_RETCODE_OK);
+  CU_ASSERT_FATAL (desc.flagset & DDS_TOPIC_KEY_APPENDABLE);
+  CU_ASSERT_EQ (dds_stream_getsize_key ((const char *) &s, &desc, XCDR2), SIZE_MAX);
+  dds_ostream_t os;
+  dds_ostream_init (&os, &dds_cdrstream_default_allocator, 0, XCDR2);
+  CU_ASSERT (!dds_stream_write_key (&os, DDS_CDR_KEY_SERIALIZATION_SAMPLE, &dds_cdrstream_default_allocator, (const char *) &s, &desc));
+  dds_ostream_fini (&os, &dds_cdrstream_default_allocator);
+  const CdrStreamKeyExt_bk t = { .s = "abc", .v = 1 };
+  dds_ostream_init (&os, &dds_cdrstream_default_allocator, 0, XCDR2);
+  CU_ASSERT_FATAL (dds_stream_write_key (&os, DDS_CDR_KEY_SERIALIZATION_SAMPLE, &dds_cdrstream_default_allocator, (const char *) &t, &desc));
+  CU_ASSERT_EQ (dds_stream_getsize_key ((const char *) &t, &desc, XCDR2), os.m_index);
+  dds_ostream_fini (&os, &dds_cdrstream_default_allocator);
+  dds_cdrstream_desc_fini (&desc, &dds_cdrstream_default_allocator);
+}
+
 static ddsrt_hh_hash_fn layout_hash;
 static uint32_t layout_lookups;
 

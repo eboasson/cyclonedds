@@ -22,4 +22,12 @@ module CdrStreamKeyExt {
   @mutable struct nested6 { @key long a; }; @appendable struct t6 { @key long a; nested6 b; };
   @mutable struct nested6a { @key long a; }; @appendable struct t6a { @key long a; @key nested6a b; };
   @mutable struct nested6b { long a; }; @appendable struct t6b { @key long a; @key nested6b b; };
+
+  // Wide characters in the key of final types, which is read and sized
+  // through the key list of the descriptor
+  @final struct wk { @key wchar a; @key wchar b[2]; long v; };
+  @final struct wkn { long v; @key wk n; };
+  // The key of an appendable type, which is sized by going through all
+  // instructions
+  @appendable struct bk { @key string<3> s; long v; };
 };

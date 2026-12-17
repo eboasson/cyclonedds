@@ -895,6 +895,15 @@ Noteworthy bug fixes:
   sequence of empty structs, up to 65536 elements in total. The key hash
   contains the key, but such key hashes were refused and the dispose or
   unregister dropped.
+* A reader of a final type with an array of ``wchar`` in its key no longer
+  aborts the process when it reads only the key of a sample, for example
+  when taking the sample that a dispose of an instance it has not seen
+  gives. Determining the size of such a key, which writing a key through
+  a PSMX plugin needs, aborted as well. For a key that contains a
+  sequence, a union, an array of elements that are not primitive or a
+  member of an aggregate that is not final, ``dds_stream_getsize_key``
+  now returns ``SIZE_MAX`` if the key cannot be serialized, as it does
+  for other keys, where it returned 0.
 * Building a topic descriptor from type information no longer leaks the
   key descriptors and a list of types when adding the member id table
   fails, which a remote peer could cause with its type information.

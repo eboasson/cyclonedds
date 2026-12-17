@@ -3878,6 +3878,7 @@ static bool dds_stream_getsize_key_impl (struct getsize_state *st, const uint32_
       switch (DDS_OP_SUBTYPE (insn))
       {
         case DDS_SOP_VAL_BLN: case DDS_SOP_VAL_1BY: case DDS_SOP_VAL_2BY: case DDS_SOP_VAL_4BY: case DDS_SOP_VAL_8BY: case DDS_SOP_VAL_16BY:
+        case DDS_SOP_VAL_WCHAR:
           getsize_reserve_many (st, get_primitive_size (DDS_OP_SUBTYPE (insn)), num);
           break;
         case DDS_SOP_VAL_ENU: case DDS_SOP_VAL_BMK:
@@ -3937,7 +3938,7 @@ size_t dds_stream_getsize_key (const char *sample, const struct dds_cdrstream_de
     /* For key fields that need key-mode traversal, determine the key CDR size
        using the regular function. */
     if (dds_stream_getsize_impl (&st, sample, desc->ops.ops, CDR_FIELDS) == NULL)
-      return false;
+      return SIZE_MAX;
   }
   else
   {
@@ -9041,6 +9042,11 @@ static void dds_stream_read_key_impl (dds_istream_t *is, char *sample, const str
       {
         case DDS_SOP_VAL_BLN: case DDS_SOP_VAL_1BY: case DDS_SOP_VAL_2BY: case DDS_SOP_VAL_4BY: case DDS_SOP_VAL_8BY: case DDS_SOP_VAL_16BY:
           dds_is_get_bytes (is, dst, num, get_primitive_size (subtype));
+          break;
+        case DDS_SOP_VAL_WCHAR:
+          /* 2 bytes in the CDR, a wchar_t in memory */
+          for (uint32_t i = 0; i < num; i++)
+            ((wchar_t *) dst)[i] = (wchar_t) dds_is_get2 (is);
           break;
         case DDS_SOP_VAL_ENU:
           switch (DDS_OP_TYPE_SZ (insn))
