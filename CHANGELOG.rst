@@ -1028,6 +1028,16 @@ Noteworthy bug fixes:
   empty structs. That member has no bytes in the serialized form, and
   validation took its absence for a writer of an older version of the
   type, which such a reader refuses.
+* Descriptor initialization, and so creating a topic, refuses a type of
+  which a value has more than 65536 external objects whatever the data:
+  the storage of members that are external but not optional, counted
+  through nested structs, arrays and union cases, and for each element of
+  a sequence. Reading allocates them also when they have no bytes in the
+  serialized form, as for an empty struct, and so does constructing a
+  member that is missing from the data. A type that uses a struct with two
+  such members at each of k levels of nesting needs 2^k of them, so that
+  a sample of a few bytes from a peer could make a reader allocate a
+  billion objects.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

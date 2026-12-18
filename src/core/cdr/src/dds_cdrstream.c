@@ -11498,17 +11498,36 @@ static dds_return_t prepare_desc_metadata (struct dds_cdrstream_desc *desc, cons
 
 /* Marking data-free values (see DDS_OP_PRIVATE_FLAG_DATAFREE). Each type is
    looked at once, so that this takes time linear in the number of
-   instructions, however often a type is used. */
+   instructions, however often a type is used.
+
+   The same pass counts the external objects of a value of each type: the
+   storage of its external members that are not optional, which a value has
+   whatever the data. Like a data-free value, a value with only such members
+   has nothing in the serialized form, but reading, constructing and freeing
+   it allocate and free every one of them. A type that has such members in
+   a type that it uses twice at each of k levels of nesting needs 2^k of
+   them, also for a sample of a few bytes, and also for a member that is
+   missing from the data. Descriptor initialization refuses a type with a
+   value that needs more than DATAFREE_EXTERNAL_OBJECT_LIMIT. */
+#define DATAFREE_EXTERNAL_OBJECT_LIMIT (64u * 1024u)
+
 struct datafree_type {
   const uint32_t *ops;
   uint32_t value;   /* flags for a value of the type */
   uint32_t members; /* flags for the members as the base of a derived type */
+  uint32_t objects; /* external objects of a value, saturating */
+};
+
+struct datafree_member {
+  uint32_t flags;   /* flags for the value of the member */
+  uint32_t objects; /* external objects of the value of the member */
 };
 
 struct datafree_state {
   struct ddsrt_ehh *types;
   const struct dds_cdrstream_desc_mid_table *mid_table;
   uint32_t *ops0;
+  bool too_many_objects;
 };
 
 static uint32_t datafree_type_hash (const void *va)
@@ -11523,6 +11542,16 @@ static bool datafree_type_equal (const void *va, const void *vb)
   return a->ops == b->ops;
 }
 
+static uint32_t datafree_objects_add (uint32_t a, uint32_t b)
+{
+  return (b > UINT32_MAX - a) ? UINT32_MAX : a + b;
+}
+
+static uint32_t datafree_objects_mul (uint32_t a, uint32_t n)
+{
+  return (n != 0 && a > UINT32_MAX / n) ? UINT32_MAX : a * n;
+}
+
 static struct datafree_type datafree_type (struct datafree_state *st, const uint32_t *ops);
 
 static void datafree_set (struct datafree_state *st, const uint32_t *op, uint32_t flags)
@@ -11531,118 +11560,144 @@ static void datafree_set (struct datafree_state *st, const uint32_t *op, uint32_
   *w = (*w & ~DDS_OP_PRIVATE_FLAGS_DATAFREE) | flags;
 }
 
-static void datafree_union_cases (struct datafree_state *st, const uint32_t *ops)
+/* The external objects of a value of the union, which are those of the
+   case that needs the most */
+static uint32_t datafree_union_cases (struct datafree_state *st, const uint32_t *ops)
 {
   const uint32_t numcases = ops[2];
   const uint32_t *jeq_op = ops + DDS_OP_ADR_JSR (ops[3]);
+  uint32_t objects = 0;
   for (uint32_t i = 0; i < numcases; i++)
   {
+    uint32_t case_objects = 0;
     switch (DDS_JEQ_TYPE (jeq_op[0]))
     {
       case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: case DDS_SOP_VAL_ARR: case DDS_SOP_VAL_UNI: case DDS_SOP_VAL_STU:
-        (void) datafree_type (st, jeq_op + DDS_OP_ADR_JSR (jeq_op[0]));
+        case_objects = datafree_type (st, jeq_op + DDS_OP_ADR_JSR (jeq_op[0])).objects;
         break;
       default:
         break;
     }
+    if (jeq_op[0] & DDS_OP_FLAG_EXT)
+      case_objects = datafree_objects_add (case_objects, 1);
+    if (case_objects > objects)
+      objects = case_objects;
     jeq_op += (DDS_OP (jeq_op[0]) == DDS_OP_JEQ) ? 3 : 4;
   }
+  return objects;
 }
 
-/* Flags for the value of the member with instruction OP, also setting the
-   flags of OP itself */
-static uint32_t datafree_adr (struct datafree_state *st, const uint32_t *op)
+/* The value of the member with instruction OP, also setting the flags of OP
+   itself */
+static struct datafree_member datafree_adr (struct datafree_state *st, const uint32_t *op)
 {
   const uint32_t insn = *op;
   /* An external or optional member has storage of its own, and an optional
      member also something in the serialized form */
   const bool indirect = op_type_external (insn) || op_type_optional (insn);
+  struct datafree_member m = { .flags = 0, .objects = 0 };
   switch (DDS_OP_TYPE (insn))
   {
     case DDS_SOP_VAL_EXT: {
       const uint32_t *target = op + DDS_OP_ADR_JSR (op[2]);
       const struct datafree_type t = datafree_type (st, target);
       /* An appendable base shares the header of the derived type */
-      const uint32_t flags = indirect ? 0 : (op_type_base (insn) && op_is_dlc (*target)) ? t.members : t.value;
-      datafree_set (st, op, flags);
-      return flags;
+      m.flags = indirect ? 0 : (op_type_base (insn) && op_is_dlc (*target)) ? t.members : t.value;
+      m.objects = t.objects;
+      datafree_set (st, op, m.flags);
+      break;
     }
     case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: case DDS_SOP_VAL_ARR: {
       if (!type_has_subtype_or_members (DDS_OP_SUBTYPE (insn)))
-        return 0;
+        break;
       const uint32_t jsr_word = (DDS_OP_TYPE (insn) == DDS_SOP_VAL_BSQ) ? 4 : 3;
-      const uint32_t elem = datafree_type (st, op + DDS_OP_ADR_JSR (op[jsr_word])).value;
-      datafree_set (st, op, elem);
+      const struct datafree_type elem = datafree_type (st, op + DDS_OP_ADR_JSR (op[jsr_word]));
+      datafree_set (st, op, elem.value);
       /* An array of aggregates has a DHEADER in XCDR2, a sequence always
-         has a length */
-      if (DDS_OP_TYPE (insn) == DDS_SOP_VAL_ARR && !indirect)
-        return elem & (DDS_OP_PRIVATE_FLAG_DATAFREE | DDS_OP_PRIVATE_FLAG_DATAFREE_XCDR1);
-      return 0;
+         has a length, and it is empty by default */
+      if (DDS_OP_TYPE (insn) == DDS_SOP_VAL_ARR)
+      {
+        if (!indirect)
+          m.flags = elem.value & (DDS_OP_PRIVATE_FLAG_DATAFREE | DDS_OP_PRIVATE_FLAG_DATAFREE_XCDR1);
+        m.objects = datafree_objects_mul (elem.objects, op[2]);
+      }
+      break;
     }
     case DDS_SOP_VAL_UNI:
-      datafree_union_cases (st, op);
-      return 0;
+      m.objects = datafree_union_cases (st, op);
+      break;
     default:
-      return 0;
+      break;
   }
+  if (op_type_optional (insn))
+    m.objects = 0;
+  else if (op_type_external (insn))
+    m.objects = datafree_objects_add (m.objects, 1);
+  return m;
 }
 
-static uint32_t datafree_members (struct datafree_state *st, const uint32_t *ops)
+static struct datafree_member datafree_members (struct datafree_state *st, const uint32_t *ops)
 {
-  uint32_t flags = DDS_OP_PRIVATE_FLAGS_DATAFREE;
+  struct datafree_member ms = { .flags = DDS_OP_PRIVATE_FLAGS_DATAFREE, .objects = 0 };
   while (ops != NULL && *ops != DDS_OP_RTS)
   {
+    struct datafree_member m;
     switch (DDS_OP (*ops))
     {
       case DDS_OP_ADR:
-        flags &= datafree_adr (st, ops);
+        m = datafree_adr (st, ops);
         ops = dds_stream_skip_adr_insns (*ops, ops);
         break;
-      case DDS_OP_JSR:
-        flags &= datafree_type (st, ops + DDS_OP_JUMP (*ops)).value;
+      case DDS_OP_JSR: {
+        const struct datafree_type t = datafree_type (st, ops + DDS_OP_JUMP (*ops));
+        m = (struct datafree_member) { .flags = t.value, .objects = t.objects };
         ops++;
         break;
+      }
       default:
-        return 0; /* ops validation rejects anything else */
+        /* ops validation rejects anything else */
+        return (struct datafree_member) { .flags = 0, .objects = ms.objects };
     }
+    ms.flags &= m.flags;
+    ms.objects = datafree_objects_add (ms.objects, m.objects);
   }
-  return flags;
+  return ms;
 }
 
-static uint32_t datafree_pl_members (struct datafree_state *st, const uint32_t *ops)
+static struct datafree_member datafree_pl_members (struct datafree_state *st, const uint32_t *ops)
 {
   if (op_is_union_adr (*ops))
-  {
-    datafree_union_cases (st, ops);
-    return 0;
-  }
-  uint32_t flags = DDS_OP_PRIVATE_FLAGS_DATAFREE;
+    return (struct datafree_member) { .flags = 0, .objects = datafree_union_cases (st, ops) };
+  struct datafree_member ms = { .flags = DDS_OP_PRIVATE_FLAGS_DATAFREE, .objects = 0 };
   while (*ops != DDS_OP_RTS)
   {
     if (DDS_OP (*ops) != DDS_OP_PLM)
-      return 0; /* ops validation rejects anything else */
+      return (struct datafree_member) { .flags = 0, .objects = ms.objects }; /* ops validation rejects anything else */
     const uint32_t *plm_ops = ops + DDS_OP_ADR_PLM (*ops);
-    if (DDS_PLM_FLAGS (*ops) & DDS_OP_FLAG_BASE)
-      flags &= datafree_type (st, plm_ops).members;
-    else
-      flags &= datafree_type (st, plm_ops).value;
+    const struct datafree_type t = datafree_type (st, plm_ops);
+    ms.flags &= (DDS_PLM_FLAGS (*ops) & DDS_OP_FLAG_BASE) ? t.members : t.value;
+    ms.objects = datafree_objects_add (ms.objects, t.objects);
     ops += 2;
   }
-  return flags;
+  return ms;
 }
 
 /* The flags of the type with instructions OPS: a struct (possibly with DLC or
    PLC), a union, or the single member instruction that is the element of a
    collection or the type of a union case. A type that refers to itself
    without a sequence, optional or external member in between has no finite
-   values, and the zero that such a reference gives here is correct. */
+   values, and the zero that such a reference gives here is correct. Through
+   an external member that is not optional it has no finite values either,
+   and through a union case it has values that need fewer objects. */
 static struct datafree_type datafree_type_compute (struct datafree_state *st, const uint32_t *ops)
 {
-  struct datafree_type t = { .ops = ops, .value = 0, .members = 0 };
+  struct datafree_type t = { .ops = ops, .value = 0, .members = 0, .objects = 0 };
+  struct datafree_member ms;
   switch (DDS_OP (*ops))
   {
     case DDS_OP_DLC: case DDS_OP_PLC:
-      t.members = (DDS_OP (*ops) == DDS_OP_DLC) ? datafree_members (st, ops + 1) : datafree_pl_members (st, ops + 1);
+      ms = (DDS_OP (*ops) == DDS_OP_DLC) ? datafree_members (st, ops + 1) : datafree_pl_members (st, ops + 1);
+      t.members = ms.flags;
       /* The header has a size in XCDR1 (mutable only) and XCDR2. In a key
          hash it has none if the key holder layout covers the type. */
       t.value = t.members & DDS_OP_PRIVATE_FLAG_DATAFREE;
@@ -11650,9 +11705,13 @@ static struct datafree_type datafree_type_compute (struct datafree_state *st, co
         t.value |= t.members & DDS_OP_PRIVATE_FLAG_DATAFREE_KEYHASH;
       break;
     default:
-      t.value = t.members = datafree_members (st, ops);
+      ms = datafree_members (st, ops);
+      t.value = t.members = ms.flags;
       break;
   }
+  t.objects = ms.objects;
+  if (t.objects > DATAFREE_EXTERNAL_OBJECT_LIMIT)
+    st->too_many_objects = true;
   return t;
 }
 
@@ -11661,8 +11720,8 @@ static struct datafree_type datafree_type (struct datafree_state *st, const uint
   /* Most types refer to no other type, so the table is made on demand */
   if (st->types == NULL)
     st->types = ddsrt_ehh_new (sizeof (struct datafree_type), 32, datafree_type_hash, datafree_type_equal);
-  /* Until done, a lookup gives no flags */
-  const struct datafree_type t0 = { .ops = ops, .value = 0, .members = 0 };
+  /* Until done, a lookup gives no flags and no objects */
+  const struct datafree_type t0 = { .ops = ops, .value = 0, .members = 0, .objects = 0 };
   const struct datafree_type *e = ddsrt_ehh_lookup (st->types, &t0);
   if (e != NULL)
     return *e;
@@ -11674,17 +11733,19 @@ static struct datafree_type datafree_type (struct datafree_state *st, const uint
   return t;
 }
 
-static void mark_datafree_values (struct dds_cdrstream_desc *desc)
+static dds_return_t mark_datafree_values (struct dds_cdrstream_desc *desc)
 {
   struct datafree_state st = {
     .types = NULL,
     .mid_table = &desc->member_ids,
-    .ops0 = desc->ops.ops
+    .ops0 = desc->ops.ops,
+    .too_many_objects = false
   };
   /* Nothing refers to the top-level type, except perhaps itself */
   (void) datafree_type_compute (&st, desc->ops.ops);
   if (st.types)
     ddsrt_ehh_free (st.types);
+  return st.too_many_objects ? DDS_RETCODE_UNSUPPORTED : DDS_RETCODE_OK;
 }
 
 dds_return_t dds_cdrstream_desc_init_with_nops (struct dds_cdrstream_desc *desc, const struct dds_cdrstream_allocator *allocator,
@@ -11722,14 +11783,12 @@ dds_return_t dds_cdrstream_desc_init_with_nops (struct dds_cdrstream_desc *desc,
   memcpy (desc->ops.ops, ops, desc->ops.nops * sizeof (*desc->ops.ops));
 
   dds_return_t ret = prepare_desc_metadata (desc, allocator, counted_ops, flagset, &ops_info);
+  if (ret == DDS_RETCODE_OK)
+    ret = mark_datafree_values (desc);
   if (ret != DDS_RETCODE_OK)
   {
     dds_cdrstream_desc_fini (desc, allocator);
     memset (desc, 0, sizeof (*desc));
-  }
-  else
-  {
-    mark_datafree_values (desc);
   }
   return ret;
 }

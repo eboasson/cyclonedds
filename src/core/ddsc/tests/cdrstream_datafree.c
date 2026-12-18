@@ -775,6 +775,144 @@ CU_Test (ddsc_cdrstream_datafree, sequence_budget, .timeout = 60)
   dds_delete (pp);
 }
 
+/* L(k) { @external L(k-1) a; @external L(k-1) b; }, optionally also with
+   @optional: without it, a value of L(k) has 2^(k+1) - 2 external objects */
+static dds_dynamic_type_t df_level_external (dds_entity_t pp, int depth, bool optional)
+{
+  char name[32];
+  dds_dynamic_type_t l = dds_dynamic_type_create (pp, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "X0" });
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&l, DDS_DYNAMIC_TYPE_EXT_FINAL), DDS_RETCODE_OK);
+  for (int k = 1; k <= depth; k++)
+  {
+    (void) snprintf (name, sizeof (name), "X%d", k);
+    dds_dynamic_type_t n = dds_dynamic_type_create (pp, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = name });
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&n, DDS_DYNAMIC_TYPE_EXT_FINAL), DDS_RETCODE_OK);
+    for (int i = 0; i < 2; i++)
+    {
+      CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&n, DDS_DYNAMIC_MEMBER (dds_dynamic_type_ref (&l), i ? "b" : "a")), DDS_RETCODE_OK);
+      CU_ASSERT_EQ_FATAL (dds_dynamic_member_set_external (&n, DDS_DYNAMIC_MEMBER_ID_AUTO, true), DDS_RETCODE_OK);
+      if (optional)
+        CU_ASSERT_EQ_FATAL (dds_dynamic_member_set_optional (&n, DDS_DYNAMIC_MEMBER_ID_AUTO, true), DDS_RETCODE_OK);
+    }
+    dds_dynamic_type_unref (&l);
+    l = n;
+  }
+  return l;
+}
+
+/* Whether descriptor initialization accepts type T, which is consumed; if
+   it does and DATA is not null, check that the sample in DATA (XCDR2,
+   native byte order) reads, writes and frees */
+static bool df_accepts (dds_entity_t pp, dds_dynamic_type_t *t, const void *data, uint32_t size)
+{
+  dds_typeinfo_t *ti;
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_register (t, &ti), DDS_RETCODE_OK);
+  dds_topic_descriptor_t *td;
+  CU_ASSERT_EQ_FATAL (dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, pp, ti, 0, &td), DDS_RETCODE_OK);
+  dds_dynamic_type_unref (t);
+  struct dds_cdrstream_desc desc;
+  const dds_return_t ret = dds_cdrstream_desc_from_topic_desc (&desc, td);
+  CU_ASSERT (ret == DDS_RETCODE_OK || ret == DDS_RETCODE_UNSUPPORTED);
+  /* creating a topic does the same */
+  char name[100];
+  create_unique_topic_name ("ddsc_cdrstream_datafree", name, sizeof (name));
+  const dds_entity_t tp = dds_create_topic (pp, td, name, NULL, NULL);
+  CU_ASSERT_EQ (tp > 0, ret == DDS_RETCODE_OK);
+  if (tp > 0)
+    dds_delete (tp);
+  if (ret == DDS_RETCODE_OK && data)
+  {
+    unsigned char *copy = df_copy (data, size);
+    uint32_t actsize;
+    CU_ASSERT_EQ_FATAL (dds_stream_normalize (copy, size, false, DDSI_RTPS_CDR_ENC_VERSION_2, &desc, false, &actsize), DDS_STREAM_NORMALIZE_SUCCESS);
+    dds_istream_t is;
+    dds_istream_init_well_formed (&is, size, copy, DDSI_RTPS_CDR_ENC_VERSION_2);
+    void *rd = ddsrt_calloc (1, desc.size);
+    dds_stream_read_sample (&is, rd, alloc, &desc);
+    dds_ostream_t os;
+    dds_ostream_init (&os, alloc, 0, DDSI_RTPS_CDR_ENC_VERSION_2);
+    CU_ASSERT_FATAL (dds_stream_write_sample (&os, alloc, rd, &desc));
+    CU_ASSERT_MEMEQ (os.m_buffer, os.m_index, data, size);
+    dds_ostream_fini (&os, alloc);
+    dds_stream_free_sample (rd, alloc, desc.ops.ops);
+    ddsrt_free (rd);
+    ddsrt_free (copy);
+  }
+  if (ret == DDS_RETCODE_OK)
+    dds_cdrstream_desc_fini (&desc, alloc);
+  dds_delete_topic_descriptor (td);
+  dds_free_typeinfo (ti);
+  return ret == DDS_RETCODE_OK;
+}
+
+/* T { int32 v; } with member M added */
+static dds_dynamic_type_t df_top_with (dds_entity_t pp, dds_dynamic_member_descriptor_t m)
+{
+  dds_dynamic_type_t t = dds_dynamic_type_create (pp, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "T" });
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&t, F), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&t, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_INT32, "v")), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&t, m), DDS_RETCODE_OK);
+  return t;
+}
+
+/* External members that are not optional have storage of their own even
+   when they have no bytes in the serialized form, so that reading even a
+   few bytes can require any number of allocations, and a type that needs
+   too many of them for a value is refused */
+CU_Test (ddsc_cdrstream_datafree, external_objects, .timeout = 60)
+{
+  const dds_entity_t pp = dds_create_participant (DDS_DOMAIN_DEFAULT, NULL, NULL);
+  CU_ASSERT_GT_FATAL (pp, 0);
+  /* v = 1234, followed by nothing (4 bytes), the presence flags of two
+     optional members (6 bytes) or the DHEADER of an empty array (8 bytes) */
+  const uint32_t vn[] = { 1234, 0 };
+
+  /* 2^16 - 2 and 2^17 - 2 objects in a member */
+  for (int depth = 15; depth <= 16; depth++)
+  {
+    tprintf ("external pairs depth %d\n", depth);
+    dds_dynamic_type_t t = df_top_with (pp, DDS_DYNAMIC_MEMBER (df_level_external (pp, depth, false), "m"));
+    CU_ASSERT_EQ (df_accepts (pp, &t, vn, 4), depth == 15);
+  }
+
+  /* optional members are absent unless the data say otherwise */
+  tprintf ("optional external pairs\n");
+  dds_dynamic_type_t t = df_top_with (pp, DDS_DYNAMIC_MEMBER (df_level_external (pp, 30, true), "m"));
+  CU_ASSERT (df_accepts (pp, &t, vn, 6));
+
+  /* an array multiplies them: 2^16 and 2^16 + 1 */
+  for (uint32_t bound = 32768; bound <= 32769; bound++)
+  {
+    tprintf ("array of %"PRIu32" external pairs\n", bound);
+    dds_dynamic_type_t arr = dds_dynamic_type_create (pp, (dds_dynamic_type_descriptor_t) {
+      .kind = DDS_DYNAMIC_ARRAY, .name = "XA", .element_type = DDS_DYNAMIC_TYPE_SPEC (df_level_external (pp, 1, false)), .bounds = &bound, .num_bounds = 1 });
+    t = df_top_with (pp, DDS_DYNAMIC_MEMBER (arr, "m"));
+    CU_ASSERT_EQ (df_accepts (pp, &t, vn, 8), bound == 32768);
+  }
+
+  /* each element of a sequence and each union case has to be within the
+     limit, as data with an element or a discriminator selecting it can be
+     small */
+  for (int depth = 15; depth <= 16; depth++)
+  {
+    tprintf ("sequence depth %d\n", depth);
+    dds_dynamic_type_t s = dds_dynamic_type_create (pp, (dds_dynamic_type_descriptor_t) {
+      .kind = DDS_DYNAMIC_SEQUENCE, .name = "XS", .element_type = DDS_DYNAMIC_TYPE_SPEC (df_level_external (pp, depth, false)) });
+    t = df_top_with (pp, DDS_DYNAMIC_MEMBER (s, "m"));
+    CU_ASSERT_EQ (df_accepts (pp, &t, NULL, 0), depth == 15);
+
+    tprintf ("union depth %d\n", depth);
+    dds_dynamic_type_t u = dds_dynamic_type_create (pp, (dds_dynamic_type_descriptor_t) {
+      .kind = DDS_DYNAMIC_UNION, .name = "XU", .discriminator_type = DDS_DYNAMIC_TYPE_SPEC_PRIM (DDS_DYNAMIC_INT8) });
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&u, F), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&u, DDS_DYNAMIC_UNION_MEMBER_PRIM (DDS_DYNAMIC_INT32, "i", 1, ((int32_t[]) { 0 }))), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&u, DDS_DYNAMIC_UNION_MEMBER (df_level_external (pp, depth, false), "x", 1, ((int32_t[]) { 1 }))), DDS_RETCODE_OK);
+    t = df_top_with (pp, DDS_DYNAMIC_MEMBER (u, "m"));
+    CU_ASSERT_EQ (df_accepts (pp, &t, NULL, 0), depth == 15);
+  }
+  dds_delete (pp);
+}
+
 /* A sequence of structs in a key has a key holder layout for the elements,
    which leaves out their headers in the key hash: then appendable and
    mutable empty structs have no bytes in a key hash */
