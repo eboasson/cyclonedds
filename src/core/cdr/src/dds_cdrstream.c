@@ -232,6 +232,7 @@ struct dds_cdrstream_ops_info {
   bool mutable_member_counts_within_limit;
   bool ops_valid; /* false if an instruction is malformed or not allowed in its position */
   struct ddsrt_ehh *visited; /* see dds_stream_get_ops_info_nested */
+  uint32_t nesting; /* number of nested types being looked at, see dds_stream_get_ops_info_enter */
 };
 
 enum tryconstruct {
@@ -1038,6 +1039,15 @@ static inline bool op_is_union_adr (const uint32_t insn)
   return DDS_OP (insn) == DDS_OP_ADR && DDS_OP_TYPE (insn) == DDS_SOP_VAL_UNI;
 }
 
+/* Whether PLM_OPS, the instructions that a PLM of a mutable type refers to,
+   are those of a nested type: they are for its base (BASE), while for a
+   member they are the instructions of the member itself, unless they start
+   with a header of their own, which no generator of descriptors emits */
+static inline bool plm_ops_nested_type (bool base, const uint32_t *plm_ops)
+{
+  return base || op_is_dlc (plm_ops[0]) || DDS_OP (plm_ops[0]) == DDS_OP_PLC;
+}
+
 static inline bool union_has_serialized_case (uint32_t insn, enum cdr_data_kind cdr_kind)
 {
   return cdr_kind == CDR_KIND_DATA || !(insn & DDS_OP_FLAG_KEY);
@@ -1765,9 +1775,37 @@ static bool ops_info_visit_equal (const void *va, const void *vb)
   return a->ops == b->ops && a->context == b->context;
 }
 
+/* Each nested type in the ops is at least one level of nesting in the type
+   (DDS_MAX_TYPE_NESTING_DEPTH), so ops of a type that can be valid never nest
+   deeper than that, except for the last step of a recursion, which ends
+   there. Refusing deeper nesting bounds the recursion here, and that of
+   (de)serializing samples of types that are not recursive. */
 ddsrt_nonnull_all
-static void dds_stream_get_ops_info_nested (const uint32_t *ops, bool top_level_key_scope, struct dds_cdrstream_ops_info *info, bool in_xcdr1_delimited_scope, uint32_t value_bound_xcdrv, uint32_t tail_bound_xcdrv, bool in_recursive)
+static bool dds_stream_get_ops_info_enter (struct dds_cdrstream_ops_info *info, bool recursive)
 {
+  if (recursive)
+    return true;
+  if (info->nesting >= DDS_MAX_TYPE_NESTING_DEPTH)
+  {
+    info->ops_valid = false;
+    return false;
+  }
+  info->nesting++;
+  return true;
+}
+
+ddsrt_nonnull_all
+static void dds_stream_get_ops_info_leave (struct dds_cdrstream_ops_info *info, bool recursive)
+{
+  if (!recursive)
+    info->nesting--;
+}
+
+ddsrt_nonnull_all
+static void dds_stream_get_ops_info_nested (const uint32_t *ops, bool top_level_key_scope, struct dds_cdrstream_ops_info *info, bool in_xcdr1_delimited_scope, uint32_t value_bound_xcdrv, uint32_t tail_bound_xcdrv, bool in_recursive, bool nested_type)
+{
+  /* The members of a mutable type are part of it, not a nested type */
+  const bool uncounted = in_recursive || !nested_type;
   DDSRT_STATIC_ASSERT ((XCDR12_REP & ~(uint32_t) 0xff) == 0);
   const struct ops_info_visit visit = {
     .ops = ops,
@@ -1775,8 +1813,11 @@ static void dds_stream_get_ops_info_nested (const uint32_t *ops, bool top_level_
   };
   if (info->visited == NULL)
     info->visited = ddsrt_ehh_new (sizeof (struct ops_info_visit), 8, ops_info_visit_hash, ops_info_visit_equal);
-  if (ddsrt_ehh_add (info->visited, &visit))
+  if (ddsrt_ehh_add (info->visited, &visit) && dds_stream_get_ops_info_enter (info, uncounted))
+  {
     dds_stream_get_ops_info1 (ops, top_level_key_scope, info, in_xcdr1_delimited_scope, value_bound_xcdrv, tail_bound_xcdrv, in_recursive);
+    dds_stream_get_ops_info_leave (info, uncounted);
+  }
 }
 
 /* TRIM only applies to failures caused by a length (XTypes 1.3 Table 11).
@@ -1856,7 +1897,7 @@ static const uint32_t *dds_stream_get_ops_info_seq (const uint32_t *ops, uint32_
         info->ops_end = ops + 4 + bound_op;
       bool recursive = DDS_OP_ADR_JSR (ops[3 + bound_op]) <= 0;
       if (!in_recursive)
-        dds_stream_get_ops_info_nested (jsr_ops, top_level_key_scope && !(subtype == DDS_SOP_VAL_UNI || subtype == DDS_SOP_VAL_STU), info, false, 0, 0, recursive);
+        dds_stream_get_ops_info_nested (jsr_ops, top_level_key_scope && !(subtype == DDS_SOP_VAL_UNI || subtype == DDS_SOP_VAL_STU), info, false, 0, 0, recursive, true);
       ops += (jmp ? jmp : (4 + bound_op)); /* FIXME: why would jmp be 0? */
       break;
     }
@@ -1920,7 +1961,7 @@ static const uint32_t *dds_stream_get_ops_info_arr (const uint32_t *ops, uint32_
         info->ops_end = ops + 5;
       bool recursive = DDS_OP_ADR_JSR (ops[3]) <= 0;
       if (!in_recursive)
-        dds_stream_get_ops_info_nested (jsr_ops, top_level_key_scope && !(subtype == DDS_SOP_VAL_UNI || subtype == DDS_SOP_VAL_STU), info, false, 0, 0, recursive);
+        dds_stream_get_ops_info_nested (jsr_ops, top_level_key_scope && !(subtype == DDS_SOP_VAL_UNI || subtype == DDS_SOP_VAL_STU), info, false, 0, 0, recursive, true);
       ops += (jmp ? jmp : 5);
       break;
     }
@@ -2011,7 +2052,7 @@ static const uint32_t *dds_stream_get_ops_info_uni (const uint32_t *ops, bool to
           const uint32_t *target = jeq_op + DDS_OP_ADR_JSR (jeq_op[0]);
           const bool recursive = DDS_OP_ADR_JSR (jeq_op[0]) <= 0;
           const bool key_scope = top_level_key_scope && !(valtype == DDS_SOP_VAL_UNI || valtype == DDS_SOP_VAL_STU);
-          dds_stream_get_ops_info_nested (target, key_scope, info, false, 0, union_bound_xcdrv, recursive);
+          dds_stream_get_ops_info_nested (target, key_scope, info, false, 0, union_bound_xcdrv, recursive, true);
         }
         break;
       }
@@ -2069,14 +2110,17 @@ static const uint32_t *dds_stream_get_ops_info_plc_members (const uint32_t *ops,
           if (!info->ops_valid)
             break;
           /* Inherited members share the derived type's normalization masks. */
+          if (!dds_stream_get_ops_info_enter (info, false))
+            break;
           (void) dds_stream_get_ops_info_plc_members (plm_ops + 1, top_level_key_scope, info, in_recursive, true, mutable_member_count);
+          dds_stream_get_ops_info_leave (info, false);
         }
         else
         {
           dds_stream_get_ops_info_count_mutable_member (info, mutable_member_count);
           /* A parameter header bounds this member in both representations. */
           if (!in_recursive)
-            dds_stream_get_ops_info_nested (plm_ops, top_level_key_scope, info, true, XCDR12_REP, 0, in_recursive);
+            dds_stream_get_ops_info_nested (plm_ops, top_level_key_scope, info, true, XCDR12_REP, 0, in_recursive, plm_ops_nested_type (false, plm_ops));
         }
         ops += 2;
         break;
@@ -2202,7 +2246,7 @@ static void dds_stream_get_ops_info1 (const uint32_t *ops, bool top_level_key_sc
             const uint32_t ext_tail_bound_xcdrv = adr_value_bound_xcdrv | (at_tail ? tail_bound_xcdrv : 0u);
             bool recursive = DDS_OP_ADR_JSR (ops[2]) <= 0;
             if (!in_recursive)
-              dds_stream_get_ops_info_nested (jsr_ops, false, info, xcdr1_delimited, 0, ext_tail_bound_xcdrv, recursive);
+              dds_stream_get_ops_info_nested (jsr_ops, false, info, xcdr1_delimited, 0, ext_tail_bound_xcdrv, recursive, true);
             ops = next_ops;
             break;
           }
@@ -2218,7 +2262,7 @@ static void dds_stream_get_ops_info1 (const uint32_t *ops, bool top_level_key_sc
         const bool at_tail = ops[1] == DDS_OP_RTS;
         const uint32_t jsr_tail_bound_xcdrv = at_tail ? (value_bound_xcdrv | tail_bound_xcdrv) : 0u;
         if (!in_recursive)
-          dds_stream_get_ops_info_nested (ops + DDS_OP_JUMP (insn), top_level_key_scope, info, in_xcdr1_delimited_scope, 0, jsr_tail_bound_xcdrv, recursive);
+          dds_stream_get_ops_info_nested (ops + DDS_OP_JUMP (insn), top_level_key_scope, info, in_xcdr1_delimited_scope, 0, jsr_tail_bound_xcdrv, recursive, true);
         ops++;
         break;
       }
@@ -2279,6 +2323,7 @@ static void dds_stream_get_ops_info (const uint32_t *ops, struct dds_cdrstream_o
   info->mutable_member_counts_within_limit = true;
   info->ops_valid = true;
   info->visited = NULL;
+  info->nesting = 0;
   dds_stream_get_ops_info1 (ops, true, info, true, 0, XCDR12_REP, false);
   if (info->visited)
     ddsrt_ehh_free (info->visited);
@@ -11512,7 +11557,19 @@ static dds_return_t prepare_desc_metadata (struct dds_cdrstream_desc *desc, cons
    a type that it uses twice at each of k levels of nesting needs 2^k of
    them, also for a sample of a few bytes, and also for a member that is
    missing from the data. Descriptor initialization refuses a type with a
-   value that needs more than DATAFREE_EXTERNAL_OBJECT_LIMIT. */
+   value that needs more than DATAFREE_EXTERNAL_OBJECT_LIMIT.
+
+   It also follows every nested type, also those that the nesting check of
+   dds_stream_get_ops_info sees only as the last step of a recursion because
+   their ops are before the ops that refer to them. Like there, a nested type
+   is one level, except for the member list of a mutable type, and the step
+   back into a type still being looked at is none. A descriptor with a chain
+   of nested types longer than DDS_MAX_TYPE_NESTING_DEPTH, the height of a
+   type here, is refused as malformed, as it is in dds_stream_get_ops_info,
+   and that bounds the recursion here and in the serializer. Descriptor
+   initialization does this before anything else follows the nested types,
+   without marking anything, as the marking needs the metadata of the
+   descriptor. */
 #define DATAFREE_EXTERNAL_OBJECT_LIMIT (64u * 1024u)
 
 struct datafree_type {
@@ -11520,18 +11577,25 @@ struct datafree_type {
   uint32_t value;   /* flags for a value of the type */
   uint32_t members; /* flags for the members as the base of a derived type */
   uint32_t objects; /* external objects of a value, saturating */
+  uint32_t height;  /* longest chain of nested types in it */
+  bool done;        /* false while still being looked at */
 };
 
 struct datafree_member {
   uint32_t flags;   /* flags for the value of the member */
   uint32_t objects; /* external objects of the value of the member */
+  uint32_t height;  /* longest chain of nested types in the member */
 };
 
 struct datafree_state {
   struct ddsrt_ehh *types;
-  const struct dds_cdrstream_desc_mid_table *mid_table;
+  const struct dds_cdrstream_desc_mid_table *mid_table; /* NULL if not marking */
   uint32_t *ops0;
+  const uint32_t *top; /* ops of the top-level type, not in types */
+  bool mark;        /* set the flags in the ops */
+  uint32_t depth;   /* nested types being looked at */
   bool too_many_objects;
+  bool too_deep;
 };
 
 static uint32_t datafree_type_hash (const void *va)
@@ -11556,17 +11620,19 @@ static uint32_t datafree_objects_mul (uint32_t a, uint32_t n)
   return (n != 0 && a > UINT32_MAX / n) ? UINT32_MAX : a * n;
 }
 
-static struct datafree_type datafree_type (struct datafree_state *st, const uint32_t *ops);
+static struct datafree_type datafree_type (struct datafree_state *st, const uint32_t *ops, bool nested, uint32_t *height);
 
 static void datafree_set (struct datafree_state *st, const uint32_t *op, uint32_t flags)
 {
+  if (!st->mark)
+    return;
   uint32_t *w = st->ops0 + (op - st->ops0);
   *w = (*w & ~DDS_OP_PRIVATE_FLAGS_DATAFREE) | flags;
 }
 
 /* The external objects of a value of the union, which are those of the
    case that needs the most */
-static uint32_t datafree_union_cases (struct datafree_state *st, const uint32_t *ops)
+static uint32_t datafree_union_cases (struct datafree_state *st, const uint32_t *ops, uint32_t *height)
 {
   const uint32_t numcases = ops[2];
   const uint32_t *jeq_op = ops + DDS_OP_ADR_JSR (ops[3]);
@@ -11577,7 +11643,7 @@ static uint32_t datafree_union_cases (struct datafree_state *st, const uint32_t 
     switch (DDS_JEQ_TYPE (jeq_op[0]))
     {
       case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: case DDS_SOP_VAL_ARR: case DDS_SOP_VAL_UNI: case DDS_SOP_VAL_STU:
-        case_objects = datafree_type (st, jeq_op + DDS_OP_ADR_JSR (jeq_op[0])).objects;
+        case_objects = datafree_type (st, jeq_op + DDS_OP_ADR_JSR (jeq_op[0]), true, height).objects;
         break;
       default:
         break;
@@ -11599,12 +11665,12 @@ static struct datafree_member datafree_adr (struct datafree_state *st, const uin
   /* An external or optional member has storage of its own, and an optional
      member also something in the serialized form */
   const bool indirect = op_type_external (insn) || op_type_optional (insn);
-  struct datafree_member m = { .flags = 0, .objects = 0 };
+  struct datafree_member m = { .flags = 0, .objects = 0, .height = 0 };
   switch (DDS_OP_TYPE (insn))
   {
     case DDS_SOP_VAL_EXT: {
       const uint32_t *target = op + DDS_OP_ADR_JSR (op[2]);
-      const struct datafree_type t = datafree_type (st, target);
+      const struct datafree_type t = datafree_type (st, target, true, &m.height);
       /* An appendable base shares the header of the derived type */
       m.flags = indirect ? 0 : (op_type_base (insn) && op_is_dlc (*target)) ? t.members : t.value;
       m.objects = t.objects;
@@ -11615,7 +11681,7 @@ static struct datafree_member datafree_adr (struct datafree_state *st, const uin
       if (!type_has_subtype_or_members (DDS_OP_SUBTYPE (insn)))
         break;
       const uint32_t jsr_word = (DDS_OP_TYPE (insn) == DDS_SOP_VAL_BSQ) ? 4 : 3;
-      const struct datafree_type elem = datafree_type (st, op + DDS_OP_ADR_JSR (op[jsr_word]));
+      const struct datafree_type elem = datafree_type (st, op + DDS_OP_ADR_JSR (op[jsr_word]), true, &m.height);
       datafree_set (st, op, elem.value);
       /* An array of aggregates has a DHEADER in XCDR2, a sequence always
          has a length, and it is empty by default */
@@ -11628,7 +11694,7 @@ static struct datafree_member datafree_adr (struct datafree_state *st, const uin
       break;
     }
     case DDS_SOP_VAL_UNI:
-      m.objects = datafree_union_cases (st, op);
+      m.objects = datafree_union_cases (st, op, &m.height);
       break;
     default:
       break;
@@ -11642,7 +11708,7 @@ static struct datafree_member datafree_adr (struct datafree_state *st, const uin
 
 static struct datafree_member datafree_members (struct datafree_state *st, const uint32_t *ops)
 {
-  struct datafree_member ms = { .flags = DDS_OP_PRIVATE_FLAGS_DATAFREE, .objects = 0 };
+  struct datafree_member ms = { .flags = DDS_OP_PRIVATE_FLAGS_DATAFREE, .objects = 0, .height = 0 };
   while (ops != NULL && *ops != DDS_OP_RTS)
   {
     struct datafree_member m;
@@ -11653,33 +11719,45 @@ static struct datafree_member datafree_members (struct datafree_state *st, const
         ops = dds_stream_skip_adr_insns (*ops, ops);
         break;
       case DDS_OP_JSR: {
-        const struct datafree_type t = datafree_type (st, ops + DDS_OP_JUMP (*ops));
-        m = (struct datafree_member) { .flags = t.value, .objects = t.objects };
+        m.height = 0;
+        const struct datafree_type t = datafree_type (st, ops + DDS_OP_JUMP (*ops), true, &m.height);
+        m.flags = t.value;
+        m.objects = t.objects;
         ops++;
         break;
       }
       default:
         /* ops validation rejects anything else */
-        return (struct datafree_member) { .flags = 0, .objects = ms.objects };
+        return (struct datafree_member) { .flags = 0, .objects = ms.objects, .height = ms.height };
     }
     ms.flags &= m.flags;
     ms.objects = datafree_objects_add (ms.objects, m.objects);
+    if (m.height > ms.height)
+      ms.height = m.height;
   }
   return ms;
 }
 
 static struct datafree_member datafree_pl_members (struct datafree_state *st, const uint32_t *ops)
 {
+  struct datafree_member ms = { .flags = DDS_OP_PRIVATE_FLAGS_DATAFREE, .objects = 0, .height = 0 };
   if (op_is_union_adr (*ops))
-    return (struct datafree_member) { .flags = 0, .objects = datafree_union_cases (st, ops) };
-  struct datafree_member ms = { .flags = DDS_OP_PRIVATE_FLAGS_DATAFREE, .objects = 0 };
+  {
+    ms.flags = 0;
+    ms.objects = datafree_union_cases (st, ops, &ms.height);
+    return ms;
+  }
   while (*ops != DDS_OP_RTS)
   {
     if (DDS_OP (*ops) != DDS_OP_PLM)
-      return (struct datafree_member) { .flags = 0, .objects = ms.objects }; /* ops validation rejects anything else */
+    {
+      ms.flags = 0; /* ops validation rejects anything else */
+      return ms;
+    }
     const uint32_t *plm_ops = ops + DDS_OP_ADR_PLM (*ops);
-    const struct datafree_type t = datafree_type (st, plm_ops);
-    ms.flags &= (DDS_PLM_FLAGS (*ops) & DDS_OP_FLAG_BASE) ? t.members : t.value;
+    const bool base = (DDS_PLM_FLAGS (*ops) & DDS_OP_FLAG_BASE) != 0;
+    const struct datafree_type t = datafree_type (st, plm_ops, plm_ops_nested_type (base, plm_ops), &ms.height);
+    ms.flags &= base ? t.members : t.value;
     ms.objects = datafree_objects_add (ms.objects, t.objects);
     ops += 2;
   }
@@ -11695,7 +11773,7 @@ static struct datafree_member datafree_pl_members (struct datafree_state *st, co
    and through a union case it has values that need fewer objects. */
 static struct datafree_type datafree_type_compute (struct datafree_state *st, const uint32_t *ops)
 {
-  struct datafree_type t = { .ops = ops, .value = 0, .members = 0, .objects = 0 };
+  struct datafree_type t = { .ops = ops, .value = 0, .members = 0, .objects = 0, .height = 0, .done = true };
   struct datafree_member ms;
   switch (DDS_OP (*ops))
   {
@@ -11705,7 +11783,7 @@ static struct datafree_type datafree_type_compute (struct datafree_state *st, co
       /* The header has a size in XCDR1 (mutable only) and XCDR2. In a key
          hash it has none if the key holder layout covers the type. */
       t.value = t.members & DDS_OP_PRIVATE_FLAG_DATAFREE;
-      if (keyholder_layout (st->mid_table, ops) != NULL)
+      if (st->mark && keyholder_layout (st->mid_table, ops) != NULL)
         t.value |= t.members & DDS_OP_PRIVATE_FLAG_DATAFREE_KEYHASH;
       break;
     default:
@@ -11714,41 +11792,74 @@ static struct datafree_type datafree_type_compute (struct datafree_state *st, co
       break;
   }
   t.objects = ms.objects;
+  t.height = ms.height;
   if (t.objects > DATAFREE_EXTERNAL_OBJECT_LIMIT)
     st->too_many_objects = true;
+  if (t.height > DDS_MAX_TYPE_NESTING_DEPTH)
+    st->too_deep = true;
   return t;
 }
 
-static struct datafree_type datafree_type (struct datafree_state *st, const uint32_t *ops)
+/* The type with instructions OPS, which is a nested type if NESTED, and
+   raising *HEIGHT to the chain of nested types it adds */
+static struct datafree_type datafree_type (struct datafree_state *st, const uint32_t *ops, bool nested, uint32_t *height)
 {
+  /* Until done, a lookup gives no flags and no objects */
+  const struct datafree_type t0 = { .ops = ops, .value = 0, .members = 0, .objects = 0, .height = 0, .done = false };
+  /* A reference to the top-level type is a step back into it */
+  if (st->too_deep || ops == st->top)
+    return t0;
   /* Most types refer to no other type, so the table is made on demand */
   if (st->types == NULL)
     st->types = ddsrt_ehh_new (sizeof (struct datafree_type), 32, datafree_type_hash, datafree_type_equal);
-  /* Until done, a lookup gives no flags and no objects */
-  const struct datafree_type t0 = { .ops = ops, .value = 0, .members = 0, .objects = 0 };
   const struct datafree_type *e = ddsrt_ehh_lookup (st->types, &t0);
+  struct datafree_type t;
   if (e != NULL)
-    return *e;
-  (void) ddsrt_ehh_add (st->types, &t0);
-  const struct datafree_type t = datafree_type_compute (st, ops);
-  struct datafree_type *e1 = ddsrt_ehh_lookup (st->types, &t);
-  assert (e1 != NULL);
-  *e1 = t;
+    t = *e;
+  else if (nested && st->depth >= DDS_MAX_TYPE_NESTING_DEPTH)
+  {
+    st->too_deep = true;
+    return t0;
+  }
+  else
+  {
+    (void) ddsrt_ehh_add (st->types, &t0);
+    if (nested)
+      st->depth++;
+    t = datafree_type_compute (st, ops);
+    if (nested)
+      st->depth--;
+    struct datafree_type *e1 = ddsrt_ehh_lookup (st->types, &t);
+    assert (e1 != NULL);
+    *e1 = t;
+  }
+  /* The step back into a type still being looked at ends a recursion */
+  if (t.done && t.height + (nested ? 1u : 0u) > *height)
+    *height = t.height + (nested ? 1u : 0u);
   return t;
 }
 
-static dds_return_t mark_datafree_values (struct dds_cdrstream_desc *desc)
+/* Checks the nesting depth and the external objects of values, and if MARK
+   marks the data-free values, which needs the metadata of the descriptor */
+static dds_return_t datafree_values (struct dds_cdrstream_desc *desc, bool mark)
 {
   struct datafree_state st = {
     .types = NULL,
-    .mid_table = &desc->member_ids,
+    .mid_table = mark ? &desc->member_ids : NULL,
     .ops0 = desc->ops.ops,
-    .too_many_objects = false
+    .top = desc->ops.ops,
+    .mark = mark,
+    .depth = 0,
+    .too_many_objects = false,
+    .too_deep = false
   };
-  /* Nothing refers to the top-level type, except perhaps itself */
+  /* Nothing refers to the top-level type, except perhaps itself, and it is
+     not in the table */
   (void) datafree_type_compute (&st, desc->ops.ops);
   if (st.types)
     ddsrt_ehh_free (st.types);
+  if (st.too_deep)
+    return DDS_RETCODE_BAD_PARAMETER;
   return st.too_many_objects ? DDS_RETCODE_UNSUPPORTED : DDS_RETCODE_OK;
 }
 
@@ -11786,9 +11897,14 @@ dds_return_t dds_cdrstream_desc_init_with_nops (struct dds_cdrstream_desc *desc,
   desc->ops.ops = allocator->malloc (desc->ops.nops * sizeof (*desc->ops.ops));
   memcpy (desc->ops.ops, ops, desc->ops.nops * sizeof (*desc->ops.ops));
 
-  dds_return_t ret = prepare_desc_metadata (desc, allocator, counted_ops, flagset, &ops_info);
+  /* The metadata are computed recursively, and so the depth is checked
+     first */
+  desc->member_ids = (struct dds_cdrstream_desc_mid_table) { .op0 = desc->ops.ops };
+  dds_return_t ret = datafree_values (desc, false);
   if (ret == DDS_RETCODE_OK)
-    ret = mark_datafree_values (desc);
+    ret = prepare_desc_metadata (desc, allocator, counted_ops, flagset, &ops_info);
+  if (ret == DDS_RETCODE_OK)
+    ret = datafree_values (desc, true);
   if (ret != DDS_RETCODE_OK)
   {
     dds_cdrstream_desc_fini (desc, allocator);

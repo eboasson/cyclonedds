@@ -1024,6 +1024,11 @@ Noteworthy bug fixes:
   against each base type, using the members of it kept in order. For
   8000 structs derived from one with 8000 members, this went from 14 s
   to 0.03 s.
+* A topic descriptor of which the serializer instructions nest deeper
+  than ``DDS_MAX_TYPE_NESTING_DEPTH`` is refused, as no valid type nests
+  that deep, in whatever order the instructions of the nested types are.
+  Initializing the descriptor followed the nesting recursively, so a
+  malformed descriptor could exhaust the stack.
 * Freeing a type in the type library no longer recurses through the
   types it depends on. Types from a peer are added before validation, and
   a chain of nested types need not even be invalid, so a peer could make

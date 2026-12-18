@@ -21,6 +21,7 @@
 #include "dds/ddsrt/io.h"
 #include "dds/ddsrt/random.h"
 #include "dds/ddsrt/string.h"
+#include "dds/ddsrt/threads.h"
 #include "dds/ddsrt/countargs.h"
 #include "dds/ddsrt/foreach.h"
 #include "dds/ddsi/ddsi_serdata.h"
@@ -1492,6 +1493,231 @@ CU_Test (ddsc_cdrstream, check_optimize_depth)
   CU_ASSERT_EQ (dds_stream_check_optimize (&desc, XCDR1), 0);
   CU_ASSERT_EQ (dds_stream_check_optimize (&desc, XCDR2), 0);
   ddsrt_free (fwd);
+}
+
+/* Ops for final structs x<k> { int32 v; x<k-1> n; } for 0 < k <= N, with x0
+   { int32 v; }, of which the nested types are N deep */
+static uint32_t *nested_struct_ops (uint32_t n, uint32_t *nops)
+{
+  *nops = 6 * n + 3;
+  uint32_t *ops = ddsrt_malloc (*nops * sizeof (*ops)), *op = ops;
+  for (uint32_t k = 0; k < n; k++)
+  {
+    *op++ = DDS_OP_ADR | DDS_OP_TYPE_4BY;
+    *op++ = 0;
+    *op++ = DDS_OP_ADR | DDS_OP_TYPE_EXT;
+    *op++ = 4;
+    *op++ = (3u << 16) | 4u;
+    *op++ = DDS_OP_RTS;
+  }
+  *op++ = DDS_OP_ADR | DDS_OP_TYPE_4BY;
+  *op++ = 0;
+  *op++ = DDS_OP_RTS;
+  return ops;
+}
+
+/* Ops for a ring of N final structs r<k> { int32 v; sequence<r<k+1>> n; },
+   of which the last contains a sequence of the first */
+struct nested_ring { int32_t v; dds_sequence_t n; };
+static uint32_t *nested_ring_ops (uint32_t n, uint32_t *nops)
+{
+  *nops = 7 * n;
+  uint32_t *ops = ddsrt_malloc (*nops * sizeof (*ops)), *op = ops;
+  for (uint32_t k = 0; k < n; k++)
+  {
+    *op++ = DDS_OP_ADR | DDS_OP_TYPE_4BY;
+    *op++ = offsetof (struct nested_ring, v);
+    *op++ = DDS_OP_ADR | DDS_OP_TYPE_SEQ | DDS_OP_SUBTYPE_STU;
+    *op++ = offsetof (struct nested_ring, n);
+    *op++ = sizeof (struct nested_ring);
+    *op++ = (4u << 16) | ((k + 1 < n) ? 5u : (uint16_t) -(int32_t) (7 * k + 2));
+    *op++ = DDS_OP_RTS;
+  }
+  return ops;
+}
+
+/* Ops for mutable structs m<k> : m<k+1> for 0 <= k < N, with m<N> an empty
+   mutable struct, so N base types */
+static uint32_t *nested_base_ops (uint32_t n, uint32_t *nops)
+{
+  *nops = 4 * n + 2;
+  uint32_t *ops = ddsrt_malloc (*nops * sizeof (*ops)), *op = ops;
+  for (uint32_t k = 0; k < n; k++)
+  {
+    *op++ = DDS_OP_PLC;
+    *op++ = DDS_OP_PLM | (DDS_OP_FLAG_BASE << 16) | 3u;
+    *op++ = 0;
+    *op++ = DDS_OP_RTS;
+  }
+  *op++ = DDS_OP_PLC;
+  *op++ = DDS_OP_RTS;
+  return ops;
+}
+
+/* The same as nested_base_ops, but with members instead of bases, of which
+   the instructions are those of the next mutable struct: no generator emits
+   these, but a nested type is a nested type */
+static uint32_t *nested_plm_ops (uint32_t n, uint32_t *nops)
+{
+  uint32_t *ops = nested_base_ops (n, nops);
+  for (uint32_t k = 0; k < n; k++)
+    ops[4 * k + 1] = DDS_OP_PLM | 3u;
+  return ops;
+}
+
+/* Ops for the structs of nested_struct_ops, but with those of x<N> first and
+   then those of x0 to x<N-1>, so that x<N> refers to x<N-1> ahead and each
+   other x<k> to x<k-1> back, which looking at the ops sees as the last step
+   of a recursion */
+static uint32_t *nested_backward_ops (uint32_t n, uint32_t *nops)
+{
+  assert (n > 0);
+  *nops = 6 * n + 3;
+  uint32_t *ops = ddsrt_malloc (*nops * sizeof (*ops)), *op = ops;
+  /* x<N> at 0, x0 at 6, x<k> at 6 * k + 3 for 0 < k < N */
+  *op++ = DDS_OP_ADR | DDS_OP_TYPE_4BY;
+  *op++ = 0;
+  *op++ = DDS_OP_ADR | DDS_OP_TYPE_EXT;
+  *op++ = 4;
+  *op++ = (3u << 16) | ((n == 1) ? 4u : 6u * (n - 1) + 1u);
+  *op++ = DDS_OP_RTS;
+  *op++ = DDS_OP_ADR | DDS_OP_TYPE_4BY;
+  *op++ = 0;
+  *op++ = DDS_OP_RTS;
+  for (uint32_t k = 1; k < n; k++)
+  {
+    /* from the EXT at 6 * k + 5 to x<k-1> */
+    const int32_t jsr = (k == 1) ? -5 : -8;
+    *op++ = DDS_OP_ADR | DDS_OP_TYPE_4BY;
+    *op++ = 0;
+    *op++ = DDS_OP_ADR | DDS_OP_TYPE_EXT;
+    *op++ = 4;
+    *op++ = (3u << 16) | (uint16_t) jsr;
+    *op++ = DDS_OP_RTS;
+  }
+  assert (op == ops + *nops);
+  return ops;
+}
+
+/* Ops for mutable structs x<k> { x<k-1> n; } for 0 < k <= N, with x0
+   { int32 v; }, of which the nested types are N deep: the jump to the
+   instructions of a member is not a nested type */
+static uint32_t *nested_mutable_ops (uint32_t n, uint32_t *nops)
+{
+  *nops = 8 * n + 7;
+  uint32_t *ops = ddsrt_malloc (*nops * sizeof (*ops)), *op = ops;
+  for (uint32_t k = 0; k <= n; k++)
+  {
+    *op++ = DDS_OP_PLC;
+    *op++ = DDS_OP_PLM | 3u;
+    *op++ = 0;
+    *op++ = DDS_OP_RTS;
+    if (k < n)
+    {
+      *op++ = DDS_OP_ADR | DDS_OP_TYPE_EXT;
+      *op++ = 0;
+      *op++ = (3u << 16) | 4u;
+    }
+    else
+    {
+      *op++ = DDS_OP_ADR | DDS_OP_TYPE_4BY;
+      *op++ = 0;
+    }
+    *op++ = DDS_OP_RTS;
+  }
+  return ops;
+}
+
+/* The ops of nested_backward_ops with every member a key, followed by the
+   key descriptor of the first member */
+static uint32_t *nested_backward_key_ops (uint32_t n, uint32_t *nops)
+{
+  uint32_t *ops = nested_backward_ops (n, nops);
+  for (uint32_t i = 0; i < *nops; i++)
+    if (DDS_OP (ops[i]) == DDS_OP_ADR)
+      ops[i++] |= DDS_OP_FLAG_KEY;
+  ops = ddsrt_realloc (ops, (*nops + 2) * sizeof (*ops));
+  ops[(*nops)++] = DDS_OP_KOF | 1;
+  ops[(*nops)++] = 0;
+  return ops;
+}
+
+static dds_return_t desc_init_nested (uint32_t *ops, uint32_t nops, uint32_t size, uint32_t align)
+{
+  struct dds_cdrstream_desc desc;
+  /* a descriptor ending in a KOF has a key, its first member */
+  const bool key = nops >= 2 && ops[nops - 2] == (DDS_OP_KOF | 1);
+  const dds_key_descriptor_t keys[] = { { "v", nops - 2, 0 } };
+  const dds_return_t ret = dds_cdrstream_desc_init_with_nops (&desc, &dds_cdrstream_default_allocator, size, align, 0, ops, nops, key ? keys : NULL, key ? 1 : 0);
+  if (ret == DDS_RETCODE_OK)
+    dds_cdrstream_desc_fini (&desc, &dds_cdrstream_default_allocator);
+  ddsrt_free (ops);
+  return ret;
+}
+
+struct desc_init_nested_arg {
+  uint32_t *(*make_ops) (uint32_t n, uint32_t *nops);
+  uint32_t n;
+  uint32_t size;
+};
+
+static uint32_t desc_init_nested_thread (void *varg)
+{
+  const struct desc_init_nested_arg *arg = varg;
+  uint32_t nops;
+  uint32_t *ops = arg->make_ops (arg->n, &nops);
+  return (uint32_t) desc_init_nested (ops, nops, arg->size, 4);
+}
+
+/* A descriptor of which the ops nest deeper than any type can that nests at
+   most DDS_MAX_TYPE_NESTING_DEPTH deep is refused, without following the
+   nesting all the way down */
+CU_Test (ddsc_cdrstream, desc_nesting_depth)
+{
+  const uint32_t max = DDS_MAX_TYPE_NESTING_DEPTH;
+  uint32_t nops, *ops;
+  for (uint32_t n = max; n <= max + 1; n++)
+  {
+    const dds_return_t expected = (n <= max) ? DDS_RETCODE_OK : DDS_RETCODE_BAD_PARAMETER;
+    ops = nested_struct_ops (n, &nops);
+    CU_ASSERT_EQ (desc_init_nested (ops, nops, 4 * (n + 1), 4), expected);
+    ops = nested_base_ops (n, &nops);
+    CU_ASSERT_EQ (desc_init_nested (ops, nops, 4, 4), expected);
+    ops = nested_mutable_ops (n, &nops);
+    CU_ASSERT_EQ (desc_init_nested (ops, nops, 4, 4), expected);
+    ops = nested_plm_ops (n, &nops);
+    CU_ASSERT_EQ (desc_init_nested (ops, nops, 4, 4), expected);
+    ops = nested_backward_ops (n, &nops);
+    CU_ASSERT_EQ (desc_init_nested (ops, nops, 4 * (n + 1), 4), expected);
+    ops = nested_backward_key_ops (n, &nops);
+    CU_ASSERT_EQ (desc_init_nested (ops, nops, 4 * (n + 1), 4), expected);
+    /* The step back to the first struct of the ring ends the recursion and
+       does not count */
+    ops = nested_ring_ops (n + 1, &nops);
+    CU_ASSERT_EQ (desc_init_nested (ops, nops, sizeof (struct nested_ring), dds_alignof (struct nested_ring)), expected);
+  }
+
+  /* 1 MiB suffices for nesting as deep as allowed, also with the large
+     frames of a build with sanitizers, but not for 3000 levels; the jumps
+     in the ops limit the backward chain to fewer. The depth is checked
+     before computing the key size, which also follows the nesting. */
+  const struct desc_init_nested_arg args[] = {
+    { nested_struct_ops, 3000, 4 * 3001 },
+    { nested_plm_ops, 3000, 4 },
+    { nested_backward_ops, 5000, 4 * 5001 },
+    { nested_backward_key_ops, 5000, 4 * 5001 }
+  };
+  for (size_t i = 0; i < sizeof (args) / sizeof (args[0]); i++)
+  {
+    ddsrt_threadattr_t tattr;
+    ddsrt_threadattr_init (&tattr);
+    tattr.stackSize = 1024 * 1024;
+    ddsrt_thread_t tid;
+    uint32_t ret;
+    CU_ASSERT_EQ_FATAL (ddsrt_thread_create (&tid, "desc_init", &tattr, desc_init_nested_thread, (void *) &args[i]), DDS_RETCODE_OK);
+    CU_ASSERT_EQ (ddsrt_thread_join (tid, &ret), DDS_RETCODE_OK);
+    CU_ASSERT_EQ ((dds_return_t) ret, DDS_RETCODE_BAD_PARAMETER);
+  }
 }
 
 static bool write_with_opt_size (struct dds_cdrstream_desc *desc, const void *sample, enum dds_cdr_enc_version xcdr_version)
