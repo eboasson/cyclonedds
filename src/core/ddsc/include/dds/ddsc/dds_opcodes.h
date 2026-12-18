@@ -899,16 +899,23 @@ static inline bool dds_op_key_member_may_allocate (enum dds_stream_typecode type
 #define DDS_FIXED_KEY_MAX_SIZE (16)
 
 /**
- * @anchor DDS_MAX_INHERITANCE_DEPTH
- * @brief Maximum number of base types of a struct
+ * @anchor DDS_MAX_TYPE_NESTING_DEPTH
+ * @brief Maximum nesting depth of a type
  *
- * A struct may have at most this many direct and indirect base types. Type
- * validation refuses deeper chains of inheritance, whether the types come
- * from a peer or from a topic descriptor, and so do the Dynamic Type API
- * when creating a struct and idlc. This bounds the recursion along base
- * types in everything that handles a type.
+ * Types nest: a struct contains the types of its members and its base type,
+ * a union its discriminator and case types, a sequence, array or map its
+ * element (and key) type and an alias the aliased type. The nesting depth of
+ * a type is the number of steps in the longest such chain from it, so 0 for
+ * a primitive type, a string, an enum or a bitmask, and 1 for a struct with
+ * only members of such types. All types of a recursive type, those that
+ * contain each other, count as nested in each other, once.
+ *
+ * Type validation refuses types that nest deeper than this, whether they come
+ * from a peer or from a topic descriptor, and so do the Dynamic Type API when
+ * registering a type, and idlc. This bounds the recursion through types in
+ * everything that handles them.
  */
-#define DDS_MAX_INHERITANCE_DEPTH (32)
+#define DDS_MAX_TYPE_NESTING_DEPTH (100)
 
 #if defined(__cplusplus)
 }

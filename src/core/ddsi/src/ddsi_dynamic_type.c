@@ -14,6 +14,8 @@
 #include "dds/dds.h"
 #include "dds/ddsrt/heap.h"
 #include "dds/ddsrt/md5.h"
+#include "dds/ddsrt/mh3.h"
+#include "dds/ddsrt/hopscotch.h"
 #include "dds/ddsrt/string.h"
 #include "dds/ddsi/ddsi_entity.h"
 #include "dds/ddsi/ddsi_typelib.h"
@@ -145,67 +147,296 @@ static dds_return_t dynamic_type_finalize_deps_locked (struct ddsi_type *type, s
   return ret;
 }
 
-static void dynamic_type_abort_deps_locked (struct ddsi_type *type, struct ddsrt_hh *visited);
-
-static void dynamic_type_abort_dep_locked (struct ddsi_type *type, struct ddsrt_hh *visited)
+/* The dependency of TYPE with index IDX, for walking the constructed graph:
+   the base type of a struct comes first, the discriminator of a union, the
+   key of a map. NULL when TYPE has no dependency with that index, also when a
+   struct has no base. Sets *MORE to whether there may be one with a higher
+   index. */
+static struct ddsi_type *dynamic_type_dep (const struct ddsi_type *type, uint32_t idx, bool *more)
 {
-  if (type == NULL || !ddsi_typeid_is_none (&type->xt.id) ||
-      (type->state != DDSI_TYPE_CONSTRUCTING && type->state != DDSI_TYPE_COMPLETING && type->state != DDSI_TYPE_INVALID))
-    return;
-  dynamic_type_abort_deps_locked (type, visited);
-}
-
-static void dynamic_type_abort_deps_locked (struct ddsi_type *type, struct ddsrt_hh *visited)
-{
-  struct ddsi_domaingv *gv = type->gv;
-  if (ddsi_type_visit_seen (visited, type))
-    return;
-
-  ddsi_type_ref_locked (gv, NULL, type);
+  *more = false;
   switch (type->xt._d)
   {
     case DDS_XTypes_TK_ALIAS:
-      dynamic_type_abort_dep_locked (type->xt._u.alias.related_type, visited);
-      break;
+      return (idx == 0) ? type->xt._u.alias.related_type : NULL;
     case DDS_XTypes_TK_SEQUENCE:
-      dynamic_type_abort_dep_locked (type->xt._u.seq.c.element_type, visited);
-      break;
+      return (idx == 0) ? type->xt._u.seq.c.element_type : NULL;
     case DDS_XTypes_TK_ARRAY:
-      dynamic_type_abort_dep_locked (type->xt._u.array.c.element_type, visited);
-      break;
+      return (idx == 0) ? type->xt._u.array.c.element_type : NULL;
     case DDS_XTypes_TK_MAP:
-      dynamic_type_abort_dep_locked (type->xt._u.map.key_type, visited);
-      dynamic_type_abort_dep_locked (type->xt._u.map.c.element_type, visited);
-      break;
+      *more = (idx == 0);
+      return (idx == 0) ? type->xt._u.map.key_type : (idx == 1) ? type->xt._u.map.c.element_type : NULL;
     case DDS_XTypes_TK_STRUCTURE:
-      dynamic_type_abort_dep_locked (type->xt._u.structure.base_type, visited);
-      for (uint32_t m = 0; m < type->xt._u.structure.members.length; m++)
-        dynamic_type_abort_dep_locked (type->xt._u.structure.members.seq[m].type, visited);
-      break;
+      *more = (idx < type->xt._u.structure.members.length);
+      return (idx == 0) ? type->xt._u.structure.base_type : (idx <= type->xt._u.structure.members.length) ? type->xt._u.structure.members.seq[idx - 1].type : NULL;
     case DDS_XTypes_TK_UNION:
-      dynamic_type_abort_dep_locked (type->xt._u.union_type.disc_type, visited);
-      for (uint32_t m = 0; m < type->xt._u.union_type.members.length; m++)
-        dynamic_type_abort_dep_locked (type->xt._u.union_type.members.seq[m].type, visited);
-      break;
+      *more = (idx < type->xt._u.union_type.members.length);
+      return (idx == 0) ? type->xt._u.union_type.disc_type : (idx <= type->xt._u.union_type.members.length) ? type->xt._u.union_type.members.seq[idx - 1].type : NULL;
     default:
-      break;
+      return NULL;
   }
+}
 
+static bool dynamic_type_abortable (const struct ddsi_type *type)
+{
+  return type != NULL && ddsi_typeid_is_none (&type->xt.id) &&
+    (type->state == DDSI_TYPE_CONSTRUCTING || type->state == DDSI_TYPE_COMPLETING || type->state == DDSI_TYPE_INVALID);
+}
+
+/* Invalidates the unidentified types reachable from TYPE, without recursion,
+   as an application can construct a graph of any depth. */
+static void dynamic_type_abort_unidentified_graph_locked (struct ddsi_type *type)
+{
+  struct ddsi_domaingv *gv = type->gv;
+  struct ddsrt_hh *visited = ddsi_type_visit_new ();
+  struct ddsi_type **todo = NULL;
+  uint32_t n = 0, max = 0;
+  bool oom = false;
+  if (dynamic_type_abortable (type))
+  {
+    (void) ddsi_type_visit_seen (visited, type);
+    if ((todo = ddsrt_malloc_s (sizeof (*todo))) == NULL)
+      oom = true;
+    else
+    {
+      todo[n++] = type;
+      max = 1;
+    }
+  }
+  /* First collect all and hold a reference to each, so that none disappears
+     when finalizing the payload of another drops its construction refs */
+  for (uint32_t i = 0; !oom && i < n; i++)
+  {
+    ddsi_type_ref_locked (gv, NULL, todo[i]);
+    bool more = true;
+    for (uint32_t d = 0; more; d++)
+    {
+      struct ddsi_type *dep = dynamic_type_dep (todo[i], d, &more);
+      if (!dynamic_type_abortable (dep) || ddsi_type_visit_seen (visited, dep))
+        continue;
+      if (n == max)
+      {
+        struct ddsi_type **ntodo = ddsrt_realloc_s (todo, 2 * max * sizeof (*todo));
+        if (ntodo == NULL)
+        {
+          oom = true;
+          break;
+        }
+        todo = ntodo;
+        max *= 2;
+      }
+      todo[n++] = dep;
+    }
+    if (oom)
+    {
+      /* Leaves the types not yet collected as they are, still owned by those
+         that were */
+      n = i + 1;
+    }
+  }
   /* Unidentified construction nodes have no dependency table entries or SCC
      refcount consolidation. Finalize their owned XTypes payloads directly so
      their construction refs are dropped; the outer ddsi_type shells remain
      alive until their normal refs are released by the public dynamic type
      handles. */
-  type->state = DDSI_TYPE_INVALID;
-  ddsi_xt_type_fini_owned (gv, type, &type->xt, false);
-  ddsi_type_unref_locked (gv, type);
+  for (uint32_t i = 0; i < n; i++)
+  {
+    todo[i]->state = DDSI_TYPE_INVALID;
+    ddsi_xt_type_fini_owned (gv, todo[i], &todo[i]->xt, false);
+  }
+  for (uint32_t i = 0; i < n; i++)
+    ddsi_type_unref_locked (gv, todo[i]);
+  ddsrt_free (todo);
+  ddsi_type_visit_free (visited);
 }
 
-static void dynamic_type_abort_unidentified_graph_locked (struct ddsi_type *type)
+/* Checking the nesting depth of a constructed graph (DDS_MAX_TYPE_NESTING_DEPTH)
+   with Tarjan's algorithm for finding the strongly connected components, the
+   recursive types, as all types in one count as nested in each other. It
+   keeps the path of the search on the heap, so that it needs little stack
+   space even in builds where frames are large. */
+struct dynamic_type_depth_node {
+  const struct ddsi_type *type;
+  uint32_t index, lowlink;
+  uint32_t depth; /* through types outside its component, until done */
+  bool on_stack;
+};
+
+struct dynamic_type_depth_frame {
+  struct dynamic_type_depth_node *node;
+  uint32_t next_dep;
+  bool more;
+};
+
+struct dynamic_type_depth_state {
+  struct ddsrt_hh *nodes;
+  struct dynamic_type_depth_node **stack; /* Tarjan's stack */
+  uint32_t n_stack, max_stack;
+  struct dynamic_type_depth_frame path[DDS_MAX_TYPE_NESTING_DEPTH + 1];
+  uint32_t n_path;
+  uint32_t index;
+};
+
+static uint32_t dynamic_type_depth_node_hash (const void *vnode)
 {
-  struct ddsrt_hh *visited = ddsi_type_visit_new ();
-  dynamic_type_abort_dep_locked (type, visited);
-  ddsi_type_visit_free (visited);
+  const struct dynamic_type_depth_node *node = vnode;
+  const uintptr_t x = (uintptr_t) node->type;
+  return ddsrt_mh3 (&x, sizeof (x), 0);
+}
+
+static bool dynamic_type_depth_node_equal (const void *va, const void *vb)
+{
+  const struct dynamic_type_depth_node *a = va, *b = vb;
+  return a->type == b->type;
+}
+
+static void dynamic_type_depth_node_free (void *vnode, void *varg)
+{
+  (void) varg;
+  ddsrt_free (vnode);
+}
+
+static const struct ddsi_type *dynamic_type_depth_follow (const struct ddsi_type *type)
+{
+  while (type != NULL && type->state == DDSI_TYPE_REPLACED)
+    type = type->replacement;
+  return type;
+}
+
+static dds_return_t dynamic_type_depth_enter (struct dynamic_type_depth_state *st, const struct ddsi_type *type)
+{
+  /* The types on the path of the search are a chain of nested types, all
+     different, so the first nests deeper than this */
+  if (st->n_path > DDS_MAX_TYPE_NESTING_DEPTH)
+    return DDS_RETCODE_BAD_PARAMETER;
+  struct dynamic_type_depth_node *node;
+  if ((node = ddsrt_malloc_s (sizeof (*node))) == NULL)
+    return DDS_RETCODE_OUT_OF_RESOURCES;
+  *node = (struct dynamic_type_depth_node) { .type = type, .index = st->index, .lowlink = st->index, .depth = 0, .on_stack = true };
+  st->index++;
+  ddsrt_hh_add_absent (st->nodes, node);
+  if (st->n_stack == st->max_stack)
+  {
+    const uint32_t max_stack = st->max_stack ? 2 * st->max_stack : 16;
+    struct dynamic_type_depth_node **stack = ddsrt_realloc_s (st->stack, max_stack * sizeof (*stack));
+    if (stack == NULL)
+      return DDS_RETCODE_OUT_OF_RESOURCES;
+    st->stack = stack;
+    st->max_stack = max_stack;
+  }
+  st->stack[st->n_stack++] = node;
+  st->path[st->n_path++] = (struct dynamic_type_depth_frame) { .node = node, .next_dep = 0, .more = true };
+  return DDS_RETCODE_OK;
+}
+
+static void dynamic_type_depth_add_dep (struct dynamic_type_depth_node *node, uint32_t dep_depth)
+{
+  if (dep_depth >= node->depth)
+    node->depth = dep_depth + 1;
+}
+
+/* Done with the dependencies of NODE, the last on the path */
+static dds_return_t dynamic_type_depth_leave (struct dynamic_type_depth_state *st)
+{
+  struct dynamic_type_depth_node *node = st->path[--st->n_path].node;
+  if (node->lowlink == node->index)
+  {
+    uint32_t first = st->n_stack;
+    uint32_t depth = 0;
+    do {
+      first--;
+      if (st->stack[first]->depth > depth)
+        depth = st->stack[first]->depth;
+    } while (st->stack[first] != node);
+    depth += st->n_stack - first - 1;
+    for (uint32_t i = first; i < st->n_stack; i++)
+    {
+      st->stack[i]->depth = depth;
+      st->stack[i]->on_stack = false;
+    }
+    st->n_stack = first;
+    if (depth > DDS_MAX_TYPE_NESTING_DEPTH)
+      return DDS_RETCODE_BAD_PARAMETER;
+  }
+  if (st->n_path > 0)
+  {
+    struct dynamic_type_depth_node *parent = st->path[st->n_path - 1].node;
+    if (node->lowlink < parent->lowlink)
+      parent->lowlink = node->lowlink;
+    /* One still on the stack is in the same component */
+    if (!node->on_stack)
+      dynamic_type_depth_add_dep (parent, node->depth);
+  }
+  return DDS_RETCODE_OK;
+}
+
+static dds_return_t dynamic_type_depth_search (struct dynamic_type_depth_state *st, const struct ddsi_type *root)
+{
+  dds_return_t ret;
+  if ((ret = dynamic_type_depth_enter (st, root)) != DDS_RETCODE_OK)
+    return ret;
+  while (st->n_path > 0)
+  {
+    struct dynamic_type_depth_frame *frame = &st->path[st->n_path - 1];
+    if (!frame->more)
+    {
+      if ((ret = dynamic_type_depth_leave (st)) != DDS_RETCODE_OK)
+        return ret;
+      continue;
+    }
+    const struct ddsi_type *dep = dynamic_type_depth_follow (dynamic_type_dep (frame->node->type, frame->next_dep++, &frame->more));
+    if (dep == NULL)
+      continue;
+    if (dep->state != DDSI_TYPE_CONSTRUCTING)
+    {
+      /* A registered type, or another type in the library. Registration
+         validates the latter. */
+      dynamic_type_depth_add_dep (frame->node, (dep->state == DDSI_TYPE_RESOLVED) ? dep->nesting_depth : 0);
+      continue;
+    }
+    const struct dynamic_type_depth_node templ = { .type = dep };
+    const struct dynamic_type_depth_node *dep_node = ddsrt_hh_lookup (st->nodes, &templ);
+    if (dep_node == NULL)
+    {
+      if ((ret = dynamic_type_depth_enter (st, dep)) != DDS_RETCODE_OK)
+        return ret;
+    }
+    else if (dep_node->on_stack)
+    {
+      if (dep_node->index < frame->node->lowlink)
+        frame->node->lowlink = dep_node->index;
+    }
+    else
+    {
+      dynamic_type_depth_add_dep (frame->node, dep_node->depth);
+    }
+  }
+  return DDS_RETCODE_OK;
+}
+
+/* Checks that the constructed graph of TYPE does not nest deeper than
+   DDS_MAX_TYPE_NESTING_DEPTH, before anything follows it recursively */
+static dds_return_t dynamic_type_check_depth_locked (const struct ddsi_type *type)
+{
+  struct dynamic_type_depth_state *st;
+  if ((st = ddsrt_calloc_s (1, sizeof (*st))) == NULL)
+    return DDS_RETCODE_OUT_OF_RESOURCES;
+  if ((st->nodes = ddsrt_hh_new (1, dynamic_type_depth_node_hash, dynamic_type_depth_node_equal)) == NULL)
+  {
+    ddsrt_free (st);
+    return DDS_RETCODE_OUT_OF_RESOURCES;
+  }
+  const dds_return_t ret = dynamic_type_depth_search (st, type);
+  ddsrt_hh_enum (st->nodes, dynamic_type_depth_node_free, NULL);
+  ddsrt_hh_free (st->nodes);
+  ddsrt_free (st->stack);
+  ddsrt_free (st);
+  if (ret == DDS_RETCODE_BAD_PARAMETER)
+  {
+    struct ddsi_domaingv * const gv = type->gv;
+    GVTRACE ("dynamic type nests deeper than %d types\n", DDS_MAX_TYPE_NESTING_DEPTH);
+  }
+  return ret;
 }
 
 dds_return_t ddsi_dynamic_type_abort (struct ddsi_type *type)
@@ -595,7 +826,8 @@ static dds_return_t dynamic_type_complete_locked (struct ddsi_type **type)
   /* Validate the completed definitions before assigning identifiers or creating
      dependency records. A rejected recursive graph can then be dismantled
      using construction references, without leaving an inactive SCC behind. */
-  if ((ret = dynamic_type_mark_completing_locked (type)) != DDS_RETCODE_OK ||
+  if ((ret = dynamic_type_check_depth_locked (*type)) != DDS_RETCODE_OK ||
+      (ret = dynamic_type_mark_completing_locked (type)) != DDS_RETCODE_OK ||
       (ret = ddsi_xt_validate (gv, *type)) != DDS_RETCODE_OK)
   {
     /* A validation scratch allocation can also fail here. Aborting then
@@ -633,35 +865,6 @@ bool ddsi_dynamic_type_is_constructing (const struct ddsi_type *type)
 {
   assert (type);
   return (type->state == DDSI_TYPE_CONSTRUCTING);
-}
-
-bool ddsi_dynamic_type_valid_base (const struct ddsi_type *base)
-{
-  /* A struct derived from BASE has BASE and the base types of BASE as base
-     types. Each struct in the chain was checked like this when it was
-     created, so this ends after at most DDS_MAX_INHERITANCE_DEPTH + 1 structs,
-     and registration, which follows the chain recursively, never sees a
-     longer one. Whether BASE is a struct at all is checked on registration. */
-  struct ddsi_domaingv * const gv = base->gv;
-  uint32_t depth = 0;
-  bool valid = true;
-  ddsrt_mutex_lock (&gv->typelib_lock);
-  while (base != NULL && valid)
-  {
-    if (base->state == DDSI_TYPE_REPLACED)
-      base = base->replacement;
-    else if (base->xt._d == DDS_XTypes_TK_ALIAS)
-      base = base->xt._u.alias.related_type;
-    else if (base->xt._d == DDS_XTypes_TK_STRUCTURE)
-    {
-      valid = (++depth <= DDS_MAX_INHERITANCE_DEPTH);
-      base = base->xt._u.structure.base_type;
-    }
-    else
-      break;
-  }
-  ddsrt_mutex_unlock (&gv->typelib_lock);
-  return valid;
 }
 
 dds_return_t ddsi_dynamic_type_create_struct (struct ddsi_domaingv *gv, struct ddsi_type **type, const char *type_name, struct ddsi_type **base_type)

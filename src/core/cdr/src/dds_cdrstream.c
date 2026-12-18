@@ -241,7 +241,11 @@ enum tryconstruct {
   TC_USE_DEFAULT  // replace by default value
 };
 
-#define NORMALIZE_MAX_DEPTH 100   // max nesting for recursive types in normalize (also limits TypeObject nesting)
+/* Max nesting for recursive types in normalize. This also limits the nesting
+   of type identifiers in type objects, where a struct with a member of a plain
+   collection of a plain collection ... nests one deeper than the type
+   (DDS_MAX_TYPE_NESTING_DEPTH), which must still be possible. */
+#define NORMALIZE_MAX_DEPTH (DDS_MAX_TYPE_NESTING_DEPTH + 1)
 #define KEYHASH_EMPTY_SEQUENCE_BYTES (64u * 1024u)
 /* Normalizing a sample, a serialized key, or type information and type
    mappings (dds_stream_normalize_xcdr2_data) charges the storage that

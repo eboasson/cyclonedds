@@ -161,6 +161,7 @@ enum ddsi_non_assignability_code {
   DDSI_NONASSIGN_LITERAL_NAME_DIFFERS,
   DDSI_NONASSIGN_CASE_MEMBER_DIFFERS,
   DDSI_NONASSIGN_WIDENING,
+  DDSI_NONASSIGN_TOO_DEEP,
   DDSI_NONASSIGN_UNKNOWN
 };
 
@@ -198,12 +199,14 @@ dds_return_t ddsi_xt_validate (struct ddsi_domaingv *gv, const struct ddsi_type 
 bool ddsi_xt_warn_refused_type (struct ddsi_domaingv *gv, const struct xt_type *t)
   ddsrt_nonnull_all;
 
-/** @brief Revalidate a dependent before recording its resolution state.
- * With outstanding dependencies, exceeding the validation path capacity
- * defers the verdict until the final validation.
+/** @brief Validate a type, also before all its dependencies are known
+ * Sets *DEPTH (if not NULL) to the nesting depth of the type on success, see
+ * DDS_MAX_TYPE_NESTING_DEPTH. With missing dependencies, both the verdict
+ * and the depth are provisional, but a type found to nest too deep remains
+ * invalid, as more definitions can only make it nest deeper.
  * @component xtypes_wrapper */
-dds_return_t ddsi_xt_validate_for_resolution (struct ddsi_domaingv *gv, const struct ddsi_type *type, bool deps_resolved)
-  ddsrt_nonnull_all;
+dds_return_t ddsi_xt_validate_for_resolution (struct ddsi_domaingv *gv, const struct ddsi_type *type, uint32_t *depth)
+  ddsrt_nonnull ((1, 2));
 
 /** @component xtypes_wrapper */
 bool ddsi_xt_missing_definition (const struct xt_type *t)

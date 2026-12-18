@@ -1,0 +1,94 @@
+// Copyright(c) 2026 ZettaScale Technology and others
+//
+// This program and the accompanying materials are made available under the
+// terms of the Eclipse Public License v. 2.0 which is available at
+// http://www.eclipse.org/legal/epl-2.0, or the Eclipse Distribution License
+// v. 1.0 which is available at
+// http://www.eclipse.org/org/documents/edl-v10.php.
+//
+// SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
+
+// TypeNesting_Top nests exactly DDS_MAX_TYPE_NESTING_DEPTH (100) types deep,
+// through every kind of nesting idlc supports: the four types of the ring of
+// R0 and R1 nest in each other, and each round of an alias, a struct with a
+// member, a derived struct, a union, a struct with a sequence and one with an
+// array adds 8.
+
+module TypeNesting {
+  struct R0;
+  struct R1;
+  struct R0 { sequence<R1> n; long x; };
+  struct R1 { sequence<R0> n; };
+  typedef R0 A0; // 5
+  struct M0 { A0 m; }; // 6
+  struct I0 : M0 { long i; }; // 7
+  union U0 switch (long) { case 1: I0 u; }; // 8
+  struct S0 { sequence<U0> s; }; // 10
+  struct X0 { S0 a[2]; }; // 12
+  typedef X0 A1; // 13
+  struct M1 { A1 m; }; // 14
+  struct I1 : M1 { long i; }; // 15
+  union U1 switch (long) { case 1: I1 u; }; // 16
+  struct S1 { sequence<U1> s; }; // 18
+  struct X1 { S1 a[2]; }; // 20
+  typedef X1 A2; // 21
+  struct M2 { A2 m; }; // 22
+  struct I2 : M2 { long i; }; // 23
+  union U2 switch (long) { case 1: I2 u; }; // 24
+  struct S2 { sequence<U2> s; }; // 26
+  struct X2 { S2 a[2]; }; // 28
+  typedef X2 A3; // 29
+  struct M3 { A3 m; }; // 30
+  struct I3 : M3 { long i; }; // 31
+  union U3 switch (long) { case 1: I3 u; }; // 32
+  struct S3 { sequence<U3> s; }; // 34
+  struct X3 { S3 a[2]; }; // 36
+  typedef X3 A4; // 37
+  struct M4 { A4 m; }; // 38
+  struct I4 : M4 { long i; }; // 39
+  union U4 switch (long) { case 1: I4 u; }; // 40
+  struct S4 { sequence<U4> s; }; // 42
+  struct X4 { S4 a[2]; }; // 44
+  typedef X4 A5; // 45
+  struct M5 { A5 m; }; // 46
+  struct I5 : M5 { long i; }; // 47
+  union U5 switch (long) { case 1: I5 u; }; // 48
+  struct S5 { sequence<U5> s; }; // 50
+  struct X5 { S5 a[2]; }; // 52
+  typedef X5 A6; // 53
+  struct M6 { A6 m; }; // 54
+  struct I6 : M6 { long i; }; // 55
+  union U6 switch (long) { case 1: I6 u; }; // 56
+  struct S6 { sequence<U6> s; }; // 58
+  struct X6 { S6 a[2]; }; // 60
+  typedef X6 A7; // 61
+  struct M7 { A7 m; }; // 62
+  struct I7 : M7 { long i; }; // 63
+  union U7 switch (long) { case 1: I7 u; }; // 64
+  struct S7 { sequence<U7> s; }; // 66
+  struct X7 { S7 a[2]; }; // 68
+  typedef X7 A8; // 69
+  struct M8 { A8 m; }; // 70
+  struct I8 : M8 { long i; }; // 71
+  union U8 switch (long) { case 1: I8 u; }; // 72
+  struct S8 { sequence<U8> s; }; // 74
+  struct X8 { S8 a[2]; }; // 76
+  typedef X8 A9; // 77
+  struct M9 { A9 m; }; // 78
+  struct I9 : M9 { long i; }; // 79
+  union U9 switch (long) { case 1: I9 u; }; // 80
+  struct S9 { sequence<U9> s; }; // 82
+  struct X9 { S9 a[2]; }; // 84
+  typedef X9 A10; // 85
+  struct M10 { A10 m; }; // 86
+  struct I10 : M10 { long i; }; // 87
+  union U10 switch (long) { case 1: I10 u; }; // 88
+  struct S10 { sequence<U10> s; }; // 90
+  struct X10 { S10 a[2]; }; // 92
+  typedef X10 A11; // 93
+  struct M11 { A11 m; }; // 94
+  struct I11 : M11 { long i; }; // 95
+  union U11 switch (long) { case 1: I11 u; }; // 96
+  struct S11 { sequence<U11> s; }; // 98
+  struct Top { S11 a[2]; }; // 100
+};

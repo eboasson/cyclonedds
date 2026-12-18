@@ -1100,11 +1100,15 @@ CU_Test (ddsc_typewrap, deferred_discriminator_alias, .init = typewrap_init, .fi
   CU_ASSERT_EQ (ddsi_xt_validate (gv, &un), DDS_RETCODE_OK);
 }
 
+/* A chain of aliases, of which the last is missing at first, so the chain
+   nests at least as deep as the number of aliases that are there, and
+   adding definitions only makes it deeper. Validation follows a resolved
+   type only for its depth. */
 CU_Test (ddsc_typewrap, deferred_validation_depth, .init = typewrap_init, .fini = typewrap_fini)
 {
   struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
   struct ddsi_type integer = { .xt = { .kind = DDSI_TYPEID_KIND_FULLY_DESCRIPTIVE, ._d = DDS_XTypes_TK_INT32 } };
-  const uint32_t count = 128;
+  const uint32_t count = DDS_MAX_TYPE_NESTING_DEPTH + 2;
   struct ddsi_type *chain = ddsrt_calloc (count, sizeof (*chain));
   for (uint32_t i = 0; i < count; i++)
   {
@@ -1117,16 +1121,26 @@ CU_Test (ddsc_typewrap, deferred_validation_depth, .init = typewrap_init, .fini 
       chain[i].xt._u.alias.related_type = &chain[i + 1];
     }
   }
-  /* The oldest dependent exceeds the path bound while the leaf is missing.
-     As each dependency commits, validation only needs the next hash type. */
-  CU_ASSERT_EQ (ddsi_xt_validate_for_resolution (gv, chain, false), DDS_RETCODE_OK);
-  CU_ASSERT_EQ (ddsi_xt_validate (gv, chain), DDS_RETCODE_BAD_PARAMETER);
+  uint32_t depth;
+  /* count - 1 aliases are too many, count - 2 just fit */
+  CU_ASSERT_EQ (ddsi_xt_validate_for_resolution (gv, &chain[0], &depth), DDS_RETCODE_BAD_PARAMETER);
+  CU_ASSERT_EQ (ddsi_xt_validate_for_resolution (gv, &chain[1], &depth), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (depth, DDS_MAX_TYPE_NESTING_DEPTH);
+  /* with the last one an alias of a long, that one is too many */
+  chain[count - 1].state = DDSI_TYPE_PARTIAL_RESOLVED;
   chain[count - 1].xt._d = DDS_XTypes_TK_ALIAS;
   chain[count - 1].xt._u.alias.related_type = &integer;
   for (uint32_t i = count; i > 0; i--)
   {
-    CU_ASSERT_EQ (ddsi_xt_validate (gv, &chain[i - 1]), DDS_RETCODE_OK);
-    chain[i - 1].state = DDSI_TYPE_RESOLVED;
+    const uint32_t expected = count - i + 1;
+    const dds_return_t ret = ddsi_xt_validate_for_resolution (gv, &chain[i - 1], &depth);
+    CU_ASSERT_EQ (ret, (expected <= DDS_MAX_TYPE_NESTING_DEPTH) ? DDS_RETCODE_OK : DDS_RETCODE_BAD_PARAMETER);
+    if (ret == DDS_RETCODE_OK)
+    {
+      CU_ASSERT_EQ (depth, expected);
+      chain[i - 1].state = DDSI_TYPE_RESOLVED;
+      chain[i - 1].nesting_depth = depth;
+    }
   }
   ddsrt_free (chain);
 }
@@ -1142,8 +1156,9 @@ CU_Test (ddsc_typewrap, install_deep_partial_chain, .init = typewrap_init, .fini
   CU_ASSERT_EQ_FATAL (ddsi_typeobj_get_hash_id (&leaf_obj, &child_id), DDS_RETCODE_OK);
 
   /* Retain the leaf's identifier but install its definition last. Each
-     successive struct arrives with a deeper chain of partial dependencies. */
-  struct ddsi_type *types[104] = { NULL }, *sequence = NULL;
+     successive struct arrives with a deeper chain of partial dependencies,
+     up to the sequence of the last nesting as deep as possible. */
+  struct ddsi_type *types[DDS_MAX_TYPE_NESTING_DEPTH - 1] = { NULL }, *sequence = NULL;
   ddsrt_mutex_lock (&gv->typelib_lock);
   dds_return_t ret = ddsi_type_ref_id_locked (gv, &types[0], &child_id);
   for (size_t i = 1; ret == DDS_RETCODE_OK && i < sizeof (types) / sizeof (types[0]); i++)

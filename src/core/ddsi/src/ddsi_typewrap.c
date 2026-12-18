@@ -41,7 +41,15 @@ extern inline const struct ddsi_type *ddsi_type_from_xt_type (const struct xt_ty
 #define MEMBER_FLAG_ALIAS_MEMBER 7u
 #define MEMBER_FLAG_BIT_FLAG 8u
 #define MEMBER_FLAG_BITSET_MEMBER 9u
-#define XT_VALIDATE_MAX_DEPTH 100u
+/* Validation follows the dependencies of a type depth-first, entering each
+   type once outside and at most once in the key, so the path is at most twice
+   as long as the longest chain of nested types. A longer one proves that the
+   type nests too deep (DDS_MAX_TYPE_NESTING_DEPTH). */
+#define XT_VALIDATE_MAX_PATH (2u * (DDS_MAX_TYPE_NESTING_DEPTH + 1u))
+
+/* Bound on the number of nested pairs of types an assignability check
+   follows, see xt_is_assignable_from_view */
+#define XT_ASSIGNABILITY_MAX_DEPTH (2u * (DDS_MAX_TYPE_NESTING_DEPTH + 1u))
 #define XT_NONASSIGN_PATH_HEAD 8u
 #define XT_NONASSIGN_PATH_TAIL 24u
 
@@ -72,6 +80,11 @@ struct xt_validate_node {
   /* Index in the implicit DFS path; context->path[path_index] is the prefix
      before entering this node. */
   uint32_t path_index;
+  /* Nesting depth once validated, see DDS_MAX_TYPE_NESTING_DEPTH. For a member
+     of a recursive type, while that is being validated, the depth only
+     through dependencies outside it, until component_depth is set. */
+  uint32_t depth;
+  bool component_depth;
 };
 
 struct xt_validate_path_entry {
@@ -83,8 +96,8 @@ struct xt_validate_path_entry {
 struct xt_validate_context {
   struct ddsrt_hh *types;
   /* path[0] is the empty path. A node entered at depth n writes path[n + 1],
-     so XT_VALIDATE_MAX_DEPTH entered nodes need indices 0..MAX_DEPTH. */
-  struct xt_validate_path_entry path[XT_VALIDATE_MAX_DEPTH + 1];
+     so XT_VALIDATE_MAX_PATH entered nodes need indices 0..MAX_PATH. */
+  struct xt_validate_path_entry path[XT_VALIDATE_MAX_PATH + 1];
   bool allow_recursive_types;
 };
 
@@ -249,6 +262,8 @@ struct xt_assignability_context {
   /* The unaliased topic types, whose key identifies instances. Unlike the
      roots in rd_ids/wr_ids, these do not change during the check. */
   const struct xt_type *rd_topic, *wr_topic;
+  /* Number of pairs of types being checked, each nested in the previous */
+  uint32_t depth;
   /* Interpretation of strong assignability, the same for the whole check */
   enum ddsi_strong_assignability strong_assignability;
   /* Erased minimal identifiers for the relaxed interpretation, also used in
@@ -1384,29 +1399,6 @@ static dds_return_t xt_valid_struct_inheritance (struct ddsi_domaingv *gv, const
   return DDS_RETCODE_OK;
 }
 
-/* Everything that handles a struct, from validation to serializing a
-   sample and freeing the type, follows its base types, often recursively,
-   so the chain is limited. A missing base ends it for now, its arrival
-   causes another validation. */
-static dds_return_t xt_valid_struct_inheritance_depth (struct ddsi_domaingv *gv, const struct xt_type *t)
-{
-  assert (ddsi_xt_has_definition (t) && t->_d == DDS_XTypes_TK_STRUCTURE);
-  uint32_t depth = 0;
-  dds_return_t ret;
-  for (const struct xt_type *b = t; b != NULL; )
-  {
-    if ((ret = xt_resolve_valid_struct_base_type (gv, b, &b)) != DDS_RETCODE_OK)
-      return ret;
-    if (b != NULL && ++depth > DDS_MAX_INHERITANCE_DEPTH)
-    {
-      XT_WARN_INVALID_TYPE (t, "type " PTYPEIDFMT " %s: more than %d base types\n",
-          PTYPEID (t->id.x), t->_u.structure.detail.type_name, DDS_MAX_INHERITANCE_DEPTH);
-      return DDS_RETCODE_BAD_PARAMETER;
-    }
-  }
-  return DDS_RETCODE_OK;
-}
-
 static int xt_member_name_cmp (const void *va, const void *vb)
 {
   const char * const *a = va, * const *b = vb;
@@ -2076,7 +2068,7 @@ static bool xt_validate_is_indirect_edge (uint16_t flags)
 static void xt_validate_path_enter (struct xt_validate_context *context, const struct xt_type *t, bool indirect_edge,
     uint32_t depth)
 {
-  assert (depth < XT_VALIDATE_MAX_DEPTH);
+  assert (depth < XT_VALIDATE_MAX_PATH);
   context->path[depth + 1] = context->path[depth];
   if (xt_validate_is_aggregate (t))
     context->path[depth + 1].aggregate++;
@@ -2165,110 +2157,196 @@ static dds_return_t xt_validate_enter (struct ddsi_domaingv *gv, struct xt_valid
 }
 
 static bool xt_struct_has_key (const struct xt_type *t);
+static const char *xt_typeid_gen_type_name (const struct xt_type *type);
 
 static dds_return_t xt_validate_impl (struct ddsi_domaingv *gv, struct xt_validate_context *context,
-    const struct xt_type *t, bool in_key, enum xt_validate_edge edge, bool indirect_edge, uint32_t depth)
+    const struct xt_type *parent, const struct xt_type *t, bool in_key, enum xt_validate_edge edge, bool indirect_edge,
+    uint32_t path_depth, uint32_t *depth);
+
+/* Not inlined in the recursive validation, as formatting the message takes a
+   large stack frame in some builds */
+ddsrt_attribute_noinline
+static void xt_warn_too_deep (struct ddsi_domaingv *gv, const struct xt_type *t)
+{
+  XT_WARN_INVALID_TYPE (t, "type " PTYPEIDFMT " %s: nests deeper than %d types\n",
+      PTYPEID (t->id.x), xt_typeid_gen_type_name (t), DDS_MAX_TYPE_NESTING_DEPTH);
+}
+
+/* Whether A and B are types of the same recursive type, for which the
+   library tracks the strongly connected component */
+static bool xt_same_component (const struct xt_type *a, const struct xt_type *b)
+{
+  const struct ddsi_type *ta = ddsi_type_from_xt_type (a), *tb = ddsi_type_from_xt_type (b);
+  return ta->scc != NULL && ta->scc == tb->scc;
+}
+
+/* Validates DEP, a dependency of T, and raises *DEPTH, the nesting depth of T
+   so far, to account for it. A dependency in the same recursive type does
+   not count here, see xt_validate_component_depth. */
+static dds_return_t xt_validate_dep (struct ddsi_domaingv *gv, struct xt_validate_context *context,
+    const struct xt_type *t, const struct ddsi_type *dep, bool in_key, enum xt_validate_edge edge, bool indirect_edge,
+    uint32_t path_depth, uint32_t *depth)
+{
+  uint32_t dep_depth;
+  const dds_return_t ret = xt_validate_impl (gv, context, t, &dep->xt, in_key, edge, indirect_edge, path_depth + 1, &dep_depth);
+  if (ret == DDS_RETCODE_OK && !xt_same_component (t, &dep->xt) && dep_depth >= *depth)
+    *depth = dep_depth + 1;
+  return ret;
+}
+
+static uint32_t xt_validate_add_depth (uint32_t a, uint32_t b)
+{
+  return (a > UINT32_MAX - b) ? UINT32_MAX : a + b;
+}
+
+/* The nesting depth of the recursive type SCC, of which a member was just
+   validated with EXT_DEPTH its depth through dependencies outside SCC, having
+   been entered from outside it. A chain of nested types visits each member
+   at most once, so all count as nested in each other, and the deepest
+   dependency outside nests below all of them.
+
+   Being strongly connected, all its members have then been validated in this
+   context, unless they were resolved before, when they have the depth of the
+   component. A peer can claim types to be strongly connected that are not,
+   then this overestimates the depth of some. */
+static uint32_t xt_validate_component_depth (const struct xt_validate_context *context, const struct ddsi_type_scc *scc, uint32_t ext_depth)
+{
+  assert (scc->n_types > 0);
+  const uint32_t internal = scc->n_types - 1;
+  uint32_t depth = xt_validate_add_depth (ext_depth, internal);
+  for (uint32_t n = 0; n < scc->n_types; n++)
+  {
+    const struct ddsi_type *member = scc->types[n];
+    if (member == NULL)
+      continue;
+    if (member->state == DDSI_TYPE_RESOLVED && member->nesting_depth > depth)
+      depth = member->nesting_depth;
+    for (int k = 0; k < 2; k++)
+    {
+      const struct xt_validate_node templ = { .type = &member->xt, .in_key = (k == 1) };
+      const struct xt_validate_node *node = ddsrt_hh_lookup (context->types, &templ);
+      if (node == NULL || node->state != XT_VALIDATE_VALIDATED)
+        continue;
+      const uint32_t d = node->component_depth ? node->depth : xt_validate_add_depth (node->depth, internal);
+      if (d > depth)
+        depth = d;
+    }
+  }
+  return depth;
+}
+
+static void xt_validate_set_component_depth (struct xt_validate_context *context, const struct ddsi_type_scc *scc, uint32_t depth)
+{
+  for (uint32_t n = 0; n < scc->n_types; n++)
+  {
+    const struct ddsi_type *member = scc->types[n];
+    if (member == NULL)
+      continue;
+    for (int k = 0; k < 2; k++)
+    {
+      const struct xt_validate_node templ = { .type = &member->xt, .in_key = (k == 1) };
+      struct xt_validate_node *node = ddsrt_hh_lookup (context->types, &templ);
+      if (node != NULL && node->state == XT_VALIDATE_VALIDATED)
+      {
+        node->depth = depth;
+        node->component_depth = true;
+      }
+    }
+  }
+}
+
+static dds_return_t xt_validate_struct (struct ddsi_domaingv *gv, struct xt_validate_context *context,
+    const struct xt_type *t, bool in_key, uint32_t path_depth, uint32_t *depth)
 {
   dds_return_t ret;
-  struct xt_validate_node *node;
-  bool skip;
-
-  if (depth >= XT_VALIDATE_MAX_DEPTH)
-  {
-    GVTRACE ("type validation recursion depth exceeded\n");
-    return DDS_RETCODE_NOT_ENOUGH_SPACE;
-  }
-
-  if ((ret = xt_validate_enter (gv, context, t, in_key, edge, indirect_edge, depth, &node, &skip)) != DDS_RETCODE_OK || skip)
+  /* If the struct declares a key, only the key members of its base are
+     in the key, as for its own members; else all of them are if the
+     struct is */
+  if ((ret = xt_valid_type_flags (gv, t->_u.structure.flags, t->_d))
+      || (ret = xt_valid_struct_member_flags_raw (gv, t))
+      || (t->_u.structure.base_type && (ret = xt_validate_dep (gv, context, t, t->_u.structure.base_type, in_key && !xt_struct_has_key (t), XT_VALIDATE_EDGE_AGGREGATE, false, path_depth, depth)))
+      || (ret = xt_valid_struct_inheritance (gv, t))
+      || (ret = xt_valid_struct_members (gv, t)))
     return ret;
 
-  if (ddsi_xt_missing_definition (t))
-    return DDS_RETCODE_OK;
-  if (xt_validate_can_skip_dependency (context, t, in_key, edge))
+  bool implicit_keys = in_key;
+  for (const struct xt_type *t1 = t; implicit_keys; )
   {
-    node->state = XT_VALIDATE_VALIDATED;
-    return DDS_RETCODE_OK;
+    for (uint32_t n = 0; implicit_keys && n < t1->_u.structure.members.length; n++)
+      implicit_keys = !(t1->_u.structure.members.seq[n].flags & DDS_XTypes_IS_KEY);
+    if (!t1->_u.structure.base_type)
+      break;
+    if ((ret = xt_resolve_valid_struct_base_type (gv, t1, &t1)) != DDS_RETCODE_OK)
+      return ret;
+    /* A missing base may supply an explicit key. Decide whether the
+       remaining members are implicit keys once the ancestry is known. */
+    if (!t1)
+      implicit_keys = false;
   }
+
+  for (uint32_t n = 0; n < t->_u.structure.members.length; n++)
+  {
+    DDS_XTypes_StructMemberFlag flags = t->_u.structure.members.seq[n].flags;
+    /* A member is considered a key-member (and therefore cannot be optional)
+       in case (1) the member has a key flag or (2) no member of the struct
+       and it's base types has a key flag and the 'parent' member (the one
+       that has this struct as it's member type) is a key (by either rule 1
+       or 2). As a result, a type can be valid or invalid based on the context
+       it is used in:
+          struct A { @optional long x; };
+          struct B { @key A y; };
+          struct C { B z; };
+       Type B is an invalid top-level type for a topic. Type C is a valid
+       top-level type, but will still be rejected because of the key flag
+       in B.
+    */
+    bool key = implicit_keys || (flags & DDS_XTypes_IS_KEY);
+    if ((ret = xt_valid_member_flags (gv, flags, MEMBER_FLAG_STRUCT_MEMBER, key)))
+      return ret;
+    if ((ret = xt_validate_dep (gv, context, t, t->_u.structure.members.seq[n].type, key,
+        XT_VALIDATE_EDGE_AGGREGATE, xt_validate_is_indirect_edge (flags), path_depth, depth)))
+      return ret;
+  }
+  return DDS_RETCODE_OK;
+}
+
+static dds_return_t xt_validate_union (struct ddsi_domaingv *gv, struct xt_validate_context *context,
+    const struct xt_type *t, bool in_key, uint32_t path_depth, uint32_t *depth)
+{
+  dds_return_t ret;
+  const bool disc_is_key = (t->_u.union_type.disc_flags & DDS_XTypes_IS_KEY) != 0;
+  /* An unkeyed union in a key contributes its discriminator and selected case. */
+  const bool case_in_key = in_key && !disc_is_key;
+  if ((ret = xt_validate_dep (gv, context, t, t->_u.union_type.disc_type, in_key || disc_is_key, XT_VALIDATE_EDGE_AGGREGATE, false, path_depth, depth)))
+    return ret;
+  const struct xt_type *disc_type = xt_validation_dependency (t->_u.union_type.disc_type);
+  if ((ret = xt_valid_union_disc_type (gv, disc_type))
+      || (ret = xt_valid_union_members (gv, t))
+      || (ret = xt_valid_union_case_labels (gv, t, disc_type))
+      || (ret = xt_valid_type_flags (gv, t->_u.union_type.flags, t->_d))
+      || (ret = xt_valid_member_flags (gv, t->_u.union_type.disc_flags, MEMBER_FLAG_UNION_DISC, in_key || disc_is_key)))
+    return ret;
+  for (uint32_t n = 0; n < t->_u.union_type.members.length; n++)
+  {
+    DDS_XTypes_UnionMemberFlag flags = t->_u.union_type.members.seq[n].flags;
+    if ((ret = xt_valid_member_flags (gv, flags, MEMBER_FLAG_UNION_MEMBER, case_in_key)))
+      return ret;
+    if ((ret = xt_validate_dep (gv, context, t, t->_u.union_type.members.seq[n].type, case_in_key,
+        XT_VALIDATE_EDGE_AGGREGATE, xt_validate_is_indirect_edge (flags), path_depth, depth)))
+      return ret;
+  }
+  return DDS_RETCODE_OK;
+}
+
+/* Validates the types without dependencies */
+static dds_return_t xt_validate_leaf (struct ddsi_domaingv *gv, const struct xt_type *t, bool in_key)
+{
+  dds_return_t ret;
   switch (t->_d)
   {
     case DDS_XTypes_TK_ANNOTATION:
       // FIXME: annotation type not supported yet, no validation
       break;
-    case DDS_XTypes_TK_STRUCTURE:
-      /* If the struct declares a key, only the key members of its base are
-         in the key, as for its own members; else all of them are if the
-         struct is */
-      if ((ret = xt_valid_type_flags (gv, t->_u.structure.flags, t->_d))
-          || (ret = xt_valid_struct_member_flags_raw (gv, t))
-          || (ret = xt_valid_struct_inheritance_depth (gv, t))
-          || (t->_u.structure.base_type && (ret = xt_validate_impl (gv, context, &t->_u.structure.base_type->xt, in_key && !xt_struct_has_key (t), XT_VALIDATE_EDGE_AGGREGATE, false, depth + 1)))
-          || (ret = xt_valid_struct_inheritance (gv, t))
-          || (ret = xt_valid_struct_members (gv, t)))
-        return ret;
-
-      bool implicit_keys = in_key;
-      for (const struct xt_type *t1 = t; implicit_keys; )
-      {
-        for (uint32_t n = 0; implicit_keys && n < t1->_u.structure.members.length; n++)
-          implicit_keys = !(t1->_u.structure.members.seq[n].flags & DDS_XTypes_IS_KEY);
-        if (!t1->_u.structure.base_type)
-          break;
-        if ((ret = xt_resolve_valid_struct_base_type (gv, t1, &t1)) != DDS_RETCODE_OK)
-          return ret;
-        /* A missing base may supply an explicit key. Decide whether the
-           remaining members are implicit keys once the ancestry is known. */
-        if (!t1)
-          implicit_keys = false;
-      }
-
-      for (uint32_t n = 0; n < t->_u.structure.members.length; n++)
-      {
-        DDS_XTypes_StructMemberFlag flags = t->_u.structure.members.seq[n].flags;
-        /* A member is considered a key-member (and therefore cannot be optional)
-           in case (1) the member has a key flag or (2) no member of the struct
-           and it's base types has a key flag and the 'parent' member (the one
-           that has this struct as it's member type) is a key (by either rule 1
-           or 2). As a result, a type can be valid or invalid based on the context
-           it is used in:
-              struct A { @optional long x; };
-              struct B { @key A y; };
-              struct C { B z; };
-           Type B is an invalid top-level type for a topic. Type C is a valid
-           top-level type, but will still be rejected because of the key flag
-           in B.
-        */
-        bool key = implicit_keys || (flags & DDS_XTypes_IS_KEY);
-        if ((ret = xt_valid_member_flags (gv, flags, MEMBER_FLAG_STRUCT_MEMBER, key)))
-          return ret;
-        if ((ret = xt_validate_impl (gv, context, &t->_u.structure.members.seq[n].type->xt, key,
-            XT_VALIDATE_EDGE_AGGREGATE, xt_validate_is_indirect_edge (flags), depth + 1)))
-          return ret;
-      }
-      break;
-    case DDS_XTypes_TK_UNION: {
-      const bool disc_is_key = (t->_u.union_type.disc_flags & DDS_XTypes_IS_KEY) != 0;
-      /* An unkeyed union in a key contributes its discriminator and selected case. */
-      const bool case_in_key = in_key && !disc_is_key;
-      if ((ret = xt_validate_impl (gv, context, &t->_u.union_type.disc_type->xt, in_key || disc_is_key, XT_VALIDATE_EDGE_AGGREGATE, false, depth + 1)))
-        return ret;
-      const struct xt_type *disc_type = xt_validation_dependency (t->_u.union_type.disc_type);
-      if ((ret = xt_valid_union_disc_type (gv, disc_type))
-          || (ret = xt_valid_union_members (gv, t))
-          || (ret = xt_valid_union_case_labels (gv, t, disc_type))
-          || (ret = xt_valid_type_flags (gv, t->_u.union_type.flags, t->_d))
-          || (ret = xt_valid_member_flags (gv, t->_u.union_type.disc_flags, MEMBER_FLAG_UNION_DISC, in_key || disc_is_key)))
-        return ret;
-      for (uint32_t n = 0; n < t->_u.union_type.members.length; n++)
-      {
-        DDS_XTypes_UnionMemberFlag flags = t->_u.union_type.members.seq[n].flags;
-        if ((ret = xt_valid_member_flags (gv, flags, MEMBER_FLAG_UNION_MEMBER, case_in_key)))
-          return ret;
-        if ((ret = xt_validate_impl (gv, context, &t->_u.union_type.members.seq[n].type->xt, case_in_key,
-            XT_VALIDATE_EDGE_AGGREGATE, xt_validate_is_indirect_edge (flags), depth + 1)))
-          return ret;
-      }
-      break;
-    }
     case DDS_XTypes_TK_ENUM:
       if (t->_u.enum_type.bit_bound == 0 || t->_u.enum_type.bit_bound > 32)
         return DDS_RETCODE_BAD_PARAMETER;
@@ -2289,12 +2367,6 @@ static dds_return_t xt_validate_impl (struct ddsi_domaingv *gv, struct xt_valida
         if ((ret = xt_valid_member_flags (gv, t->_u.bitmask.bitflags.seq[n].flags, MEMBER_FLAG_BIT_FLAG, in_key)))
           return ret;
       break;
-    case DDS_XTypes_TK_ALIAS:
-      if ((ret = xt_valid_type_flags (gv, t->_u.alias.flags, t->_d))
-          || (ret = xt_valid_member_flags (gv, t->_u.alias.related_flags, MEMBER_FLAG_ALIAS_MEMBER, in_key))
-          || (ret = xt_validate_impl (gv, context, &t->_u.alias.related_type->xt, in_key, XT_VALIDATE_EDGE_ALIAS, false, depth + 1)))
-        return ret;
-      break;
     case DDS_XTypes_TK_BITSET:
       if ((ret = xt_valid_type_flags (gv, t->_u.bitset.flags, t->_d)))
         return ret;
@@ -2303,18 +2375,44 @@ static dds_return_t xt_validate_impl (struct ddsi_domaingv *gv, struct xt_valida
         if ((ret = xt_valid_member_flags (gv, t->_u.bitset.fields.seq[n].flags, MEMBER_FLAG_BITSET_MEMBER, in_key)))
           return ret;
       break;
+    case DDS_XTypes_TK_BOOLEAN: case DDS_XTypes_TK_BYTE:
+    case DDS_XTypes_TK_INT8: case DDS_XTypes_TK_INT16: case DDS_XTypes_TK_INT32: case DDS_XTypes_TK_INT64:
+    case DDS_XTypes_TK_UINT8: case DDS_XTypes_TK_UINT16: case DDS_XTypes_TK_UINT32: case DDS_XTypes_TK_UINT64:
+    case DDS_XTypes_TK_FLOAT32: case DDS_XTypes_TK_FLOAT64: case DDS_XTypes_TK_FLOAT128:
+    case DDS_XTypes_TK_CHAR8: case DDS_XTypes_TK_CHAR16: case DDS_XTypes_TK_STRING8: case DDS_XTypes_TK_STRING16:
+      // no validations
+      break;
+    default:
+      return DDS_RETCODE_UNSUPPORTED;
+  }
+  return DDS_RETCODE_OK;
+}
+
+/* Validates aliases and collections */
+static dds_return_t xt_validate_indirect (struct ddsi_domaingv *gv, struct xt_validate_context *context,
+    const struct xt_type *t, bool in_key, uint32_t path_depth, uint32_t *depth)
+{
+  dds_return_t ret;
+  switch (t->_d)
+  {
+    case DDS_XTypes_TK_ALIAS:
+      if ((ret = xt_valid_type_flags (gv, t->_u.alias.flags, t->_d))
+          || (ret = xt_valid_member_flags (gv, t->_u.alias.related_flags, MEMBER_FLAG_ALIAS_MEMBER, in_key))
+          || (ret = xt_validate_dep (gv, context, t, t->_u.alias.related_type, in_key, XT_VALIDATE_EDGE_ALIAS, false, path_depth, depth)))
+        return ret;
+      break;
     case DDS_XTypes_TK_SEQUENCE:
       if ((ret = xt_valid_type_flags (gv, t->_u.seq.c.flags, t->_d))
           || (ret = xt_valid_member_flags (gv, t->_u.seq.c.element_flags, MEMBER_FLAG_COLLECTION_ELEMENT, in_key))
-          || (ret = xt_validate_impl (gv, context, &t->_u.seq.c.element_type->xt, in_key,
-              XT_VALIDATE_EDGE_SEQUENCE, xt_validate_is_indirect_edge (t->_u.seq.c.element_flags), depth + 1)))
+          || (ret = xt_validate_dep (gv, context, t, t->_u.seq.c.element_type, in_key,
+              XT_VALIDATE_EDGE_SEQUENCE, xt_validate_is_indirect_edge (t->_u.seq.c.element_flags), path_depth, depth)))
         return ret;
       break;
     case DDS_XTypes_TK_ARRAY:
       if ((ret = xt_valid_type_flags (gv, t->_u.array.c.flags, t->_d))
           || (ret = xt_valid_member_flags (gv, t->_u.array.c.element_flags, MEMBER_FLAG_COLLECTION_ELEMENT, in_key))
-          || (ret = xt_validate_impl (gv, context, &t->_u.array.c.element_type->xt, in_key,
-              XT_VALIDATE_EDGE_ARRAY, xt_validate_is_indirect_edge (t->_u.array.c.element_flags), depth + 1))
+          || (ret = xt_validate_dep (gv, context, t, t->_u.array.c.element_type, in_key,
+              XT_VALIDATE_EDGE_ARRAY, xt_validate_is_indirect_edge (t->_u.array.c.element_flags), path_depth, depth))
           || (ret = xt_valid_array_bounds (gv, t)))
         return ret;
       break;
@@ -2327,51 +2425,132 @@ static dds_return_t xt_validate_impl (struct ddsi_domaingv *gv, struct xt_valida
       if ((ret = xt_valid_type_flags (gv, t->_u.map.c.flags, t->_d))
           || (ret = xt_valid_member_flags (gv, t->_u.map.c.element_flags, MEMBER_FLAG_COLLECTION_ELEMENT, in_key))
           || (ret = xt_valid_member_flags (gv, t->_u.map.key_flags, MEMBER_FLAG_COLLECTION_ELEMENT, in_key))
-          || (ret = xt_validate_impl (gv, context, &t->_u.map.key_type->xt, in_key,
-              XT_VALIDATE_EDGE_MAP, xt_validate_is_indirect_edge (t->_u.map.key_flags), depth + 1))
-          || (ret = xt_validate_impl (gv, context, &t->_u.map.c.element_type->xt, in_key,
-              XT_VALIDATE_EDGE_MAP, xt_validate_is_indirect_edge (t->_u.map.c.element_flags), depth + 1)))
+          || (ret = xt_validate_dep (gv, context, t, t->_u.map.key_type, in_key,
+              XT_VALIDATE_EDGE_MAP, xt_validate_is_indirect_edge (t->_u.map.key_flags), path_depth, depth))
+          || (ret = xt_validate_dep (gv, context, t, t->_u.map.c.element_type, in_key,
+              XT_VALIDATE_EDGE_MAP, xt_validate_is_indirect_edge (t->_u.map.c.element_flags), path_depth, depth)))
         return ret;
       break;
-    case DDS_XTypes_TK_BOOLEAN: case DDS_XTypes_TK_BYTE:
-    case DDS_XTypes_TK_INT8: case DDS_XTypes_TK_INT16: case DDS_XTypes_TK_INT32: case DDS_XTypes_TK_INT64:
-    case DDS_XTypes_TK_UINT8: case DDS_XTypes_TK_UINT16: case DDS_XTypes_TK_UINT32: case DDS_XTypes_TK_UINT64:
-    case DDS_XTypes_TK_FLOAT32: case DDS_XTypes_TK_FLOAT64: case DDS_XTypes_TK_FLOAT128:
-    case DDS_XTypes_TK_CHAR8: case DDS_XTypes_TK_CHAR16: case DDS_XTypes_TK_STRING8: case DDS_XTypes_TK_STRING16:
-      // no validations
-      break;
     default:
-      return DDS_RETCODE_UNSUPPORTED;
+      return xt_validate_leaf (gv, t, in_key);
   }
-  node->state = XT_VALIDATE_VALIDATED;
   return DDS_RETCODE_OK;
 }
 
-dds_return_t ddsi_xt_validate_for_resolution (struct ddsi_domaingv *gv, const struct ddsi_type *type, bool deps_resolved)
+/* Validates T, reached from PARENT (NULL for the top-level type), and sets
+   *DEPTH to its nesting depth, or for a member of a recursive type reached
+   from within, its depth through types outside it. A missing definition
+   has depth 0 for now: the arrival of a definition can only increase it, so
+   a type found to nest too deep remains so.
+
+   The work for each kind of type is in separate functions, so that the
+   frames on the stack for each nested type are small. */
+static dds_return_t xt_validate_impl (struct ddsi_domaingv *gv, struct xt_validate_context *context,
+    const struct xt_type *parent, const struct xt_type *t, bool in_key, enum xt_validate_edge edge, bool indirect_edge,
+    uint32_t path_depth, uint32_t *depth)
 {
-  struct xt_validate_context context;
   dds_return_t ret;
-  if ((ret = xt_validate_context_init (&context, gv->config.allow_recursive_types)) != DDS_RETCODE_OK)
+  struct xt_validate_node *node;
+  bool skip;
+
+  *depth = 0;
+  if (path_depth >= XT_VALIDATE_MAX_PATH)
+  {
+    GVTRACE ("type validation path exceeds %u types\n", XT_VALIDATE_MAX_PATH);
+    return DDS_RETCODE_NOT_ENOUGH_SPACE;
+  }
+
+  if ((ret = xt_validate_enter (gv, context, t, in_key, edge, indirect_edge, path_depth, &node, &skip)) != DDS_RETCODE_OK)
     return ret;
-  ret = xt_validate_impl (gv, &context, &type->xt, false, XT_VALIDATE_EDGE_TOP, false, 0);
-  xt_validate_context_fini (&context);
-  /* A provisional walk may exceed the path capacity before its independently
-     valid hash dependencies commit. The final walk can then skip them. */
+  if (skip)
+  {
+    /* A type on the path is a member of the same recursive type */
+    if (node->state == XT_VALIDATE_VALIDATED)
+      *depth = node->depth;
+    return DDS_RETCODE_OK;
+  }
+
+  if (ddsi_xt_missing_definition (t))
+    return DDS_RETCODE_OK;
+  if (xt_validate_can_skip_dependency (context, t, in_key, edge))
+  {
+    const struct ddsi_type *type = ddsi_type_from_xt_type (t);
+    if (type->state == DDSI_TYPE_RESOLVED)
+      *depth = type->nesting_depth;
+    node->depth = *depth;
+    node->component_depth = (type->scc != NULL && type->state == DDSI_TYPE_RESOLVED);
+    node->state = XT_VALIDATE_VALIDATED;
+    return DDS_RETCODE_OK;
+  }
+
+  switch (t->_d)
+  {
+    case DDS_XTypes_TK_STRUCTURE:
+      ret = xt_validate_struct (gv, context, t, in_key, path_depth, depth);
+      break;
+    case DDS_XTypes_TK_UNION:
+      ret = xt_validate_union (gv, context, t, in_key, path_depth, depth);
+      break;
+    default:
+      ret = xt_validate_indirect (gv, context, t, in_key, path_depth, depth);
+      break;
+  }
+  if (ret != DDS_RETCODE_OK)
+    return ret;
+
+  const struct ddsi_type_scc *scc = ddsi_type_from_xt_type (t)->scc;
+  const bool component_entry = scc != NULL && (parent == NULL || !xt_same_component (parent, t));
+  if (component_entry)
+    *depth = xt_validate_component_depth (context, scc, *depth);
+  if (*depth > DDS_MAX_TYPE_NESTING_DEPTH)
+  {
+    xt_warn_too_deep (gv, t);
+    return DDS_RETCODE_BAD_PARAMETER;
+  }
+  node->depth = *depth;
+  node->state = XT_VALIDATE_VALIDATED;
+  if (component_entry)
+    xt_validate_set_component_depth (context, scc, *depth);
+  return DDS_RETCODE_OK;
+}
+
+dds_return_t ddsi_xt_validate_for_resolution (struct ddsi_domaingv *gv, const struct ddsi_type *type, uint32_t *depth)
+{
+  struct xt_validate_context *context;
+  dds_return_t ret;
+  if ((context = ddsrt_malloc_s (sizeof (*context))) == NULL)
+    return DDS_RETCODE_OUT_OF_RESOURCES;
+  if ((ret = xt_validate_context_init (context, gv->config.allow_recursive_types)) != DDS_RETCODE_OK)
+  {
+    ddsrt_free (context);
+    return ret;
+  }
+  uint32_t d;
+  ret = xt_validate_impl (gv, context, NULL, &type->xt, false, XT_VALIDATE_EDGE_TOP, false, 0, &d);
+  xt_validate_context_fini (context);
+  ddsrt_free (context);
   if (ret == DDS_RETCODE_NOT_ENOUGH_SPACE)
-    return deps_resolved ? DDS_RETCODE_BAD_PARAMETER : DDS_RETCODE_OK;
+  {
+    /* The path gets this long only through a chain of nested types that is
+       too long, which more definitions can only make longer */
+    xt_warn_too_deep (gv, &type->xt);
+    ret = DDS_RETCODE_BAD_PARAMETER;
+  }
+  if (ret == DDS_RETCODE_OK && depth)
+    *depth = d;
   return ret;
 }
 
 dds_return_t ddsi_xt_validate (struct ddsi_domaingv *gv, const struct ddsi_type *type)
 {
-  return ddsi_xt_validate_for_resolution (gv, type, true);
+  return ddsi_xt_validate_for_resolution (gv, type, NULL);
 }
 
 static dds_return_t xt_validate_decoded_type (struct ddsi_domaingv *gv, const struct ddsi_type *type)
 {
   /* The library validates an in-progress installation again when all its
-     dependencies are ready. Standalone decoding still requires the full check. */
-  return ddsi_xt_validate_for_resolution (gv, type, !xt_definition_in_progress (type));
+     dependencies are ready */
+  return ddsi_xt_validate (gv, type);
 }
 
 struct xt_sort_key {
@@ -3905,6 +4084,10 @@ static void xt_nonassign_format_detail (const struct xt_assignability_context *c
       else
         xt_nonassign_append (&cursor, end,
                              "same label selects members with different names or ids");
+      break;
+    case DDSI_NONASSIGN_TOO_DEEP:
+      xt_nonassign_append (&cursor, end,
+                           "types nest too deep to check");
       break;
     case DDSI_NONASSIGN_WIDENING:
       xt_nonassign_append (&cursor, end,
@@ -5872,7 +6055,16 @@ static bool xt_is_assignable_from_view (struct ddsi_domaingv *gv, struct xt_assi
   const struct xt_assignability_node key = { .rd_type = t1, .wr_type = t2, .view = view };
   if (!ddsrt_ehh_add (context->visited, &key) || xt_is_equivalent_minimal (context, t1, t2))
     return true;
-  return (view == XT_ASSIGN_KEY) ? xt_key_faithful_body (gv, context, t1, t2, tce) : xt_is_assignable_from_impl_body (gv, context, t1, t2, tce);
+  /* Each pair nests in the previous one on both sides, so for valid types
+     this exceeds DDS_MAX_TYPE_NESTING_DEPTH only if both are recursive,
+     with cycles of different lengths that align again only after many
+     steps. Such a pair is not worth the stack space. */
+  if (context->depth >= XT_ASSIGNABILITY_MAX_DEPTH)
+    return xt_non_assignable (context, DDSI_NONASSIGN_TOO_DEEP, t1, t2, 0);
+  context->depth++;
+  const bool result = (view == XT_ASSIGN_KEY) ? xt_key_faithful_body (gv, context, t1, t2, tce) : xt_is_assignable_from_impl_body (gv, context, t1, t2, tce);
+  context->depth--;
+  return result;
 }
 
 static bool typeid_kind_to_equiv_kind (ddsi_typeid_kind_t kind, DDS_XTypes_EquivalenceKind *ek)

@@ -17,6 +17,7 @@ set(idl_test_sources
   annotation.c
   expression.c
   inheritance.c
+  nesting.c
   parser.c
   typedef.c
   union.c

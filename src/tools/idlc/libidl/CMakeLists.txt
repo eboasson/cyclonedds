@@ -51,6 +51,7 @@ set(sources
   src/visit.c
   src/print.c
   src/keylist.c
+  src/nesting.c
   src/hashid.c
   src/heap.c
   src/parser_impl.c
@@ -65,7 +66,8 @@ set(sources
   src/scope.h
   src/symbol.h
   src/tree.h
-  src/keylist.h)
+  src/keylist.h
+  src/nesting.h)
 
 if(ENABLE_TYPELIB)
 list(APPEND headers include/idl/descriptor_type_meta.h)

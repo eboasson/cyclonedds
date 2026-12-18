@@ -122,6 +122,12 @@
 # define ddsrt_attribute_assume_aligned(params)
 #endif
 
+#if ddsrt_has_attribute(noinline)
+# define ddsrt_attribute_noinline __attribute__ ((__noinline__))
+#else
+# define ddsrt_attribute_noinline
+#endif
+
 #if ddsrt_has_attribute(packed)
 # define ddsrt_attribute_packed __attribute__ ((__packed__))
 #else

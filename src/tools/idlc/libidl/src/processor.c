@@ -26,6 +26,7 @@
 #include "tree.h"
 #include "scope.h"
 #include "keylist.h"
+#include "nesting.h"
 
 #include "parser_impl.h"
 
@@ -572,6 +573,9 @@ idl_retcode_t idl_parse(idl_pstate_t *pstate)
     }
   }
 
+  /* first, as the other passes follow types recursively */
+  if ((ret = idl_validate_nesting_depth(pstate)) != IDL_RETCODE_OK)
+    goto err;
   if ((ret = idl_set_xcdr2_required(pstate->root) != IDL_RETCODE_OK))
     goto err;
   if ((ret = idl_set_xcdr2_is_default(pstate->root) != IDL_RETCODE_OK))

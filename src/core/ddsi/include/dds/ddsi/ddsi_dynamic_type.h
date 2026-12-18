@@ -52,15 +52,6 @@ struct ddsi_dynamic_type_bitmask_field_param {
   uint16_t position;
 };
 
-/**
- * @brief Whether a struct may have BASE as its base type
- * @component dynamic_type_support
- *
- * That is, whether BASE and its base types number no more than @ref
- * DDS_MAX_INHERITANCE_DEPTH. Takes the type library lock.
- */
-bool ddsi_dynamic_type_valid_base (const struct ddsi_type *base);
-
 /** @component dynamic_type_support */
 dds_return_t ddsi_dynamic_type_create_struct (struct ddsi_domaingv *gv, struct ddsi_type **type, const char *type_name, struct ddsi_type **base_type);
 

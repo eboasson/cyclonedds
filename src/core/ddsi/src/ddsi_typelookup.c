@@ -65,38 +65,63 @@ static struct ddsi_writer *get_typelookup_writer (const struct ddsi_domaingv *gv
   return wr;
 }
 
-static int32_t tl_request_get_deps (struct ddsi_domaingv * const gv, struct ddsrt_hh *deps, struct ddsrt_hh *visited, int32_t cnt, struct ddsi_type *type)
+/* Adds the dependencies of TYPE that are still needed to DEPS, returning
+   how many were added, or INT32_MAX if that is too many or memory ran out.
+   The graph is that of types that are not yet validated, possibly with
+   dependencies from many TypeInformations, so this is not recursive. */
+static int32_t tl_request_get_deps (struct ddsi_domaingv * const gv, struct ddsrt_hh *deps, struct ddsrt_hh *visited, struct ddsi_type *root)
 {
-  if (ddsi_type_visit_seen (visited, type))
-    return cnt;
-
-  if (type->state == DDSI_TYPE_INVALID || type->state == DDSI_TYPE_RESOLVED)
-    return cnt;
-
-  struct ddsi_type_dep tmpl, *dep = &tmpl;
-  memset (&tmpl, 0, sizeof (tmpl));
-  ddsi_typeid_copy (&tmpl.src_type_id, &type->xt.id);
-
-  ddsrt_avl_iter_t it;
-  for (dep = ddsrt_avl_iter_succ (&ddsi_typedeps_treedef, &gv->typedeps, &it, dep); dep && !ddsi_typeid_compare (&type->xt.id, &dep->src_type_id) && cnt < INT32_MAX; dep = ddsrt_avl_iter_next (&it))
+  int32_t cnt = 0;
+  struct ddsi_type **todo;
+  uint32_t n = 0, max = 16;
+  if ((todo = ddsrt_malloc_s (max * sizeof (*todo))) == NULL)
+    return INT32_MAX;
+  todo[n++] = root;
+  while (n > 0 && cnt < INT32_MAX)
   {
-    struct ddsi_type *dep_type = ddsi_type_lookup_locked (gv, &dep->dep_type_id);
-    assert (dep_type);
-    if (dep_type->state == DDSI_TYPE_INVALID ||
-        (!gv->config.allow_recursive_types && ddsi_typeid_contains_scc_impl (&dep_type->xt.id.x)))
+    struct ddsi_type *type = todo[--n];
+    if (ddsi_type_visit_seen (visited, type))
       continue;
-    if (!ddsi_type_resolved_locked (gv, dep_type, DDSI_TYPE_IGNORE_DEPS))
+    if (type->state == DDSI_TYPE_INVALID || type->state == DDSI_TYPE_RESOLVED)
+      continue;
+
+    struct ddsi_type_dep tmpl, *dep = &tmpl;
+    memset (&tmpl, 0, sizeof (tmpl));
+    ddsi_typeid_copy (&tmpl.src_type_id, &type->xt.id);
+
+    ddsrt_avl_iter_t it;
+    for (dep = ddsrt_avl_iter_succ (&ddsi_typedeps_treedef, &gv->typedeps, &it, dep); dep && !ddsi_typeid_compare (&type->xt.id, &dep->src_type_id) && cnt < INT32_MAX; dep = ddsrt_avl_iter_next (&it))
     {
-      assert (ddsi_typeid_is_hash (&dep_type->xt.id));
-      /* The table has one entry per SCC, for which the request has the
-         SCCIdentifier */
-      if (ddsrt_hh_add (deps, &dep_type->xt.id))
-        cnt = (cnt < INT32_MAX) ? cnt + 1 : INT32_MAX;
-      dep_type->state = DDSI_TYPE_REQUESTED;
+      struct ddsi_type *dep_type = ddsi_type_lookup_locked (gv, &dep->dep_type_id);
+      assert (dep_type);
+      if (dep_type->state == DDSI_TYPE_INVALID ||
+          (!gv->config.allow_recursive_types && ddsi_typeid_contains_scc_impl (&dep_type->xt.id.x)))
+        continue;
+      if (!ddsi_type_resolved_locked (gv, dep_type, DDSI_TYPE_IGNORE_DEPS))
+      {
+        assert (ddsi_typeid_is_hash (&dep_type->xt.id));
+        /* The table has one entry per SCC, for which the request has the
+           SCCIdentifier */
+        if (ddsrt_hh_add (deps, &dep_type->xt.id))
+          cnt = (cnt < INT32_MAX) ? cnt + 1 : INT32_MAX;
+        dep_type->state = DDSI_TYPE_REQUESTED;
+      }
+      if (n == max)
+      {
+        struct ddsi_type **ntodo = (max <= UINT32_MAX / 2) ? ddsrt_realloc_s (todo, 2 * (size_t) max * sizeof (*todo)) : NULL;
+        if (ntodo == NULL)
+        {
+          cnt = INT32_MAX;
+          break;
+        }
+        todo = ntodo;
+        max *= 2;
+      }
+      todo[n++] = dep_type;
     }
-    cnt = tl_request_get_deps (gv, deps, visited, cnt, dep_type);
+    ddsi_typeid_fini (&tmpl.src_type_id);
   }
-  ddsi_typeid_fini (&tmpl.src_type_id);
+  ddsrt_free (todo);
   return cnt;
 }
 
@@ -236,7 +261,7 @@ dds_return_t ddsi_tl_build_getTypes_request (struct ddsi_domaingv * const gv, DD
     if (request_root)
       ddsrt_hh_add_absent (deps, &type->xt.id);
     struct ddsrt_hh *visited = ddsi_type_visit_new ();
-    const int32_t subcnt = tl_request_get_deps (gv, deps, visited, 0, type);
+    const int32_t subcnt = tl_request_get_deps (gv, deps, visited, type);
     ddsi_type_visit_free (visited);
     if (subcnt == INT32_MAX || subcnt > INT32_MAX - cnt)
     {

@@ -926,12 +926,18 @@ static bool ddsi_type_scc_maybe_append_suffix_type (struct ddsi_type_scc *scc, s
   return *ret == DDS_RETCODE_OK;
 }
 
-static bool ddsi_type_scc_attach_path_to_scc_locked (struct ddsi_domaingv *gv, struct ddsi_type_scc *scc, struct ddsi_type *type, struct ddsrt_hh *visited, dds_return_t *ret)
+/* The types between members of an SCC that can join it, the collections and
+   aliases on a cycle, are found by following dependencies before validation.
+   Only such types can be on the path, and a path longer than the nesting
+   depth limit cannot be part of a valid type, so that bounds the recursion. */
+#define TYPE_SCC_MAX_PATH (DDS_MAX_TYPE_NESTING_DEPTH + 1u)
+
+static bool ddsi_type_scc_attach_path_to_scc_locked (struct ddsi_domaingv *gv, struct ddsi_type_scc *scc, struct ddsi_type *type, struct ddsrt_hh *visited, uint32_t level, dds_return_t *ret)
 {
   assert (*ret == DDS_RETCODE_OK);
   if (type->scc == scc)
     return true;
-  if (type->scc != NULL || ddsi_type_visit_seen (visited, type))
+  if (type->scc != NULL || !ddsi_type_scc_can_include_suffix_type (type) || level > TYPE_SCC_MAX_PATH || ddsi_type_visit_seen (visited, type))
     return false;
 
   struct ddsi_type_dep tmpl, *dep = &tmpl;
@@ -942,7 +948,7 @@ static bool ddsi_type_scc_attach_path_to_scc_locked (struct ddsi_domaingv *gv, s
     if (!dep->from_definition)
       continue;
     struct ddsi_type *dep_type = ddsi_type_lookup_locked (gv, &dep->dep_type_id);
-    if (dep_type != NULL && ddsi_type_scc_attach_path_to_scc_locked (gv, scc, dep_type, visited, ret))
+    if (dep_type != NULL && ddsi_type_scc_attach_path_to_scc_locked (gv, scc, dep_type, visited, level + 1, ret))
     {
       ddsi_typeid_fini (&tmpl.src_type_id);
       return ddsi_type_scc_maybe_append_suffix_type (scc, type, ret);
@@ -954,14 +960,16 @@ static bool ddsi_type_scc_attach_path_to_scc_locked (struct ddsi_domaingv *gv, s
   return false;
 }
 
-static bool ddsi_type_scc_attach_path_to_type_locked (struct ddsi_domaingv *gv, struct ddsi_type_scc *scc, struct ddsi_type *type, struct ddsi_type *target, struct ddsrt_hh *visited, dds_return_t *ret)
+static bool ddsi_type_scc_attach_path_to_type_locked (struct ddsi_domaingv *gv, struct ddsi_type_scc *scc, struct ddsi_type *type, struct ddsi_type *target, struct ddsrt_hh *visited, uint32_t level, dds_return_t *ret)
 {
   assert (*ret == DDS_RETCODE_OK);
   if (type == target)
     return ddsi_type_scc_maybe_append_suffix_type (scc, type, ret);
   if (type->scc != NULL && type->scc != scc)
     return false;
-  if (ddsrt_avl_is_empty (&gv->typedeps) || ddsi_type_visit_seen (visited, type))
+  if (type->scc == NULL && !ddsi_type_scc_can_include_suffix_type (type))
+    return false;
+  if (level > TYPE_SCC_MAX_PATH || ddsrt_avl_is_empty (&gv->typedeps) || ddsi_type_visit_seen (visited, type))
     return false;
 
   struct ddsi_type_dep tmpl, *dep = &tmpl;
@@ -972,7 +980,7 @@ static bool ddsi_type_scc_attach_path_to_type_locked (struct ddsi_domaingv *gv, 
     if (!dep->from_definition)
       continue;
     struct ddsi_type *dep_type = ddsi_type_lookup_locked (gv, &dep->dep_type_id);
-    if (dep_type != NULL && ddsi_type_scc_attach_path_to_type_locked (gv, scc, dep_type, target, visited, ret))
+    if (dep_type != NULL && ddsi_type_scc_attach_path_to_type_locked (gv, scc, dep_type, target, visited, level + 1, ret))
     {
       ddsi_typeid_fini (&tmpl.src_type_id);
       return type->scc == scc || ddsi_type_scc_maybe_append_suffix_type (scc, type, ret);
@@ -1007,7 +1015,7 @@ static dds_return_t ddsi_type_scc_attach_reachable_suffixes_locked (struct ddsi_
       if (dep_type != NULL && dep_type->scc == NULL)
       {
         struct ddsrt_hh *visited = ddsi_type_visit_new ();
-        (void) ddsi_type_scc_attach_path_to_scc_locked (gv, scc, dep_type, visited, &ret);
+        (void) ddsi_type_scc_attach_path_to_scc_locked (gv, scc, dep_type, visited, 0, &ret);
         ddsi_type_visit_free (visited);
         if (ret != DDS_RETCODE_OK)
           break;
@@ -1029,7 +1037,7 @@ static dds_return_t ddsi_type_scc_update_for_dep_locked (struct ddsi_domaingv *g
   if (src_type->scc != NULL && dep_type->scc == NULL)
   {
     struct ddsrt_hh *visited = ddsi_type_visit_new ();
-    (void) ddsi_type_scc_attach_path_to_scc_locked (gv, src_type->scc, dep_type, visited, &ret);
+    (void) ddsi_type_scc_attach_path_to_scc_locked (gv, src_type->scc, dep_type, visited, 0, &ret);
     ddsi_type_visit_free (visited);
   }
   else if (dep_type->scc != NULL && src_type->scc == NULL)
@@ -1039,7 +1047,7 @@ static dds_return_t ddsi_type_scc_update_for_dep_locked (struct ddsi_domaingv *g
       if (dep_type->scc->types[n] == NULL)
         continue;
       struct ddsrt_hh *visited = ddsi_type_visit_new ();
-      (void) ddsi_type_scc_attach_path_to_type_locked (gv, dep_type->scc, dep_type->scc->types[n], src_type, visited, &ret);
+      (void) ddsi_type_scc_attach_path_to_type_locked (gv, dep_type->scc, dep_type->scc->types[n], src_type, visited, 0, &ret);
       ddsi_type_visit_free (visited);
     }
   }
@@ -1403,13 +1411,18 @@ static bool component_deps_resolved (struct ddsi_domaingv *gv, struct ddsi_type 
   return true;
 }
 
-static dds_return_t validate_component (struct ddsi_domaingv *gv, struct ddsi_type **members, uint32_t count, bool ready)
+/* Validates the members of a component, or a single type, recording their
+   nesting depth for when they are resolved. The verdict and the depth are
+   provisional while dependencies are missing. */
+static dds_return_t validate_component (struct ddsi_domaingv *gv, struct ddsi_type **members, uint32_t count)
 {
   for (uint32_t i = 0; i < count; i++)
   {
-    dds_return_t ret = ddsi_xt_validate_for_resolution (gv, members[i], ready);
+    uint32_t depth;
+    dds_return_t ret = ddsi_xt_validate_for_resolution (gv, members[i], &depth);
     if (ret != DDS_RETCODE_OK)
       return ret;
+    members[i]->nesting_depth = depth;
   }
   return DDS_RETCODE_OK;
 }
@@ -1428,9 +1441,7 @@ static dds_return_t update_type_state_locked (struct ddsi_domaingv *gv, struct d
   struct type_worklist deferred = { 0 };
   struct ddsrt_hh *visited = ddsi_type_visit_new ();
   type_worklist_append (&work, type);
-  /* Resolve ready components before checking those that are still partial.
-     A newly resolved hash dependency can shorten a validation path that
-     previously reached the depth limit, even if another dependency is missing. */
+  /* Resolve ready components before checking those that are still partial */
   while (type_worklist_count (&work) || type_worklist_count (&deferred))
   {
     const bool provisional = type_worklist_count (&work) == 0;
@@ -1451,7 +1462,7 @@ static dds_return_t update_type_state_locked (struct ddsi_domaingv *gv, struct d
     }
     if (ready || provisional)
     {
-      const dds_return_t ret = (root_validated && candidate == type) ? DDS_RETCODE_OK : validate_component (gv, members, count, ready);
+      const dds_return_t ret = (root_validated && candidate == type) ? DDS_RETCODE_OK : validate_component (gv, members, count);
       if (ret != DDS_RETCODE_OK && ret != DDS_RETCODE_OUT_OF_RESOURCES)
       {
         set_type_invalid (gv, candidate);
@@ -2001,11 +2012,10 @@ dds_return_t ddsi_type_add_scc_typeobjs_locked (
     assert (import_scc != NULL && !import_scc->active);
     /* Slot validation during decoding may have deferred cross-slot checks.
        Recheck the materialized component while the import can still roll back. */
-    const bool ready = component_deps_resolved (gv, import_scc->types, import_scc->n_types);
     if (type_has_unowned_cycle (gv, import_slots[0].type))
       ret = DDS_RETCODE_BAD_PARAMETER;
     else
-      ret = validate_component (gv, import_scc->types, import_scc->n_types, ready);
+      ret = validate_component (gv, import_scc->types, import_scc->n_types);
   }
   if (ret != DDS_RETCODE_OK)
   {
@@ -4024,34 +4034,35 @@ static void ddsi_type_get_gpe_matches_impl (struct ddsi_domaingv *gv, const stru
   ddsi_thread_state_asleep (ddsi_lookup_thread_state ());
 }
 
-static void ddsi_type_get_gpe_matches_r (struct ddsi_domaingv *gv, const struct ddsi_type *type, struct ddsi_generic_proxy_endpoint ***gpe_match_upd, uint32_t *n_match_upd, struct ddsrt_hh *visited)
+void ddsi_type_get_gpe_matches (struct ddsi_domaingv *gv, const struct ddsi_type *type, struct ddsi_generic_proxy_endpoint ***gpe_match_upd, uint32_t *n_match_upd)
 {
-  if (ddsi_type_visit_seen (visited, type))
-    return;
-
   /* No check for resolved state of dependencies for this type at this point: matching for
      endpoints using this type as top-level type (or dependent type, via reverse
      dependencies) will be re-tried, and missing dependencies will be requested from there.
      This should be changed so that dependencies are requested from this point, which will
      also fix type resolvind triggered by find_topic, in case an incomplete type lookup
-     response is received and additional types need to be requested. */
-  ddsi_type_get_gpe_matches_impl (gv, type, gpe_match_upd, n_match_upd);
-  struct ddsi_type_dep tmpl, *reverse_dep = &tmpl;
-  memset (&tmpl, 0, sizeof (tmpl));
-  ddsi_typeid_copy (&tmpl.dep_type_id, &type->xt.id);
-  while ((reverse_dep = ddsrt_avl_lookup_succ (&ddsi_typedeps_reverse_treedef, &gv->typedeps_reverse, reverse_dep)) && !ddsi_typeid_compare (&type->xt.id, &reverse_dep->dep_type_id))
-  {
-    struct ddsi_type *dep_src_type = ddsi_type_lookup_locked (gv, &reverse_dep->src_type_id);
-    if (dep_src_type != NULL)
-      ddsi_type_get_gpe_matches_r (gv, dep_src_type, gpe_match_upd, n_match_upd, visited);
-  }
-  ddsi_typeid_fini (&tmpl.dep_type_id);
-}
+     response is received and additional types need to be requested.
 
-void ddsi_type_get_gpe_matches (struct ddsi_domaingv *gv, const struct ddsi_type *type, struct ddsi_generic_proxy_endpoint ***gpe_match_upd, uint32_t *n_match_upd)
-{
+     The types depending on it need not be valid, nor is their number bounded,
+     so this is not recursive. */
   struct ddsrt_hh *visited = ddsi_type_visit_new ();
-  ddsi_type_get_gpe_matches_r (gv, type, gpe_match_upd, n_match_upd, visited);
+  struct type_worklist work = { 0 };
+  struct ddsi_type *t = (struct ddsi_type *) type;
+  do {
+    if (ddsi_type_visit_seen (visited, t))
+      continue;
+    ddsi_type_get_gpe_matches_impl (gv, t, gpe_match_upd, n_match_upd);
+    struct ddsi_type_dep key = { .dep_type_id = t->xt.id };
+    ddsrt_avl_iter_t it;
+    for (struct ddsi_type_dep *reverse_dep = ddsrt_avl_iter_succ_eq (&ddsi_typedeps_reverse_treedef, &gv->typedeps_reverse, &it, &key);
+         reverse_dep && !ddsi_typeid_compare (&t->xt.id, &reverse_dep->dep_type_id); reverse_dep = ddsrt_avl_iter_next (&it))
+    {
+      struct ddsi_type *dep_src_type = ddsi_type_lookup_locked (gv, &reverse_dep->src_type_id);
+      if (dep_src_type != NULL)
+        type_worklist_append (&work, dep_src_type);
+    }
+  } while ((t = type_worklist_take_first (&work)) != NULL);
+  type_worklist_free (&work);
   ddsi_type_visit_free (visited);
 }
 
@@ -4105,6 +4116,7 @@ static const char *ddsi_non_assignability_code_str (enum ddsi_non_assignability_
     case DDSI_NONASSIGN_LITERAL_NAME_DIFFERS: return "name differs for same enum literal value";
     case DDSI_NONASSIGN_CASE_MEMBER_DIFFERS: return "same label selects different members";
     case DDSI_NONASSIGN_WIDENING: return "type widening";
+    case DDSI_NONASSIGN_TOO_DEEP: return "nesting too deep";
     case DDSI_NONASSIGN_UNKNOWN: return "unknown";
   }
   return "(invalid code)";

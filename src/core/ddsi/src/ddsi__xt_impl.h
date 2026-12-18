@@ -313,6 +313,7 @@ struct ddsi_type {
   struct ddsi_type_scc *scc;
   enum ddsi_type_state state;
   bool retry_validation;                      /* validation ran out of resources; definition is retained */
+  uint32_t nesting_depth;                     /* nesting depth (DDS_MAX_TYPE_NESTING_DEPTH), set when resolved */
   struct ddsi_type *replacement;              /* canonical type replacing this dynamic construction record */
   bool freeing;                               /* set while finalizing, so recursive back-edges can be ignored */
   struct ddsi_type *free_next;                /* next in the gv's list of types to finalize or free */

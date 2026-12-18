@@ -2500,47 +2500,6 @@ CU_Theory ((bool base_first, bool equal), ddsc_typewrap, deferred_derived_extens
     ddsi_type_unref (gv, types[n]);
 }
 
-/* A struct may have up to DDS_MAX_INHERITANCE_DEPTH base types, whether the
-   type objects of a chain arrive starting at the base or at the most derived
-   one */
-CU_TheoryDataPoints (ddsc_typewrap, inheritance_depth) = {
-  CU_DataPoints (bool, false, true)
-};
-CU_Theory ((bool base_first), ddsc_typewrap, inheritance_depth, .init = typewrap_init, .fini = typewrap_fini)
-{
-  enum { NTYPES = DDS_MAX_INHERITANCE_DEPTH + 2 };
-  const ddsi_typeid_t int32_id = { .x = { ._d = DDS_XTypes_TK_INT32 } };
-  struct DDS_XTypes_TypeObject objects[NTYPES];
-  struct DDS_XTypes_CompleteStructMember members[NTYPES];
-  ddsi_typeid_t ids[NTYPES];
-  for (uint32_t n = 0; n < NTYPES; n++)
-  {
-    char name[20];
-    (void) snprintf (name, sizeof (name), "S%"PRIu32, n);
-    init_struct_typeobject (&objects[n], &members[n], name, DDS_XTypes_IS_FINAL, n, &int32_id, n > 0 ? &ids[n - 1] : NULL);
-    CU_ASSERT_EQ_FATAL (ddsi_typeobj_get_hash_id (&objects[n], &ids[n]), DDS_RETCODE_OK);
-  }
-
-  struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
-  struct ddsi_type *types[NTYPES];
-  ddsrt_mutex_lock (&gv->typelib_lock);
-  for (uint32_t n = 0; n < NTYPES; n++)
-    CU_ASSERT_EQ_FATAL (ddsi_type_ref_id_locked (gv, &types[n], &ids[n]), DDS_RETCODE_OK);
-  for (uint32_t i = 0; i < NTYPES; i++)
-  {
-    const uint32_t n = base_first ? i : NTYPES - 1 - i;
-    /* adding a type validates it if its ancestry is known, else the
-       arrival of the base validates it */
-    const bool refused = base_first && n == NTYPES - 1;
-    CU_ASSERT_EQ (ddsi_type_add_typeobj (gv, types[n], &objects[n]), refused ? DDS_RETCODE_BAD_PARAMETER : DDS_RETCODE_OK);
-  }
-  for (uint32_t n = 0; n < NTYPES; n++)
-    CU_ASSERT_EQ (types[n]->state, (n == NTYPES - 1) ? DDSI_TYPE_INVALID : DDSI_TYPE_RESOLVED);
-  ddsrt_mutex_unlock (&gv->typelib_lock);
-  for (uint32_t n = 0; n < NTYPES; n++)
-    ddsi_type_unref (gv, types[n]);
-}
-
 struct unref_type_arg {
   struct ddsi_domaingv *gv;
   struct ddsi_type *type;
@@ -2553,21 +2512,19 @@ static uint32_t unref_type_thread (void *varg)
   return 0;
 }
 
-/* A chain of nested types from a peer can be arbitrarily long, as
-   validating a type does not look into the types it contains again once
-   they are valid, and a chain of derived types that is too long is still
-   in the type library until the peer goes away. Freeing such a chain does
-   not recurse through it, and so works on a small stack.
+/* A chain of nested types from a peer that is too long is still in the
+   type library until the peer goes away. Freeing such a chain does not
+   recurse through it, and so works on a small stack.
 
-   When the base arrives first, a derived type of which the chain of base
-   types is too long is refused on arrival and does not refer to its base,
-   but when the most derived type arrives first, the whole chain is there
-   when it is refused. */
+   When the innermost type arrives first, a type that nests too deep is
+   refused on arrival and does not refer to the type it contains, but when
+   the outermost type arrives first, the whole chain is there when it is
+   refused. */
 CU_TheoryDataPoints (ddsc_typewrap, free_deep_chain) = {
   CU_DataPoints (bool, false, true, true),
   CU_DataPoints (bool, false, false, true)
 };
-CU_Theory ((bool inherit, bool derived_first), ddsc_typewrap, free_deep_chain, .init = typewrap_init, .fini = typewrap_fini)
+CU_Theory ((bool inherit, bool outer_first), ddsc_typewrap, free_deep_chain, .init = typewrap_init, .fini = typewrap_fini, .timeout = 120)
 {
   enum { NTYPES = 1000 };
   const ddsi_typeid_t int32_id = { .x = { ._d = DDS_XTypes_TK_INT32 } };
@@ -2586,26 +2543,26 @@ CU_Theory ((bool inherit, bool derived_first), ddsc_typewrap, free_deep_chain, .
   ddsrt_mutex_lock (&gv->typelib_lock);
   for (uint32_t i = 0; i < NTYPES; i++)
   {
-    const uint32_t n = derived_first ? NTYPES - 1 - i : i;
+    const uint32_t n = outer_first ? NTYPES - 1 - i : i;
     CU_ASSERT_EQ_FATAL (ddsi_type_ref_id_locked (gv, &types[n], &ids[n]), DDS_RETCODE_OK);
-    /* a derived type that arrives before its base is validated, and if
-       its chain is too long refused, only when the base arrives */
-    const bool refused_on_arrival = inherit && !derived_first && n > DDS_MAX_INHERITANCE_DEPTH;
+    /* S<n> nests n + 1 deep, one that nests too deep is refused on arrival
+       after the types it contains, else when enough of those have arrived */
+    const bool refused_on_arrival = !outer_first && n + 1 > DDS_MAX_TYPE_NESTING_DEPTH;
     CU_ASSERT_EQ_FATAL (ddsi_type_add_typeobj (gv, types[n], &objects[n]), refused_on_arrival ? DDS_RETCODE_BAD_PARAMETER : DDS_RETCODE_OK);
-    if (!derived_first && n > 0)
+    if (!outer_first && n > 0)
       ddsi_type_unref_locked (gv, types[n - 1]);
   }
   for (uint32_t n = 0; n < NTYPES; n++)
   {
-    if (!derived_first && n < NTYPES - 1)
+    if (!outer_first && n < NTYPES - 1)
       continue;
-    const bool valid = !inherit || n <= DDS_MAX_INHERITANCE_DEPTH;
+    const bool valid = n + 1 <= DDS_MAX_TYPE_NESTING_DEPTH;
     CU_ASSERT_EQ_FATAL (types[n]->state, valid ? DDSI_TYPE_RESOLVED : DDSI_TYPE_INVALID);
-    /* only a type refused on arrival does not refer to its base */
-    if (n > 0 && (derived_first || valid))
+    /* only a type refused on arrival does not refer to the one it contains */
+    if (n > 0 && (outer_first || valid))
       CU_ASSERT_EQ_FATAL (inherit ? types[n]->xt._u.structure.base_type : types[n]->xt._u.structure.members.seq[0].type, types[n - 1]);
   }
-  if (derived_first)
+  if (outer_first)
   {
     for (uint32_t n = 0; n < NTYPES - 1; n++)
       ddsi_type_unref_locked (gv, types[n]);

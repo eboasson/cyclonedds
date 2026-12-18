@@ -51,6 +51,7 @@ idlc_generate(TARGET SerdataData FILES SerdataData.idl)
 idlc_generate(TARGET PsmxDataModels FILES PsmxDataModels.idl WARNINGS no-implicit-extensibility)
 idlc_generate(TARGET CdrStreamDataTypeInfo FILES CdrStreamDataTypeInfo.idl WARNINGS no-implicit-extensibility)
 idlc_generate(TARGET Array100 FILES Array100.idl WARNINGS no-implicit-extensibility)
+idlc_generate(TARGET TypeNesting FILES TypeNesting.idl WARNINGS no-implicit-extensibility)
 idlc_generate(TARGET DynamicData FILES DynamicData.idl WARNINGS no-implicit-extensibility)
 idlc_generate(TARGET SertypeData FILES SertypeData.idl)
 if(ENABLE_TYPELIB)
@@ -211,6 +212,7 @@ if(ENABLE_TYPELIB)
     "typewrap_common.c"
     "typewrap_common.h"
     "typewrap_validation.c"
+    "type_nesting.c"
     "typewrap_tryconstruct.c"
     "typewrap_keys.c"
     "typewrap_unions.c"
@@ -325,6 +327,7 @@ target_link_libraries(cunit_ddsc PRIVATE
   psmx_dummy_v0
   DynamicData
   Array100
+  TypeNesting
   CdrStreamKeySize
   CdrStreamKeyExt
   CdrStreamKeyFlags
