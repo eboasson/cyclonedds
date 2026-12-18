@@ -1086,6 +1086,26 @@ static inline bool op_datafree_any (uint32_t insn, uint32_t xcdr_version, enum c
   return (insn & DDS_OP_PRIVATE_FLAGS_DATAFREE) != 0 && op_datafree (insn, xcdr_version, cdr_kind);
 }
 
+/* Whether the member with instruction INSN has nothing in memory and
+   nothing in the serialized form of this kind and version */
+static inline bool member_datafree (uint32_t insn, uint32_t xcdr_version, enum cdr_data_kind cdr_kind)
+{
+  switch (DDS_OP_TYPE (insn))
+  {
+    case DDS_SOP_VAL_EXT:
+      return op_datafree (insn, xcdr_version, cdr_kind);
+    case DDS_SOP_VAL_ARR:
+      /* An array of aggregates has a DHEADER in XCDR2, also in a key hash,
+         and an optional one has a member header or presence flag. The
+         flags describe the elements, and they have another meaning for an
+         array of primitives. */
+      return xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_1 && cdr_kind != CDR_KIND_KEYHASH && !op_type_optional (insn) &&
+             type_has_subtype_or_members (DDS_OP_SUBTYPE (insn)) && op_datafree (insn, xcdr_version, cdr_kind);
+    default:
+      return false;
+  }
+}
+
 /* Same, for operations on memory only */
 static inline bool op_datafree_in_memory (uint32_t insn)
 {
@@ -7517,7 +7537,9 @@ static enum dds_stream_normalize_result stream_normalize_delimited_members (cons
   uint32_t insn;
   while ((insn = **ops) != DDS_OP_RTS)
   {
-    if (st->cdr_kind == CDR_KIND_DATA && *off == st->size)
+    /* A data-free member has no bytes, so that a writer that sends it can
+       have stopped here just as well (see normalize_member_value) */
+    if (st->cdr_kind == CDR_KIND_DATA && *off == st->size && !(DDS_OP (insn) == DDS_OP_ADR && member_datafree (insn, st->xcdr_version, st->cdr_kind)))
     {
       const bool prevent_widening = (st->normalize_flags & DDS_STREAM_NORMALIZE_FLAG_PREVENT_TYPE_WIDENING) != 0;
       if (end == NULL && !appendable_required_tail (dlc, *ops, st->outside_key, prevent_widening, &required_end, &end))

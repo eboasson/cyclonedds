@@ -1006,6 +1006,11 @@ Noteworthy bug fixes:
   peer could choose such a type. Descriptor initialization now marks
   these values in its copy of the instructions and the serializer skips
   them.
+* A reader with ``DISALLOW_TYPE_COERCION`` no longer drops samples of an
+  appendable type ending in an empty struct, or a struct of nothing but
+  empty structs. That member has no bytes in the serialized form, and
+  validation took its absence for a writer of an older version of the
+  type, which such a reader refuses.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------
