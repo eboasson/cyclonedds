@@ -281,3 +281,43 @@ CU_Test(ddsrt_thread, attribute)
   CU_ASSERT_EQ (attr.schedPriority, 0);
   CU_ASSERT_EQ (attr.stackSize, 0);
 }
+
+/* The default stack size is known, except on Windows */
+CU_Test(ddsrt_thread, default_stack_size)
+{
+  const uint32_t size = ddsrt_thread_default_stack_size ();
+#if defined(_WIN32)
+  CU_ASSERT_EQ (size, 0);
+#else
+  CU_ASSERT_GT (size, 0);
+#endif
+}
+
+/* There is a minimum stack size, except on Windows and the RTOS platforms,
+   and a thread created with it has at least that much */
+static uint32_t min_stack_size_thread (void *arg)
+{
+  (void) arg;
+  volatile char buf[256 * 1024];
+  buf[0] = 1;
+  buf[sizeof (buf) - 1] = 1;
+  return (uint32_t) (buf[0] + buf[sizeof (buf) - 1]);
+}
+
+CU_Test(ddsrt_thread, min_stack_size)
+{
+  const uint32_t size = ddsrt_thread_min_stack_size ();
+#if defined(_WIN32) || defined(__ZEPHYR__) || DDSRT_WITH_FREERTOS
+  CU_ASSERT_EQ (size, 0);
+#else
+  CU_ASSERT_GEQ (size, 1024u * 1024u);
+  ddsrt_threadattr_t attr;
+  ddsrt_threadattr_init (&attr);
+  attr.stackSize = size;
+  ddsrt_thread_t thr;
+  CU_ASSERT_EQ_FATAL (ddsrt_thread_create (&thr, "min_stack_size", &attr, min_stack_size_thread, NULL), DDS_RETCODE_OK);
+  uint32_t res;
+  CU_ASSERT_EQ (ddsrt_thread_join (thr, &res), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (res, 2);
+#endif
+}

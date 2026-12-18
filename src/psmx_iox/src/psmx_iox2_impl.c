@@ -568,6 +568,12 @@ static dds_return_t add_reader_to_part_topic (psmx_iox2_partition_topic_t *part_
 #endif
     ddsrt_threadattr_t tattr;
     ddsrt_threadattr_init (&tattr);
+    /* The listener thread stores the samples, validating or normalizing
+       them, and runs the application's listeners, as Cyclone's own threads
+       do: it gets the same minimum stack size */
+    const uint32_t min_stack_size = ddsrt_thread_min_stack_size ();
+    if (ddsrt_thread_default_stack_size () < min_stack_size)
+      tattr.stackSize = min_stack_size;
     //sched_info_transfer (part_topic->parent->parent->sched_info, &tattr);
     char thread_name[64];
     snprintf (thread_name, sizeof (thread_name), "%s_listener_thread", part_topic->iox2_topic_name);

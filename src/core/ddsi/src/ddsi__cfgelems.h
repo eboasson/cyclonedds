@@ -1061,8 +1061,10 @@ static struct cfgelem thread_properties_cfgelems[] = {
     FUNCTIONS(0, uf_maybe_memsize, 0, pf_maybe_memsize),
     DESCRIPTION(
       "<p>This element configures the stack size for this thread. The "
-      "default value <i>default</i> leaves the stack size at the operating "
-      "system default.</p>"),
+      "default value <i>default</i> gives it the operating system default, "
+      "but at least 1 MiB (8 MiB in builds with AddressSanitizer or "
+      "UndefinedBehaviorSanitizer), except on Windows, Zephyr and FreeRTOS, "
+      "where it is the operating system default.</p>"),
     UNIT("maybe_memsize")),
   END_MARKER
 };

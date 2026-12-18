@@ -125,6 +125,23 @@ os_startRoutineWrapper(
   return resultValue;
 }
 
+uint32_t
+ddsrt_thread_default_stack_size(void)
+{
+  /* The default is the stack reserve in the header of the executable, which
+     this does not look up */
+  return 0;
+}
+
+/* The stack size given when creating a thread is memory committed for it
+   rather than reserved: the reserve, 1 MiB unless the executable says
+   otherwise, already is the minimum */
+uint32_t
+ddsrt_thread_min_stack_size(void)
+{
+  return 0;
+}
+
 #if defined UNDER_RTSS
 
 dds_return_t

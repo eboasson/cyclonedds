@@ -116,6 +116,26 @@ ddsrt_thread_create(
 ddsrt_nonnull((1,2,3,4));
 
 /**
+ * @brief Get the stack size of a thread created without specifying one.
+ *
+ * @returns The size in bytes, or 0 if it is not known.
+ */
+DDS_EXPORT uint32_t
+ddsrt_thread_default_stack_size(void);
+
+/**
+ * @brief Get the minimum stack size of Cyclone's own threads.
+ *
+ * Unless configured otherwise, the threads of Cyclone, and other threads that
+ * store samples or run listeners, get at least this much stack, if the default
+ * (ddsrt_thread_default_stack_size) is less.
+ *
+ * @returns The size in bytes, or 0 if there is no minimum on the platform.
+ */
+DDS_EXPORT uint32_t
+ddsrt_thread_min_stack_size(void);
+
+/**
  * @brief Retrieve integer representation of the given thread id.
  *
  * @returns The integer representation of the current thread.

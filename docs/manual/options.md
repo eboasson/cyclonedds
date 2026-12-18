@@ -2107,7 +2107,7 @@ The default value is: `default`
 ##### //CycloneDDS/Domain/Threads/Thread/StackSize
 Number-with-unit
 
-This element configures the stack size for this thread. The default value default leaves the stack size at the operating system default.
+This element configures the stack size for this thread. The default value default gives it the operating system default, but at least 1 MiB (8 MiB in builds with AddressSanitizer or UndefinedBehaviorSanitizer), except on Windows, Zephyr and FreeRTOS, where it is the operating system default.
 
 An amount of memory or the keyword 'default'. The unit must be specified explicitly. Recognised units: B (bytes), kB & KiB (2^10 bytes), MB & MiB (2^20 bytes), GB & GiB (2^30 bytes).
 
@@ -2233,7 +2233,7 @@ The categorisation of tracing output is incomplete and hence most of the verbosi
 The default value is: `none`
 <!--- generated from ddsi_config.h[9366bedbc147fc4413bef40ea9079c1a18a9ecf8] -->
 <!--- generated from ddsi_config.c[561f28a72b35f808c3c40c4474ad25d0cf06d532] -->
-<!--- generated from ddsi__cfgelems.h[4c73fb6e3413981ade6084f094d2015538309645] -->
+<!--- generated from ddsi__cfgelems.h[846ed804c3ef75addf6eeeca1afa35e930fb46cf] -->
 <!--- generated from cfgunits.h[05f093223fce107d24dd157ebaafa351dc9df752] -->
 <!--- generated from _confgen.h[0d0c4ad56ed540c14cf95528b997a82c698df662] -->
 <!--- generated from _confgen.c[f0cb14b75abca03c52b29273a2ef42ec1cf6f46d] -->

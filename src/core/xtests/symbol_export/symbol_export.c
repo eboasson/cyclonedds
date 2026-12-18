@@ -1004,6 +1004,8 @@ int main (int argc, char **argv)
   ddsrt_thread_t t;
   ddsrt_threadattr_init (ptr);
   ddsrt_thread_create (&t, ptr, ptr, ptr, ptr);
+  ddsrt_thread_default_stack_size ();
+  ddsrt_thread_min_stack_size ();
   ddsrt_gettid ();
   ddsrt_gettid_for_thread (t);
   ddsrt_thread_self ();

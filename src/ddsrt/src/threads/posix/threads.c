@@ -25,6 +25,7 @@
 #include <limits.h>
 
 #include "threads_priv.h"
+#include "dds/ddsrt/attributes.h"
 #include "dds/ddsrt/heap.h"
 #include "dds/ddsrt/log.h"
 #include "dds/ddsrt/string.h"
@@ -251,6 +252,42 @@ static int currThrIdx = 0;
 K_THREAD_STACK_ARRAY_DEFINE(zephyr_stacks, CYCLONEDDS_THREAD_COUNT, CYCLONEDDS_THREAD_STACK_SIZE);
 
 #endif
+
+uint32_t
+ddsrt_thread_default_stack_size (void)
+{
+#if defined(__ZEPHYR__)
+  return CYCLONEDDS_THREAD_STACK_SIZE;
+#else
+  pthread_attr_t pattr;
+  size_t size;
+  if (pthread_attr_init (&pattr) != 0)
+    return 0;
+  if (pthread_attr_getstacksize (&pattr, &size) != 0)
+    size = 0;
+  (void) pthread_attr_destroy (&pattr);
+  return (size > UINT32_MAX) ? UINT32_MAX : (uint32_t) size;
+#endif
+}
+
+/* Handling a type that nests as deep as allowed (DDS_MAX_TYPE_NESTING_DEPTH)
+   takes up to about 350 KiB, too much for the default of some platforms, such
+   as musl's 128 KiB, and close to the 512 KiB macOS gives threads other than
+   the main thread. AddressSanitizer makes stack frames several times larger,
+   and so does UndefinedBehaviorSanitizer in a build without optimization.
+   On Zephyr the stacks are sized in the configuration, and there is no
+   minimum. */
+uint32_t
+ddsrt_thread_min_stack_size (void)
+{
+#if defined(__ZEPHYR__)
+  return 0;
+#elif ddsrt_has_feature_address_sanitizer || ddsrt_has_feature_undefined_behavior_sanitizer
+  return 8u * 1024u * 1024u;
+#else
+  return 1024u * 1024u;
+#endif
+}
 
 dds_return_t
 ddsrt_thread_create (

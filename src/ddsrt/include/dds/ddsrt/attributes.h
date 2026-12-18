@@ -140,10 +140,24 @@
 # define ddsrt_attribute_no_sanitize(params)
 #endif
 
+#if defined(__SANITIZE_ADDRESS__)
+# define ddsrt_has_feature_address_sanitizer 1
+#elif defined(__has_feature)
+# define ddsrt_has_feature_address_sanitizer __has_feature(address_sanitizer)
+#else
+# define ddsrt_has_feature_address_sanitizer 0
+#endif
+
 #if defined(__has_feature)
 # define ddsrt_has_feature_thread_sanitizer __has_feature(thread_sanitizer)
 #else
 # define ddsrt_has_feature_thread_sanitizer 0
+#endif
+
+#if defined(__has_feature)
+# define ddsrt_has_feature_undefined_behavior_sanitizer __has_feature(undefined_behavior_sanitizer)
+#else
+# define ddsrt_has_feature_undefined_behavior_sanitizer 0
 #endif
 
 #endif /* DDSRT_ATTRIBUTES_H */

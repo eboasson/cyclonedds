@@ -346,6 +346,19 @@ thread_start_routine(void *arg)
    the user to change it on a per-thread basis at runtime. */
 #define MIN_STACK_SIZE ((uint16_t)(configMINIMAL_STACK_SIZE * WORD_SIZE))
 
+uint32_t
+ddsrt_thread_default_stack_size(void)
+{
+  return MIN_STACK_SIZE;
+}
+
+/* The stacks are sized in the configuration, and there is no minimum */
+uint32_t
+ddsrt_thread_min_stack_size(void)
+{
+  return 0;
+}
+
 dds_return_t
 ddsrt_thread_create(
   ddsrt_thread_t *thread,

@@ -1033,6 +1033,16 @@ Noteworthy bug fixes:
   that deep, in whatever order the instructions of the nested types are.
   Initializing the descriptor followed the nesting recursively, so a
   malformed descriptor could exhaust the stack.
+* Cyclone's own threads get at least 1 MiB of stack, and 8 MiB in
+  builds with AddressSanitizer or UndefinedBehaviorSanitizer, unless their
+  stack size is configured or the default of the platform is larger,
+  except on Windows, where the default reserve is 1 MiB already, and on
+  Zephyr and FreeRTOS. Handling a type from a peer that nests as deep as
+  allowed takes up to about 350 KiB, more than the 128 KiB that musl gives
+  threads, and with AddressSanitizer, which makes stack frames several
+  times larger, more than the 512 KiB of macOS, where it overflowed the
+  stack. UndefinedBehaviorSanitizer makes the stack frames of a debug build
+  several times larger as well.
 * Freeing a type in the type library no longer recurses through the
   types it depends on. Types from a peer are added before validation, and
   a chain of nested types need not even be invalid, so a peer could make

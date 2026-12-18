@@ -331,6 +331,12 @@ static dds_return_t create_thread_int (struct ddsi_thread_state **ts1_out, const
   thrst->f = f;
   thrst->f_arg = arg;
   ddsrt_threadattr_init (&tattr);
+  /* Unless configured otherwise, Cyclone's own threads get at least the
+     minimum stack size (see ddsrt_thread_min_stack_size), only ever more
+     than the default, and if the default is unknown */
+  const uint32_t min_stack_size = ddsrt_thread_min_stack_size ();
+  if (ddsrt_thread_default_stack_size () < min_stack_size)
+    tattr.stackSize = min_stack_size;
   if (tprops != NULL)
   {
     if (!tprops->schedule_priority.isdefault)

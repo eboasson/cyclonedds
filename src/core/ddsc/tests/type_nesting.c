@@ -53,6 +53,28 @@ static void type_nesting_fini (void)
     CU_ASSERT_EQ (dds_delete (domains[d]), DDS_RETCODE_OK);
 }
 
+/* Two domains that are peers of each other */
+#define DDS_CONFIG_PEERS "<Discovery><ExternalDomainId>0</ExternalDomainId><EnableTopicDiscoveryEndpoints>true</EnableTopicDiscoveryEndpoints><Tag>ddsc_type_nesting_peers_${CYCLONEDDS_PID}</Tag></Discovery>"
+
+static void type_nesting_peers_init (void)
+{
+  for (dds_domainid_t d = 0; d < 2; d++)
+  {
+    char *config = test_config_from_env (DDS_CONFIG_PEERS, d);
+    domains[d] = dds_create_domain (d, config);
+    ddsrt_free (config);
+    CU_ASSERT_GEQ_FATAL (domains[d], 0);
+    participants[d] = dds_create_participant (d, NULL, NULL);
+    CU_ASSERT_GEQ_FATAL (participants[d], 0);
+  }
+}
+
+static void type_nesting_peers_fini (void)
+{
+  for (int d = 0; d < 2; d++)
+    CU_ASSERT_EQ (dds_delete (domains[d]), DDS_RETCODE_OK);
+}
+
 enum nesting_kind {
   NK_MEMBER,     /* struct with a member of the previous type */
   NK_INHERIT,    /* struct deriving from the previous one */
@@ -469,6 +491,146 @@ CU_Theory ((enum nesting_kind kind), ddsc_type_nesting, entry_points, .init = ty
 
   free_type_meta (wrapped_ti, wrapped_tm);
   free_type_meta (ti, tm);
+  dds_free_typeinfo (type_info);
+  dds_dynamic_type_unref (&type);
+}
+
+/* Makes the zero-initialized sample DATA of the type with instructions OPS,
+   as the type builder generates them for the types of dyn_chain, nest as
+   deep as the type does: every sequence gets an element and every union the
+   first case, a sequence of the recursive types only while LEVELS allows,
+   counting each element as a level */
+static void fill_nesting (char *data, const uint32_t *ops, uint32_t *levels)
+{
+  while (*ops != DDS_OP_RTS)
+  {
+    const uint32_t insn = *ops;
+    switch (DDS_OP (insn))
+    {
+      case DDS_OP_JSR:
+        fill_nesting (data, ops + DDS_OP_JUMP (insn), levels);
+        ops++;
+        break;
+      case DDS_OP_ADR:
+        switch (DDS_OP_TYPE (insn))
+        {
+          case DDS_OP_VAL_4BY:
+            ops += 2;
+            break;
+          case DDS_OP_VAL_EXT:
+            CU_ASSERT_FATAL (!(insn & DDS_OP_FLAG_EXT));
+            fill_nesting (data + ops[1], ops + DDS_OP_ADR_JSR (ops[2]), levels);
+            ops += 3;
+            break;
+          case DDS_OP_VAL_SEQ: {
+            dds_sequence_t *seq = (dds_sequence_t *) (data + ops[1]);
+            const bool aggregate = DDS_OP_SUBTYPE (insn) != DDS_OP_VAL_4BY;
+            const uint32_t elem_size = aggregate ? ops[2] : 4;
+            if (!aggregate || *levels > 0)
+            {
+              seq->_buffer = ddsrt_calloc (1, elem_size);
+              seq->_length = seq->_maximum = 1;
+              seq->_release = true;
+              if (aggregate)
+              {
+                (*levels)--;
+                fill_nesting ((char *) seq->_buffer, ops + DDS_OP_ADR_JSR (ops[3]), levels);
+              }
+            }
+            ops += aggregate ? DDS_OP_ADR_JMP (ops[3]) : 2;
+            break;
+          }
+          case DDS_OP_VAL_ARR:
+            CU_ASSERT_EQ_FATAL (ops[2], 1);
+            if (DDS_OP_SUBTYPE (insn) == DDS_OP_VAL_4BY)
+              ops += 3;
+            else
+            {
+              fill_nesting (data + ops[1], ops + DDS_OP_ADR_JSR (ops[3]), levels);
+              ops += DDS_OP_ADR_JMP (ops[3]);
+            }
+            break;
+          case DDS_OP_VAL_UNI: {
+            const uint32_t *jeq = ops + DDS_OP_ADR_JSR (ops[3]);
+            CU_ASSERT_FATAL (ops[2] >= 1 && DDS_OP (jeq[0]) == DDS_OP_JEQ4);
+            *(int32_t *) (data + ops[1]) = (int32_t) jeq[1];
+            if (DDS_JEQ_TYPE (jeq[0]) != DDS_OP_VAL_4BY)
+              fill_nesting (data + jeq[2], jeq + DDS_OP_ADR_JSR (jeq[0]), levels);
+            ops += DDS_OP_ADR_JMP (ops[3]);
+            break;
+          }
+          default:
+            CU_FAIL_FATAL ("unexpected instruction");
+        }
+        break;
+      default:
+        CU_FAIL_FATAL ("unexpected instruction");
+    }
+  }
+}
+
+static void wait_for_status (dds_entity_t entity, uint32_t status)
+{
+  CU_ASSERT_EQ_FATAL (dds_set_status_mask (entity, status), DDS_RETCODE_OK);
+  const dds_entity_t ws = dds_create_waitset (DDS_CYCLONEDDS_HANDLE);
+  CU_ASSERT_GT_FATAL (ws, 0);
+  CU_ASSERT_EQ_FATAL (dds_waitset_attach (ws, entity, 0), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_waitset_wait (ws, NULL, 0, DDS_SECS (10)), 1);
+  CU_ASSERT_EQ (dds_delete (ws), DDS_RETCODE_OK);
+}
+
+/* A type as deep as possible also works between peers, where Cyclone's own
+   threads, with their default stack size, handle looking up the type,
+   validating the type objects and the samples */
+CU_TheoryDataPoints (ddsc_type_nesting, peers) = {
+  CU_DataPoints (enum nesting_kind, NK_MEMBER, NK_INHERIT, NK_UNION_CASE, NK_UNION_DISC, NK_SEQUENCE, NK_ARRAY, NK_RECURSIVE, NK_PLAIN_SEQUENCE, NK_PLAIN_ARRAY)
+};
+CU_Theory ((enum nesting_kind kind), ddsc_type_nesting, peers, .init = type_nesting_peers_init, .fini = type_nesting_peers_fini, .timeout = 60)
+{
+  dds_dynamic_type_t type = dyn_chain (kind, MAX_DEPTH);
+  dds_typeinfo_t *type_info;
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_register (&type, &type_info), DDS_RETCODE_OK);
+  dds_topic_descriptor_t *desc;
+  CU_ASSERT_EQ_FATAL (dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, participants[0], type_info, 0, &desc), DDS_RETCODE_OK);
+  char topic_name[100];
+  create_unique_topic_name ("ddsc_type_nesting_peers", topic_name, sizeof (topic_name));
+  const dds_entity_t wr_topic = dds_create_topic (participants[0], desc, topic_name, NULL, NULL);
+  CU_ASSERT_GT_FATAL (wr_topic, 0);
+  dds_qos_t *qos = dds_create_qos ();
+  dds_qset_reliability (qos, DDS_RELIABILITY_RELIABLE, DDS_INFINITY);
+  const dds_entity_t wr = dds_create_writer (participants[0], wr_topic, qos, NULL);
+  CU_ASSERT_GT_FATAL (wr, 0);
+
+  /* the type objects come from the peer */
+  const dds_entity_t rd_topic = dds_find_topic (DDS_FIND_SCOPE_GLOBAL, participants[1], topic_name, NULL, DDS_SECS (10));
+  CU_ASSERT_GT_FATAL (rd_topic, 0);
+  struct ddsi_type *rd_type = lookup_complete (get_domaingv (participants[1]), type_info);
+  CU_ASSERT_NEQ_FATAL (rd_type, NULL);
+  CU_ASSERT_EQ (rd_type->state, DDSI_TYPE_RESOLVED);
+  CU_ASSERT_EQ (rd_type->nesting_depth, MAX_DEPTH);
+  const dds_entity_t rd = dds_create_reader (participants[1], rd_topic, qos, NULL);
+  CU_ASSERT_GT_FATAL (rd, 0);
+  dds_delete_qos (qos);
+  sync_reader_writer (participants[1], rd, participants[0], wr);
+
+  /* as is a sample that nests as deep as the type, and for the recursive
+     type as deep as its samples may: the top-level struct and 101 nested
+     ones */
+  void *sample = ddsrt_calloc (1, desc->m_size);
+  uint32_t levels = MAX_DEPTH + 1;
+  fill_nesting (sample, desc->m_ops, &levels);
+  if (kind == NK_RECURSIVE)
+    CU_ASSERT_EQ (levels, 0);
+  CU_ASSERT_EQ_FATAL (dds_write (wr, sample), DDS_RETCODE_OK);
+  dds_sample_free (sample, desc, DDS_FREE_ALL);
+  wait_for_status (rd, DDS_DATA_AVAILABLE_STATUS);
+  void *ptrs[1] = { NULL };
+  dds_sample_info_t si;
+  CU_ASSERT_EQ (dds_take (rd, ptrs, &si, 1, 1), 1);
+  CU_ASSERT (si.valid_data);
+  CU_ASSERT_EQ (dds_return_loan (rd, ptrs, 1), DDS_RETCODE_OK);
+
+  dds_delete_topic_descriptor (desc);
   dds_free_typeinfo (type_info);
   dds_dynamic_type_unref (&type);
 }
