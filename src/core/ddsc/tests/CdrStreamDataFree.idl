@@ -1,0 +1,49 @@
+// Copyright(c) 2026 ZettaScale Technology and others
+//
+// This program and the accompanying materials are made available under the
+// terms of the Eclipse Public License v. 2.0 which is available at
+// http://www.eclipse.org/legal/epl-2.0, or the Eclipse Distribution License
+// v. 1.0 which is available at
+// http://www.eclipse.org/org/documents/edl-v10.php.
+//
+// SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
+
+// Structs without data: Lk and Ak have 2^k leaves, each an empty struct,
+// and the T types use them in various ways. Arrays and sequences of empty
+// structs and empty base types have no C mapping, the tests build these
+// with the dynamic type API.
+module CdrStreamDataFree {
+  @final struct L0 { };
+  @final struct L1 { L0 a; L0 b; };
+  @final struct L2 { L1 a; L1 b; };
+  @final struct L3 { L2 a; L2 b; };
+  @final struct L4 { L3 a; L3 b; };
+  @final struct L5 { L4 a; L4 b; };
+  @final struct L6 { L5 a; L5 b; };
+  @final struct L7 { L6 a; L6 b; };
+  @final struct L8 { L7 a; L7 b; };
+  @final struct L9 { L8 a; L8 b; };
+  @final struct L10 { L9 a; L9 b; };
+  @appendable struct A0 { };
+  @appendable struct A1 { A0 a; A0 b; };
+  @appendable struct A2 { A1 a; A1 b; };
+  @appendable struct A3 { A2 a; A2 b; };
+  @appendable struct A4 { A3 a; A3 b; };
+  @appendable struct A5 { A4 a; A4 b; };
+  @appendable struct A6 { A5 a; A5 b; };
+  @appendable struct A7 { A6 a; A6 b; };
+  @appendable struct A8 { A7 a; A7 b; };
+  @appendable struct A9 { A8 a; A8 b; };
+  @appendable struct A10 { A9 a; A9 b; };
+  @final union U switch (int8) { case 1: L10 l; case 2: int32 i; };
+  @final struct TF { int32 v; L10 m; int16 w; };
+  @appendable struct TP { int32 v; L10 m; int16 w; };
+  @mutable struct TM { int32 v; L10 m; int16 w; };
+  @final struct TK { @key int32 v; @key L10 m; int16 w; };
+  @appendable struct TKA { @key int32 v; @key A4 m; int16 w; };
+  @final struct TO { int32 v; @optional L10 m; int16 w; };
+  @final struct TE { int32 v; @external L10 m; int16 w; };
+  @appendable struct TPA { int32 v; A10 m; int16 w; };
+  @appendable struct TPT { int32 v; L10 m; };
+  @final struct TU { int32 v; U m; int16 w; };
+};

@@ -18,6 +18,7 @@
 #include "dds/ddsc/dds_opcodes.h"
 
 #include "dyntypelib.h"
+#include "dds__cdrstream.h"
 
 static const char *opcode_name (uint32_t op)
 {
@@ -79,11 +80,50 @@ static void print_one_flag (bool *need_sep, const char *name)
   printf ("%s", name);
 }
 
-static void print_common_flags (uint32_t insn, bool is_union_adr)
+/* The data-free flags of descriptor initialization reuse bits that have
+   no meaning on a member of struct type or a collection of aggregates (see
+   dds__cdrstream.h). A topic descriptor never contains them. */
+static bool has_datafree_flags (uint32_t insn)
+{
+  switch (DDS_OP_TYPE (insn))
+  {
+    case DDS_SOP_VAL_EXT:
+      return true;
+    case DDS_SOP_VAL_ARR: case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ:
+      switch (DDS_OP_SUBTYPE (insn))
+      {
+        case DDS_SOP_VAL_STU: case DDS_SOP_VAL_UNI: case DDS_SOP_VAL_ARR: case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ:
+          return true;
+        default:
+          return false;
+      }
+    default:
+      return false;
+  }
+}
+
+static void print_datafree_flags (bool *need_sep, uint32_t insn)
+{
+  if (insn & DDS_OP_PRIVATE_FLAG_DATAFREE)
+    print_one_flag (need_sep, "DATAFREE");
+  if (insn & DDS_OP_PRIVATE_FLAG_DATAFREE_XCDR1)
+    print_one_flag (need_sep, "DATAFREE_XCDR1");
+  if (insn & DDS_OP_PRIVATE_FLAG_DATAFREE_XCDR2)
+    print_one_flag (need_sep, "DATAFREE_XCDR2");
+  if (insn & DDS_OP_PRIVATE_FLAG_DATAFREE_KEYHASH)
+    print_one_flag (need_sep, "DATAFREE_KEYHASH");
+}
+
+static void print_common_flags (uint32_t insn, bool is_union_adr, bool datafree)
 {
   bool need_sep = false;
-  const uint32_t flags = DDS_OP_FLAGS (insn);
   printf (" flags={");
+  if (datafree)
+  {
+    print_datafree_flags (&need_sep, insn);
+    insn &= ~(uint32_t) DDS_OP_PRIVATE_FLAGS_DATAFREE;
+  }
+  const uint32_t flags = DDS_OP_FLAGS (insn);
   if (insn & DDS_OP_FLAG_EXT)
     print_one_flag (&need_sep, "EXT");
   if (insn & DDS_OP_FLAG_TYPE_TC_DEF)
@@ -358,7 +398,7 @@ static void print_adr (const uint32_t *ops, uint32_t idx)
   printf ("/%s", typecode_name (type));
   if (type == DDS_SOP_VAL_SEQ || type == DDS_SOP_VAL_BSQ || type == DDS_SOP_VAL_ARR || type == DDS_SOP_VAL_UNI)
     printf ("/%s", typecode_name (subtype));
-  print_common_flags (insn, type == DDS_SOP_VAL_UNI);
+  print_common_flags (insn, type == DDS_SOP_VAL_UNI, has_datafree_flags (insn));
 
   switch (type)
   {
@@ -483,7 +523,7 @@ static void print_decoded_op (const uint32_t *ops, uint32_t nops, uint32_t idx, 
       printf ("/%s", typecode_name (type));
       if (is_default_case)
         printf (" default");
-      print_common_flags (has_case_insn ? insn & ~((uint32_t) DDS_OP_JMP_MASK) : insn, false);
+      print_common_flags (has_case_insn ? insn & ~((uint32_t) DDS_OP_JMP_MASK) : insn, false, false);
       if (has_case_insn && DDS_OP_JUMP (insn) != 0)
       {
         printf (" case-insn=");

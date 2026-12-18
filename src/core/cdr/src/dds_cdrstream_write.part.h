@@ -381,7 +381,7 @@ static const uint32_t *dds_stream_write_seqBO (RESTRICT_OSTREAM_T *os, const str
         const uint32_t jmp = DDS_OP_ADR_JMP (ops[3 + bound_op]);
         uint32_t const * const jsr_ops = ops + DDS_OP_ADR_JSR (ops[3 + bound_op]);
         ops += (jmp ? jmp : (4 + bound_op)); /* FIXME: why would jmp be 0? */
-        if (*jsr_ops == DDS_OP_RTS)
+        if (*jsr_ops == DDS_OP_RTS || op_datafree (insn, xcdrv, cdr_kind))
           break;
         const char *ptr = (const char *) seq->_buffer;
         for (uint32_t i = 0; i < num; i++)
@@ -486,9 +486,10 @@ static const uint32_t *dds_stream_write_arrBO (RESTRICT_OSTREAM_T *os, const str
       const uint32_t * jsr_ops = ops + DDS_OP_ADR_JSR (ops[3]);
       const uint32_t jmp = DDS_OP_ADR_JMP (ops[3]);
       const uint32_t elem_size = ops[4];
-      for (uint32_t i = 0; i < num; i++)
-        if (!dds_stream_write_implBO (os, allocator, mid_table, addr + i * elem_size, jsr_ops, key_scope_for_type (subtype), cdr_kind))
-          return NULL;
+      if (!op_datafree (insn, xcdrv, cdr_kind))
+        for (uint32_t i = 0; i < num; i++)
+          if (!dds_stream_write_implBO (os, allocator, mid_table, addr + i * elem_size, jsr_ops, key_scope_for_type (subtype), cdr_kind))
+            return NULL;
       ops += (jmp ? jmp : 5);
       break;
     }
@@ -866,6 +867,11 @@ static const uint32_t *dds_stream_write_adrBO (uint32_t insn, RESTRICT_OSTREAM_T
     case DDS_SOP_VAL_EXT: {
       const uint32_t *jsr_ops = ops + DDS_OP_ADR_JSR (ops[2]);
       const uint32_t jmp = DDS_OP_ADR_JMP (ops[2]);
+      if (op_datafree (insn, os->x.m_xcdr_version, cdr_kind))
+      {
+        ops += jmp ? jmp : 3;
+        break;
+      }
 
       /* skip DLC instruction for base type, so that the DHEADER is not
           serialized for base types */

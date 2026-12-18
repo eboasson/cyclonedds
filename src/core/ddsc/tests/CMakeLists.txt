@@ -44,6 +44,7 @@ idlc_generate(TARGET CdrStreamTryconstruct FILES CdrStreamTryconstruct.idl WARNI
 idlc_generate(TARGET CdrStreamSignedUnion FILES CdrStreamSignedUnion.idl)
 idlc_generate(TARGET CdrStreamUnionCase FILES CdrStreamUnionCase.idl)
 idlc_generate(TARGET CdrStreamNestedArrays FILES CdrStreamNestedArrays.idl)
+idlc_generate(TARGET CdrStreamDataFree FILES CdrStreamDataFree.idl)
 idlc_generate(TARGET TypeBuilderLegacyArrays FILES TypeBuilderLegacyArrays.idl FEATURES legacy-flat-typedef-arrays WARNINGS no-trim-typedef-array)
 idlc_generate(TARGET SerdataData FILES SerdataData.idl)
 idlc_generate(TARGET PsmxDataModels FILES PsmxDataModels.idl WARNINGS no-implicit-extensibility)
@@ -201,6 +202,7 @@ if(ENABLE_TYPELIB)
     "data_representation.c"
     "typebuilder.c"
     "cdrstream_wide.c"
+    "cdrstream_datafree.c"
     "derived_keys.c"
     "dynamic_type.c"
     "typewrap.c"
@@ -313,6 +315,7 @@ target_link_libraries(cunit_ddsc PRIVATE
   CdrStreamSignedUnion
   CdrStreamUnionCase
   CdrStreamNestedArrays
+  CdrStreamDataFree
   TypeBuilderLegacyArrays
   PsmxDataModels
   psmx_dummy

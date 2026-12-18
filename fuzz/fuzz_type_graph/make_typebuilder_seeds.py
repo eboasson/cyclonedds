@@ -678,6 +678,27 @@ def external_array_member():
     return seed(types, 1, [sample(1), sample(2)])
 
 
+def shared_empty_structs():
+    # struct L0 {}; struct Lk { L(k-1) a, b; } for k = 1..6;
+    # @appendable struct A0 {}; @appendable struct A1 { A0 a, b; };
+    # struct { @key long k; L6 m; sequence<L6> s; A1 a; }
+    # L6 has 64 empty structs, none with anything in the data
+    types = [prim(INT32), {"kind": "TYPE_STRUCT", "flags": FINAL, "members": []}]
+    for k in range(1, 7):
+        types.append({"kind": "TYPE_STRUCT", "flags": FINAL, "members": [member(1, k), member(2, k)]})
+    types.append({"kind": "TYPE_STRUCT", "flags": APPENDABLE, "members": []})
+    types.append({"kind": "TYPE_STRUCT", "flags": APPENDABLE, "members": [member(1, 8), member(2, 8)]})
+    types.append({"kind": "TYPE_STRUCT", "flags": FINAL, "members": [
+        member(1, 0, KEY), member(2, 7), member(3, 7, UNBOUNDED, wrap="REF_SEQUENCE"), member(4, 9)]})
+
+    def sample(le):
+        w = Writer(2, le)
+        w.i32(5).begin_dheader().u32(3).end_dheader()
+        w.begin_dheader().begin_dheader().end_dheader().begin_dheader().end_dheader().end_dheader()
+        return w.payload()
+    return seed(types, 10, [sample(True), sample(False)])
+
+
 SEEDS = {
     "typebuilder_keyed_struct": keyed_struct,
     "typebuilder_string_key": string_key,
@@ -709,6 +730,7 @@ SEEDS = {
     "typebuilder_enum_discriminators": enum_discriminators,
     "typebuilder_nested_mutable_inheritance": nested_mutable_inheritance,
     "typebuilder_external_array_member": external_array_member,
+    "typebuilder_shared_empty_structs": shared_empty_structs,
 }
 
 

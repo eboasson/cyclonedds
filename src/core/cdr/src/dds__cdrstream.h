@@ -40,6 +40,46 @@ DDSRT_STATIC_ASSERT ((DDS_STREAM_NORMALIZE_PRIVATE_FLAG_EXACT_TYPE &
                       (DDS_STREAM_NORMALIZE_FLAG_PREVENT_TYPE_WIDENING |
                        DDS_STREAM_NORMALIZE_FLAG_REQUIRE_FULL_CONSUMPTION)) == 0);
 
+/* Instruction flags that dds_cdrstream_desc_init sets in its copy of the
+   instructions, and that a topic descriptor never contains. They tell the
+   serializer that it can skip a value without looking at it, which matters
+   for a type that uses an empty struct, or a struct of nothing but empty
+   structs, in many places: doing it member by member can take time
+   exponential in the nesting depth of the type, while the value occupies
+   no memory and, depending on the flag, no bytes in the serialized form.
+
+   They are set on two kinds of instruction:
+   - ADR of type EXT that is neither external nor optional: they describe
+     the value of the member;
+   - ADR of type ARR, SEQ or BSQ whose subtype is STU, UNI, ARR, SEQ or BSQ:
+     they describe each of its elements (and not the collection itself).
+
+   A value is data-free (DDS_OP_PRIVATE_FLAG_DATAFREE) if its type only has
+   members that are data-free values of struct type or arrays of those,
+   whatever the extensibility of the types. Such a value has nothing in
+   memory. The other flags add that its serialized form is empty:
+   - in XCDR1 (_XCDR1): the types are all final, arrays are allowed (a
+     mutable struct has parameter headers, and XCDR1 does not support an
+     appendable struct inside another type);
+   - in XCDR2 (_XCDR2): the types are all final and there are no arrays,
+     because an array of structs has a DHEADER;
+   - in the key holder of a key hash (_KEYHASH): there are no arrays, and an
+     appendable or mutable struct counts only if the key hash uses its key
+     holder layout, as that leaves out the header.
+   _XCDR2 implies all others, and each implies DDS_OP_PRIVATE_FLAG_DATAFREE.
+   The bits have no meaning on these instructions in a topic descriptor (FP,
+   SGN and the storage size of enums and bitmasks), and descriptor
+   initialization clears them before setting the flags. Instructions that
+   did not come from dds_cdrstream_desc_init have none of the flags, which
+   is correct, only slower. */
+#define DDS_OP_PRIVATE_FLAG_DATAFREE         DDS_OP_FLAG_FP
+#define DDS_OP_PRIVATE_FLAG_DATAFREE_XCDR1   DDS_OP_FLAG_SGN
+#define DDS_OP_PRIVATE_FLAG_DATAFREE_KEYHASH (1u << DDS_OP_FLAG_SZ_SHIFT)
+#define DDS_OP_PRIVATE_FLAG_DATAFREE_XCDR2   (2u << DDS_OP_FLAG_SZ_SHIFT)
+#define DDS_OP_PRIVATE_FLAGS_DATAFREE \
+  (DDS_OP_PRIVATE_FLAG_DATAFREE | DDS_OP_PRIVATE_FLAG_DATAFREE_XCDR1 | \
+   DDS_OP_PRIVATE_FLAG_DATAFREE_KEYHASH | DDS_OP_PRIVATE_FLAG_DATAFREE_XCDR2)
+
 #ifndef NDEBUG
 /* Debug builds only. Returns the number of values with try-construct
    USE_DEFAULT that normalization on the calling thread found something in

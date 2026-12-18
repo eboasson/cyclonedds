@@ -1,0 +1,58 @@
+allow_recursive_types: true
+root: 10
+types {
+  kind: TYPE_PRIMITIVE
+  flags: 3
+}
+types {
+  kind: TYPE_STRUCT
+}
+types {
+  kind: TYPE_STRUCT
+  members { id: 1 type: 1 }
+  members { id: 2 type: 1 }
+}
+types {
+  kind: TYPE_STRUCT
+  members { id: 1 type: 2 }
+  members { id: 2 type: 2 }
+}
+types {
+  kind: TYPE_STRUCT
+  members { id: 1 type: 3 }
+  members { id: 2 type: 3 }
+}
+types {
+  kind: TYPE_STRUCT
+  members { id: 1 type: 4 }
+  members { id: 2 type: 4 }
+}
+types {
+  kind: TYPE_STRUCT
+  members { id: 1 type: 5 }
+  members { id: 2 type: 5 }
+}
+types {
+  kind: TYPE_STRUCT
+  members { id: 1 type: 6 }
+  members { id: 2 type: 6 }
+}
+types {
+  kind: TYPE_STRUCT
+  flags: 1
+}
+types {
+  kind: TYPE_STRUCT
+  flags: 1
+  members { id: 1 type: 8 }
+  members { id: 2 type: 8 }
+}
+types {
+  kind: TYPE_STRUCT
+  members { id: 1 type: 0 flags: 32 }
+  members { id: 2 type: 7 }
+  members { id: 3 type: 7 flags: 4096 wrap: REF_SEQUENCE }
+  members { id: 4 type: 9 }
+}
+actions { action: ACTION_TYPEBUILDER data: "\000\007\000\000\005\000\000\000\004\000\000\000\003\000\000\000\010\000\000\000\000\000\000\000\000\000\000\000" }
+actions { action: ACTION_TYPEBUILDER data: "\000\006\000\000\000\000\000\005\000\000\000\004\000\000\000\003\000\000\000\010\000\000\000\000\000\000\000\000" }

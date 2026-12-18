@@ -1,0 +1,674 @@
+// Copyright(c) 2026 ZettaScale Technology and others
+//
+// This program and the accompanying materials are made available under the
+// terms of the Eclipse Public License v. 2.0 which is available at
+// http://www.eclipse.org/legal/epl-2.0, or the Eclipse Distribution License
+// v. 1.0 which is available at
+// http://www.eclipse.org/org/documents/edl-v10.php.
+//
+// SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
+
+#include <string.h>
+
+#include "dds/dds.h"
+#include "dds/ddsc/dds_public_dynamic_type.h"
+#include "dds/cdr/dds_cdrstream.h"
+#include "dds/ddsrt/heap.h"
+#include "dds__cdrstream.h"
+#include "test_common.h"
+#include "CdrStreamDataFree.h"
+
+/* Values that have nothing in memory or in the serialized form: structs
+   without members and structs of such structs. Types that use the same
+   empty struct many times have exponentially many such values in a sample,
+   and the serializer skips them as a whole. These tests check that the
+   result is the same as without skipping, and that deep types take no
+   time. */
+
+static const struct dds_cdrstream_allocator *alloc = &dds_cdrstream_default_allocator;
+
+#define FLAGS_ALL DDS_OP_PRIVATE_FLAGS_DATAFREE
+#define FLAGS_MEMORY DDS_OP_PRIVATE_FLAG_DATAFREE
+
+struct df_result {
+  unsigned char *cdr;
+  uint32_t size;
+  unsigned char *key;
+  uint32_t keysize;
+  unsigned char *keyhash;
+  uint32_t keyhashsize;
+};
+
+static void df_result_fini (struct df_result *r)
+{
+  ddsrt_free (r->cdr);
+  ddsrt_free (r->key);
+  ddsrt_free (r->keyhash);
+}
+
+static bool df_native_be (void)
+{
+  return DDSRT_ENDIAN == DDSRT_BIG_ENDIAN;
+}
+
+static unsigned char *df_copy (const void *src, uint32_t size)
+{
+  unsigned char *copy = ddsrt_malloc (size + 1);
+  memcpy (copy, src, size);
+  return copy;
+}
+
+/* Writes SAMPLE in the requested byte order, returning a copy of the CDR,
+   or NULL if writing fails */
+static unsigned char *df_write (const struct dds_cdrstream_desc *desc, const void *sample, enum dds_cdr_enc_version xv, bool be, uint32_t *size)
+{
+  dds_ostream_t os;
+  bool ok;
+  if (be)
+  {
+    dds_ostreamBE_t osbe;
+    dds_ostreamBE_init (&osbe, alloc, 0, xv);
+    ok = dds_stream_write_sampleBE (&osbe, alloc, sample, desc);
+    os = osbe.x;
+  }
+  else
+  {
+    dds_ostreamLE_t osle;
+    dds_ostreamLE_init (&osle, alloc, 0, xv);
+    ok = dds_stream_write_sampleLE (&osle, alloc, sample, desc);
+    os = osle.x;
+  }
+  unsigned char *copy = NULL;
+  if (ok)
+  {
+    *size = os.m_index;
+    copy = df_copy (os.m_buffer, os.m_index);
+  }
+  dds_ostream_fini (&os, alloc);
+  return copy;
+}
+
+static void df_normalize_ok (const unsigned char *data, uint32_t size, bool bswap, enum dds_cdr_enc_version xv, const struct dds_cdrstream_desc *desc, bool just_key, uint32_t flags, unsigned char **normalized)
+{
+  unsigned char *copy = df_copy (data, size);
+  uint32_t actsize;
+  const enum dds_stream_normalize_result res = dds_stream_normalize_with_flags (copy, size, bswap, xv, desc, just_key, flags, &actsize);
+  if (res != DDS_STREAM_NORMALIZE_SUCCESS)
+  {
+    tprintf ("normalize failed: size %"PRIu32" bswap %d xv %d just_key %d flags %"PRIx32":", size, bswap, (int) xv, just_key, flags);
+    for (uint32_t i = 0; i < size; i++)
+      printf (" %02x", data[i]);
+    printf ("\n");
+  }
+  CU_ASSERT_EQ_FATAL (res, DDS_STREAM_NORMALIZE_SUCCESS);
+  CU_ASSERT_EQ (actsize, size);
+  if (normalized)
+    *normalized = copy;
+  else
+    ddsrt_free (copy);
+}
+
+/* All operations of the serializer on SAMPLE, checking that they agree with
+   one another */
+static void df_check (const struct dds_cdrstream_desc *desc, const void *sample, enum dds_cdr_enc_version xv, bool be, struct df_result *res)
+{
+  uint32_t size;
+  unsigned char *data = df_write (desc, sample, xv, be, &size);
+  CU_ASSERT_NEQ_FATAL (data, NULL);
+  CU_ASSERT_EQ (dds_stream_getsize_sample (sample, desc, xv), size);
+
+  unsigned char *native;
+  df_normalize_ok (data, size, be != df_native_be (), xv, desc, false, 0, &native);
+  ddsrt_free (data);
+
+  dds_ostream_t os;
+  dds_ostream_init (&os, alloc, 0, xv);
+  CU_ASSERT_FATAL (dds_stream_write_sample (&os, alloc, sample, desc));
+  CU_ASSERT_MEMEQ (native, size, os.m_buffer, os.m_index);
+  dds_ostream_fini (&os, alloc);
+
+  dds_istream_t is;
+  dds_istream_init_well_formed (&is, size, native, xv);
+  void *rd = ddsrt_calloc (1, desc->size);
+  dds_stream_read_sample (&is, rd, alloc, desc);
+  CU_ASSERT_EQ (is.m_index, is.m_size);
+  dds_ostream_init (&os, alloc, 0, xv);
+  CU_ASSERT_FATAL (dds_stream_write_sample (&os, alloc, rd, desc));
+  CU_ASSERT_MEMEQ (native, size, os.m_buffer, os.m_index);
+  dds_ostream_fini (&os, alloc);
+  dds_stream_free_sample (rd, alloc, desc->ops.ops);
+  ddsrt_free (rd);
+
+  dds_ostream_t osk1, osk2;
+  dds_istream_init_well_formed (&is, size, native, xv);
+  dds_ostream_init (&osk1, alloc, 16, xv);
+  CU_ASSERT_FATAL (dds_stream_extract_key_from_data (&is, &osk1, alloc, desc));
+  dds_ostream_init (&osk2, alloc, 16, xv);
+  CU_ASSERT_FATAL (dds_stream_write_key (&osk2, DDS_CDR_KEY_SERIALIZATION_SAMPLE, alloc, sample, desc));
+  CU_ASSERT_MEMEQ (osk1.m_buffer, osk1.m_index, osk2.m_buffer, osk2.m_index);
+  CU_ASSERT_EQ (dds_stream_getsize_key (sample, desc, xv), osk2.m_index);
+  df_normalize_ok (osk2.m_buffer, osk2.m_index, false, xv, desc, true, 0, NULL);
+  dds_istream_init_well_formed (&is, osk2.m_index, osk2.m_buffer, xv);
+  rd = ddsrt_calloc (1, desc->size);
+  CU_ASSERT (dds_stream_read_key (&is, rd, alloc, desc));
+  dds_ostream_t osk3;
+  dds_ostream_init (&osk3, alloc, 16, xv);
+  CU_ASSERT_FATAL (dds_stream_write_key (&osk3, DDS_CDR_KEY_SERIALIZATION_SAMPLE, alloc, rd, desc));
+  CU_ASSERT_MEMEQ (osk2.m_buffer, osk2.m_index, osk3.m_buffer, osk3.m_index);
+  dds_ostream_fini (&osk3, alloc);
+  dds_stream_free_sample (rd, alloc, desc->ops.ops);
+  ddsrt_free (rd);
+
+  char buf[48];
+  dds_istream_init_well_formed (&is, osk2.m_index, osk2.m_buffer, xv);
+  (void) dds_stream_print_key (&is, desc, buf, sizeof (buf));
+  dds_istream_init_well_formed (&is, size, native, xv);
+  (void) dds_stream_print_sample (&is, desc, buf, sizeof (buf));
+  tprintf ("XCDR%d %s size %"PRIu32": %s\n", xv == DDSI_RTPS_CDR_ENC_VERSION_1 ? 1 : 2, be ? "BE" : "LE", size, buf);
+
+  dds_ostreamBE_t oskh;
+  dds_ostreamBE_init (&oskh, alloc, 16, DDSI_RTPS_CDR_ENC_VERSION_2);
+  CU_ASSERT_FATAL (dds_stream_write_keyBE (&oskh, DDS_CDR_KEY_SERIALIZATION_KEYHASH, alloc, sample, desc));
+
+  res->cdr = native;
+  res->size = size;
+  res->key = df_copy (osk2.m_buffer, osk2.m_index);
+  res->keysize = osk2.m_index;
+  res->keyhash = df_copy (oskh.x.m_buffer, oskh.x.m_index);
+  res->keyhashsize = oskh.x.m_index;
+  dds_ostream_fini (&osk1, alloc);
+  dds_ostream_fini (&osk2, alloc);
+  dds_ostreamBE_fini (&oskh, alloc);
+}
+
+static void df_result_eq (const struct df_result *a, const struct df_result *b)
+{
+  CU_ASSERT_MEMEQ (a->cdr, a->size, b->cdr, b->size);
+  CU_ASSERT_MEMEQ (a->key, a->keysize, b->key, b->keysize);
+  CU_ASSERT_MEMEQ (a->keyhash, a->keyhashsize, b->keyhash, b->keyhashsize);
+}
+
+/* Removes the flags from the instructions of DESC, which are those of RAW
+   except for the flags, returning the instructions with the flags */
+static uint32_t *df_unflag (struct dds_cdrstream_desc *desc, const uint32_t *raw, uint32_t *nflagged)
+{
+  uint32_t *saved = ddsrt_malloc (desc->ops.nops * sizeof (*desc->ops.ops));
+  memcpy (saved, desc->ops.ops, desc->ops.nops * sizeof (*desc->ops.ops));
+  *nflagged = 0;
+  for (uint32_t i = 0; i < desc->ops.nops; i++)
+  {
+    if (desc->ops.ops[i] == raw[i])
+      continue;
+    CU_ASSERT_EQ (DDS_OP (raw[i]), DDS_OP_ADR);
+    CU_ASSERT_EQ ((desc->ops.ops[i] ^ raw[i]) & ~DDS_OP_PRIVATE_FLAGS_DATAFREE, 0);
+    CU_ASSERT_EQ (raw[i] & DDS_OP_PRIVATE_FLAG_DATAFREE_KEYHASH, 0);
+    desc->ops.ops[i] = raw[i];
+    (*nflagged)++;
+  }
+  return saved;
+}
+
+static void df_reflag (struct dds_cdrstream_desc *desc, uint32_t *saved)
+{
+  memcpy (desc->ops.ops, saved, desc->ops.nops * sizeof (*desc->ops.ops));
+  ddsrt_free (saved);
+}
+
+/* The first ADR instruction of type TYPE, or for TYPE = DDS_OP_VAL_STU the
+   first that is a struct member or a collection of structs. The other words
+   of the program are small, so a linear search suffices. */
+static const uint32_t *df_find_adr (const struct dds_cdrstream_desc *desc, uint32_t type)
+{
+  for (uint32_t i = 0; i < desc->ops.nops; i++)
+  {
+    const uint32_t insn = desc->ops.ops[i];
+    if (DDS_OP (insn) != DDS_OP_ADR)
+      continue;
+    if (type == DDS_OP_VAL_STU)
+    {
+      if (DDS_OP_TYPE (insn) == DDS_OP_VAL_EXT || ((DDS_OP_TYPE (insn) == DDS_OP_VAL_ARR || DDS_OP_TYPE (insn) == DDS_OP_VAL_SEQ) && DDS_OP_SUBTYPE (insn) == DDS_OP_VAL_STU))
+        return &desc->ops.ops[i];
+    }
+    else if (DDS_OP_TYPE (insn) == type)
+      return &desc->ops.ops[i];
+  }
+  CU_ASSERT_FATAL (0);
+  return NULL;
+}
+
+static uint32_t df_first_flags (const struct dds_cdrstream_desc *desc)
+{
+  return *df_find_adr (desc, DDS_OP_VAL_STU) & DDS_OP_PRIVATE_FLAGS_DATAFREE;
+}
+
+#define DF_ANY UINT32_MAX
+#define DF_SKIP (UINT32_MAX - 1)
+
+/* Checks SAMPLE in all supported encodings and byte orders, with and
+   without the flags. EXPECT_SIZE is the size in XCDR1 and XCDR2, 0 if not
+   supported, DF_ANY if not checked, DF_SKIP to skip the encoding */
+static void df_run_desc (struct dds_cdrstream_desc *desc, const uint32_t *raw, const void *sample, const uint32_t expect_size[2], bool compare_unflagged, struct df_result out[2])
+{
+  const uint32_t reprs = dds_stream_supported_data_representations (desc->ops.ops);
+  for (int v = 0; v < 2; v++)
+  {
+    const enum dds_cdr_enc_version xv = v ? DDSI_RTPS_CDR_ENC_VERSION_2 : DDSI_RTPS_CDR_ENC_VERSION_1;
+    const bool supported = (reprs & (v ? DDS_DATA_REPRESENTATION_FLAG_XCDR2 : DDS_DATA_REPRESENTATION_FLAG_XCDR1)) != 0;
+    CU_ASSERT_EQ (supported, expect_size[v] != 0);
+    memset (&out[v], 0, sizeof (out[v]));
+    if (!supported || expect_size[v] == DF_SKIP)
+      continue;
+    for (int be = 1; be >= 0; be--)
+    {
+      struct df_result r;
+      df_check (desc, sample, xv, be, &r);
+      if (expect_size[v] != DF_ANY)
+        CU_ASSERT_EQ (r.size, expect_size[v]);
+      if (compare_unflagged)
+      {
+        uint32_t nflagged;
+        uint32_t *saved = df_unflag (desc, raw, &nflagged);
+        CU_ASSERT_GT (nflagged, 0);
+        struct df_result u;
+        df_check (desc, sample, xv, be, &u);
+        df_result_eq (&r, &u);
+        df_result_fini (&u);
+        df_reflag (desc, saved);
+      }
+      if (be)
+        df_result_fini (&r);
+      else
+        out[v] = r;
+    }
+  }
+}
+
+struct df_idl_case {
+  const dds_topic_descriptor_t *desc;
+  const void *sample;
+  uint32_t size[2];
+  uint32_t flags;     /* expected flags of the first struct member ... */
+  uint32_t flagmask;  /* ... for the bits in this mask */
+};
+
+static void df_run_idl (const struct df_idl_case *c, dds_entity_t pp)
+{
+  tprintf ("%s\n", c->desc->m_typename);
+  char name[100];
+  create_unique_topic_name ("ddsc_cdrstream_datafree", name, sizeof (name));
+  const dds_entity_t tp = dds_create_topic (pp, c->desc, name, NULL, NULL);
+  CU_ASSERT_GT_FATAL (tp, 0);
+  dds_typeinfo_t *ti;
+  CU_ASSERT_EQ_FATAL (dds_get_typeinfo (tp, &ti), DDS_RETCODE_OK);
+  dds_topic_descriptor_t *tbdesc;
+  CU_ASSERT_EQ_FATAL (dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, pp, ti, 0, &tbdesc), DDS_RETCODE_OK);
+  dds_free_typeinfo (ti);
+
+  struct dds_cdrstream_desc desc, tb;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, c->desc), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&tb, tbdesc), DDS_RETCODE_OK);
+  CU_ASSERT_EQ ((df_first_flags (&desc) & c->flagmask), c->flags);
+  CU_ASSERT_EQ ((df_first_flags (&tb) & c->flagmask), c->flags);
+  /* the flags are only in the copy of the instructions */
+  for (uint32_t i = 0; i < c->desc->m_nops; i++)
+    if (DDS_OP (c->desc->m_ops[i]) == DDS_OP_ADR && DDS_OP_TYPE (c->desc->m_ops[i]) == DDS_OP_VAL_EXT)
+      CU_ASSERT_EQ (c->desc->m_ops[i] & DDS_OP_PRIVATE_FLAG_DATAFREE_KEYHASH, 0);
+
+  struct df_result r[2], rtb[2];
+  df_run_desc (&desc, c->desc->m_ops, c->sample, c->size, true, r);
+  df_run_desc (&tb, tbdesc->m_ops, c->sample, c->size, true, rtb);
+  for (int v = 0; v < 2; v++)
+  {
+    if (c->size[v] == 0)
+      continue;
+    df_result_eq (&r[v], &rtb[v]);
+    df_result_fini (&r[v]);
+    df_result_fini (&rtb[v]);
+  }
+
+  dds_cdrstream_desc_fini (&desc, alloc);
+  dds_cdrstream_desc_fini (&tb, alloc);
+  dds_delete (tp);
+  dds_delete_topic_descriptor (tbdesc);
+}
+
+#define D(n) CdrStreamDataFree_ ## n
+
+CU_Test (ddsc_cdrstream_datafree, idl)
+{
+  const dds_entity_t pp = dds_create_participant (DDS_DOMAIN_DEFAULT, NULL, NULL);
+  CU_ASSERT_GT_FATAL (pp, 0);
+  const uint32_t no_xcdr = DDS_OP_PRIVATE_FLAG_DATAFREE_XCDR1 | DDS_OP_PRIVATE_FLAG_DATAFREE_XCDR2;
+  D(L10) *l10 = D(L10__alloc) ();
+  const struct df_idl_case cases[] = {
+    { &D(TF_desc), &(D(TF)) { .v = 1, .w = 2 }, { 6, 6 }, FLAGS_ALL, FLAGS_ALL },
+    { &D(TP_desc), &(D(TP)) { .v = 1, .w = 2 }, { 6, 10 }, FLAGS_ALL, FLAGS_ALL },
+    { &D(TM_desc), &(D(TM)) { .v = 1, .w = 2 }, { 48, 26 }, FLAGS_ALL, FLAGS_ALL },
+    { &D(TK_desc), &(D(TK)) { .v = 1, .w = 2 }, { 6, 6 }, FLAGS_ALL, FLAGS_ALL },
+    /* the headers of A4 make it exponential in XCDR2, also in the key hash
+       as there is no key holder layout for a key member that is a struct */
+    { &D(TKA_desc), &(D(TKA)) { .v = 1, .w = 2 }, { 0, 134 }, FLAGS_MEMORY, FLAGS_ALL },
+    { &D(TO_desc), &(D(TO)) { .v = 1, .w = 2 }, { 18, 8 }, 0, FLAGS_ALL },
+    { &D(TO_desc), &(D(TO)) { .v = 1, .m = l10, .w = 2 }, { 18, 8 }, 0, FLAGS_ALL },
+    { &D(TE_desc), &(D(TE)) { .v = 1, .m = l10, .w = 2 }, { 6, 6 }, 0, FLAGS_ALL },
+    { &D(TPA_desc), &(D(TPA)) { .v = 1, .w = 2 }, { 0, 8198 }, FLAGS_MEMORY, FLAGS_MEMORY | no_xcdr },
+    { &D(TPT_desc), &(D(TPT)) { .v = 1 }, { 4, 8 }, FLAGS_ALL, FLAGS_ALL },
+    /* a union always has a discriminator, the case has the flags */
+    { &D(TU_desc), &(D(TU)) { .v = 1, .m = { ._d = 1 }, .w = 2 }, { 8, 8 }, 0, FLAGS_ALL },
+    { &D(TU_desc), &(D(TU)) { .v = 1, .m = { ._d = 2, ._u.i = 3 }, .w = 2 }, { 14, 14 }, 0, FLAGS_ALL }
+  };
+  for (size_t i = 0; i < sizeof (cases) / sizeof (cases[0]); i++)
+    df_run_idl (&cases[i], pp);
+  dds_free (l10);
+  dds_delete (pp);
+}
+
+#undef D
+
+/* Types built with the dynamic type API */
+
+enum df_shape {
+  DF_PAIR,     /* L(k) { L(k-1) a; L(k-1) b; } */
+  DF_ARRAY,    /* L(k) { L(k-1) a[2]; } */
+  DF_DERIVED   /* L(k) : L(k-1) { L(k-1) ak; } */
+};
+
+static dds_dynamic_type_t df_level (dds_entity_t pp, const char *prefix, int depth, enum df_shape shape, enum dds_dynamic_type_extensibility ext)
+{
+  char name[32];
+  (void) snprintf (name, sizeof (name), "%s0", prefix);
+  dds_dynamic_type_t l = dds_dynamic_type_create (pp, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = name });
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&l, ext), DDS_RETCODE_OK);
+  for (int k = 1; k <= depth; k++)
+  {
+    (void) snprintf (name, sizeof (name), "%s%d", prefix, k);
+    dds_dynamic_type_descriptor_t d = { .kind = DDS_DYNAMIC_STRUCTURE, .name = name };
+    if (shape == DF_DERIVED)
+      d.base_type = DDS_DYNAMIC_TYPE_SPEC (dds_dynamic_type_ref (&l));
+    dds_dynamic_type_t n = dds_dynamic_type_create (pp, d);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&n, ext), DDS_RETCODE_OK);
+    if (shape == DF_ARRAY)
+    {
+      const uint32_t bound = 2;
+      (void) snprintf (name, sizeof (name), "%s%d_a", prefix, k);
+      dds_dynamic_type_t arr = dds_dynamic_type_create (pp, (dds_dynamic_type_descriptor_t) {
+        .kind = DDS_DYNAMIC_ARRAY, .name = name, .element_type = DDS_DYNAMIC_TYPE_SPEC (dds_dynamic_type_ref (&l)), .bounds = &bound, .num_bounds = 1 });
+      CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&n, DDS_DYNAMIC_MEMBER (arr, "a")), DDS_RETCODE_OK);
+    }
+    else if (shape == DF_DERIVED)
+    {
+      /* names must differ from those in the base types */
+      (void) snprintf (name, sizeof (name), "a%d", k);
+      CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&n, DDS_DYNAMIC_MEMBER (dds_dynamic_type_ref (&l), name)), DDS_RETCODE_OK);
+    }
+    else
+    {
+      CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&n, DDS_DYNAMIC_MEMBER (dds_dynamic_type_ref (&l), "a")), DDS_RETCODE_OK);
+      CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&n, DDS_DYNAMIC_MEMBER (dds_dynamic_type_ref (&l), "b")), DDS_RETCODE_OK);
+    }
+    dds_dynamic_type_unref (&l);
+    l = n;
+  }
+  return l;
+}
+
+enum df_member {
+  DFM_PLAIN,
+  DFM_KEY,
+  DFM_SEQUENCE,
+  DFM_KEY_SEQUENCE,
+  DFM_UNION,
+  DFM_BASE
+};
+
+/* T { @key int32 v; <member> m; }, with M of type L, or T : L { int32 v; } */
+static dds_dynamic_type_t df_top (dds_entity_t pp, dds_dynamic_type_t l, enum df_member member, enum dds_dynamic_type_extensibility ext)
+{
+  dds_dynamic_type_descriptor_t d = { .kind = DDS_DYNAMIC_STRUCTURE, .name = "T" };
+  if (member == DFM_BASE)
+    d.base_type = DDS_DYNAMIC_TYPE_SPEC (l);
+  dds_dynamic_type_t t = dds_dynamic_type_create (pp, d);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&t, ext), DDS_RETCODE_OK);
+  /* a derived type cannot add keys, and its member ids follow those of the
+     base type */
+  if (member == DFM_BASE)
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&t, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_INT32, "v")), DDS_RETCODE_OK);
+  else
+  {
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&t, DDS_DYNAMIC_MEMBER_ID_PRIM (DDS_DYNAMIC_INT32, "v", 1)), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_member_set_key (&t, 1, true), DDS_RETCODE_OK);
+  }
+  switch (member)
+  {
+    case DFM_PLAIN: case DFM_KEY:
+      CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&t, DDS_DYNAMIC_MEMBER_ID (l, "m", 2)), DDS_RETCODE_OK);
+      if (member == DFM_KEY)
+        CU_ASSERT_EQ_FATAL (dds_dynamic_member_set_key (&t, 2, true), DDS_RETCODE_OK);
+      break;
+    case DFM_SEQUENCE: case DFM_KEY_SEQUENCE: {
+      dds_dynamic_type_t s = dds_dynamic_type_create (pp, (dds_dynamic_type_descriptor_t) {
+        .kind = DDS_DYNAMIC_SEQUENCE, .name = "S", .element_type = DDS_DYNAMIC_TYPE_SPEC (l) });
+      CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&t, DDS_DYNAMIC_MEMBER_ID (s, "m", 2)), DDS_RETCODE_OK);
+      if (member == DFM_KEY_SEQUENCE)
+        CU_ASSERT_EQ_FATAL (dds_dynamic_member_set_key (&t, 2, true), DDS_RETCODE_OK);
+      break;
+    }
+    case DFM_UNION: {
+      dds_dynamic_type_t u = dds_dynamic_type_create (pp, (dds_dynamic_type_descriptor_t) {
+        .kind = DDS_DYNAMIC_UNION, .name = "U", .discriminator_type = DDS_DYNAMIC_TYPE_SPEC_PRIM (DDS_DYNAMIC_INT8) });
+      CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&u, DDS_DYNAMIC_TYPE_EXT_FINAL), DDS_RETCODE_OK);
+      CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&u, DDS_DYNAMIC_UNION_MEMBER (l, "l", 1, ((int32_t[]) { 1 }))), DDS_RETCODE_OK);
+      CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&u, DDS_DYNAMIC_UNION_MEMBER_PRIM (DDS_DYNAMIC_INT32, "i", 1, ((int32_t[]) { 2 }))), DDS_RETCODE_OK);
+      CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&t, DDS_DYNAMIC_MEMBER_ID (u, "m", 2)), DDS_RETCODE_OK);
+      break;
+    }
+    case DFM_BASE:
+      break;
+  }
+  return t;
+}
+
+struct df_tb {
+  dds_typeinfo_t *ti;
+  dds_topic_descriptor_t *td;
+  struct dds_cdrstream_desc desc;
+};
+
+static void df_tb_init (struct df_tb *tb, dds_entity_t pp, dds_dynamic_type_t *t)
+{
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_register (t, &tb->ti), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, pp, tb->ti, 0, &tb->td), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&tb->desc, tb->td), DDS_RETCODE_OK);
+  dds_dynamic_type_unref (t);
+}
+
+static void df_tb_fini (struct df_tb *tb)
+{
+  dds_cdrstream_desc_fini (&tb->desc, alloc);
+  dds_delete_topic_descriptor (tb->td);
+  dds_free_typeinfo (tb->ti);
+}
+
+struct df_tb_case {
+  const char *name;
+  enum df_shape shape;
+  enum dds_dynamic_type_extensibility lext, text;
+  enum df_member member;
+  uint32_t size[2];
+};
+
+/* A sample with 1234 in V, and for a sequence in M three elements */
+static void *df_tb_sample (const struct dds_cdrstream_desc *desc, enum df_member member)
+{
+  static unsigned char elems[8];
+  char *sample = ddsrt_calloc (1, desc->size);
+  memcpy (sample, &(int32_t) { 1234 }, sizeof (int32_t));
+  if (member == DFM_SEQUENCE || member == DFM_KEY_SEQUENCE)
+  {
+    dds_sequence_t *seq = (dds_sequence_t *) (sample + df_find_adr (desc, DDS_OP_VAL_SEQ)[1]);
+    seq->_length = seq->_maximum = 3;
+    seq->_buffer = elems;
+  }
+  return sample;
+}
+
+static void df_run_tb (dds_entity_t pp, const struct df_tb_case *c, int depth, bool compare_unflagged)
+{
+  tprintf ("%s depth %d\n", c->name, depth);
+  dds_dynamic_type_t l = df_level (pp, "L", depth, c->shape, c->lext);
+  dds_dynamic_type_t t = df_top (pp, l, c->member, c->text);
+  struct df_tb tb;
+  df_tb_init (&tb, pp, &t);
+  char *sample = df_tb_sample (&tb.desc, c->member);
+  if (c->member == DFM_UNION)
+  {
+    /* select the case with the empty struct */
+    sample[df_find_adr (&tb.desc, DDS_OP_VAL_UNI)[1]] = 1;
+  }
+  struct df_result r[2];
+  df_run_desc (&tb.desc, tb.td->m_ops, sample, c->size, compare_unflagged, r);
+  for (int v = 0; v < 2; v++)
+    df_result_fini (&r[v]);
+  ddsrt_free (sample);
+  df_tb_fini (&tb);
+}
+
+#define F DDS_DYNAMIC_TYPE_EXT_FINAL
+#define A DDS_DYNAMIC_TYPE_EXT_APPENDABLE
+#define M DDS_DYNAMIC_TYPE_EXT_MUTABLE
+
+/* Types with 2^30 empty structs */
+CU_Test (ddsc_cdrstream_datafree, deep, .timeout = 60)
+{
+  const dds_entity_t pp = dds_create_participant (DDS_DOMAIN_DEFAULT, NULL, NULL);
+  CU_ASSERT_GT_FATAL (pp, 0);
+  const struct df_tb_case cases[] = {
+    { "final", DF_PAIR, F, F, DFM_PLAIN, { 4, 4 } },
+    { "appendable", DF_PAIR, F, A, DFM_PLAIN, { 4, 8 } },
+    { "mutable", DF_PAIR, F, M, DFM_PLAIN, { 32, 20 } },
+    { "key", DF_PAIR, F, F, DFM_KEY, { 4, 4 } },
+    { "appendable key", DF_PAIR, F, A, DFM_KEY, { 4, 8 } },
+    { "mutable key", DF_PAIR, F, M, DFM_KEY, { 32, 20 } },
+    { "sequence", DF_PAIR, F, F, DFM_SEQUENCE, { 8, 12 } },
+    { "union", DF_PAIR, F, F, DFM_UNION, { 5, 5 } },
+    { "base", DF_PAIR, F, F, DFM_BASE, { 4, 4 } },
+    { "derived", DF_DERIVED, F, F, DFM_PLAIN, { 4, 4 } },
+    /* arrays of structs have a header in XCDR2, which makes the size
+       exponential: 4 + 4 * (2^5 - 2) at depth 4 */
+    { "array", DF_ARRAY, F, F, DFM_PLAIN, { 4, 64 } }
+  };
+  for (size_t i = 0; i < sizeof (cases) / sizeof (cases[0]); i++)
+  {
+    struct df_tb_case c = cases[i];
+    df_run_tb (pp, &c, 4, true);
+    if (c.shape == DF_ARRAY)
+      c.size[1] = DF_SKIP;
+    df_run_tb (pp, &c, 30, false);
+  }
+  dds_delete (pp);
+}
+
+/* Members missing from the data, so that reading constructs their default
+   values: appendable and mutable empty structs do have something in the
+   serialized form, but not in memory */
+CU_Test (ddsc_cdrstream_datafree, defaults, .timeout = 60)
+{
+  const dds_entity_t pp = dds_create_participant (DDS_DOMAIN_DEFAULT, NULL, NULL);
+  CU_ASSERT_GT_FATAL (pp, 0);
+  const struct {
+    enum dds_dynamic_type_extensibility lext, text;
+    unsigned char data[12];
+    uint32_t size;
+  } cases[] = {
+    { A, A, { 4,0,0,0, 0xd2,0x04,0,0 }, 8 },
+    { M, A, { 4,0,0,0, 0xd2,0x04,0,0 }, 8 },
+    { A, M, { 8,0,0,0, 1,0,0,0xa0, 0xd2,0x04,0,0 }, 12 },
+    { F, A, { 4,0,0,0, 0xd2,0x04,0,0 }, 8 }
+  };
+  for (size_t i = 0; i < sizeof (cases) / sizeof (cases[0]); i++)
+  {
+    for (int depth = 2; depth <= 30; depth += 28)
+    {
+      tprintf ("case %zu depth %d\n", i, depth);
+      dds_dynamic_type_t l = df_level (pp, "L", depth, DF_PAIR, cases[i].lext);
+      dds_dynamic_type_t t = df_top (pp, l, DFM_PLAIN, cases[i].text);
+      struct df_tb tb;
+      df_tb_init (&tb, pp, &t);
+      CU_ASSERT_NEQ (df_first_flags (&tb.desc) & FLAGS_MEMORY, 0);
+      unsigned char data[sizeof (cases[i].data)];
+      memcpy (data, cases[i].data, sizeof (data));
+      uint32_t actsize;
+      CU_ASSERT_EQ_FATAL (dds_stream_normalize (data, cases[i].size, df_native_be (), DDSI_RTPS_CDR_ENC_VERSION_2, &tb.desc, false, &actsize), DDS_STREAM_NORMALIZE_SUCCESS);
+      dds_istream_t is;
+      dds_istream_init_well_formed (&is, cases[i].size, data, DDSI_RTPS_CDR_ENC_VERSION_2);
+      void *rd = ddsrt_calloc (1, tb.desc.size);
+      dds_stream_read_sample (&is, rd, alloc, &tb.desc);
+      CU_ASSERT_EQ (*(int32_t *) rd, 1234);
+      if (cases[i].lext == F)
+      {
+        /* writing gives the same, but with an appendable or mutable member
+           the size is exponential */
+        dds_ostream_t os;
+        dds_ostream_init (&os, alloc, 0, DDSI_RTPS_CDR_ENC_VERSION_2);
+        CU_ASSERT_FATAL (dds_stream_write_sample (&os, alloc, rd, &tb.desc));
+        CU_ASSERT_MEMEQ (os.m_buffer, os.m_index, data, cases[i].size);
+        dds_ostream_fini (&os, alloc);
+      }
+      dds_stream_free_sample (rd, alloc, tb.desc.ops.ops);
+      ddsrt_free (rd);
+      df_tb_fini (&tb);
+    }
+  }
+  dds_delete (pp);
+}
+
+/* A sequence of structs in a key has a key holder layout for the elements,
+   which leaves out their headers in the key hash: then appendable and
+   mutable empty structs have no bytes in a key hash */
+CU_Test (ddsc_cdrstream_datafree, keyhash, .timeout = 60)
+{
+  const dds_entity_t pp = dds_create_participant (DDS_DOMAIN_DEFAULT, NULL, NULL);
+  CU_ASSERT_GT_FATAL (pp, 0);
+  const enum dds_dynamic_type_extensibility exts[] = { F, A, M };
+  for (size_t i = 0; i < sizeof (exts) / sizeof (exts[0]); i++)
+  {
+    unsigned char *keyhash[2] = { NULL, NULL };
+    uint32_t keyhashsize[2] = { 0, 0 };
+    for (int k = 0; k < 2; k++)
+    {
+      const int depth = k ? 30 : 4;
+      tprintf ("extensibility %d depth %d\n", (int) exts[i], depth);
+      dds_dynamic_type_t l = df_level (pp, "L", depth, DF_PAIR, exts[i]);
+      dds_dynamic_type_t t = df_top (pp, l, DFM_KEY_SEQUENCE, F);
+      struct df_tb tb;
+      df_tb_init (&tb, pp, &t);
+      CU_ASSERT_EQ (*df_find_adr (&tb.desc, DDS_OP_VAL_SEQ) & FLAGS_ALL,
+                    (exts[i] == F) ? FLAGS_ALL : (FLAGS_MEMORY | DDS_OP_PRIVATE_FLAG_DATAFREE_KEYHASH));
+      char *sample = df_tb_sample (&tb.desc, DFM_KEY_SEQUENCE);
+      if (k == 0 || exts[i] == F)
+      {
+        /* the serialized forms of the others are exponential in size */
+        struct df_result r[2];
+        df_run_desc (&tb.desc, tb.td->m_ops, sample, (uint32_t[]) { exts[i] == F ? 8 : exts[i] == M ? DF_ANY : 0, DF_ANY }, k == 0, r);
+        for (int v = 0; v < 2; v++)
+          df_result_fini (&r[v]);
+      }
+      dds_ostreamBE_t os;
+      dds_ostreamBE_init (&os, alloc, 16, DDSI_RTPS_CDR_ENC_VERSION_2);
+      CU_ASSERT_FATAL (dds_stream_write_keyBE (&os, DDS_CDR_KEY_SERIALIZATION_KEYHASH, alloc, sample, &tb.desc));
+      keyhash[k] = df_copy (os.x.m_buffer, os.x.m_index);
+      keyhashsize[k] = os.x.m_index;
+      dds_ostreamBE_fini (&os, alloc);
+      ddsrt_free (sample);
+      df_tb_fini (&tb);
+    }
+    CU_ASSERT_MEMEQ (keyhash[0], keyhashsize[0], keyhash[1], keyhashsize[1]);
+    ddsrt_free (keyhash[0]);
+    ddsrt_free (keyhash[1]);
+  }
+  dds_delete (pp);
+}
+
+#undef F
+#undef A
+#undef M

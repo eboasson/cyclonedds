@@ -49,6 +49,10 @@ target_include_directories(dyntypelib
     "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../../core/ddsi/include>"
     "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/dds/dyntypelib>")
 
+target_include_directories(dyntypelib
+  PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../core/cdr/src")
+
 target_link_libraries(dyntypelib PUBLIC ddsc)
 
 if(BUILD_TESTING AND ENABLE_TYPE_DISCOVERY)

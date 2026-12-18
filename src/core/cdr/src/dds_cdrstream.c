@@ -1059,6 +1059,39 @@ static inline bool member_is_selected_key (uint32_t insn, enum cdr_member_scope 
   return (insn & DDS_OP_FLAG_KEY) || (scope == CDR_SELECTED_UNION && op_is_union_adr (insn));
 }
 
+/* The DDS_OP_PRIVATE_FLAG_DATAFREE flag that applies to the serialized form
+   of this kind and version (see dds__cdrstream.h). */
+static inline uint32_t datafree_flag (uint32_t xcdr_version, enum cdr_data_kind cdr_kind)
+{
+  if (cdr_kind == CDR_KIND_KEYHASH)
+    return DDS_OP_PRIVATE_FLAG_DATAFREE_KEYHASH;
+  else if (xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_2)
+    return DDS_OP_PRIVATE_FLAG_DATAFREE_XCDR2;
+  else
+    return DDS_OP_PRIVATE_FLAG_DATAFREE_XCDR1;
+}
+
+/* Whether the value of an EXT member, or each element of a collection of
+   aggregates, with instruction INSN has nothing in memory and nothing in the
+   serialized form of this kind and version, so that it can be skipped */
+static inline bool op_datafree (uint32_t insn, uint32_t xcdr_version, enum cdr_data_kind cdr_kind)
+{
+  return (insn & datafree_flag (xcdr_version, cdr_kind)) != 0;
+}
+
+/* Same, first testing for any of the flags, which most instructions do not
+   have: cheaper where it is tested for every value */
+static inline bool op_datafree_any (uint32_t insn, uint32_t xcdr_version, enum cdr_data_kind cdr_kind)
+{
+  return (insn & DDS_OP_PRIVATE_FLAGS_DATAFREE) != 0 && op_datafree (insn, xcdr_version, cdr_kind);
+}
+
+/* Same, for operations on memory only */
+static inline bool op_datafree_in_memory (uint32_t insn)
+{
+  return (insn & DDS_OP_PRIVATE_FLAG_DATAFREE) != 0;
+}
+
 /* A writer whose type has no case for the discriminator value serializes
    an appendable union as only its discriminator, in XCDR2 preceded by a
    DHEADER. Normalization accepts this in sample data and in a serialized key
@@ -2636,8 +2669,9 @@ static const uint32_t *skip_array_insns_default (uint32_t insn, char * restrict 
       const uint32_t *jsr_ops = ops + DDS_OP_ADR_JSR (ops[3]);
       const uint32_t jmp = DDS_OP_ADR_JMP (ops[3]);
       const uint32_t elem_size = ops[4];
-      for (uint32_t i = 0; i < num; i++)
-        (void) dds_stream_skip_insns_default (data + i * elem_size, allocator, mid_table, jsr_ops, sample_state);
+      if (!op_datafree_in_memory (insn))
+        for (uint32_t i = 0; i < num; i++)
+          (void) dds_stream_skip_insns_default (data + i * elem_size, allocator, mid_table, jsr_ops, sample_state);
       return ops + (jmp ? jmp : 5);
     }
     case DDS_SOP_VAL_EXT: {
@@ -3298,7 +3332,7 @@ static const uint32_t *dds_stream_getsize_seq (struct getsize_state *st, const c
         uint32_t const * const jsr_ops = ops + DDS_OP_ADR_JSR (ops[3 + bound_op]);
         ops += (jmp ? jmp : (4 + bound_op)); /* FIXME: why would jmp be 0? */
         /* An empty final struct has no members or wire header. */
-        if (*jsr_ops == DDS_OP_RTS)
+        if (*jsr_ops == DDS_OP_RTS || op_datafree (insn, xcdrv, st->cdr_kind))
           break;
         const char *ptr = (const char *) seq->_buffer;
         for (uint32_t i = 0; i < num; i++)
@@ -3381,9 +3415,10 @@ static const uint32_t *dds_stream_getsize_arr (struct getsize_state *st, const c
       const uint32_t * jsr_ops = ops + DDS_OP_ADR_JSR (ops[3]);
       const uint32_t jmp = DDS_OP_ADR_JMP (ops[3]);
       const uint32_t elem_size = ops[4];
-      for (uint32_t i = 0; i < num; i++)
-        if (!dds_stream_getsize_impl (st, addr + i * elem_size, jsr_ops, key_scope_for_type (subtype)))
-          return NULL;
+      if (!op_datafree (insn, xcdrv, st->cdr_kind))
+        for (uint32_t i = 0; i < num; i++)
+          if (!dds_stream_getsize_impl (st, addr + i * elem_size, jsr_ops, key_scope_for_type (subtype)))
+            return NULL;
       ops += (jmp ? jmp : 5);
       break;
     }
@@ -3644,6 +3679,11 @@ static const uint32_t *dds_stream_getsize_adr (uint32_t insn, struct getsize_sta
     case DDS_SOP_VAL_EXT: {
       const uint32_t *jsr_ops = ops + DDS_OP_ADR_JSR (ops[2]);
       const uint32_t jmp = DDS_OP_ADR_JMP (ops[2]);
+      if (op_datafree (insn, st->xcdr_version, st->cdr_kind))
+      {
+        ops += jmp ? jmp : 3;
+        break;
+      }
 
       /* skip DLC instruction for base type, so that the DHEADER is not
           serialized for base types */
@@ -4444,8 +4484,14 @@ static const uint32_t *dds_stream_read_seq (dds_istream_t *is, char * restrict a
       adjust_sequence_buffer_initialize (seq, allocator, num, elem_size, &sample_state);
       seq->_length = (num <= seq->_maximum) ? num : seq->_maximum;
       ops += (jmp ? jmp : (4 + bound_op)); /* FIXME: why would jmp be 0? */
-      if (*jsr_ops == DDS_OP_RTS)
+      if (*jsr_ops == DDS_OP_RTS || op_datafree (insn, is->m_xcdr_version, cdr_kind))
+      {
+        /* Nothing to read for the elements, in XCDR2 the DHEADER bounds
+           them */
+        if (is->m_xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_2)
+          is->m_index = collection_end;
         return ops;
+      }
       char *ptr = (char *) seq->_buffer;
       const bool contain = elements_contain_failures (ctx, cdr_kind, insn);
       for (uint32_t i = 0; i < seq->_length; i++)
@@ -4545,6 +4591,8 @@ static const uint32_t *dds_stream_read_arr (dds_istream_t *is, char * restrict a
       const uint32_t *jsr_ops = ops + DDS_OP_ADR_JSR (ops[3]);
       const uint32_t jmp = DDS_OP_ADR_JMP (ops[3]);
       const uint32_t elem_size = ops[4];
+      if (op_datafree (insn, is->m_xcdr_version, cdr_kind))
+        return ops + (jmp ? jmp : 5);
       const bool contain = elements_contain_failures (ctx, cdr_kind, insn);
       for (uint32_t i = 0; i < num; i++)
         dds_stream_read_element (is, addr + i * elem_size, allocator, mid_table, jsr_ops, subtype, contain, cdr_kind, sample_state, ctx);
@@ -4799,7 +4847,8 @@ static const uint32_t *dds_stream_default_member_value (uint32_t insn, void *add
       return skip_array_insns_default (insn, addr, allocator, mid_table, ops, sample_state);
     case DDS_SOP_VAL_EXT: {
       const uint32_t jmp = DDS_OP_ADR_JMP (ops[2]);
-      (void) dds_stream_skip_insns_default (addr, allocator, mid_table, ops + DDS_OP_ADR_JSR (ops[2]), sample_state);
+      if (!op_datafree_in_memory (insn))
+        (void) dds_stream_skip_insns_default (addr, allocator, mid_table, ops + DDS_OP_ADR_JSR (ops[2]), sample_state);
       return ops + (jmp ? jmp : 3);
     }
     default:
@@ -4933,6 +4982,11 @@ static const uint32_t *dds_stream_read_adr_value (uint32_t insn, dds_istream_t *
     case DDS_SOP_VAL_EXT: {
       const uint32_t *jsr_ops = ops + DDS_OP_ADR_JSR (ops[2]);
       const uint32_t jmp = DDS_OP_ADR_JMP (ops[2]);
+      if (op_datafree (insn, is1.m_xcdr_version, cdr_kind))
+      {
+        ops += jmp ? jmp : 3;
+        break;
+      }
 
       /* An appendable base shares the derived value's end. It has no separate
          DHEADER and must leave the following derived members for its caller. */
@@ -5039,7 +5093,8 @@ static const uint32_t *dds_stream_skip_adr_insns_default (uint32_t insn, char * 
     case DDS_SOP_VAL_EXT: {
       const uint32_t *jsr_ops = ops + DDS_OP_ADR_JSR (ops[2]);
       const uint32_t jmp = DDS_OP_ADR_JMP (ops[2]);
-      (void) dds_stream_skip_insns_default (addr, allocator, mid_table, jsr_ops, sample_state);
+      if (!op_datafree_in_memory (insn))
+        (void) dds_stream_skip_insns_default (addr, allocator, mid_table, jsr_ops, sample_state);
       return ops + (jmp ? jmp : 3);
     }
     case DDS_SOP_VAL_STU: {
@@ -6518,7 +6573,21 @@ static enum dds_stream_normalize_result normalize_seq_arr_body (struct normalize
       const uint32_t num_read = ((flags & NORMALIZE_SEQ_ARR_BODY_X0) && !(flags & NORMALIZE_SEQ_ARR_BODY_X1) && num > (*ops)[2]) ? (*ops)[2] : num;
       uint32_t const * const jsr_ops = *ops + DDS_OP_ADR_JSR ((*ops)[3 + x0 - x1]);
       const uint32_t jmp = DDS_OP_ADR_JMP ((*ops)[3 + x0 - x1]);
+      const bool datafree = op_datafree_any (**ops, st1->xcdr_version, st1->cdr_kind);
       *ops += jmp ? jmp : 4 + x0;
+      if (datafree)
+      {
+        /* Nothing to validate, only the storage of a sequence to bound (see
+           below for elements without serialized bytes) */
+        if (budget)
+        {
+          const uint32_t size = elem_size > 0 ? elem_size : 1;
+          if (num > *budget / size)
+            return normalize_error ();
+          *budget -= num * size;
+        }
+        break;
+      }
       for (uint32_t i = 0; i < num; i++)
       {
         if (budget)
@@ -7271,6 +7340,11 @@ static enum dds_stream_normalize_result normalize_member_value (struct normalize
     }
     case DDS_SOP_VAL_EXT: {
       const uint32_t jmp = DDS_OP_ADR_JMP ((*ops)[2]);
+      if (op_datafree_any (**ops, st->xcdr_version, st->cdr_kind))
+      {
+        *ops += jmp ? jmp : 3;
+        return normalize_success ();
+      }
       if (st->sequence_element_size && op_type_external (**ops))
       {
         /* A zero-width struct key can still allocate its external members.
@@ -8278,7 +8352,7 @@ static const uint32_t *dds_stream_free_sample_seq (char * restrict addr, const s
       const uint32_t bound_op = seq_is_bounded (DDS_OP_TYPE (insn)) ? 1 : 0;
       const uint32_t elem_size = ops[2 + bound_op];
       const uint32_t *jsr_ops = ops + DDS_OP_ADR_JSR (ops[3 + bound_op]);
-      if (*jsr_ops == DDS_OP_RTS)
+      if (*jsr_ops == DDS_OP_RTS || op_datafree_in_memory (insn))
         break;
       char *ptr = (char *) seq->_buffer;
       for (uint32_t i = 0; i < num; i++)
@@ -8336,6 +8410,8 @@ static const uint32_t *dds_stream_free_sample_arr (char * restrict addr, const s
       const uint32_t *jsr_ops = ops + DDS_OP_ADR_JSR (*ops) - 3;
       const uint32_t jmp = DDS_OP_ADR_JMP (*ops);
       const uint32_t elem_size = ops[1];
+      if (op_datafree_in_memory (insn))
+        num = 0;
       while (num--)
       {
         stream_free_sample (addr, allocator, jsr_ops, cdr_kind, key_scope_for_type (subtype));
@@ -8468,7 +8544,8 @@ static const uint32_t *stream_free_sample_adr_nonexternal (uint32_t insn, void *
     case DDS_SOP_VAL_EXT: {
       const uint32_t *jsr_ops = ops + DDS_OP_ADR_JSR (ops[2]);
       const uint32_t jmp = DDS_OP_ADR_JMP (ops[2]);
-      stream_free_sample (addr, allocator, jsr_ops, cdr_kind, key_scope_for_value (cdr_kind, jsr_ops));
+      if (!op_datafree_in_memory (insn))
+        stream_free_sample (addr, allocator, jsr_ops, cdr_kind, key_scope_for_value (cdr_kind, jsr_ops));
       ops += jmp ? jmp : 3;
       break;
     }
@@ -8829,7 +8906,7 @@ static void dds_stream_skip_subtype (dds_istream_t *is, uint32_t num, uint32_t i
       break;
     }
     case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: case DDS_SOP_VAL_ARR: case DDS_SOP_VAL_UNI: case DDS_SOP_VAL_STU: {
-      if (*subops == DDS_OP_RTS)
+      if (*subops == DDS_OP_RTS || op_datafree (insn, is->m_xcdr_version, cdr_kind))
         break;
       for (uint32_t i = 0; i < num; i++)
         dds_stream_skip_data (is, subops, cdr_kind, key_scope_for_type (subtype));
@@ -8943,6 +9020,8 @@ static const uint32_t *dds_stream_skip_member (dds_istream_t *is, const uint32_t
     case DDS_SOP_VAL_UNI:
       return dds_stream_skip_union (is, ops, cdr_kind);
     case DDS_SOP_VAL_EXT: {
+      if (op_datafree (insn, is->m_xcdr_version, cdr_kind))
+        break;
       const uint32_t *jsr_ops = ops + DDS_OP_ADR_JSR (ops[2]);
       if (op_type_base (insn) && op_is_dlc (jsr_ops[0]))
         jsr_ops++;
@@ -9178,7 +9257,7 @@ static void materialize_key_externals (const uint32_t *ops, char *sample, const 
         ops++;
         break;
       case DDS_SOP_ADR:
-        if ((*ops & DDS_OP_FLAG_KEY) && DDS_OP_TYPE (*ops) == DDS_SOP_VAL_EXT)
+        if ((*ops & DDS_OP_FLAG_KEY) && DDS_OP_TYPE (*ops) == DDS_SOP_VAL_EXT && !op_datafree_in_memory (*ops))
         {
           void *addr = sample + ops[1];
           if (op_type_external (*ops))
@@ -11313,6 +11392,197 @@ static dds_return_t prepare_desc_metadata (struct dds_cdrstream_desc *desc, cons
   return builder.ret;
 }
 
+/* Marking data-free values (see DDS_OP_PRIVATE_FLAG_DATAFREE). Each type is
+   looked at once, so that this takes time linear in the number of
+   instructions, however often a type is used. */
+struct datafree_type {
+  const uint32_t *ops;
+  uint32_t value;   /* flags for a value of the type */
+  uint32_t members; /* flags for the members as the base of a derived type */
+};
+
+struct datafree_state {
+  struct ddsrt_ehh *types;
+  const struct dds_cdrstream_desc_mid_table *mid_table;
+  uint32_t *ops0;
+};
+
+static uint32_t datafree_type_hash (const void *va)
+{
+  const struct datafree_type *a = va;
+  return ddsrt_mh3 (&a->ops, sizeof (a->ops), 0);
+}
+
+static bool datafree_type_equal (const void *va, const void *vb)
+{
+  const struct datafree_type *a = va, *b = vb;
+  return a->ops == b->ops;
+}
+
+static struct datafree_type datafree_type (struct datafree_state *st, const uint32_t *ops);
+
+static void datafree_set (struct datafree_state *st, const uint32_t *op, uint32_t flags)
+{
+  uint32_t *w = st->ops0 + (op - st->ops0);
+  *w = (*w & ~DDS_OP_PRIVATE_FLAGS_DATAFREE) | flags;
+}
+
+static void datafree_union_cases (struct datafree_state *st, const uint32_t *ops)
+{
+  const uint32_t numcases = ops[2];
+  const uint32_t *jeq_op = ops + DDS_OP_ADR_JSR (ops[3]);
+  for (uint32_t i = 0; i < numcases; i++)
+  {
+    switch (DDS_JEQ_TYPE (jeq_op[0]))
+    {
+      case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: case DDS_SOP_VAL_ARR: case DDS_SOP_VAL_UNI: case DDS_SOP_VAL_STU:
+        (void) datafree_type (st, jeq_op + DDS_OP_ADR_JSR (jeq_op[0]));
+        break;
+      default:
+        break;
+    }
+    jeq_op += (DDS_OP (jeq_op[0]) == DDS_OP_JEQ) ? 3 : 4;
+  }
+}
+
+/* Flags for the value of the member with instruction OP, also setting the
+   flags of OP itself */
+static uint32_t datafree_adr (struct datafree_state *st, const uint32_t *op)
+{
+  const uint32_t insn = *op;
+  /* An external or optional member has storage of its own, and an optional
+     member also something in the serialized form */
+  const bool indirect = op_type_external (insn) || op_type_optional (insn);
+  switch (DDS_OP_TYPE (insn))
+  {
+    case DDS_SOP_VAL_EXT: {
+      const uint32_t *target = op + DDS_OP_ADR_JSR (op[2]);
+      const struct datafree_type t = datafree_type (st, target);
+      /* An appendable base shares the header of the derived type */
+      const uint32_t flags = indirect ? 0 : (op_type_base (insn) && op_is_dlc (*target)) ? t.members : t.value;
+      datafree_set (st, op, flags);
+      return flags;
+    }
+    case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: case DDS_SOP_VAL_ARR: {
+      if (!type_has_subtype_or_members (DDS_OP_SUBTYPE (insn)))
+        return 0;
+      const uint32_t jsr_word = (DDS_OP_TYPE (insn) == DDS_SOP_VAL_BSQ) ? 4 : 3;
+      const uint32_t elem = datafree_type (st, op + DDS_OP_ADR_JSR (op[jsr_word])).value;
+      datafree_set (st, op, elem);
+      /* An array of aggregates has a DHEADER in XCDR2, a sequence always
+         has a length */
+      if (DDS_OP_TYPE (insn) == DDS_SOP_VAL_ARR && !indirect)
+        return elem & (DDS_OP_PRIVATE_FLAG_DATAFREE | DDS_OP_PRIVATE_FLAG_DATAFREE_XCDR1);
+      return 0;
+    }
+    case DDS_SOP_VAL_UNI:
+      datafree_union_cases (st, op);
+      return 0;
+    default:
+      return 0;
+  }
+}
+
+static uint32_t datafree_members (struct datafree_state *st, const uint32_t *ops)
+{
+  uint32_t flags = DDS_OP_PRIVATE_FLAGS_DATAFREE;
+  while (ops != NULL && *ops != DDS_OP_RTS)
+  {
+    switch (DDS_OP (*ops))
+    {
+      case DDS_OP_ADR:
+        flags &= datafree_adr (st, ops);
+        ops = dds_stream_skip_adr_insns (*ops, ops);
+        break;
+      case DDS_OP_JSR:
+        flags &= datafree_type (st, ops + DDS_OP_JUMP (*ops)).value;
+        ops++;
+        break;
+      default:
+        return 0; /* ops validation rejects anything else */
+    }
+  }
+  return flags;
+}
+
+static uint32_t datafree_pl_members (struct datafree_state *st, const uint32_t *ops)
+{
+  if (op_is_union_adr (*ops))
+  {
+    datafree_union_cases (st, ops);
+    return 0;
+  }
+  uint32_t flags = DDS_OP_PRIVATE_FLAGS_DATAFREE;
+  while (*ops != DDS_OP_RTS)
+  {
+    if (DDS_OP (*ops) != DDS_OP_PLM)
+      return 0; /* ops validation rejects anything else */
+    const uint32_t *plm_ops = ops + DDS_OP_ADR_PLM (*ops);
+    if (DDS_PLM_FLAGS (*ops) & DDS_OP_FLAG_BASE)
+      flags &= datafree_type (st, plm_ops).members;
+    else
+      flags &= datafree_type (st, plm_ops).value;
+    ops += 2;
+  }
+  return flags;
+}
+
+/* The flags of the type with instructions OPS: a struct (possibly with DLC or
+   PLC), a union, or the single member instruction that is the element of a
+   collection or the type of a union case. A type that refers to itself
+   without a sequence, optional or external member in between has no finite
+   values, and the zero that such a reference gives here is correct. */
+static struct datafree_type datafree_type_compute (struct datafree_state *st, const uint32_t *ops)
+{
+  struct datafree_type t = { .ops = ops, .value = 0, .members = 0 };
+  switch (DDS_OP (*ops))
+  {
+    case DDS_OP_DLC: case DDS_OP_PLC:
+      t.members = (DDS_OP (*ops) == DDS_OP_DLC) ? datafree_members (st, ops + 1) : datafree_pl_members (st, ops + 1);
+      /* The header has a size in XCDR1 (mutable only) and XCDR2. In a key
+         hash it has none if the key holder layout covers the type. */
+      t.value = t.members & DDS_OP_PRIVATE_FLAG_DATAFREE;
+      if (keyholder_layout (st->mid_table, ops) != NULL)
+        t.value |= t.members & DDS_OP_PRIVATE_FLAG_DATAFREE_KEYHASH;
+      break;
+    default:
+      t.value = t.members = datafree_members (st, ops);
+      break;
+  }
+  return t;
+}
+
+static struct datafree_type datafree_type (struct datafree_state *st, const uint32_t *ops)
+{
+  /* Most types refer to no other type, so the table is made on demand */
+  if (st->types == NULL)
+    st->types = ddsrt_ehh_new (sizeof (struct datafree_type), 32, datafree_type_hash, datafree_type_equal);
+  /* Until done, a lookup gives no flags */
+  const struct datafree_type t0 = { .ops = ops, .value = 0, .members = 0 };
+  const struct datafree_type *e = ddsrt_ehh_lookup (st->types, &t0);
+  if (e != NULL)
+    return *e;
+  (void) ddsrt_ehh_add (st->types, &t0);
+  const struct datafree_type t = datafree_type_compute (st, ops);
+  struct datafree_type *e1 = ddsrt_ehh_lookup (st->types, &t);
+  assert (e1 != NULL);
+  *e1 = t;
+  return t;
+}
+
+static void mark_datafree_values (struct dds_cdrstream_desc *desc)
+{
+  struct datafree_state st = {
+    .types = NULL,
+    .mid_table = &desc->member_ids,
+    .ops0 = desc->ops.ops
+  };
+  /* Nothing refers to the top-level type, except perhaps itself */
+  (void) datafree_type_compute (&st, desc->ops.ops);
+  if (st.types)
+    ddsrt_ehh_free (st.types);
+}
+
 dds_return_t dds_cdrstream_desc_init_with_nops (struct dds_cdrstream_desc *desc, const struct dds_cdrstream_allocator *allocator,
     uint32_t size, uint32_t align, uint32_t flagset, const uint32_t *ops, uint32_t nops, const dds_key_descriptor_t *keys, uint32_t nkeys)
 {
@@ -11352,6 +11622,10 @@ dds_return_t dds_cdrstream_desc_init_with_nops (struct dds_cdrstream_desc *desc,
   {
     dds_cdrstream_desc_fini (desc, allocator);
     memset (desc, 0, sizeof (*desc));
+  }
+  else
+  {
+    mark_datafree_values (desc);
   }
   return ret;
 }

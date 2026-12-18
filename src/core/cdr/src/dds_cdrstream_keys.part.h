@@ -169,7 +169,11 @@ static const uint32_t *dds_stream_extract_keyBO_from_data_adr (uint32_t insn, dd
 
   // Key members cannot be optional.
   assert (!op_type_optional (insn));
-  if (DDS_OP_TYPE (insn) == DDS_SOP_VAL_EXT)
+  if (DDS_OP_TYPE (insn) == DDS_SOP_VAL_EXT && op_datafree (insn, is->m_xcdr_version, CDR_KIND_DATA))
+  {
+    /* No key fields in it, nor bytes in the data */
+  }
+  else if (DDS_OP_TYPE (insn) == DDS_SOP_VAL_EXT)
   {
     const uint32_t *jsr_ops = ops + DDS_OP_ADR_JSR (ops[2]);
     /* The base type's members have no separate DHEADER. */

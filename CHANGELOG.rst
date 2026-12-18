@@ -996,6 +996,16 @@ Noteworthy bug fixes:
   a chain of nested types need not even be invalid, so a peer could make
   the process run out of stack space when the last reference to such a
   chain was dropped, for example when the peer went away.
+* Serializing, validating, reading and freeing a sample no longer take
+  time exponential in the nesting depth of a type that uses an empty
+  struct, or a struct of nothing but empty structs, in more than one
+  place, other than as an external member. Such a value has nothing in
+  memory, and if its types are final nothing in the serialized form, yet
+  every one of them was visited, so that a 4-byte sample of a type
+  nesting pairs of empty structs 22 levels deep took over a second, and a
+  peer could choose such a type. Descriptor initialization now marks
+  these values in its copy of the instructions and the serializer skips
+  them.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------
