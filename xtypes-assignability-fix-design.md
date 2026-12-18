@@ -880,7 +880,7 @@ Later: RES-9 (WP-R 9, after 8), TCE-2 (on WP-R's S6), REQUIRE_FULL_CONSUMPTION (
 - Side fixes: float constants with non-numeric values, narrow character literals over 4 bytes (both aborted debug idlc), `dds_stream_getsize_key` returning 0 on error.
 - Bindings: cdds-py `types.wchar` is now unsigned (bdd476c on `xtypes-update`). Neither idlcxx nor idlpy supports wchar or wstring in IDL; idlcxx aborts on wide literals (it already aborted on every wchar union).
 - Results: core 3177/3177, check_generated_sources clean, cxx 620/620, cdds-py unchanged, 919 reproducers pass, idlc output identical for all 134 IDL files in cdds, cxx and cdds-py apart from the one test file using `L''`.
-- Not fixed, older than this work: deep member nesting still recurses in type validation (bounded at 100) and type-identifier generation (unbounded; both now bounded by `DDS_MAX_TYPE_NESTING_DEPTH`); validating nested types that arrive outer type first is quadratic in depth under the type library lock.
+- Not fixed, older than this work: deep member nesting still recurses in type validation (bounded at 100) and type-identifier generation (unbounded; both now bounded by `DDS_MAX_TYPE_NESTING_DEPTH`); validating nested types that arrive outer type first is quadratic in depth under the type library lock (since made linear: only what a new definition affects is revalidated).
 
 Every step carries its own tests and keeps the tree buildable. The intentionally inert commits are WP-C's plumbing commits 4 and 6 (idempotence and debug-assert tests), WP-EQ 1 (tested through a hook), WP-EQ 2 (the mode is plumbed through, but erases nothing yet) and WP-U 2 (its bits take effect in WP-EQ 3).
 

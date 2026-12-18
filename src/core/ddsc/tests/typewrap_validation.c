@@ -2519,12 +2519,15 @@ static uint32_t unref_type_thread (void *varg)
    When the innermost type arrives first, a type that nests too deep is
    refused on arrival and does not refer to the type it contains, but when
    the outermost type arrives first, the whole chain is there when it is
-   refused. */
+   refused. Then each arrival increases the nesting depth of the partially
+   resolved types that contain it, at most the nesting depth limit of them,
+   and they are validated again using the depths recorded for the types they
+   contain. */
 CU_TheoryDataPoints (ddsc_typewrap, free_deep_chain) = {
-  CU_DataPoints (bool, false, true, true),
-  CU_DataPoints (bool, false, false, true)
+  CU_DataPoints (bool, false, false, true, true),
+  CU_DataPoints (bool, false, true, false, true)
 };
-CU_Theory ((bool inherit, bool outer_first), ddsc_typewrap, free_deep_chain, .init = typewrap_init, .fini = typewrap_fini, .timeout = 120)
+CU_Theory ((bool inherit, bool outer_first), ddsc_typewrap, free_deep_chain, .init = typewrap_init, .fini = typewrap_fini, .timeout = 30)
 {
   enum { NTYPES = 1000 };
   const ddsi_typeid_t int32_id = { .x = { ._d = DDS_XTypes_TK_INT32 } };
@@ -2578,6 +2581,452 @@ CU_Theory ((bool inherit, bool outer_first), ddsc_typewrap, free_deep_chain, .in
   ddsrt_thread_t tid;
   CU_ASSERT_EQ_FATAL (ddsrt_thread_create (&tid, "unref", &tattr, unref_type_thread, &arg), DDS_RETCODE_OK);
   CU_ASSERT_EQ (ddsrt_thread_join (tid, NULL), DDS_RETCODE_OK);
+  ddsrt_free (types);
+  ddsrt_free (ids);
+  ddsrt_free (members);
+  ddsrt_free (objects);
+}
+
+/* Struct Inner, derived from Base, possibly through an alias, has an
+   optional member. Neither has a key member, so in a key all of Inner is,
+   and Inner is not valid in a key, but that is known only once the base is
+   known. Struct Outer has Inner in its key, directly or as the case of a
+   union, and is invalid whatever the order in which they arrive. Inner also
+   has a sequence of Base, through which it can be resolved before it is
+   noticed that what it sees of its base changed, and Outer also contains
+   Base, through which it can be resolved directly after Inner. */
+enum key_view_type { KV_BASE, KV_ALIAS, KV_INNER, KV_UNION, KV_OUTER, KV_NTYPES };
+
+static void init_key_view_types (struct DDS_XTypes_TypeObject *objects, struct DDS_XTypes_CompleteStructMember *members,
+    struct DDS_XTypes_CompleteUnionMember *case_member, int32_t *label, struct DDS_XTypes_TypeIdentifier *seq_element, ddsi_typeid_t *ids, uint32_t round, bool alias, bool via_union)
+{
+  const ddsi_typeid_t int32_id = { .x = { ._d = DDS_XTypes_TK_INT32 } };
+  char name[32];
+  (void) snprintf (name, sizeof (name), "Base%"PRIu32, round);
+  init_struct_typeobject (&objects[KV_BASE], &members[KV_BASE], name, DDS_XTypes_IS_FINAL, 1, &int32_id, NULL);
+  CU_ASSERT_EQ_FATAL (ddsi_typeobj_get_hash_id (&objects[KV_BASE], &ids[KV_BASE]), DDS_RETCODE_OK);
+  if (alias)
+  {
+    struct DDS_XTypes_CompleteAliasType *a = &objects[KV_ALIAS]._u.complete._u.alias_type;
+    objects[KV_ALIAS] = (struct DDS_XTypes_TypeObject) { ._d = DDS_XTypes_EK_COMPLETE, ._u.complete._d = DDS_XTypes_TK_ALIAS };
+    a->body.common.related_type = ids[KV_BASE].x;
+    (void) snprintf (a->header.detail.type_name, sizeof (a->header.detail.type_name), "BaseAlias%"PRIu32, round);
+    CU_ASSERT_EQ_FATAL (ddsi_typeobj_get_hash_id (&objects[KV_ALIAS], &ids[KV_ALIAS]), DDS_RETCODE_OK);
+  }
+  (void) snprintf (name, sizeof (name), "Inner%"PRIu32, round);
+  init_struct_typeobject (&objects[KV_INNER], &members[KV_INNER], name, DDS_XTypes_IS_FINAL, 2, &int32_id, &ids[alias ? KV_ALIAS : KV_BASE]);
+  members[KV_INNER].common.member_flags |= DDS_XTypes_IS_OPTIONAL;
+  *seq_element = ids[KV_BASE].x;
+  members[KV_NTYPES] = (struct DDS_XTypes_CompleteStructMember) {
+    .common = { .member_id = 3, .member_flags = DDS_XTypes_TRY_CONSTRUCT1, .member_type_id = {
+      ._d = DDS_XTypes_TI_PLAIN_SEQUENCE_SMALL,
+      ._u.seq_sdefn = { .header = { .equiv_kind = DDS_XTypes_EK_COMPLETE, .element_flags = DDS_XTypes_TRY_CONSTRUCT1 }, .bound = 0, .element_identifier = seq_element } } }
+  };
+  ddsrt_strlcpy (members[KV_NTYPES].detail.name, "s", sizeof (members[KV_NTYPES].detail.name));
+  struct DDS_XTypes_CompleteStructMember *inner_members = &members[KV_NTYPES + 1];
+  inner_members[0] = members[KV_INNER];
+  inner_members[1] = members[KV_NTYPES];
+  objects[KV_INNER]._u.complete._u.struct_type.member_seq = (DDS_XTypes_CompleteStructMemberSeq) { ._maximum = 2, ._length = 2, ._buffer = inner_members };
+  CU_ASSERT_EQ_FATAL (ddsi_typeobj_get_hash_id (&objects[KV_INNER], &ids[KV_INNER]), DDS_RETCODE_OK);
+  if (via_union)
+  {
+    *label = 1;
+    *case_member = (struct DDS_XTypes_CompleteUnionMember) {
+      .common = { .member_id = 1, .member_flags = DDS_XTypes_TRY_CONSTRUCT1, .type_id = ids[KV_INNER].x,
+        .label_seq = { ._maximum = 1, ._length = 1, ._buffer = label } }
+    };
+    ddsrt_strlcpy (case_member->detail.name, "c", sizeof (case_member->detail.name));
+    objects[KV_UNION] = (struct DDS_XTypes_TypeObject) {
+      ._d = DDS_XTypes_EK_COMPLETE,
+      ._u.complete = {
+        ._d = DDS_XTypes_TK_UNION,
+        ._u.union_type = {
+          .union_flags = DDS_XTypes_IS_FINAL,
+          .discriminator.common = { .member_flags = DDS_XTypes_TRY_CONSTRUCT1 | DDS_XTypes_IS_MUST_UNDERSTAND, .type_id = int32_id.x },
+          .member_seq = { ._maximum = 1, ._length = 1, ._buffer = case_member }
+        }
+      }
+    };
+    (void) snprintf (objects[KV_UNION]._u.complete._u.union_type.header.detail.type_name,
+        sizeof (objects[KV_UNION]._u.complete._u.union_type.header.detail.type_name), "Union%"PRIu32, round);
+    CU_ASSERT_EQ_FATAL (ddsi_typeobj_get_hash_id (&objects[KV_UNION], &ids[KV_UNION]), DDS_RETCODE_OK);
+  }
+  (void) snprintf (name, sizeof (name), "Outer%"PRIu32, round);
+  init_struct_typeobject (&objects[KV_OUTER], &members[KV_OUTER], name, DDS_XTypes_IS_FINAL, 1, &ids[via_union ? KV_UNION : KV_INNER], NULL);
+  members[KV_OUTER].common.member_flags |= DDS_XTypes_IS_KEY;
+  struct DDS_XTypes_CompleteStructMember *outer_members = &members[KV_NTYPES + 3];
+  outer_members[0] = members[KV_OUTER];
+  outer_members[1] = (struct DDS_XTypes_CompleteStructMember) {
+    .common = { .member_id = 2, .member_flags = DDS_XTypes_TRY_CONSTRUCT1, .member_type_id = ids[KV_BASE].x }
+  };
+  ddsrt_strlcpy (outer_members[1].detail.name, "b", sizeof (outer_members[1].detail.name));
+  objects[KV_OUTER]._u.complete._u.struct_type.member_seq = (DDS_XTypes_CompleteStructMemberSeq) { ._maximum = 2, ._length = 2, ._buffer = outer_members };
+  CU_ASSERT_EQ_FATAL (ddsi_typeobj_get_hash_id (&objects[KV_OUTER], &ids[KV_OUTER]), DDS_RETCODE_OK);
+}
+
+CU_TheoryDataPoints (ddsc_typewrap, key_through_late_base) = {
+  CU_DataPoints (bool, false, true, false, true),
+  CU_DataPoints (bool, false, false, true, true)
+};
+CU_Theory ((bool alias, bool via_union), ddsc_typewrap, key_through_late_base, .init = typewrap_init, .fini = typewrap_fini)
+{
+  struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+  uint32_t present[KV_NTYPES], npresent = 0;
+  for (uint32_t t = 0; t < KV_NTYPES; t++)
+    if ((t != KV_ALIAS || alias) && (t != KV_UNION || via_union))
+      present[npresent++] = t;
+  /* Every order in which they can arrive, through the permutations of the
+     indices into PRESENT in lexicographical order */
+  uint32_t perm[KV_NTYPES];
+  for (uint32_t i = 0; i < npresent; i++)
+    perm[i] = i;
+  uint32_t round = 0;
+  bool more = true;
+  while (more)
+  {
+    struct DDS_XTypes_TypeObject objects[KV_NTYPES];
+    struct DDS_XTypes_CompleteStructMember members[KV_NTYPES + 5];
+    struct DDS_XTypes_CompleteUnionMember case_member;
+    int32_t label;
+    struct DDS_XTypes_TypeIdentifier seq_element;
+    ddsi_typeid_t ids[KV_NTYPES];
+    init_key_view_types (objects, members, &case_member, &label, &seq_element, ids, round, alias, via_union);
+    struct ddsi_type *types[KV_NTYPES];
+    ddsrt_mutex_lock (&gv->typelib_lock);
+    for (uint32_t i = 0; i < npresent; i++)
+      CU_ASSERT_EQ_FATAL (ddsi_type_ref_id_locked (gv, &types[present[i]], &ids[present[i]]), DDS_RETCODE_OK);
+    for (uint32_t i = 0; i < npresent; i++)
+    {
+      const uint32_t t = present[perm[i]];
+      if (types[t]->state != DDSI_TYPE_INVALID)
+        (void) ddsi_type_add_typeobj (gv, types[t], &objects[t]);
+    }
+    for (uint32_t i = 0; i < npresent; i++)
+    {
+      const uint32_t t = present[i];
+      CU_ASSERT_EQ (types[t]->state, (t == KV_OUTER) ? DDSI_TYPE_INVALID : DDSI_TYPE_RESOLVED);
+    }
+    ddsrt_mutex_unlock (&gv->typelib_lock);
+    for (uint32_t i = 0; i < npresent; i++)
+    {
+      ddsi_type_unref (gv, types[present[i]]);
+      ddsi_typeid_fini (&ids[present[i]]);
+    }
+    round++;
+
+    /* next permutation */
+    uint32_t k = npresent - 1;
+    while (k > 0 && perm[k - 1] > perm[k])
+      k--;
+    if (k == 0)
+      more = false;
+    else
+    {
+      uint32_t l = npresent - 1;
+      while (perm[l] < perm[k - 1])
+        l--;
+      uint32_t tmp = perm[k - 1]; perm[k - 1] = perm[l]; perm[l] = tmp;
+      for (uint32_t a = k, b = npresent - 1; a < b; a++, b--)
+      {
+        tmp = perm[a]; perm[a] = perm[b]; perm[b] = tmp;
+      }
+    }
+  }
+  uint32_t expected = 1;
+  for (uint32_t i = 2; i <= npresent; i++)
+    expected *= i;
+  CU_ASSERT_EQ (round, expected);
+}
+
+/* Many types that wait for the types they contain each change only a little
+   when one of those arrives, and handling an arrival takes time independent
+   of the number of types waiting. A struct with many members that arrives
+   before them took time quadratic in that number, and so did many types
+   with a key member of the same type that turns out to be invalid in a key.
+   The timeout is generous for a sanitizer build, but such a build took
+   minutes before. */
+CU_TheoryDataPoints (ddsc_typewrap, many_waiting) = {
+  CU_DataPoints (bool, false, true, false),
+  CU_DataPoints (bool, false, false, true)
+};
+CU_Theory ((bool key, bool many_containing), ddsc_typewrap, many_waiting, .init = typewrap_init, .fini = typewrap_fini, .timeout = 30)
+{
+  enum { N = 10000 };
+  const ddsi_typeid_t int32_id = { .x = { ._d = DDS_XTypes_TK_INT32 } };
+  struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+  /* the contained types: N structs, or just one, with an optional member
+     if they are in a key, so that they are not valid there */
+  const uint32_t ncontained = many_containing ? 1 : N, ncontaining = many_containing ? N : 1;
+  struct DDS_XTypes_TypeObject *objects = ddsrt_malloc ((ncontained + ncontaining) * sizeof (*objects));
+  struct DDS_XTypes_CompleteStructMember *members = ddsrt_malloc ((ncontained + ncontaining + N) * sizeof (*members));
+  ddsi_typeid_t *ids = ddsrt_malloc ((ncontained + ncontaining) * sizeof (*ids));
+  for (uint32_t n = 0; n < ncontained; n++)
+  {
+    char name[32];
+    (void) snprintf (name, sizeof (name), "Contained%"PRIu32, n);
+    init_struct_typeobject (&objects[n], &members[n], name, DDS_XTypes_IS_FINAL, 1, &int32_id, NULL);
+    if (key)
+      members[n].common.member_flags |= DDS_XTypes_IS_OPTIONAL;
+    CU_ASSERT_EQ_FATAL (ddsi_typeobj_get_hash_id (&objects[n], &ids[n]), DDS_RETCODE_OK);
+  }
+  for (uint32_t n = 0; n < ncontaining; n++)
+  {
+    const uint32_t k = ncontained + n;
+    char name[32];
+    (void) snprintf (name, sizeof (name), "Containing%"PRIu32, n);
+    init_struct_typeobject (&objects[k], &members[k], name, DDS_XTypes_IS_FINAL, 0, &ids[0], NULL);
+    if (!many_containing)
+    {
+      /* one struct containing all of them */
+      struct DDS_XTypes_CompleteStructMember *ms = &members[ncontained + ncontaining];
+      for (uint32_t m = 0; m < N; m++)
+      {
+        ms[m] = members[k];
+        ms[m].common.member_id = m;
+        ms[m].common.member_type_id = ids[m].x;
+        (void) snprintf (ms[m].detail.name, sizeof (ms[m].detail.name), "m%"PRIu32, m);
+      }
+      objects[k]._u.complete._u.struct_type.member_seq = (DDS_XTypes_CompleteStructMemberSeq) { ._maximum = N, ._length = N, ._buffer = ms };
+    }
+    struct DDS_XTypes_CompleteStructMemberSeq *seq = &objects[k]._u.complete._u.struct_type.member_seq;
+    for (uint32_t m = 0; m < seq->_length; m++)
+      if (key)
+        seq->_buffer[m].common.member_flags |= DDS_XTypes_IS_KEY;
+    CU_ASSERT_EQ_FATAL (ddsi_typeobj_get_hash_id (&objects[k], &ids[k]), DDS_RETCODE_OK);
+  }
+
+  const uint32_t ntypes = ncontained + ncontaining;
+  struct ddsi_type **types = ddsrt_malloc (ntypes * sizeof (*types));
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  for (uint32_t n = 0; n < ntypes; n++)
+    CU_ASSERT_EQ_FATAL (ddsi_type_ref_id_locked (gv, &types[n], &ids[n]), DDS_RETCODE_OK);
+  /* containing types first */
+  const dds_time_t t0 = dds_time ();
+  for (uint32_t n = ntypes; n > 0; n--)
+    CU_ASSERT_EQ_FATAL (ddsi_type_add_typeobj (gv, types[n - 1], &objects[n - 1]), DDS_RETCODE_OK);
+  const dds_time_t t1 = dds_time ();
+  for (uint32_t n = 0; n < ntypes; n++)
+    CU_ASSERT_EQ (types[n]->state, (key && n >= ncontained) ? DDSI_TYPE_INVALID : DDSI_TYPE_RESOLVED);
+  ddsrt_mutex_unlock (&gv->typelib_lock);
+  tprintf ("%"PRIu32" types in %.3f s\n", ntypes, (double) (t1 - t0) / 1e9);
+  for (uint32_t n = 0; n < ntypes; n++)
+  {
+    ddsi_type_unref (gv, types[n]);
+    ddsi_typeid_fini (&ids[n]);
+  }
+  ddsrt_free (types);
+  ddsrt_free (ids);
+  ddsrt_free (members);
+  ddsrt_free (objects);
+}
+
+/* Struct C derives from B, which derives from A, and C has a member with
+   the id or the name of a member of A or B, which makes it invalid, whatever
+   the order in which they arrive. A and B are valid. */
+CU_TheoryDataPoints (ddsc_typewrap, derived_member_clash) = {
+  CU_DataPoints (bool, false, false, true, true, false, false, true, true),
+  CU_DataPoints (bool, false, true, false, true, false, true, false, true),
+  CU_DataPoints (bool, false, false, false, false, true, true, true, true)
+};
+CU_Theory ((bool same_name, bool in_root, bool derived_first), ddsc_typewrap, derived_member_clash, .init = typewrap_init, .fini = typewrap_fini)
+{
+  enum { A, B, C, NTYPES };
+  const ddsi_typeid_t int32_id = { .x = { ._d = DDS_XTypes_TK_INT32 } };
+  struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+  struct DDS_XTypes_TypeObject objects[NTYPES];
+  struct DDS_XTypes_CompleteStructMember members[NTYPES];
+  ddsi_typeid_t ids[NTYPES];
+  for (uint32_t t = 0; t < NTYPES; t++)
+  {
+    char name[32];
+    (void) snprintf (name, sizeof (name), "Clash%c%d%d", 'A' + t, same_name, in_root);
+    init_struct_typeobject (&objects[t], &members[t], name, DDS_XTypes_IS_FINAL, t + 1, &int32_id, t > 0 ? &ids[t - 1] : NULL);
+    if (t == C)
+    {
+      const uint32_t other = in_root ? A : B;
+      if (same_name)
+        ddsrt_strlcpy (members[t].detail.name, members[other].detail.name, sizeof (members[t].detail.name));
+      else
+        members[t].common.member_id = members[other].common.member_id;
+    }
+    CU_ASSERT_EQ_FATAL (ddsi_typeobj_get_hash_id (&objects[t], &ids[t]), DDS_RETCODE_OK);
+  }
+  struct ddsi_type *types[NTYPES];
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  for (uint32_t t = 0; t < NTYPES; t++)
+    CU_ASSERT_EQ_FATAL (ddsi_type_ref_id_locked (gv, &types[t], &ids[t]), DDS_RETCODE_OK);
+  for (uint32_t i = 0; i < NTYPES; i++)
+  {
+    const uint32_t t = derived_first ? NTYPES - 1 - i : i;
+    if (types[t]->state != DDSI_TYPE_INVALID)
+      (void) ddsi_type_add_typeobj (gv, types[t], &objects[t]);
+  }
+  CU_ASSERT_EQ (types[A]->state, DDSI_TYPE_RESOLVED);
+  CU_ASSERT_EQ (types[B]->state, DDSI_TYPE_RESOLVED);
+  CU_ASSERT_EQ (types[C]->state, DDSI_TYPE_INVALID);
+  ddsrt_mutex_unlock (&gv->typelib_lock);
+  for (uint32_t t = 0; t < NTYPES; t++)
+  {
+    ddsi_type_unref (gv, types[t]);
+    ddsi_typeid_fini (&ids[t]);
+  }
+}
+
+/* Many structs derived from a struct with many members, or from the end of
+   a long chain of structs with a hundred members each, arriving after it or
+   before. Checking that the member ids and names of each are distinct from
+   those of its base types took time linear in the number of members of the
+   base types, and so handling all of them time quadratic in the size of what
+   arrived. When the derived types arrive first, each arrival of a base type
+   still checks all of them again, but only against the new one. The timeout
+   is generous for a sanitizer build, but such a build took minutes
+   before. */
+CU_TheoryDataPoints (ddsc_typewrap, many_derived) = {
+  CU_DataPoints (bool, false, true, false, true),
+  CU_DataPoints (bool, false, false, true, true)
+};
+CU_Theory ((bool chain, bool derived_first), ddsc_typewrap, many_derived, .init = typewrap_init, .fini = typewrap_fini, .timeout = 30)
+{
+  enum { N = 10000, CHAIN = 90 };
+  const ddsi_typeid_t int32_id = { .x = { ._d = DDS_XTypes_TK_INT32 } };
+  struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+  /* the base types: one with N members, or a chain of them with N / CHAIN
+     members each */
+  const uint32_t nbase = chain ? CHAIN : 1, nbase_members = N / nbase, nderived = chain ? N / 5 : N, ntypes = nbase + nderived;
+  struct DDS_XTypes_TypeObject *objects = ddsrt_malloc (ntypes * sizeof (*objects));
+  struct DDS_XTypes_CompleteStructMember *members = ddsrt_malloc ((ntypes + nbase * nbase_members) * sizeof (*members));
+  ddsi_typeid_t *ids = ddsrt_malloc (ntypes * sizeof (*ids));
+  for (uint32_t b = 0; b < nbase; b++)
+  {
+    char name[32];
+    (void) snprintf (name, sizeof (name), "Base%"PRIu32, b);
+    init_struct_typeobject (&objects[b], &members[b], name, DDS_XTypes_IS_FINAL, 0, &int32_id, b > 0 ? &ids[b - 1] : NULL);
+    struct DDS_XTypes_CompleteStructMember *ms = &members[ntypes + b * nbase_members];
+    for (uint32_t m = 0; m < nbase_members; m++)
+    {
+      ms[m] = members[b];
+      ms[m].common.member_id = b * nbase_members + m;
+      (void) snprintf (ms[m].detail.name, sizeof (ms[m].detail.name), "m%"PRIu32, ms[m].common.member_id);
+    }
+    objects[b]._u.complete._u.struct_type.member_seq = (DDS_XTypes_CompleteStructMemberSeq) { ._maximum = nbase_members, ._length = nbase_members, ._buffer = ms };
+    CU_ASSERT_EQ_FATAL (ddsi_typeobj_get_hash_id (&objects[b], &ids[b]), DDS_RETCODE_OK);
+  }
+  for (uint32_t n = 0; n < nderived; n++)
+  {
+    char name[32];
+    (void) snprintf (name, sizeof (name), "Derived%"PRIu32, n);
+    init_struct_typeobject (&objects[nbase + n], &members[nbase + n], name, DDS_XTypes_IS_FINAL, nbase * nbase_members, &int32_id, &ids[nbase - 1]);
+    CU_ASSERT_EQ_FATAL (ddsi_typeobj_get_hash_id (&objects[nbase + n], &ids[nbase + n]), DDS_RETCODE_OK);
+  }
+
+  struct ddsi_type **types = ddsrt_malloc (ntypes * sizeof (*types));
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  for (uint32_t n = 0; n < ntypes; n++)
+    CU_ASSERT_EQ_FATAL (ddsi_type_ref_id_locked (gv, &types[n], &ids[n]), DDS_RETCODE_OK);
+  const dds_time_t t0 = dds_time ();
+  for (uint32_t n = 0; n < ntypes; n++)
+  {
+    const uint32_t k = derived_first ? ntypes - 1 - n : n;
+    CU_ASSERT_EQ_FATAL (ddsi_type_add_typeobj (gv, types[k], &objects[k]), DDS_RETCODE_OK);
+  }
+  const dds_time_t t1 = dds_time ();
+  for (uint32_t n = 0; n < ntypes; n++)
+    CU_ASSERT_EQ (types[n]->state, DDSI_TYPE_RESOLVED);
+  ddsrt_mutex_unlock (&gv->typelib_lock);
+  tprintf ("%"PRIu32" types in %.3f s\n", ntypes, (double) (t1 - t0) / 1e9);
+  for (uint32_t n = 0; n < ntypes; n++)
+  {
+    ddsi_type_unref (gv, types[n]);
+    ddsi_typeid_fini (&ids[n]);
+  }
+  ddsrt_free (types);
+  ddsrt_free (ids);
+  ddsrt_free (members);
+  ddsrt_free (objects);
+}
+
+/* Struct D has many members and is in the key of many types that are not
+   valid because their key also contains Bad, which has an optional member.
+   Handling each of those took time linear in the size of D, because that D
+   is valid in a key was recorded only when the whole validation succeeded.
+   If D contains Bad as well, it is not valid in a key, and neither is Good,
+   which only has D in its key. The timeout is generous for a sanitizer
+   build, but such a build took minutes before. */
+CU_TheoryDataPoints (ddsc_typewrap, valid_key_in_invalid_types) = {
+  CU_DataPoints (bool, true, false)
+};
+CU_Theory ((bool d_valid), ddsc_typewrap, valid_key_in_invalid_types, .init = typewrap_init, .fini = typewrap_fini, .timeout = 30)
+{
+  enum { N = 10000, BAD = 0, D = 1, GOOD = 2, P0 = 3, NTYPES = P0 + N };
+  const ddsi_typeid_t int32_id = { .x = { ._d = DDS_XTypes_TK_INT32 } };
+  struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+  struct DDS_XTypes_TypeObject *objects = ddsrt_malloc (NTYPES * sizeof (*objects));
+  struct DDS_XTypes_CompleteStructMember *members = ddsrt_malloc ((NTYPES + N + 2 * N) * sizeof (*members));
+  ddsi_typeid_t *ids = ddsrt_malloc (NTYPES * sizeof (*ids));
+
+  init_struct_typeobject (&objects[BAD], &members[BAD], "Bad", DDS_XTypes_IS_FINAL, 1, &int32_id, NULL);
+  members[BAD].common.member_flags |= DDS_XTypes_IS_OPTIONAL;
+  CU_ASSERT_EQ_FATAL (ddsi_typeobj_get_hash_id (&objects[BAD], &ids[BAD]), DDS_RETCODE_OK);
+
+  init_struct_typeobject (&objects[D], &members[D], "D", DDS_XTypes_IS_FINAL, 0, &int32_id, NULL);
+  struct DDS_XTypes_CompleteStructMember *dms = &members[NTYPES];
+  for (uint32_t m = 0; m < N; m++)
+  {
+    dms[m] = members[D];
+    dms[m].common.member_id = m;
+    if (!d_valid && m == N - 1)
+      dms[m].common.member_type_id = ids[BAD].x;
+    (void) snprintf (dms[m].detail.name, sizeof (dms[m].detail.name), "m%"PRIu32, m);
+  }
+  objects[D]._u.complete._u.struct_type.member_seq = (DDS_XTypes_CompleteStructMemberSeq) { ._maximum = N, ._length = N, ._buffer = dms };
+  CU_ASSERT_EQ_FATAL (ddsi_typeobj_get_hash_id (&objects[D], &ids[D]), DDS_RETCODE_OK);
+
+  init_struct_typeobject (&objects[GOOD], &members[GOOD], "Good", DDS_XTypes_IS_FINAL, 0, &ids[D], NULL);
+  members[GOOD].common.member_flags |= DDS_XTypes_IS_KEY;
+  CU_ASSERT_EQ_FATAL (ddsi_typeobj_get_hash_id (&objects[GOOD], &ids[GOOD]), DDS_RETCODE_OK);
+
+  struct DDS_XTypes_CompleteStructMember *pms = &members[NTYPES + N];
+  for (uint32_t n = 0; n < N; n++)
+  {
+    char name[32];
+    (void) snprintf (name, sizeof (name), "P%"PRIu32, n);
+    init_struct_typeobject (&objects[P0 + n], &members[P0 + n], name, DDS_XTypes_IS_FINAL, 0, &ids[D], NULL);
+    struct DDS_XTypes_CompleteStructMember *ms = &pms[2 * n];
+    ms[0] = members[P0 + n];
+    ms[0].common.member_flags |= DDS_XTypes_IS_KEY;
+    ms[1] = ms[0];
+    ms[1].common.member_id = 1;
+    ms[1].common.member_type_id = ids[BAD].x;
+    ddsrt_strlcpy (ms[1].detail.name, "b", sizeof (ms[1].detail.name));
+    objects[P0 + n]._u.complete._u.struct_type.member_seq = (DDS_XTypes_CompleteStructMemberSeq) { ._maximum = 2, ._length = 2, ._buffer = ms };
+    CU_ASSERT_EQ_FATAL (ddsi_typeobj_get_hash_id (&objects[P0 + n], &ids[P0 + n]), DDS_RETCODE_OK);
+  }
+
+  struct ddsi_type **types = ddsrt_malloc (NTYPES * sizeof (*types));
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  for (uint32_t n = 0; n < NTYPES; n++)
+    CU_ASSERT_EQ_FATAL (ddsi_type_ref_id_locked (gv, &types[n], &ids[n]), DDS_RETCODE_OK);
+  /* the contained types first, Good last */
+  const dds_time_t t0 = dds_time ();
+  CU_ASSERT_EQ_FATAL (ddsi_type_add_typeobj (gv, types[BAD], &objects[BAD]), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (ddsi_type_add_typeobj (gv, types[D], &objects[D]), DDS_RETCODE_OK);
+  for (uint32_t n = 0; n < N; n++)
+    CU_ASSERT_NEQ_FATAL (ddsi_type_add_typeobj (gv, types[P0 + n], &objects[P0 + n]), DDS_RETCODE_OK);
+  const dds_return_t ret_good = ddsi_type_add_typeobj (gv, types[GOOD], &objects[GOOD]);
+  const dds_time_t t1 = dds_time ();
+  CU_ASSERT_EQ (ret_good, d_valid ? DDS_RETCODE_OK : DDS_RETCODE_BAD_PARAMETER);
+  CU_ASSERT_EQ (types[BAD]->state, DDSI_TYPE_RESOLVED);
+  CU_ASSERT_EQ (types[D]->state, DDSI_TYPE_RESOLVED);
+  CU_ASSERT_EQ (types[GOOD]->state, d_valid ? DDSI_TYPE_RESOLVED : DDSI_TYPE_INVALID);
+  for (uint32_t n = 0; n < N; n++)
+    CU_ASSERT_EQ (types[P0 + n]->state, DDSI_TYPE_INVALID);
+  ddsrt_mutex_unlock (&gv->typelib_lock);
+  tprintf ("%d types in %.3f s\n", (int) NTYPES, (double) (t1 - t0) / 1e9);
+  for (uint32_t n = 0; n < NTYPES; n++)
+  {
+    ddsi_type_unref (gv, types[n]);
+    ddsi_typeid_fini (&ids[n]);
+  }
   ddsrt_free (types);
   ddsrt_free (ids);
   ddsrt_free (members);

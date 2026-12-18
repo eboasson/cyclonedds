@@ -1102,8 +1102,9 @@ CU_Test (ddsc_typewrap, deferred_discriminator_alias, .init = typewrap_init, .fi
 
 /* A chain of aliases, of which the last is missing at first, so the chain
    nests at least as deep as the number of aliases that are there, and
-   adding definitions only makes it deeper. Validation follows a resolved
-   type only for its depth. */
+   adding definitions only makes it deeper. Validation follows a partially
+   resolved or resolved type only for its depth, which the type library
+   records, as is done here, when it validates it. */
 CU_Test (ddsc_typewrap, deferred_validation_depth, .init = typewrap_init, .fini = typewrap_fini)
 {
   struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
@@ -1121,11 +1122,16 @@ CU_Test (ddsc_typewrap, deferred_validation_depth, .init = typewrap_init, .fini 
       chain[i].xt._u.alias.related_type = &chain[i + 1];
     }
   }
-  uint32_t depth;
+  uint32_t depth = 0;
   /* count - 1 aliases are too many, count - 2 just fit */
-  CU_ASSERT_EQ (ddsi_xt_validate_for_resolution (gv, &chain[0], &depth), DDS_RETCODE_BAD_PARAMETER);
-  CU_ASSERT_EQ (ddsi_xt_validate_for_resolution (gv, &chain[1], &depth), DDS_RETCODE_OK);
+  for (uint32_t i = count - 1; i > 1; i--)
+  {
+    CU_ASSERT_EQ_FATAL (ddsi_xt_validate_for_resolution (gv, &chain[i - 1], &depth), DDS_RETCODE_OK);
+    CU_ASSERT_EQ (depth, count - i);
+    chain[i - 1].nesting_depth = depth;
+  }
   CU_ASSERT_EQ (depth, DDS_MAX_TYPE_NESTING_DEPTH);
+  CU_ASSERT_EQ (ddsi_xt_validate_for_resolution (gv, &chain[0], &depth), DDS_RETCODE_BAD_PARAMETER);
   /* with the last one an alias of a long, that one is too many */
   chain[count - 1].state = DDSI_TYPE_PARTIAL_RESOLVED;
   chain[count - 1].xt._d = DDS_XTypes_TK_ALIAS;
@@ -1490,12 +1496,13 @@ static ddsrt_thread_local const struct ddsi_type *fail_after_type_resolved;
 static ddsrt_thread_local bool keep_failing_validation;
 static ddsrt_thread_local unsigned validation_failures;
 
-static void *fail_inherited_member_ids_malloc (size_t size)
+static void *fail_validation_after_dependency_malloc (size_t size)
 {
-  /* One base member plus two derived members. Only fail the scratch
-     allocation after the selected dependency has finished validation. */
+  /* Only fail the allocation for a validation after the selected
+     dependency has finished validation, which is then that of the type
+     derived from it. */
   if (fail_after_type_resolved != NULL && fail_after_type_resolved->state == DDSI_TYPE_RESOLVED &&
-      size == 3 * sizeof (DDS_XTypes_MemberId))
+      size == ddsi_xt_validate_context_size ())
   {
     validation_failures++;
     if (!keep_failing_validation)
@@ -1507,7 +1514,7 @@ static void *fail_inherited_member_ids_malloc (size_t size)
 
 static void typewrap_validation_retry_init (void)
 {
-  ddsrt_set_allocator ((ddsrt_allocation_ops_t) { .malloc = fail_inherited_member_ids_malloc });
+  ddsrt_set_allocator ((ddsrt_allocation_ops_t) { .malloc = fail_validation_after_dependency_malloc });
   typewrap_init ();
 }
 
@@ -3166,4 +3173,393 @@ CU_Test (ddsc_typewrap, union_default_domain, .init = typewrap_init, .fini = typ
   CU_ASSERT_EQ (ddsi_xt_validate (gv, &un), DDS_RETCODE_BAD_PARAMETER);
   members[0].label_seq._length--;
   CU_ASSERT_EQ (ddsi_xt_validate (gv, &un), DDS_RETCODE_OK);
+}
+
+/* A plain sequence of ELEMENT */
+static struct DDS_XTypes_TypeIdentifier key_plain_seq (const struct DDS_XTypes_TypeIdentifier *element)
+{
+  return (struct DDS_XTypes_TypeIdentifier) {
+    ._d = DDS_XTypes_TI_PLAIN_SEQUENCE_SMALL,
+    ._u.seq_sdefn = {
+      .header = { .equiv_kind = DDS_XTypes_EK_COMPLETE, .element_flags = DDS_XTypes_TRY_CONSTRUCT1 },
+      .bound = 0,
+      .element_identifier = (struct DDS_XTypes_TypeIdentifier *) element
+    }
+  };
+}
+
+static void key_check_typelib_empty (struct ddsi_domaingv *gv)
+{
+  CU_ASSERT (ddsrt_avl_is_empty (&gv->typelib));
+  CU_ASSERT (ddsrt_avl_is_empty (&gv->typedeps));
+  CU_ASSERT (ddsrt_avl_is_empty (&gv->typedeps_reverse));
+}
+
+/* A recursive struct R, of which the type object is the only one in its
+   component, with N members: the first refers to R through a sequence, the
+   others have the types in MEMBER_TYPES */
+struct key_scc {
+  struct DDS_XTypes_TypeIdentifier self, seq_r;
+  struct DDS_XTypes_CompleteStructMember *members;
+  struct DDS_XTypes_TypeObject obj;
+  DDS_XTypes_TypeIdentifierTypeObjectPair pair;
+  dds_sequence_DDS_XTypes_TypeIdentifierTypeObjectPair pairseq;
+};
+
+static void init_key_scc (struct key_scc *c, const char *name, uint32_t n, const ddsi_typeid_t *member_types)
+{
+  memset (c, 0, sizeof (*c));
+  c->self._d = DDS_XTypes_TI_STRONGLY_CONNECTED_COMPONENT;
+  c->self._u.sc_component_id.sc_component_id._d = DDS_XTypes_EK_COMPLETE;
+  c->self._u.sc_component_id.scc_length = 1;
+  c->self._u.sc_component_id.scc_index = 1;
+  c->seq_r = key_plain_seq (&c->self);
+  c->members = ddsrt_calloc (n, sizeof (*c->members));
+  for (uint32_t i = 0; i < n; i++)
+  {
+    c->members[i].common.member_id = i;
+    c->members[i].common.member_flags = DDS_XTypes_TRY_CONSTRUCT1;
+    c->members[i].common.member_type_id = (i == 0) ? c->seq_r : member_types[i - 1].x;
+    (void) snprintf (c->members[i].detail.name, sizeof (c->members[i].detail.name), "m%"PRIu32, i);
+  }
+  c->obj._d = DDS_XTypes_EK_COMPLETE;
+  c->obj._u.complete._d = DDS_XTypes_TK_STRUCTURE;
+  c->obj._u.complete._u.struct_type.struct_flags = DDS_XTypes_IS_FINAL;
+  c->obj._u.complete._u.struct_type.member_seq = (DDS_XTypes_CompleteStructMemberSeq) { ._maximum = n, ._length = n, ._buffer = c->members, ._release = false };
+  ddsrt_strlcpy (c->obj._u.complete._u.struct_type.header.detail.type_name, name,
+      sizeof (c->obj._u.complete._u.struct_type.header.detail.type_name));
+  CU_ASSERT_EQ_FATAL (ddsi_typeobj_get_scc_hash (c->self._u.sc_component_id.sc_component_id._u.hash, &c->obj, 1), DDS_RETCODE_OK);
+  c->pair.type_identifier = c->self;
+  c->pair.type_object = c->obj;
+  c->pairseq = (dds_sequence_DDS_XTypes_TypeIdentifierTypeObjectPair) { ._maximum = 1, ._length = 1, ._buffer = &c->pair, ._release = false };
+}
+
+/* A struct NAME with a member of each of the N types in MEMBER_TYPES, with
+   the flags in MEMBER_FLAGS added */
+static void init_struct_members_typeobject (struct DDS_XTypes_TypeObject *obj, struct DDS_XTypes_CompleteStructMember *members, const char *name, uint32_t n, const struct DDS_XTypes_TypeIdentifier *member_types, const uint16_t *member_flags, ddsi_typeid_t *id)
+{
+  for (uint32_t i = 0; i < n; i++)
+  {
+    memset (&members[i], 0, sizeof (members[i]));
+    members[i].common.member_id = i;
+    members[i].common.member_flags = DDS_XTypes_TRY_CONSTRUCT1 | member_flags[i];
+    members[i].common.member_type_id = member_types[i];
+    (void) snprintf (members[i].detail.name, sizeof (members[i].detail.name), "m%"PRIu32, i);
+  }
+  *obj = (struct DDS_XTypes_TypeObject) {
+    ._d = DDS_XTypes_EK_COMPLETE,
+    ._u.complete = { ._d = DDS_XTypes_TK_STRUCTURE, ._u.struct_type = {
+      .struct_flags = DDS_XTypes_IS_FINAL,
+      .member_seq = { ._maximum = n, ._length = n, ._buffer = members, ._release = false } } }
+  };
+  ddsrt_strlcpy (obj->_u.complete._u.struct_type.header.detail.type_name, name, sizeof (obj->_u.complete._u.struct_type.header.detail.type_name));
+  CU_ASSERT_EQ_FATAL (ddsi_typeobj_get_hash_id (obj, id), DDS_RETCODE_OK);
+}
+
+/* R { sequence<R> m0; Y m1; Z m2; } is recursive, Z is never defined, and
+   in a key all of R is, as it has no key members. Top has R in its key
+   through a bounded sequence B and is invalid because its next key member
+   has an optional member. Validating Top finishes R and B before finding that, and Y
+   only becomes invalid in a key when X, which has an optional member,
+   arrives. R and B are then not valid in a key either, and a topic type P
+   with B in its key is refused when it arrives, rather than waiting for Z
+   for ever. */
+CU_Test (ddsc_typewrap, key_validity_after_failure_in_recursive_type, .init = typewrap_init, .fini = typewrap_fini)
+{
+  struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+  const ddsi_typeid_t int32_id = { .x = { ._d = DDS_XTypes_TK_INT32 } };
+  enum { X, Y, BAD, TOP, P, NTYPES };
+  struct DDS_XTypes_TypeObject objs[NTYPES];
+  struct DDS_XTypes_CompleteStructMember members[NTYPES][2];
+  ddsi_typeid_t ids[NTYPES], z_id;
+  init_test_hash_id (&z_id, 42);
+  init_struct_members_typeobject (&objs[X], members[X], "X", 1, &int32_id.x, (const uint16_t[]) { DDS_XTypes_IS_OPTIONAL }, &ids[X]);
+  init_struct_members_typeobject (&objs[Y], members[Y], "Y", 1, &ids[X].x, (const uint16_t[]) { 0 }, &ids[Y]);
+  struct key_scc r;
+  init_key_scc (&r, "R", 3, (const ddsi_typeid_t[]) { ids[Y], z_id });
+  struct DDS_XTypes_TypeIdentifier b = key_plain_seq (&r.self);
+  b._u.seq_sdefn.bound = 5;
+  init_struct_members_typeobject (&objs[BAD], members[BAD], "Bad", 1, &int32_id.x, (const uint16_t[]) { DDS_XTypes_IS_OPTIONAL }, &ids[BAD]);
+  init_struct_members_typeobject (&objs[TOP], members[TOP], "Top", 2, (const struct DDS_XTypes_TypeIdentifier[]) { b, ids[BAD].x },
+      (const uint16_t[]) { DDS_XTypes_IS_KEY, DDS_XTypes_IS_KEY }, &ids[TOP]);
+  init_struct_members_typeobject (&objs[P], members[P], "P", 1, &b, (const uint16_t[]) { DDS_XTypes_IS_KEY }, &ids[P]);
+
+  struct ddsi_type *types[NTYPES], *rtype, *btype;
+  bool complete;
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  for (uint32_t n = 0; n < NTYPES; n++)
+    CU_ASSERT_EQ_FATAL (ddsi_type_ref_id_locked (gv, &types[n], &ids[n]), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (ddsi_type_ref_id_locked (gv, &rtype, &(ddsi_typeid_t) { .x = r.self }), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (ddsi_type_ref_id_locked (gv, &btype, &(ddsi_typeid_t) { .x = b }), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (ddsi_type_add_scc_typeobjs_locked (gv, &r.pairseq, &r.self, true, &complete), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (ddsi_type_add_typeobj (gv, types[Y], &objs[Y]), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (ddsi_type_add_typeobj (gv, types[BAD], &objs[BAD]), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (ddsi_type_add_typeobj (gv, types[TOP], &objs[TOP]), DDS_RETCODE_BAD_PARAMETER);
+  CU_ASSERT_EQ (types[TOP]->state, DDSI_TYPE_INVALID);
+  CU_ASSERT_EQ (rtype->state, DDSI_TYPE_PARTIAL_RESOLVED);
+  CU_ASSERT_EQ (btype->state, DDSI_TYPE_PARTIAL_RESOLVED);
+  CU_ASSERT_NEQ (rtype->key_validity, DDSI_TYPE_KEY_INVALID);
+  CU_ASSERT_NEQ (btype->key_validity, DDSI_TYPE_KEY_INVALID);
+
+  CU_ASSERT_EQ (ddsi_type_add_typeobj (gv, types[X], &objs[X]), DDS_RETCODE_OK);
+  CU_ASSERT_NEQ (rtype->key_validity, DDSI_TYPE_KEY_VALID);
+  CU_ASSERT_NEQ (btype->key_validity, DDSI_TYPE_KEY_VALID);
+  CU_ASSERT_EQ (ddsi_type_add_typeobj (gv, types[P], &objs[P]), DDS_RETCODE_BAD_PARAMETER);
+  CU_ASSERT_EQ (types[P]->state, DDSI_TYPE_INVALID);
+
+  ddsi_type_unref_locked (gv, btype);
+  ddsi_type_unref_locked (gv, rtype);
+  for (uint32_t n = 0; n < NTYPES; n++)
+  {
+    ddsi_type_unref_locked (gv, types[n]);
+    ddsi_typeid_fini (&ids[n]);
+  }
+  key_check_typelib_empty (gv);
+  ddsrt_mutex_unlock (&gv->typelib_lock);
+  ddsrt_free (r.members);
+}
+
+/* A recursive struct R with many members, and many types D that have R in
+   their key and are invalid because of their next key member. Each D
+   finishes validating R in a key before it fails, which is recorded the
+   first time, and then each takes constant time rather than time linear in
+   the number of members of R. */
+CU_Test (ddsc_typewrap, key_validity_failures_through_recursive_type, .init = typewrap_init, .fini = typewrap_fini, .timeout = 30)
+{
+  enum { M = 8000, W = 8000 };
+  struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+  const ddsi_typeid_t int32_id = { .x = { ._d = DDS_XTypes_TK_INT32 } };
+  ddsi_typeid_t *member_types = ddsrt_malloc ((M - 1) * sizeof (*member_types));
+  for (uint32_t i = 0; i < M - 1; i++)
+    member_types[i] = int32_id;
+  struct key_scc r;
+  init_key_scc (&r, "R", M, member_types);
+  ddsrt_free (member_types);
+  struct DDS_XTypes_TypeObject bad_obj;
+  struct DDS_XTypes_CompleteStructMember bad_member;
+  ddsi_typeid_t bad_id;
+  init_struct_members_typeobject (&bad_obj, &bad_member, "Bad", 1, &int32_id.x, (const uint16_t[]) { DDS_XTypes_IS_OPTIONAL }, &bad_id);
+  struct DDS_XTypes_TypeObject *objs = ddsrt_malloc (W * sizeof (*objs));
+  struct DDS_XTypes_CompleteStructMember *members = ddsrt_malloc (2 * W * sizeof (*members));
+  ddsi_typeid_t *ids = ddsrt_malloc (W * sizeof (*ids));
+  for (uint32_t n = 0; n < W; n++)
+  {
+    char name[32];
+    (void) snprintf (name, sizeof (name), "D%"PRIu32, n);
+    init_struct_members_typeobject (&objs[n], &members[2 * n], name, 2, (const struct DDS_XTypes_TypeIdentifier[]) { r.self, bad_id.x },
+        (const uint16_t[]) { DDS_XTypes_IS_KEY, DDS_XTypes_IS_KEY }, &ids[n]);
+  }
+
+  struct ddsi_type *rtype, *bad, **types = ddsrt_malloc (W * sizeof (*types));
+  bool complete;
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  CU_ASSERT_EQ_FATAL (ddsi_type_ref_id_locked (gv, &rtype, &(ddsi_typeid_t) { .x = r.self }), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (ddsi_type_ref_id_locked (gv, &bad, &bad_id), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (ddsi_type_add_scc_typeobjs_locked (gv, &r.pairseq, &r.self, true, &complete), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (ddsi_type_add_typeobj (gv, bad, &bad_obj), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (rtype->state, DDSI_TYPE_RESOLVED);
+  const dds_time_t t0 = dds_time ();
+  for (uint32_t n = 0; n < W; n++)
+  {
+    CU_ASSERT_EQ_FATAL (ddsi_type_ref_id_locked (gv, &types[n], &ids[n]), DDS_RETCODE_OK);
+    CU_ASSERT_EQ (ddsi_type_add_typeobj (gv, types[n], &objs[n]), DDS_RETCODE_BAD_PARAMETER);
+  }
+  const dds_time_t t1 = dds_time ();
+  CU_ASSERT_EQ (rtype->key_validity, DDSI_TYPE_KEY_VALID);
+  for (uint32_t n = 0; n < W; n++)
+  {
+    ddsi_type_unref_locked (gv, types[n]);
+    ddsi_typeid_fini (&ids[n]);
+  }
+  ddsi_type_unref_locked (gv, bad);
+  ddsi_type_unref_locked (gv, rtype);
+  key_check_typelib_empty (gv);
+  ddsrt_mutex_unlock (&gv->typelib_lock);
+  tprintf ("%d invalid types in %.3f s\n", (int) W, (double) (t1 - t0) / 1e9);
+  ddsi_typeid_fini (&bad_id);
+  ddsrt_free (types);
+  ddsrt_free (ids);
+  ddsrt_free (members);
+  ddsrt_free (objs);
+  ddsrt_free (r.members);
+}
+
+/* A struct NAME of which member I has type MEMBER_TYPES[I] and flags
+   MEMBER_FLAGS[I], as the type object of slot SLOT of a recursive type,
+   without a type identifier of its own */
+static void init_scc_struct_typeobject (struct DDS_XTypes_TypeObject *obj, struct DDS_XTypes_CompleteStructMember *members, const char *name, uint32_t n, const struct DDS_XTypes_TypeIdentifier *member_types, const uint16_t *member_flags)
+{
+  for (uint32_t i = 0; i < n; i++)
+  {
+    memset (&members[i], 0, sizeof (members[i]));
+    members[i].common.member_id = i;
+    members[i].common.member_flags = DDS_XTypes_TRY_CONSTRUCT1 | member_flags[i];
+    members[i].common.member_type_id = member_types[i];
+    (void) snprintf (members[i].detail.name, sizeof (members[i].detail.name), "m%"PRIu32, i);
+  }
+  *obj = (struct DDS_XTypes_TypeObject) {
+    ._d = DDS_XTypes_EK_COMPLETE,
+    ._u.complete = { ._d = DDS_XTypes_TK_STRUCTURE, ._u.struct_type = {
+      .struct_flags = DDS_XTypes_IS_FINAL,
+      .member_seq = { ._maximum = n, ._length = n, ._buffer = members, ._release = false } } }
+  };
+  ddsrt_strlcpy (obj->_u.complete._u.struct_type.header.detail.type_name, name, sizeof (obj->_u.complete._u.struct_type.header.detail.type_name));
+}
+
+/* A failed validation of a key does not record a type as valid in a key if
+   the key has a member of a recursive type that it did not record, as
+   then later finding that member not valid in a key does not reach the
+   type. The recursive type has W { H h; U u; }, U { @key int32 k;
+   sequence<Z> z; } and Z { sequence<W> w; @optional int32 o; }; X { W w; M
+   m; } waits for M. The validation of T { @key X x; @key Z z; } finishes X
+   and W, but not Z, which is not valid in a key, and so W is valid in a key
+   only if Z is. Then H { @optional int32 o; } arrives, which makes W and X
+   invalid in a key, and so Y { @key X x; } is refused when it arrives,
+   rather than once M arrives. */
+CU_Test (ddsc_typewrap, key_validity_after_failure_through_unfinished_recursive_type, .init = typewrap_init, .fini = typewrap_fini)
+{
+  struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+  const ddsi_typeid_t int32_id = { .x = { ._d = DDS_XTypes_TK_INT32 } };
+  enum { H, M, X, T, Y, NTYPES };
+  enum { W, U, Z, NSCC };
+  struct DDS_XTypes_TypeObject objs[NTYPES], scc_objs[NSCC];
+  struct DDS_XTypes_CompleteStructMember members[NTYPES][2], scc_members[NSCC][2];
+  ddsi_typeid_t ids[NTYPES];
+  struct DDS_XTypes_TypeIdentifier scc_ids[NSCC];
+  memset (scc_ids, 0, sizeof (scc_ids));
+  for (uint32_t i = 0; i < NSCC; i++)
+  {
+    scc_ids[i]._d = DDS_XTypes_TI_STRONGLY_CONNECTED_COMPONENT;
+    scc_ids[i]._u.sc_component_id.sc_component_id._d = DDS_XTypes_EK_COMPLETE;
+    scc_ids[i]._u.sc_component_id.scc_length = NSCC;
+    scc_ids[i]._u.sc_component_id.scc_index = (int32_t) i + 1;
+  }
+  const struct DDS_XTypes_TypeIdentifier seq_z = key_plain_seq (&scc_ids[Z]), seq_w = key_plain_seq (&scc_ids[W]);
+  init_struct_members_typeobject (&objs[H], members[H], "H", 1, &int32_id.x, (const uint16_t[]) { DDS_XTypes_IS_OPTIONAL }, &ids[H]);
+  init_struct_members_typeobject (&objs[M], members[M], "M", 1, &int32_id.x, (const uint16_t[]) { 0 }, &ids[M]);
+  /* W refers to U directly, which gets the hash of the component once that
+     is known */
+  init_scc_struct_typeobject (&scc_objs[W], scc_members[W], "W", 2, (const struct DDS_XTypes_TypeIdentifier[]) { ids[H].x, scc_ids[U] }, (const uint16_t[]) { 0, 0 });
+  init_scc_struct_typeobject (&scc_objs[U], scc_members[U], "U", 2, (const struct DDS_XTypes_TypeIdentifier[]) { int32_id.x, seq_z }, (const uint16_t[]) { DDS_XTypes_IS_KEY, 0 });
+  init_scc_struct_typeobject (&scc_objs[Z], scc_members[Z], "Z", 2, (const struct DDS_XTypes_TypeIdentifier[]) { seq_w, int32_id.x }, (const uint16_t[]) { 0, DDS_XTypes_IS_OPTIONAL });
+  DDS_XTypes_EquivalenceHash hash;
+  CU_ASSERT_EQ_FATAL (ddsi_typeobj_get_scc_hash (hash, scc_objs, NSCC), DDS_RETCODE_OK);
+  for (uint32_t i = 0; i < NSCC; i++)
+    memcpy (scc_ids[i]._u.sc_component_id.sc_component_id._u.hash, hash, sizeof (hash));
+  scc_members[W][1].common.member_type_id = scc_ids[U];
+  DDS_XTypes_TypeIdentifierTypeObjectPair scc_pairs[NSCC];
+  for (uint32_t i = 0; i < NSCC; i++)
+    scc_pairs[i] = (DDS_XTypes_TypeIdentifierTypeObjectPair) { .type_identifier = scc_ids[i], .type_object = scc_objs[i] };
+  const dds_sequence_DDS_XTypes_TypeIdentifierTypeObjectPair scc_seq = { ._maximum = NSCC, ._length = NSCC, ._buffer = scc_pairs, ._release = false };
+  init_struct_members_typeobject (&objs[X], members[X], "X", 2, (const struct DDS_XTypes_TypeIdentifier[]) { scc_ids[W], ids[M].x }, (const uint16_t[]) { 0, 0 }, &ids[X]);
+  init_struct_members_typeobject (&objs[T], members[T], "T", 2, (const struct DDS_XTypes_TypeIdentifier[]) { ids[X].x, scc_ids[Z] },
+      (const uint16_t[]) { DDS_XTypes_IS_KEY, DDS_XTypes_IS_KEY }, &ids[T]);
+  init_struct_members_typeobject (&objs[Y], members[Y], "Y", 1, &ids[X].x, (const uint16_t[]) { DDS_XTypes_IS_KEY }, &ids[Y]);
+
+  struct ddsi_type *types[NTYPES], *scc_types[NSCC];
+  bool complete;
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  for (uint32_t n = 0; n < NTYPES; n++)
+    CU_ASSERT_EQ_FATAL (ddsi_type_ref_id_locked (gv, &types[n], &ids[n]), DDS_RETCODE_OK);
+  for (uint32_t n = 0; n < NSCC; n++)
+    CU_ASSERT_EQ_FATAL (ddsi_type_ref_id_locked (gv, &scc_types[n], &(ddsi_typeid_t) { .x = scc_ids[n] }), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (ddsi_type_add_scc_typeobjs_locked (gv, &scc_seq, &scc_ids[W], true, &complete), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (ddsi_type_add_typeobj (gv, types[X], &objs[X]), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (ddsi_type_add_typeobj (gv, types[T], &objs[T]), DDS_RETCODE_BAD_PARAMETER);
+  CU_ASSERT_EQ (types[X]->state, DDSI_TYPE_PARTIAL_RESOLVED);
+  CU_ASSERT_NEQ (types[X]->key_validity, DDSI_TYPE_KEY_VALID);
+  CU_ASSERT_NEQ (scc_types[W]->key_validity, DDSI_TYPE_KEY_VALID);
+  CU_ASSERT_EQ (ddsi_type_add_typeobj (gv, types[H], &objs[H]), DDS_RETCODE_OK);
+  CU_ASSERT_NEQ (types[X]->key_validity, DDSI_TYPE_KEY_VALID);
+  CU_ASSERT_EQ (ddsi_type_add_typeobj (gv, types[Y], &objs[Y]), DDS_RETCODE_BAD_PARAMETER);
+  CU_ASSERT_EQ (types[Y]->state, DDSI_TYPE_INVALID);
+  CU_ASSERT_EQ (ddsi_type_add_typeobj (gv, types[M], &objs[M]), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (types[X]->state, DDSI_TYPE_RESOLVED);
+  CU_ASSERT_EQ (types[X]->key_validity, DDSI_TYPE_KEY_INVALID);
+
+  for (uint32_t n = 0; n < NSCC; n++)
+    ddsi_type_unref_locked (gv, scc_types[n]);
+  for (uint32_t n = 0; n < NTYPES; n++)
+  {
+    ddsi_type_unref_locked (gv, types[n]);
+    ddsi_typeid_fini (&ids[n]);
+  }
+  key_check_typelib_empty (gv);
+  ddsrt_mutex_unlock (&gv->typelib_lock);
+}
+
+/* A struct A with many members, of which the last is a recursive struct R
+   { sequence<R> m0; @optional int32 m1; } that is not valid in a key, and
+   many types D that have A in their key. The first D records that A is not
+   valid in a key, as the validation failed in it, also though it followed
+   a member of a recursive type, and then each takes constant time rather
+   than time linear in the number of members of A. */
+CU_Test (ddsc_typewrap, key_validity_failures_in_recursive_member, .init = typewrap_init, .fini = typewrap_fini, .timeout = 30)
+{
+  enum { M = 8000, W = 8000 };
+  struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+  const ddsi_typeid_t int32_id = { .x = { ._d = DDS_XTypes_TK_INT32 } };
+  struct key_scc r;
+  init_key_scc (&r, "R", 2, &int32_id);
+  r.members[1].common.member_flags |= DDS_XTypes_IS_OPTIONAL;
+  memset (r.self._u.sc_component_id.sc_component_id._u.hash, 0, sizeof (r.self._u.sc_component_id.sc_component_id._u.hash));
+  CU_ASSERT_EQ_FATAL (ddsi_typeobj_get_scc_hash (r.self._u.sc_component_id.sc_component_id._u.hash, &r.obj, 1), DDS_RETCODE_OK);
+  r.pair.type_identifier = r.self;
+  struct DDS_XTypes_TypeIdentifier *a_types = ddsrt_malloc (M * sizeof (*a_types));
+  uint16_t *a_flags = ddsrt_calloc (M, sizeof (*a_flags));
+  for (uint32_t i = 0; i < M - 1; i++)
+    a_types[i] = int32_id.x;
+  a_types[M - 1] = r.self;
+  struct DDS_XTypes_TypeObject a_obj;
+  struct DDS_XTypes_CompleteStructMember *a_members = ddsrt_malloc (M * sizeof (*a_members));
+  ddsi_typeid_t a_id;
+  init_struct_members_typeobject (&a_obj, a_members, "A", M, a_types, a_flags, &a_id);
+  ddsrt_free (a_flags);
+  ddsrt_free (a_types);
+  struct DDS_XTypes_TypeObject *objs = ddsrt_malloc (W * sizeof (*objs));
+  struct DDS_XTypes_CompleteStructMember *members = ddsrt_malloc (2 * W * sizeof (*members));
+  ddsi_typeid_t *ids = ddsrt_malloc (W * sizeof (*ids));
+  for (uint32_t n = 0; n < W; n++)
+  {
+    char name[32];
+    (void) snprintf (name, sizeof (name), "D%"PRIu32, n);
+    init_struct_members_typeobject (&objs[n], &members[2 * n], name, 2, (const struct DDS_XTypes_TypeIdentifier[]) { a_id.x, int32_id.x },
+        (const uint16_t[]) { DDS_XTypes_IS_KEY, 0 }, &ids[n]);
+  }
+
+  struct ddsi_type *rtype, *atype, **types = ddsrt_malloc (W * sizeof (*types));
+  bool complete;
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  CU_ASSERT_EQ_FATAL (ddsi_type_ref_id_locked (gv, &rtype, &(ddsi_typeid_t) { .x = r.self }), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (ddsi_type_ref_id_locked (gv, &atype, &a_id), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (ddsi_type_add_scc_typeobjs_locked (gv, &r.pairseq, &r.self, true, &complete), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (ddsi_type_add_typeobj (gv, atype, &a_obj), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (rtype->state, DDSI_TYPE_RESOLVED);
+  CU_ASSERT_EQ (atype->state, DDSI_TYPE_RESOLVED);
+  const dds_time_t t0 = dds_time ();
+  for (uint32_t n = 0; n < W; n++)
+  {
+    CU_ASSERT_EQ_FATAL (ddsi_type_ref_id_locked (gv, &types[n], &ids[n]), DDS_RETCODE_OK);
+    CU_ASSERT_EQ (ddsi_type_add_typeobj (gv, types[n], &objs[n]), DDS_RETCODE_BAD_PARAMETER);
+    if (n == 0)
+      CU_ASSERT_EQ (atype->key_validity, DDSI_TYPE_KEY_INVALID);
+  }
+  const dds_time_t t1 = dds_time ();
+  for (uint32_t n = 0; n < W; n++)
+  {
+    ddsi_type_unref_locked (gv, types[n]);
+    ddsi_typeid_fini (&ids[n]);
+  }
+  ddsi_type_unref_locked (gv, atype);
+  ddsi_type_unref_locked (gv, rtype);
+  key_check_typelib_empty (gv);
+  ddsrt_mutex_unlock (&gv->typelib_lock);
+  tprintf ("%d invalid types in %.3f s\n", (int) W, (double) (t1 - t0) / 1e9);
+  ddsi_typeid_fini (&a_id);
+  ddsrt_free (types);
+  ddsrt_free (ids);
+  ddsrt_free (members);
+  ddsrt_free (objs);
+  ddsrt_free (a_members);
+  ddsrt_free (r.members);
 }

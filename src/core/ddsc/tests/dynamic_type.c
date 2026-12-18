@@ -1391,11 +1391,11 @@ static ddsrt_thread_local const struct ddsi_type *wait_for_dependency;
 
 static void *fail_dynamic_validation_malloc (size_t size)
 {
-  /* Target the member-ID scratch allocation in the completed definition,
-     after its initial construction-time validation has already succeeded. */
+  /* Target a validation of the completed definition, after its initial
+     construction-time validation has already succeeded. */
   if (fail_validation_type != NULL && fail_validation_type->state == DDSI_TYPE_PARTIAL_RESOLVED &&
       (!wait_for_dependency || wait_for_dependency->state == DDSI_TYPE_RESOLVED) &&
-      size == fail_validation_type->xt._u.structure.members.length * sizeof (DDS_XTypes_MemberId))
+      size == ddsi_xt_validate_context_size ())
   {
     fail_validation_type = NULL;
     return NULL;

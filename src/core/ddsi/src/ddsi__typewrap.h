@@ -192,6 +192,11 @@ bool ddsi_xt_is_assignable_from (struct ddsi_domaingv *gv, const struct xt_type 
 dds_return_t ddsi_xt_validate (struct ddsi_domaingv *gv, const struct ddsi_type *type)
   ddsrt_nonnull_all;
 
+/** @brief The size of the memory each validation of a type allocates first
+ * For tests that make it run out of memory.
+ * @component xtypes_wrapper */
+size_t ddsi_xt_validate_context_size (void);
+
 /** @brief Whether to warn about refusing the type T rather than only trace it
  * The first refusal for a type identifier is a warning, later ones are traced.
  * A type without an identifier is always warned about.
@@ -207,6 +212,29 @@ bool ddsi_xt_warn_refused_type (struct ddsi_domaingv *gv, const struct xt_type *
  * @component xtypes_wrapper */
 dds_return_t ddsi_xt_validate_for_resolution (struct ddsi_domaingv *gv, const struct ddsi_type *type, uint32_t *depth)
   ddsrt_nonnull ((1, 2));
+
+/** @brief Validate a type as if it were in a key, also before all its
+ * dependencies are known, as ddsi_xt_validate_for_resolution does. On
+ * success, it and the types it contains that were found valid in a key are
+ * marked so, see ddsi_type::key_validity.
+ * @component xtypes_wrapper */
+dds_return_t ddsi_xt_validate_key (struct ddsi_domaingv *gv, const struct ddsi_type *type)
+  ddsrt_nonnull_all;
+
+/** @brief Uses of a type in the definition of a type that contains it */
+#define DDSI_XT_USE_KEY 1u        /**< in the key, if the containing type is a topic type */
+#define DDSI_XT_USE_IN_KEY 2u     /**< in the key, if the containing type is in a key */
+#define DDSI_XT_USE_DEFINITION 4u /**< its definition is looked at by the checks of the containing type */
+
+/** @brief Function called for a type that T contains directly, with how T uses it */
+typedef void (*ddsi_xt_dependency_use_fn) (void *arg, const struct ddsi_type *dep, uint32_t uses);
+
+/** @brief Calls FN for each type that T, a valid type, refers to directly,
+ * with DDSI_XT_USE_ flags for how it uses it. FN can be called more than
+ * once for a type.
+ * @component xtypes_wrapper */
+void ddsi_xt_get_dependency_uses (struct ddsi_domaingv *gv, const struct xt_type *t, ddsi_xt_dependency_use_fn fn, void *arg)
+  ddsrt_nonnull ((1, 2, 3));
 
 /** @component xtypes_wrapper */
 bool ddsi_xt_missing_definition (const struct xt_type *t)

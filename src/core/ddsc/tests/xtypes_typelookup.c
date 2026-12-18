@@ -97,12 +97,12 @@ static ddsrt_thread_local const struct ddsi_type *fail_validation_for_type;
 
 static void *scc_reply_test_malloc (size_t size)
 {
-  /* The validator collects the member IDs once the complete member array
-     has been populated. Fail that allocation for this TypeObject only. */
+  /* The type is validated once the complete member array has been
+     populated. Fail that validation for this TypeObject only. */
   const struct ddsi_type *type = fail_validation_for_type;
   if (type != NULL && type->state == DDSI_TYPE_COMPLETING && type->xt._d == DDS_XTypes_TK_STRUCTURE &&
       type->xt._u.structure.members.length == 3 && type->xt._u.structure.members.seq != NULL &&
-      type->xt._u.structure.members.seq[2].type != NULL && size == 3 * sizeof (DDS_XTypes_MemberId))
+      type->xt._u.structure.members.seq[2].type != NULL && size == ddsi_xt_validate_context_size ())
   {
     fail_validation_for_type = NULL;
     return NULL;

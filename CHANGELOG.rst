@@ -1010,6 +1010,20 @@ Noteworthy bug fixes:
   them, and ``idlc`` reports an error for them. Everything that handles
   a type recurses through the types it contains, and nothing but, in
   some cases, the recursion limit of validation limited how far.
+* Type objects from a peer that arrive with the types containing others
+  first no longer take time quadratic in the number of types to
+  validate, be it a chain of types, a struct with many members or many
+  types containing the same one. Each arrival validated all types
+  waiting for it again; now only those for which something that matters
+  changed are, using what is known about the types they contain. For a
+  struct with 8000 members arriving before them, this went from 10 s to
+  less than 0.1 s. Many structs derived from the same base types no
+  longer take time quadratic in the number of members of the base types
+  either, in whatever order they arrive: each checked its members
+  against all of those of the base types, now it checks them once
+  against each base type, using the members of it kept in order. For
+  8000 structs derived from one with 8000 members, this went from 14 s
+  to 0.03 s.
 * Freeing a type in the type library no longer recurses through the
   types it depends on. Types from a peer are added before validation, and
   a chain of nested types need not even be invalid, so a peer could make

@@ -517,8 +517,13 @@ CU_Test (ddsc_type_nesting, map, .init = type_nesting_init, .fini = type_nesting
     maps[i].xt._u.map.c.element_flags = DDS_XTypes_TRY_CONSTRUCT1;
     maps[i].xt._u.map.c.element_type = (i + 1 < count) ? &maps[i + 1] : &integer;
   }
-  uint32_t depth;
-  CU_ASSERT_EQ (ddsi_xt_validate_for_resolution (gv, &maps[1], &depth), DDS_RETCODE_OK);
+  /* Validated innermost first, recording the depth as the type library does */
+  uint32_t depth = 0;
+  for (uint32_t i = count; i > 1; i--)
+  {
+    CU_ASSERT_EQ_FATAL (ddsi_xt_validate_for_resolution (gv, &maps[i - 1], &depth), DDS_RETCODE_OK);
+    maps[i - 1].nesting_depth = depth;
+  }
   CU_ASSERT_EQ (depth, MAX_DEPTH);
   CU_ASSERT_EQ (ddsi_xt_validate_for_resolution (gv, &maps[0], &depth), DDS_RETCODE_BAD_PARAMETER);
   ddsrt_free (maps);

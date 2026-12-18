@@ -80,11 +80,17 @@ struct xt_validate_node {
   /* Index in the implicit DFS path; context->path[path_index] is the prefix
      before entering this node. */
   uint32_t path_index;
+  /* To be recorded as valid in a key, and the index of the node, see
+     xt_validate_record_key_validity */
+  bool key_valid;
+  uint32_t index;
   /* Nesting depth once validated, see DDS_MAX_TYPE_NESTING_DEPTH. For a member
      of a recursive type, while that is being validated, the depth only
      through dependencies outside it, until component_depth is set. */
   uint32_t depth;
   bool component_depth;
+  /* Validated using what is known about it, see xt_validate_summary */
+  bool summary;
 };
 
 struct xt_validate_path_entry {
@@ -99,6 +105,10 @@ struct xt_validate_context {
      so XT_VALIDATE_MAX_PATH entered nodes need indices 0..MAX_PATH. */
   struct xt_validate_path_entry path[XT_VALIDATE_MAX_PATH + 1];
   bool allow_recursive_types;
+  /* Whether it refused a type for nesting too deep */
+  bool too_deep;
+  /* Whether it followed a member of a recursive type */
+  bool component_seen;
 };
 
 /* Key designations matter only in the topic key, where they identify
@@ -1416,79 +1426,179 @@ static const char *xt_duplicate_member_name (const char **names, uint32_t cnt)
   return NULL;
 }
 
+/* The member ids and names of a struct in order, for checking those of the
+   structs derived from it against them. For a definition from a type object,
+   which does not change, they are kept with the definition, else they are
+   made when needed. Without them, checking a struct against its base types
+   takes time linear in the number of their members, and so does handling
+   many structs derived from the same base. */
+struct xt_struct_member_order {
+  bool has_key;
+  /* The number of base types, nearest first, of which the members are known
+     to be distinct from those of the struct. Validation looks at the base
+     types that are present, which only ever become more, and as their
+     definitions also come from type objects, they do not change. Without
+     this, each arrival of one of many base types would check the members
+     against all of those present again. */
+  uint32_t bases_checked;
+  const char **names; /* sorted, NULL if not made with names */
+  DDS_XTypes_MemberId *ids; /* sorted */
+};
+
+static struct xt_struct_member_order *xt_struct_member_order_new (const struct xt_type *t, bool with_names)
+{
+  assert (t->_d == DDS_XTypes_TK_STRUCTURE);
+  const uint32_t cnt = t->_u.structure.members.length;
+  const size_t size = sizeof (struct xt_struct_member_order) + (with_names ? cnt * sizeof (const char *) : 0) + cnt * sizeof (DDS_XTypes_MemberId);
+  struct xt_struct_member_order *order;
+  if (cnt > (UINT32_MAX / 16) || (order = ddsrt_malloc_s (size)) == NULL)
+    return NULL;
+  order->has_key = false;
+  order->bases_checked = 0;
+  order->names = with_names ? (const char **) (order + 1) : NULL;
+  order->ids = (DDS_XTypes_MemberId *) ((char *) (order + 1) + (with_names ? cnt * sizeof (const char *) : 0));
+  for (uint32_t n = 0; n < cnt; n++)
+  {
+    const struct xt_struct_member *m = &t->_u.structure.members.seq[n];
+    if (m->flags & DDS_XTypes_IS_KEY)
+      order->has_key = true;
+    order->ids[n] = m->id;
+    if (with_names)
+      order->names[n] = m->detail.name;
+  }
+  qsort (order->ids, cnt, sizeof (*order->ids), xt_member_id_cmp);
+  if (with_names)
+    qsort (order->names, cnt, sizeof (*order->names), xt_member_name_cmp);
+  return order;
+}
+
+/* The member order of struct T, with names if WITH_NAMES, the one kept with
+   it or else a new one in *TMP for the caller to free */
+static const struct xt_struct_member_order *xt_struct_member_order (const struct xt_type *t, bool with_names, struct xt_struct_member_order **tmp)
+{
+  const struct xt_struct_member_order *order = t->_u.structure.order;
+  *tmp = NULL;
+  if (order != NULL && (order->names != NULL || !with_names))
+    return order;
+  return (*tmp = xt_struct_member_order_new (t, with_names));
+}
+
 /* Member ids and, in a complete type object, member names are unique in a
    struct and its base types (XTypes 1.3 7.2.2.4.5). A minimal type object
-   only has name hashes, and two names may legitimately have the same hash. */
+   only has name hashes, and two names may legitimately have the same hash.
+
+   The validation of the base types has already checked them against their
+   own base types, so this only checks the members of T: against each other
+   and against those of each of its base types, which takes time linear in
+   the number of members of T. */
 static dds_return_t xt_valid_struct_members (struct ddsi_domaingv *gv, const struct xt_type *t)
 {
   assert (ddsi_xt_has_definition (t) && t->_d == DDS_XTypes_TK_STRUCTURE);
-  dds_return_t ret = DDS_RETCODE_OK;
   const bool complete = (t->kind == DDSI_TYPEID_KIND_COMPLETE);
+  const struct xt_struct_member_seq *ms = &t->_u.structure.members;
+  if (ms->length == 0)
+    return DDS_RETCODE_OK;
+  for (uint32_t n = 0; n < ms->length; n++)
+    if (!xt_valid_member_id (gv, ms->seq[n].id))
+      return DDS_RETCODE_BAD_PARAMETER;
 
-  uint32_t cnt = 0;
-  for (const struct xt_type *t1 = t; t1; )
+  dds_return_t ret = DDS_RETCODE_OK;
+  struct xt_struct_member_order * const kept =
+    (t->_u.structure.order != NULL && (t->_u.structure.order->names != NULL || !complete)) ? t->_u.structure.order : NULL;
+  DDS_XTypes_MemberId dup_id = 0;
+  const char *dup_name = NULL;
+  bool dup = false;
+  if (kept)
   {
-    cnt += t1->_u.structure.members.length;
-    if ((ret = xt_resolve_valid_struct_base_type (gv, t1, &t1)) != DDS_RETCODE_OK)
-      return ret;
+    for (uint32_t n = 1; !dup && n < ms->length; n++)
+      if ((dup = (kept->ids[n] == kept->ids[n - 1])))
+        dup_id = kept->ids[n];
+    for (uint32_t n = 1; !dup && complete && n < ms->length; n++)
+      if ((dup = (strcmp (kept->names[n - 1], kept->names[n]) == 0)))
+        dup_name = kept->names[n];
   }
-  if (cnt == 0)
+  else
   {
-    ret = DDS_RETCODE_OK;
-    goto empty;
-  }
-
-  DDS_XTypes_MemberId *ids = ddsrt_malloc_s (cnt * sizeof (*ids));
-  const char **names = complete ? ddsrt_malloc_s (cnt * sizeof (*names)) : NULL;
-  if (ids == NULL || (complete && names == NULL))
-  {
-    GVTRACE ("out-of-memory while checking struct members\n");
-    ret = DDS_RETCODE_OUT_OF_RESOURCES;
-    goto failed_duplicate;
-  }
-
-  uint32_t cnt1 = cnt;
-  for (const struct xt_type *t1 = t; t1; )
-  {
-    for (uint32_t n = 0; n < t1->_u.structure.members.length; n++)
+    DDS_XTypes_MemberId *ids = ddsrt_malloc_s (ms->length * sizeof (*ids));
+    const char **names = complete ? ddsrt_malloc_s (ms->length * sizeof (*names)) : NULL;
+    if (ids == NULL || (complete && names == NULL))
     {
-      if (!xt_valid_member_id (gv, t1->_u.structure.members.seq[n].id))
-      {
-        ret = DDS_RETCODE_BAD_PARAMETER;
-        goto failed_duplicate;
-      }
-      ids[--cnt1] = t1->_u.structure.members.seq[n].id;
+      ddsrt_free (ids);
+      ddsrt_free (names);
+      goto oom;
+    }
+    for (uint32_t n = 0; n < ms->length; n++)
+    {
+      ids[n] = ms->seq[n].id;
       if (complete)
-        names[cnt1] = t1->_u.structure.members.seq[n].detail.name;
+        names[n] = ms->seq[n].detail.name;
     }
-    if ((ret = xt_resolve_valid_struct_base_type (gv, t1, &t1)) != DDS_RETCODE_OK)
-      goto failed_duplicate;
+    qsort (ids, ms->length, sizeof (*ids), xt_member_id_cmp);
+    for (uint32_t n = 1; !dup && n < ms->length; n++)
+      if ((dup = (ids[n] == ids[n - 1])))
+        dup_id = ids[n];
+    if (!dup && complete)
+      dup = ((dup_name = xt_duplicate_member_name (names, ms->length)) != NULL);
+    ddsrt_free (names);
+    ddsrt_free (ids);
   }
-  qsort (ids, cnt, sizeof (*ids), xt_member_id_cmp);
-  for (uint32_t n = 1; n < cnt; n++)
+
+  struct xt_struct_member_order *tmp;
+  const struct xt_struct_member_order *order;
+
+  uint32_t nbases = 0;
+  bool advance = (kept != NULL);
+  for (const struct xt_type *b = t; !dup; )
   {
-    if (ids[n] == ids[n - 1])
+    if ((ret = xt_resolve_valid_struct_base_type (gv, b, &b)) != DDS_RETCODE_OK)
+      return ret;
+    if (b == NULL)
+      break;
+    const uint32_t bcnt = b->_u.structure.members.length;
+    if (advance && nbases++ < kept->bases_checked)
+      continue;
+    if (bcnt == 0)
+      goto checked;
+    if ((order = xt_struct_member_order (b, complete, &tmp)) == NULL)
+      goto oom;
+    for (uint32_t n = 0; !dup && n < ms->length; n++)
     {
-      GVTRACE ("duplicate member id %"PRIu32" in struct\n", ids[n]);
-      ret = DDS_RETCODE_BAD_PARAMETER;
-      goto failed_duplicate;
+      const struct xt_struct_member *m = &ms->seq[n];
+      if ((dup = (bsearch (&m->id, order->ids, bcnt, sizeof (*order->ids), xt_member_id_cmp) != NULL)))
+        dup_id = m->id;
+      else if (complete)
+      {
+        const char *name = m->detail.name;
+        if ((dup = (bsearch (&name, order->names, bcnt, sizeof (*order->names), xt_member_name_cmp) != NULL)))
+          dup_name = name;
+      }
     }
+    ddsrt_free (tmp);
+  checked:
+    if (b->_u.structure.order == NULL)
+      advance = false;
+    else if (advance && !dup)
+      kept->bases_checked = nbases;
   }
-  const char *name;
-  if (complete && (name = xt_duplicate_member_name (names, cnt)) != NULL)
+
+  if (dup && dup_name == NULL)
+  {
+    GVTRACE ("duplicate member id %"PRIu32" in struct\n", dup_id);
+    ret = DDS_RETCODE_BAD_PARAMETER;
+  }
+  else if (dup)
   {
     /* A type that older versions accepted, so it gets a warning rather than
        only a trace */
     XT_WARN_INVALID_TYPE (t, "type " PTYPEIDFMT " %s: member name %s occurs more than once in the struct and its base types (XTypes 1.3 7.2.2.4.5)\n",
-        PTYPEID (t->id.x), t->_u.structure.detail.type_name, name);
+        PTYPEID (t->id.x), t->_u.structure.detail.type_name, dup_name);
     ret = DDS_RETCODE_BAD_PARAMETER;
   }
-
-failed_duplicate:
-  ddsrt_free (names);
-  ddsrt_free (ids);
-empty:
   return ret;
+
+oom:
+  GVTRACE ("out-of-memory while checking struct members\n");
+  return DDS_RETCODE_OUT_OF_RESOURCES;
 }
 
 /* Member ids and, in a complete type object, member names are unique in a
@@ -2108,16 +2218,52 @@ static const char *xt_validate_edge_descr (enum xt_validate_edge edge)
   return "unknown";
 }
 
-static bool xt_validate_can_skip_dependency (const struct xt_validate_context *context,
-    const struct xt_type *t, bool in_key, enum xt_validate_edge edge)
+static bool xt_same_component (const struct xt_type *a, const struct xt_type *b);
+
+enum xt_validate_summary {
+  XT_VALIDATE_DESCEND,      /* nothing is known, follow its definition */
+  XT_VALIDATE_IN_PROGRESS,  /* its definition is still being filled in */
+  XT_VALIDATE_KNOWN_VALID,  /* known valid, with the nesting depth recorded */
+  XT_VALIDATE_KNOWN_INVALID /* known to be invalid in a key */
+};
+
+/* What is known about T, a dependency of PARENT, when it is a valid type, so
+   that the validation need not follow its definition. The type library keeps
+   this up to date for partially resolved types as their dependencies arrive.
+   The members of a recursive type, however, are validated together, and its
+   other members are those of PARENT, and are to be followed. Being valid in
+   a key is stricter, and a type that is resolved is valid otherwise.
+
+   A resolved type contains only resolved types, so it cannot contain the
+   type being validated either if recursive types are not allowed. */
+static enum xt_validate_summary xt_validate_summary (const struct xt_type *parent, const struct xt_type *t, bool in_key, enum xt_validate_edge edge)
 {
   if (edge == XT_VALIDATE_EDGE_TOP)
-    return false;
+    return XT_VALIDATE_DESCEND;
 
   const struct ddsi_type *type = ddsi_type_from_xt_type (t);
   if (xt_definition_in_progress (type))
-    return true;
-  return context->allow_recursive_types && !in_key && !xt_is_non_hash (t) && type->state == DDSI_TYPE_RESOLVED;
+    return XT_VALIDATE_IN_PROGRESS;
+  if (type->retry_validation)
+    return XT_VALIDATE_DESCEND;
+  if (type->state == DDSI_TYPE_PARTIAL_RESOLVED)
+  {
+    if (parent && xt_same_component (parent, t))
+      return XT_VALIDATE_DESCEND;
+  }
+  else if (type->state != DDSI_TYPE_RESOLVED)
+  {
+    return XT_VALIDATE_DESCEND;
+  }
+  if (!in_key)
+    return XT_VALIDATE_KNOWN_VALID;
+  switch (type->key_validity)
+  {
+    case DDSI_TYPE_KEY_UNKNOWN: return XT_VALIDATE_DESCEND;
+    case DDSI_TYPE_KEY_VALID: return XT_VALIDATE_KNOWN_VALID;
+    case DDSI_TYPE_KEY_INVALID: return XT_VALIDATE_KNOWN_INVALID;
+  }
+  return XT_VALIDATE_DESCEND;
 }
 
 static dds_return_t xt_validate_enter (struct ddsi_domaingv *gv, struct xt_validate_context *context,
@@ -2255,6 +2401,27 @@ static void xt_validate_set_component_depth (struct xt_validate_context *context
   }
 }
 
+/* Sets *IMPLICIT_KEYS to whether all members of struct T are in the key when
+   T is, which they are if neither it nor its base types have key members */
+static dds_return_t xt_struct_implicit_keys (struct ddsi_domaingv *gv, const struct xt_type *t, bool *implicit_keys)
+{
+  dds_return_t ret;
+  *implicit_keys = true;
+  for (const struct xt_type *t1 = t; *implicit_keys; )
+  {
+    *implicit_keys = !xt_struct_has_key (t1);
+    if (!*implicit_keys || !t1->_u.structure.base_type)
+      break;
+    if ((ret = xt_resolve_valid_struct_base_type (gv, t1, &t1)) != DDS_RETCODE_OK)
+      return ret;
+    /* A missing base may supply an explicit key. Decide whether the
+       remaining members are implicit keys once the ancestry is known. */
+    if (!t1)
+      *implicit_keys = false;
+  }
+  return DDS_RETCODE_OK;
+}
+
 static dds_return_t xt_validate_struct (struct ddsi_domaingv *gv, struct xt_validate_context *context,
     const struct xt_type *t, bool in_key, uint32_t path_depth, uint32_t *depth)
 {
@@ -2269,20 +2436,9 @@ static dds_return_t xt_validate_struct (struct ddsi_domaingv *gv, struct xt_vali
       || (ret = xt_valid_struct_members (gv, t)))
     return ret;
 
-  bool implicit_keys = in_key;
-  for (const struct xt_type *t1 = t; implicit_keys; )
-  {
-    for (uint32_t n = 0; implicit_keys && n < t1->_u.structure.members.length; n++)
-      implicit_keys = !(t1->_u.structure.members.seq[n].flags & DDS_XTypes_IS_KEY);
-    if (!t1->_u.structure.base_type)
-      break;
-    if ((ret = xt_resolve_valid_struct_base_type (gv, t1, &t1)) != DDS_RETCODE_OK)
-      return ret;
-    /* A missing base may supply an explicit key. Decide whether the
-       remaining members are implicit keys once the ancestry is known. */
-    if (!t1)
-      implicit_keys = false;
-  }
+  bool implicit_keys = false;
+  if (in_key && (ret = xt_struct_implicit_keys (gv, t, &implicit_keys)) != DDS_RETCODE_OK)
+    return ret;
 
   for (uint32_t n = 0; n < t->_u.structure.members.length; n++)
   {
@@ -2472,15 +2628,28 @@ static dds_return_t xt_validate_impl (struct ddsi_domaingv *gv, struct xt_valida
 
   if (ddsi_xt_missing_definition (t))
     return DDS_RETCODE_OK;
-  if (xt_validate_can_skip_dependency (context, t, in_key, edge))
+  if (ddsi_type_from_xt_type (t)->scc != NULL)
+    context->component_seen = true;
+  switch (xt_validate_summary (parent, t, in_key, edge))
   {
-    const struct ddsi_type *type = ddsi_type_from_xt_type (t);
-    if (type->state == DDSI_TYPE_RESOLVED)
-      *depth = type->nesting_depth;
-    node->depth = *depth;
-    node->component_depth = (type->scc != NULL && type->state == DDSI_TYPE_RESOLVED);
-    node->state = XT_VALIDATE_VALIDATED;
-    return DDS_RETCODE_OK;
+    case XT_VALIDATE_DESCEND:
+      break;
+    case XT_VALIDATE_KNOWN_INVALID:
+      GVTRACE ("type " PTYPEIDFMT " is not valid in a key\n", PTYPEID (t->id.x));
+      return DDS_RETCODE_BAD_PARAMETER;
+    case XT_VALIDATE_IN_PROGRESS:
+    case XT_VALIDATE_KNOWN_VALID: {
+      /* The depth of a member of a recursive type is that of the type */
+      const struct ddsi_type *type = ddsi_type_from_xt_type (t);
+      const bool known = !xt_definition_in_progress (type);
+      if (known)
+        *depth = type->nesting_depth;
+      node->depth = *depth;
+      node->component_depth = known && type->scc != NULL;
+      node->summary = true;
+      node->state = XT_VALIDATE_VALIDATED;
+      return DDS_RETCODE_OK;
+    }
   }
 
   switch (t->_d)
@@ -2505,6 +2674,7 @@ static dds_return_t xt_validate_impl (struct ddsi_domaingv *gv, struct xt_valida
   if (*depth > DDS_MAX_TYPE_NESTING_DEPTH)
   {
     xt_warn_too_deep (gv, t);
+    context->too_deep = true;
     return DDS_RETCODE_BAD_PARAMETER;
   }
   node->depth = *depth;
@@ -2514,7 +2684,233 @@ static dds_return_t xt_validate_impl (struct ddsi_domaingv *gv, struct xt_valida
   return DDS_RETCODE_OK;
 }
 
-dds_return_t ddsi_xt_validate_for_resolution (struct ddsi_domaingv *gv, const struct ddsi_type *type, uint32_t *depth)
+/* Sets *DEP to the dependency of T at INDEX, which may be absent, and
+   *CONTAINED to whether a value of T contains one of it directly, rather
+   than an empty sequence or map, or an absent @optional or @external
+   member can hold it. Returns false if T has no dependency at INDEX. */
+static bool xt_validate_dep_at (const struct xt_type *t, uint32_t index, const struct ddsi_type **dep, bool *contained)
+{
+  *dep = NULL;
+  *contained = true;
+  switch (t->_d)
+  {
+    case DDS_XTypes_TK_STRUCTURE:
+      if (index == 0)
+        *dep = t->_u.structure.base_type;
+      else if (index - 1 < t->_u.structure.members.length)
+      {
+        *dep = t->_u.structure.members.seq[index - 1].type;
+        *contained = !xt_validate_is_indirect_edge (t->_u.structure.members.seq[index - 1].flags);
+      }
+      else
+        return false;
+      return true;
+    case DDS_XTypes_TK_UNION:
+      if (index == 0)
+        *dep = t->_u.union_type.disc_type;
+      else if (index - 1 < t->_u.union_type.members.length)
+      {
+        *dep = t->_u.union_type.members.seq[index - 1].type;
+        *contained = !xt_validate_is_indirect_edge (t->_u.union_type.members.seq[index - 1].flags);
+      }
+      else
+        return false;
+      return true;
+    case DDS_XTypes_TK_ALIAS:
+      *dep = t->_u.alias.related_type;
+      return index == 0;
+    case DDS_XTypes_TK_SEQUENCE:
+      *dep = t->_u.seq.c.element_type;
+      *contained = false;
+      return index == 0;
+    case DDS_XTypes_TK_ARRAY:
+      *dep = t->_u.array.c.element_type;
+      *contained = !xt_validate_is_indirect_edge (t->_u.array.c.element_flags);
+      return index == 0;
+    case DDS_XTypes_TK_MAP:
+      *dep = (index == 0) ? t->_u.map.key_type : t->_u.map.c.element_type;
+      *contained = false;
+      return index < 2;
+    default:
+      return false;
+  }
+}
+
+/* Clears key_valid of the nodes in a key in CONTEXT that contain one in a
+   key that is not to be recorded as valid there, directly or through
+   others, using what each type depends on, also the dependencies that the
+   validation did not follow in a key, which at worst records less. Returns
+   false if it ran out of memory. */
+static bool xt_validate_withdraw_key_valid (const struct xt_validate_context *context)
+{
+  struct ddsrt_hh_iter it;
+  uint32_t n = 0, m = 0;
+  for (struct xt_validate_node *node = ddsrt_hh_iter_first (context->types, &it); node; node = ddsrt_hh_iter_next (&it))
+    node->index = n++;
+  struct xt_validate_node **nodes = ddsrt_malloc_s ((n > 0 ? n : 1) * sizeof (*nodes));
+  uint32_t *first = ddsrt_calloc_s (n + 1, sizeof (*first));
+  uint32_t *work = ddsrt_malloc_s ((n > 0 ? n : 1) * sizeof (*work));
+  uint32_t *parents = NULL;
+  bool ok = false;
+  if (nodes == NULL || first == NULL || work == NULL)
+    goto out;
+  /* The edges from a dependency to the type that can still be recorded
+     valid, grouped by the dependency */
+  for (int pass = 0; pass < 2; pass++)
+  {
+    for (struct xt_validate_node *node = ddsrt_hh_iter_first (context->types, &it); node; node = ddsrt_hh_iter_next (&it))
+    {
+      nodes[node->index] = node;
+      if (!node->key_valid)
+        continue;
+      const struct ddsi_type *dep;
+      bool contained;
+      for (uint32_t i = 0; xt_validate_dep_at (node->type, i, &dep, &contained); i++)
+      {
+        const struct xt_validate_node templ = { .type = dep ? &dep->xt : NULL, .in_key = true };
+        const struct xt_validate_node *dep_node;
+        if (dep == NULL || (dep_node = ddsrt_hh_lookup (context->types, &templ)) == NULL || dep_node == node || dep_node->summary)
+          continue;
+        if (pass == 0)
+        {
+          first[dep_node->index + 1]++;
+          m++;
+        }
+        else
+          parents[work[dep_node->index]++] = node->index;
+      }
+    }
+    if (pass == 0)
+    {
+      for (uint32_t k = 0; k < n; k++)
+        first[k + 1] += first[k];
+      for (uint32_t k = 0; k < n; k++)
+        work[k] = first[k];
+      if ((parents = ddsrt_malloc_s ((m > 0 ? m : 1) * sizeof (*parents))) == NULL)
+        goto out;
+    }
+  }
+  /* From the nodes in a key that are not to be recorded valid there, which
+     are not summarised, to those containing them */
+  uint32_t nwork = 0;
+  for (uint32_t k = 0; k < n; k++)
+    if (nodes[k]->in_key && !nodes[k]->summary && !nodes[k]->key_valid)
+      work[nwork++] = k;
+  while (nwork > 0)
+  {
+    const uint32_t k = work[--nwork];
+    for (uint32_t i = first[k]; i < first[k + 1]; i++)
+    {
+      struct xt_validate_node *parent = nodes[parents[i]];
+      if (parent->key_valid)
+      {
+        parent->key_valid = false;
+        work[nwork++] = parents[i];
+      }
+    }
+  }
+  ok = true;
+out:
+  ddsrt_free (parents);
+  ddsrt_free (work);
+  ddsrt_free (first);
+  ddsrt_free (nodes);
+  return ok;
+}
+
+/* Records whether the types validated in a key in CONTEXT, of which the
+   validation returned RET, are valid there, so that they are not followed
+   again for each type containing them.
+
+   A validation succeeds only if every type it follows is valid in the way
+   it is used. If it failed, the types it finished validating are valid,
+   except for the members of a recursive type of which a member was still
+   being validated: those are valid only if the members that were still
+   being validated are, and so are the types containing them. The types
+   still being validated are those containing the one that is not valid,
+   and so are not valid either. That does not follow if it took a path too
+   long, and the nesting depth of a recursive type depends on which of its
+   members were validated before, so then it records none of the members
+   of a recursive type, nor, if it followed one, that a type is not valid
+   because it nests too deep. Nor does it follow if it ran out of memory.
+
+   It keeps the invariant that a type recorded valid in a key has in its
+   key only types that are recorded valid there or of which the definition
+   is missing: a type that becomes invalid there is followed to the types
+   containing it that are recorded valid (set_type_key_invalid), and else
+   later validations would follow all its members again for every type
+   that has it in its key.
+
+   Only the library's types have something to record, and their validity is
+   kept up to date by it, see ddsi_type::key_validity. A type of which that
+   is not known is not in the key of a type known to be valid there, so
+   recording that it is not valid needs no further changes. */
+static void xt_validate_record_key_validity (const struct xt_validate_context *context, dds_return_t ret)
+{
+  const bool failed = ret != DDS_RETCODE_OK && ret != DDS_RETCODE_OUT_OF_RESOURCES && ret != DDS_RETCODE_NOT_ENOUGH_SPACE;
+  const bool record_invalid = failed && !(context->component_seen && context->too_deep);
+  struct ddsrt_hh_iter it;
+  /* The recursive types of which a member was still being validated, which
+     are all on the path */
+  const struct ddsi_type_scc *unfinished[XT_VALIDATE_MAX_PATH + 1];
+  uint32_t n_unfinished = 0;
+  bool record_recursive = (ret == DDS_RETCODE_OK);
+  if (failed)
+  {
+    record_recursive = true;
+    for (const struct xt_validate_node *node = ddsrt_hh_iter_first (context->types, &it); node && record_recursive; node = ddsrt_hh_iter_next (&it))
+    {
+      const struct ddsi_type_scc *scc = ddsi_type_from_xt_type (node->type)->scc;
+      if (node->state == XT_VALIDATE_VALIDATED || scc == NULL)
+        continue;
+      if (n_unfinished < sizeof (unfinished) / sizeof (unfinished[0]))
+        unfinished[n_unfinished++] = scc;
+      else
+        record_recursive = false;
+    }
+  }
+  for (struct xt_validate_node *node = ddsrt_hh_iter_first (context->types, &it); node; node = ddsrt_hh_iter_next (&it))
+  {
+    node->key_valid = false;
+    if (!node->in_key || node->summary || node->state != XT_VALIDATE_VALIDATED)
+      continue;
+    const struct ddsi_type *type = ddsi_type_from_xt_type (node->type);
+    if ((type->state != DDSI_TYPE_PARTIAL_RESOLVED && type->state != DDSI_TYPE_RESOLVED) || type->retry_validation)
+      continue;
+    bool valid = (ret == DDS_RETCODE_OK || type->scc == NULL);
+    if (!valid && record_recursive)
+    {
+      valid = true;
+      for (uint32_t k = 0; k < n_unfinished && valid; k++)
+        valid = (unfinished[k] != type->scc);
+    }
+    node->key_valid = valid;
+  }
+  if (ret != DDS_RETCODE_OK && !xt_validate_withdraw_key_valid (context))
+  {
+    for (struct xt_validate_node *node = ddsrt_hh_iter_first (context->types, &it); node; node = ddsrt_hh_iter_next (&it))
+      node->key_valid = false;
+  }
+  for (const struct xt_validate_node *node = ddsrt_hh_iter_first (context->types, &it); node; node = ddsrt_hh_iter_next (&it))
+  {
+    if (!node->in_key || node->summary)
+      continue;
+    struct ddsi_type *type = (struct ddsi_type *) ddsi_type_from_xt_type (node->type);
+    if ((type->state != DDSI_TYPE_PARTIAL_RESOLVED && type->state != DDSI_TYPE_RESOLVED) || type->retry_validation)
+      continue;
+    if (node->key_valid)
+      type->key_validity = DDSI_TYPE_KEY_VALID;
+    else if (node->state != XT_VALIDATE_VALIDATED && record_invalid && type->key_validity == DDSI_TYPE_KEY_UNKNOWN)
+      type->key_validity = DDSI_TYPE_KEY_INVALID;
+  }
+}
+
+size_t ddsi_xt_validate_context_size (void)
+{
+  return sizeof (struct xt_validate_context);
+}
+
+static dds_return_t xt_validate_top (struct ddsi_domaingv *gv, const struct ddsi_type *type, bool in_key, uint32_t *depth)
 {
   struct xt_validate_context *context;
   dds_return_t ret;
@@ -2526,7 +2922,8 @@ dds_return_t ddsi_xt_validate_for_resolution (struct ddsi_domaingv *gv, const st
     return ret;
   }
   uint32_t d;
-  ret = xt_validate_impl (gv, context, NULL, &type->xt, false, XT_VALIDATE_EDGE_TOP, false, 0, &d);
+  ret = xt_validate_impl (gv, context, NULL, &type->xt, in_key, XT_VALIDATE_EDGE_TOP, false, 0, &d);
+  xt_validate_record_key_validity (context, ret);
   xt_validate_context_fini (context);
   ddsrt_free (context);
   if (ret == DDS_RETCODE_NOT_ENOUGH_SPACE)
@@ -2539,6 +2936,68 @@ dds_return_t ddsi_xt_validate_for_resolution (struct ddsi_domaingv *gv, const st
   if (ret == DDS_RETCODE_OK && depth)
     *depth = d;
   return ret;
+}
+
+dds_return_t ddsi_xt_validate_for_resolution (struct ddsi_domaingv *gv, const struct ddsi_type *type, uint32_t *depth)
+{
+  return xt_validate_top (gv, type, false, depth);
+}
+
+dds_return_t ddsi_xt_validate_key (struct ddsi_domaingv *gv, const struct ddsi_type *type)
+{
+  return xt_validate_top (gv, type, true, NULL);
+}
+
+static void xt_dependency_use (const struct ddsi_type *dep, uint32_t uses, ddsi_xt_dependency_use_fn fn, void *arg)
+{
+  if (dep != NULL)
+    fn (arg, dep, uses);
+}
+
+void ddsi_xt_get_dependency_uses (struct ddsi_domaingv *gv, const struct xt_type *t, ddsi_xt_dependency_use_fn fn, void *arg)
+{
+  /* This follows what the validation does: for each of the types T refers
+     to, whether it is in the key, when T is validated as a topic type and
+     when as a type in a key, and whether T looks at its definition */
+  if (ddsi_xt_missing_definition (t))
+    return;
+  switch (t->_d)
+  {
+    case DDS_XTypes_TK_STRUCTURE: {
+      bool implicit_keys;
+      if (xt_struct_implicit_keys (gv, t, &implicit_keys) != DDS_RETCODE_OK)
+        implicit_keys = false;
+      xt_dependency_use (t->_u.structure.base_type, DDSI_XT_USE_DEFINITION | (xt_struct_has_key (t) ? 0 : DDSI_XT_USE_IN_KEY), fn, arg);
+      for (uint32_t n = 0; n < t->_u.structure.members.length; n++)
+      {
+        const bool key = (t->_u.structure.members.seq[n].flags & DDS_XTypes_IS_KEY) != 0;
+        xt_dependency_use (t->_u.structure.members.seq[n].type, (key ? DDSI_XT_USE_KEY : 0) | ((key || implicit_keys) ? DDSI_XT_USE_IN_KEY : 0), fn, arg);
+      }
+      break;
+    }
+    case DDS_XTypes_TK_UNION: {
+      const bool disc_is_key = (t->_u.union_type.disc_flags & DDS_XTypes_IS_KEY) != 0;
+      xt_dependency_use (t->_u.union_type.disc_type, DDSI_XT_USE_DEFINITION | DDSI_XT_USE_IN_KEY | (disc_is_key ? DDSI_XT_USE_KEY : 0), fn, arg);
+      for (uint32_t n = 0; n < t->_u.union_type.members.length; n++)
+        xt_dependency_use (t->_u.union_type.members.seq[n].type, disc_is_key ? 0 : DDSI_XT_USE_IN_KEY, fn, arg);
+      break;
+    }
+    case DDS_XTypes_TK_ALIAS:
+      xt_dependency_use (t->_u.alias.related_type, DDSI_XT_USE_DEFINITION | DDSI_XT_USE_IN_KEY, fn, arg);
+      break;
+    case DDS_XTypes_TK_SEQUENCE:
+      xt_dependency_use (t->_u.seq.c.element_type, DDSI_XT_USE_IN_KEY, fn, arg);
+      break;
+    case DDS_XTypes_TK_ARRAY:
+      xt_dependency_use (t->_u.array.c.element_type, DDSI_XT_USE_DEFINITION | DDSI_XT_USE_IN_KEY, fn, arg);
+      break;
+    case DDS_XTypes_TK_MAP:
+      xt_dependency_use (t->_u.map.key_type, DDSI_XT_USE_IN_KEY, fn, arg);
+      xt_dependency_use (t->_u.map.c.element_type, DDSI_XT_USE_IN_KEY, fn, arg);
+      break;
+    default:
+      break;
+  }
 }
 
 dds_return_t ddsi_xt_validate (struct ddsi_domaingv *gv, const struct ddsi_type *type)
@@ -2699,6 +3158,8 @@ static dds_return_t add_minimal_typeobj (struct ddsi_domaingv *gv, struct xt_typ
         memcpy (xt->_u.structure.members.seq[n].detail.name_hash, mto->_u.struct_type.member_seq._buffer[n].detail.name_hash,
           sizeof (xt->_u.structure.members.seq[n].detail.name_hash));
       }
+      /* Made when needed if there is not enough memory now */
+      xt->_u.structure.order = xt_struct_member_order_new (xt, false);
       break;
     case DDS_XTypes_TK_UNION:
       xt->_u.union_type.flags = mto->_u.union_type.union_flags;
@@ -2874,6 +3335,8 @@ static dds_return_t add_complete_typeobj (struct ddsi_domaingv *gv, struct xt_ty
         }
         set_member_detail (&xt->_u.structure.members.seq[n].detail, &cto->_u.struct_type.member_seq._buffer[n].detail);
       }
+      /* Made when needed if there is not enough memory now */
+      xt->_u.structure.order = xt_struct_member_order_new (xt, true);
       break;
     case DDS_XTypes_TK_UNION:
       xt->_u.union_type.flags = cto->_u.union_type.union_flags;
@@ -3406,6 +3869,8 @@ void ddsi_xt_type_fini_owned (struct ddsi_domaingv *gv, const struct ddsi_type *
         xt_applied_member_annotations_fini (&xt->_u.structure.members.seq[n].detail.annotations);
       }
       ddsrt_free (xt->_u.structure.members.seq);
+      ddsrt_free (xt->_u.structure.order);
+      xt->_u.structure.order = NULL;
       xt_applied_type_annotations_fini (&xt->_u.structure.detail.annotations);
       break;
     case DDS_XTypes_TK_UNION:
@@ -3756,6 +4221,8 @@ void ddsi_xt_copy (struct ddsi_domaingv *gv, struct xt_type *dst, const struct x
         ddsi_type_ref_locked (gv, &dst->_u.structure.base_type, src->_u.structure.base_type);
       xt_struct_member_seq_copy (gv, &dst->_u.structure.members, &src->_u.structure.members);
       xt_type_detail_copy (&dst->_u.structure.detail, &src->_u.structure.detail);
+      /* The members of the copy can change */
+      dst->_u.structure.order = NULL;
       break;
     case DDS_XTypes_TK_UNION:
       dst->_u.union_type.flags = src->_u.union_type.flags;
@@ -4222,6 +4689,8 @@ static struct xt_type *xt_expand_basetype (struct ddsi_domaingv *gv, struct xt_a
 static bool xt_struct_has_key (const struct xt_type *t)
 {
   assert (t->_d == DDS_XTypes_TK_STRUCTURE);
+  if (t->_u.structure.order != NULL)
+    return t->_u.structure.order->has_key;
   for (uint32_t i = 0; i < t->_u.structure.members.length; i++)
     if (t->_u.structure.members.seq[i].flags & DDS_XTypes_IS_KEY)
       return true;

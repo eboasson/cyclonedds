@@ -1382,12 +1382,23 @@ static void set_type_invalid (struct ddsi_domaingv *gv, struct ddsi_type *type)
   ddsrt_cond_etime_broadcast (&gv->typelib_resolved_cond);
 }
 
-static bool external_deps_resolved (struct ddsi_domaingv *gv, const struct ddsi_type *type)
+/* Whether all dependencies of TYPE outside its component are resolved.
+   Resolved types remain so, and so it continues from the dependency last
+   found unresolved and remembers when all were, which takes time linear in
+   the number of dependencies however often it is checked, also for the
+   members of a component, which are checked whenever a dependency of any
+   of them resolves. */
+static bool external_deps_resolved (struct ddsi_domaingv *gv, struct ddsi_type *type)
 {
-  struct ddsi_type_dep key = { .src_type_id = type->xt.id };
-  ddsrt_avl_iter_t it;
-  for (struct ddsi_type_dep *dep = ddsrt_avl_iter_succ_eq (&ddsi_typedeps_treedef, &gv->typedeps, &it, &key);
-       dep && !ddsi_typeid_compare (&dep->src_type_id, &key.src_type_id); dep = ddsrt_avl_iter_next (&it))
+  struct ddsi_type_dep *dep;
+  if (type->deps_resolved)
+    return true;
+  if ((dep = type->unresolved_dep) == NULL)
+  {
+    struct ddsi_type_dep key = { .src_type_id = type->xt.id };
+    dep = ddsrt_avl_lookup_succ_eq (&ddsi_typedeps_treedef, &gv->typedeps, &key);
+  }
+  for (; dep && !ddsi_typeid_compare (&dep->src_type_id, &type->xt.id); dep = ddsrt_avl_find_succ (&ddsi_typedeps_treedef, &gv->typedeps, dep))
   {
     if (!dep->from_definition)
       continue;
@@ -1396,8 +1407,13 @@ static bool external_deps_resolved (struct ddsi_domaingv *gv, const struct ddsi_
     /* SCC members resolve together after validation. Waiting for an internal
        dependency to resolve first would leave the whole component pending. */
     if (child->state != DDSI_TYPE_RESOLVED && (!type->scc || child->scc != type->scc))
+    {
+      type->unresolved_dep = dep;
       return false;
+    }
   }
+  type->unresolved_dep = NULL;
+  type->deps_resolved = true;
   return true;
 }
 
@@ -1409,6 +1425,27 @@ static bool component_deps_resolved (struct ddsi_domaingv *gv, struct ddsi_type 
       return false;
   }
   return true;
+}
+
+static void record_dependency_use (void *varg, const struct ddsi_type *dep_type, uint32_t uses)
+{
+  const struct ddsi_type *type = varg;
+  struct ddsi_type_dep key = { .src_type_id = type->xt.id, .dep_type_id = dep_type->xt.id };
+  struct ddsi_type_dep *dep;
+  if ((dep = ddsrt_avl_lookup (&ddsi_typedeps_treedef, &type->gv->typedeps, &key)) != NULL)
+    dep->uses |= (uint8_t) uses;
+}
+
+/* Records how the definition of TYPE, which is valid, uses the types it
+   refers to, for the changes to those that matter to TYPE */
+static void record_dependency_uses (struct ddsi_domaingv *gv, struct ddsi_type *type)
+{
+  struct ddsi_type_dep key = { .src_type_id = type->xt.id };
+  ddsrt_avl_iter_t it;
+  for (struct ddsi_type_dep *dep = ddsrt_avl_iter_succ_eq (&ddsi_typedeps_treedef, &gv->typedeps, &it, &key);
+       dep && !ddsi_typeid_compare (&dep->src_type_id, &key.src_type_id); dep = ddsrt_avl_iter_next (&it))
+    dep->uses = 0;
+  ddsi_xt_get_dependency_uses (gv, &type->xt, record_dependency_use, type);
 }
 
 /* Validates the members of a component, or a single type, recording their
@@ -1423,11 +1460,168 @@ static dds_return_t validate_component (struct ddsi_domaingv *gv, struct ddsi_ty
     if (ret != DDS_RETCODE_OK)
       return ret;
     members[i]->nesting_depth = depth;
+    record_dependency_uses (gv, members[i]);
   }
   return DDS_RETCODE_OK;
 }
 
 static void ddsi_type_get_gpe_matches_impl (struct ddsi_domaingv *gv, const struct ddsi_type *type, struct ddsi_generic_proxy_endpoint ***gpe_match_upd, uint32_t *n_match_upd);
+
+/* What changed about a type that can matter to the types containing it */
+#define TYPE_CHANGED_DEFINITION 1u /* it got its definition */
+#define TYPE_CHANGED_DEPTH 2u      /* its nesting depth increased */
+#define TYPE_CHANGED_VIEW 4u       /* a definition seen through it changed, see DDSI_XT_USE_DEFINITION */
+#define TYPE_CHANGED_RESOLVED 8u   /* it was resolved */
+#define TYPE_CHANGED_UNKNOWN 16u   /* its validation ran out of resources */
+
+static void type_changed (struct type_worklist *changed, struct ddsi_type *type, uint8_t what)
+{
+  if (what == 0)
+    return;
+  if (type->changes == 0)
+    type_worklist_append (changed, type);
+  type->changes |= what;
+}
+
+/* Marks TYPE as invalid in a key, and so also the types that contain it in
+   their keys, and makes the topic types with it in the key invalid */
+static void set_type_key_invalid (struct ddsi_domaingv *gv, struct ddsi_type *type)
+{
+  struct type_worklist work = { 0 };
+  type->key_validity = DDSI_TYPE_KEY_INVALID;
+  do {
+    struct ddsi_type_dep key = { .dep_type_id = type->xt.id };
+    ddsrt_avl_iter_t it;
+    for (struct ddsi_type_dep *dep = ddsrt_avl_iter_succ_eq (&ddsi_typedeps_reverse_treedef, &gv->typedeps_reverse, &it, &key);
+         dep && !ddsi_typeid_compare (&dep->dep_type_id, &key.dep_type_id); dep = ddsrt_avl_iter_next (&it))
+    {
+      if (!dep->from_definition)
+        continue;
+      struct ddsi_type *parent = ddsi_type_lookup_locked (gv, &dep->src_type_id);
+      if (parent == NULL || parent->state == DDSI_TYPE_INVALID)
+        continue;
+      if ((dep->uses & DDSI_XT_USE_KEY) && parent->state == DDSI_TYPE_PARTIAL_RESOLVED)
+        set_type_invalid (gv, parent);
+      else if ((dep->uses & DDSI_XT_USE_IN_KEY) && parent->key_validity == DDSI_TYPE_KEY_VALID)
+      {
+        parent->key_validity = DDSI_TYPE_KEY_INVALID;
+        type_worklist_append (&work, parent);
+      }
+    }
+  } while ((type = type_worklist_take_first (&work)) != NULL);
+}
+
+/* Whether TYPE is valid in a key, finding out if that is not known yet */
+static enum ddsi_type_key_validity type_key_validity (struct ddsi_domaingv *gv, struct ddsi_type *type)
+{
+  if (type->key_validity == DDSI_TYPE_KEY_UNKNOWN && type->state != DDSI_TYPE_INVALID && !type->retry_validation)
+  {
+    assert (type->state == DDSI_TYPE_PARTIAL_RESOLVED || type->state == DDSI_TYPE_RESOLVED);
+    const dds_return_t ret = ddsi_xt_validate_key (gv, type);
+    if (ret != DDS_RETCODE_OK && ret != DDS_RETCODE_OUT_OF_RESOURCES)
+      set_type_key_invalid (gv, type);
+  }
+  return type->key_validity;
+}
+
+/* Validates the component of TYPE, resolving it if READY, and adds its
+   members to CHANGED with WHAT changed about them */
+static void check_component (struct ddsi_domaingv *gv, struct type_worklist *changed, struct ddsi_type *type, bool ready, bool validated, uint8_t what)
+{
+  struct ddsi_type *self = type;
+  struct ddsi_type **members = type->scc ? type->scc->types : &self;
+  const uint32_t count = type->scc ? type->scc->n_types : 1;
+  const uint32_t old_depth = type->nesting_depth;
+  const dds_return_t ret = validated ? DDS_RETCODE_OK : validate_component (gv, members, count);
+  if (ret != DDS_RETCODE_OK && ret != DDS_RETCODE_OUT_OF_RESOURCES)
+  {
+    set_type_invalid (gv, type);
+    return;
+  }
+  for (uint32_t i = 0; i < count; i++)
+  {
+    assert (members[i]->state == DDSI_TYPE_PARTIAL_RESOLVED);
+    members[i]->retry_validation = ret != DDS_RETCODE_OK;
+    if (ready && ret == DDS_RETCODE_OK)
+    {
+      members[i]->state = DDSI_TYPE_RESOLVED;
+      if (gv->typelib_match_updates)
+        ddsi_type_get_gpe_matches_impl (gv, members[i], &gv->typelib_match_updates->endpoints, &gv->typelib_match_updates->count);
+    }
+  }
+  if (ret != DDS_RETCODE_OK)
+    what = TYPE_CHANGED_UNKNOWN;
+  else
+  {
+    if (type->nesting_depth > old_depth)
+      what |= TYPE_CHANGED_DEPTH;
+    if (ready)
+    {
+      what |= TYPE_CHANGED_RESOLVED;
+      /* What was found about it in a key before may no longer hold, and
+         while that is followed up, the types containing it can be resolved
+         using it. The types it contains are resolved, so this is final. */
+      for (uint32_t i = 0; i < count && type->state != DDSI_TYPE_INVALID; i++)
+      {
+        if (members[i]->key_validity == DDSI_TYPE_KEY_VALID)
+        {
+          members[i]->key_validity = DDSI_TYPE_KEY_UNKNOWN;
+          (void) type_key_validity (gv, members[i]);
+        }
+      }
+    }
+  }
+  for (uint32_t i = 0; i < count; i++)
+    type_changed (changed, members[i], what);
+}
+
+/* Handles the consequences of what changed about CHILD for PARENT, a type
+   containing it directly, as described by DEP */
+static void child_changed (struct ddsi_domaingv *gv, struct type_worklist *changed, struct ddsi_type *parent, const struct ddsi_type_dep *dep, struct ddsi_type *child, uint8_t what)
+{
+  /* Its validity in a key matters to a type that has it in its key, so for
+     the topic types with it in the key and to the types that are known to
+     be valid in a key, a new definition and a changed view need checking.
+     For all others, it is checked when it is needed. */
+  if ((what & (TYPE_CHANGED_DEFINITION | TYPE_CHANGED_VIEW)) &&
+      ((dep->uses & DDSI_XT_USE_KEY) || ((dep->uses & DDSI_XT_USE_IN_KEY) && parent->key_validity == DDSI_TYPE_KEY_VALID)))
+  {
+    (void) type_key_validity (gv, child);
+  }
+
+  /* A component is validated as a whole, so it does not matter to itself */
+  if (parent->scc && parent->scc == child->scc)
+    return;
+  struct ddsi_type *self = parent;
+  struct ddsi_type **members = parent->scc ? parent->scc->types : &self;
+  const uint32_t count = parent->scc ? parent->scc->n_types : 1;
+  const bool view = (what & (TYPE_CHANGED_DEFINITION | TYPE_CHANGED_VIEW)) && (dep->uses & DDSI_XT_USE_DEFINITION);
+  if (parent->state == DDSI_TYPE_RESOLVED)
+  {
+    /* Resolved after the change, as it contains CHILD, but what it is in a
+       key may have been found before */
+    if (view)
+    {
+      for (uint32_t i = 0; i < count; i++)
+        type_changed (changed, members[i], TYPE_CHANGED_VIEW);
+    }
+    return;
+  }
+  if (parent->state != DDSI_TYPE_PARTIAL_RESOLVED || (parent->scc && !parent->scc->active))
+    return;
+
+  const bool ready = (what & TYPE_CHANGED_RESOLVED) && component_deps_resolved (gv, members, count);
+  /* Apart from what it is in a key, which is handled above, the validity of
+     a type depends only on its definition, the nesting depth of the types it
+     contains, and the definitions it looks at through those, so that only a
+     change in those can change its validity. The depth of a component of a
+     recursive type is that of its deepest member plus the number of other
+     members. */
+  const uint32_t internal = parent->scc ? parent->scc->n_types - 1 : 0;
+  const bool deeper = (what & (TYPE_CHANGED_DEFINITION | TYPE_CHANGED_DEPTH)) && child->nesting_depth + 1 + internal > parent->nesting_depth;
+  if (ready || view || deeper || (what & TYPE_CHANGED_UNKNOWN))
+    check_component (gv, changed, parent, ready, false, view ? TYPE_CHANGED_VIEW : 0);
+}
 
 static dds_return_t update_type_state_locked (struct ddsi_domaingv *gv, struct ddsi_type *type, bool root_validated)
 {
@@ -1437,65 +1631,54 @@ static dds_return_t update_type_state_locked (struct ddsi_domaingv *gv, struct d
 
   type->state = DDSI_TYPE_PARTIAL_RESOLVED;
   ddsi_type_scc_try_activate_locked (gv, type->scc);
-  struct type_worklist work = { 0 };
-  struct type_worklist deferred = { 0 };
-  struct ddsrt_hh *visited = ddsi_type_visit_new ();
-  type_worklist_append (&work, type);
-  /* Resolve ready components before checking those that are still partial */
-  while (type_worklist_count (&work) || type_worklist_count (&deferred))
+  if (type->scc != NULL && !type->scc->active)
+    return DDS_RETCODE_OK; /* Other members are still being constructed. */
+
+  /* Validating each type containing it again, as was done before, takes time
+     quadratic in the number of types when they arrive with the types that
+     contain others first. Instead, the change is followed to the types that
+     contain it as far as it matters. */
+  struct type_worklist changed = { 0 };
   {
-    const bool provisional = type_worklist_count (&work) == 0;
-    struct ddsi_type *candidate = type_worklist_take_first (provisional ? &deferred : &work);
-    if (candidate->state != DDSI_TYPE_PARTIAL_RESOLVED)
-      continue;
-    struct ddsi_type_scc *scc = candidate->scc;
-    if (scc != NULL && !scc->active)
-      continue; /* Other members are still being constructed. */
-    struct ddsi_type **members = scc ? scc->types : &candidate;
-    uint32_t count = scc ? scc->n_types : 1;
-    const bool ready = component_deps_resolved (gv, members, count);
-    if (provisional && ready)
-    {
-      /* Final validation already ran out of resources. Preserve its retry. */
-      assert (candidate->retry_validation);
-      continue;
-    }
-    if (ready || provisional)
-    {
-      const dds_return_t ret = (root_validated && candidate == type) ? DDS_RETCODE_OK : validate_component (gv, members, count);
-      if (ret != DDS_RETCODE_OK && ret != DDS_RETCODE_OUT_OF_RESOURCES)
-      {
-        set_type_invalid (gv, candidate);
-        continue;
-      }
-      for (uint32_t i = 0; i < count; i++)
-      {
-        assert (members[i]->state == DDSI_TYPE_PARTIAL_RESOLVED);
-        members[i]->retry_validation = ret != DDS_RETCODE_OK;
-        if (ready && ret == DDS_RETCODE_OK)
-        {
-          members[i]->state = DDSI_TYPE_RESOLVED;
-          if (gv->typelib_match_updates)
-            ddsi_type_get_gpe_matches_impl (gv, members[i], &gv->typelib_match_updates->endpoints, &gv->typelib_match_updates->count);
-        }
-      }
-      if (provisional)
-        continue;
-    }
-    if (candidate->state == DDSI_TYPE_PARTIAL_RESOLVED)
-    {
-      /* Follow parents once while partial, and again if the component resolves.
-         All members of an active SCC share the same fixed member array, so its
-         first entry identifies the SCC in visited. A singleton is its own key. */
-      if (ddsi_type_visit_seen (visited, members[0]))
-        continue;
-      if (!ready)
-        type_worklist_append (&deferred, candidate);
-    }
+    struct ddsi_type *self = type;
+    struct ddsi_type **members = type->scc ? type->scc->types : &self;
+    const uint32_t count = type->scc ? type->scc->n_types : 1;
     for (uint32_t i = 0; i < count; i++)
-      enqueue_dependents (gv, &work, members[i], false);
+    {
+      members[i]->unresolved_dep = NULL;
+      members[i]->deps_resolved = false;
+      members[i]->key_validity = DDSI_TYPE_KEY_UNKNOWN;
+    }
+    const bool ready = component_deps_resolved (gv, members, count);
+    check_component (gv, &changed, type, ready, root_validated, TYPE_CHANGED_DEFINITION | TYPE_CHANGED_VIEW);
   }
-  ddsi_type_visit_free (visited);
+
+  struct ddsi_type *child;
+  while ((child = type_worklist_take_first (&changed)) != NULL)
+  {
+    const uint8_t what = child->changes;
+    child->changes = 0;
+    if (child->state == DDSI_TYPE_INVALID)
+      continue;
+    /* A changed view can change what is in the key */
+    if ((what & TYPE_CHANGED_VIEW) && child->key_validity == DDSI_TYPE_KEY_VALID)
+    {
+      child->key_validity = DDSI_TYPE_KEY_UNKNOWN;
+      if (type_key_validity (gv, child) == DDSI_TYPE_KEY_UNKNOWN)
+        child->key_validity = DDSI_TYPE_KEY_VALID; /* out of resources, keep what was known */
+    }
+    struct ddsi_type_dep key = { .dep_type_id = child->xt.id };
+    ddsrt_avl_iter_t it;
+    for (struct ddsi_type_dep *dep = ddsrt_avl_iter_succ_eq (&ddsi_typedeps_reverse_treedef, &gv->typedeps_reverse, &it, &key);
+         dep && !ddsi_typeid_compare (&dep->dep_type_id, &key.dep_type_id) && child->state != DDSI_TYPE_INVALID;
+         dep = ddsrt_avl_iter_next (&it))
+    {
+      struct ddsi_type *parent;
+      if (dep->from_definition && (parent = ddsi_type_lookup_locked (gv, &dep->src_type_id)) != NULL && parent->state != DDSI_TYPE_INVALID)
+        child_changed (gv, &changed, parent, dep, child, what);
+    }
+  }
+  type_worklist_free (&changed);
   ddsrt_cond_etime_broadcast (&gv->typelib_resolved_cond);
   if (type->state == DDSI_TYPE_INVALID)
     return DDS_RETCODE_BAD_PARAMETER;
@@ -1511,7 +1694,7 @@ dds_return_t ddsi_type_update_state_locked (struct ddsi_domaingv *gv, struct dds
 static dds_return_t ddsi_type_new_impl (struct ddsi_domaingv *gv, struct ddsi_type **type, const struct DDS_XTypes_TypeIdentifier *type_id, const struct DDS_XTypes_TypeObject *type_obj, bool scc_component_verified)
   ddsrt_attribute_warn_unused_result ddsrt_nonnull((1,2,3));
 
-static void ddsi_type_remove_typeobj_deps_locked (struct ddsi_domaingv *gv, const struct ddsi_type *type);
+static void ddsi_type_remove_typeobj_deps_locked (struct ddsi_domaingv *gv, struct ddsi_type *type);
 
 /* An ordinary TypeObject hash includes its dependency IDs. A cycle outside a
    verified SCC would make a hash depend on itself through those IDs. We assume
@@ -1859,8 +2042,10 @@ static dds_return_t type_scc_prepare_import_locked (
   return DDS_RETCODE_OK;
 }
 
-static void ddsi_type_remove_typeobj_deps_locked (struct ddsi_domaingv *gv, const struct ddsi_type *type)
+static void ddsi_type_remove_typeobj_deps_locked (struct ddsi_domaingv *gv, struct ddsi_type *type)
 {
+  type->unresolved_dep = NULL;
+  type->deps_resolved = false;
   struct ddsi_type_dep cursor;
   memset (&cursor, 0, sizeof (cursor));
   ddsi_typeid_copy (&cursor.src_type_id, &type->xt.id);

@@ -139,11 +139,13 @@ struct xt_struct_member_seq {
   uint32_t length;
   struct xt_struct_member *seq;
 };
+struct xt_struct_member_order;
 struct xt_struct {
   DDS_XTypes_StructTypeFlag flags;
   struct ddsi_type *base_type;
   struct xt_struct_member_seq members;
   struct xt_type_detail detail;
+  struct xt_struct_member_order *order; /* for a definition from a type object, see xt_struct_member_order_new */
 };
 
 struct xt_union_member {
@@ -289,6 +291,7 @@ struct ddsi_type_dep {
   ddsi_typeid_t dep_type_id;    // dependent type, a direct or indirect dependency of src_type_id
   bool from_type_info;          // entry was added based on a dependent type in the type-info, requires unref of the dependent type on deletion
   bool from_definition;         // direct reference in the stored TypeObject or plain collection identifier
+  uint8_t uses;                 // how a valid definition of src_type_id uses it, DDSI_XT_USE_ flags
 };
 
 struct ddsi_type;
@@ -306,6 +309,14 @@ struct ddsi_type_scc {
   struct ddsi_type_scc *free_next; // next in the gv's list of components to finalize or free
 };
 
+/* Whether a partially resolved or resolved type is valid in a key, as far
+   as that is known. A type that is not can still be valid otherwise. */
+enum ddsi_type_key_validity {
+  DDSI_TYPE_KEY_UNKNOWN,
+  DDSI_TYPE_KEY_VALID,
+  DDSI_TYPE_KEY_INVALID
+};
+
 struct ddsi_type {
   struct xt_type xt;                            /* wrapper for XTypes type id/obj */
   struct ddsi_domaingv *gv;
@@ -313,7 +324,11 @@ struct ddsi_type {
   struct ddsi_type_scc *scc;
   enum ddsi_type_state state;
   bool retry_validation;                      /* validation ran out of resources; definition is retained */
-  uint32_t nesting_depth;                     /* nesting depth (DDS_MAX_TYPE_NESTING_DEPTH), set when resolved */
+  bool deps_resolved;                         /* all dependencies outside its component were found resolved */
+  uint32_t nesting_depth;                     /* nesting depth (DDS_MAX_TYPE_NESTING_DEPTH), provisional while partially resolved */
+  enum ddsi_type_key_validity key_validity;   /* validity in a key, provisional while partially resolved */
+  uint8_t changes;                            /* what changed that matters to the types containing it, while that is handled */
+  struct ddsi_type_dep *unresolved_dep;       /* dependency last found unresolved, from where to continue looking */
   struct ddsi_type *replacement;              /* canonical type replacing this dynamic construction record */
   bool freeing;                               /* set while finalizing, so recursive back-edges can be ignored */
   struct ddsi_type *free_next;                /* next in the gv's list of types to finalize or free */
