@@ -243,6 +243,27 @@ enum tryconstruct {
 
 #define NORMALIZE_MAX_DEPTH 100   // max nesting for recursive types in normalize (also limits TypeObject nesting)
 #define KEYHASH_EMPTY_SEQUENCE_BYTES (64u * 1024u)
+/* Normalizing a sample, a serialized key, or type information and type
+   mappings (dds_stream_normalize_xcdr2_data) charges the storage that
+   reading the data allocates to a budget of DDS_STREAM_SAMPLE_STORAGE_BASE
+   plus DDS_STREAM_SAMPLE_STORAGE_FACTOR times its size in bytes, and refuses
+   the data if it is exhausted (normalize_charge): the buffer of each
+   sequence, each string and each external or optional member, at
+   SAMPLE_STORAGE_ALLOCATION_COST in addition to its size. An element of a
+   sequence that has no bytes in the serialized form, such as an empty struct,
+   counts as at least SAMPLE_STORAGE_ALLOCATION_COST, because whatever reads
+   the normalized data may construct something for each of them, as the
+   Python binding does: the length of the sequence is all there is of it on
+   the wire. Recovering a key directly from a key hash, which has at most 16
+   bytes, charges the same to a budget of KEYHASH_EMPTY_SEQUENCE_BYTES. */
+#define SAMPLE_STORAGE_ALLOCATION_COST 16u
+
+/* The storage budget of a sample, a key, or type information or a type
+   mapping of SIZE bytes */
+static uint64_t sample_storage_budget (uint32_t size)
+{
+  return DDS_STREAM_SAMPLE_STORAGE_BASE + (uint64_t) DDS_STREAM_SAMPLE_STORAGE_FACTOR * size;
+}
 /* Descriptor initialization bounds each mutable type, including inherited
    members, so its required-member and duplicate-detection masks always fit. */
 #define MUTABLE_MEMBER_LIMIT 512
@@ -279,8 +300,7 @@ struct normalize_state {
   enum dds_cdr_enc_version xcdr_version; // CDR version (XCDR1 or XCDR2)
   enum cdr_data_kind cdr_kind;    // key or data
   uint32_t normalize_flags;
-  uint32_t *empty_sequence_budget; // shared by nested scopes during direct KeyHash recovery
-  uint32_t *sequence_element_size; // native bytes including any external aggregate members
+  uint64_t *storage;              // what remains of the storage budget, shared by nested scopes (NULL: not counted)
   bool *tc_failed;                // non-null: record construction failures of leaves here and continue
   const struct dds_cdrstream_desc_mid_table *mid_table;
 #ifndef NDEBUG
@@ -4506,8 +4526,8 @@ static const uint32_t *dds_stream_read_seq (dds_istream_t *is, char * restrict a
       ops += (jmp ? jmp : (4 + bound_op)); /* FIXME: why would jmp be 0? */
       if (*jsr_ops == DDS_OP_RTS || op_datafree (insn, is->m_xcdr_version, cdr_kind))
       {
-        /* Nothing to read for the elements, in XCDR2 the DHEADER bounds
-           them */
+        /* Nothing to read for the elements, normalization has charged them
+           to the storage budget. In XCDR2 the DHEADER bounds them. */
         if (is->m_xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_2)
           is->m_index = collection_end;
         return ops;
@@ -5435,6 +5455,28 @@ static inline enum dds_stream_normalize_result normalize_error (void) { normaliz
 static inline enum dds_stream_normalize_result normalize_success (void) { return DDS_STREAM_NORMALIZE_SUCCESS; }
 static inline enum dds_stream_normalize_result normalize_discard (void) { return DDS_STREAM_NORMALIZE_DISCARD; }
 
+/* Charges N times BYTES of storage that reading the data allocates to the
+   storage budget, if there is one, and fails if the budget does not cover it
+   (see SAMPLE_STORAGE_ALLOCATION_COST) */
+ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
+static bool normalize_charge_n (struct normalize_state const * const st, const uint64_t n, const uint64_t bytes)
+{
+  if (st->storage == NULL)
+    return true;
+  /* N and BYTES nearly always fit in 32 bits, and then the product in 64,
+     which saves a division */
+  if (((n | bytes) >> 32) != 0 ? (bytes != 0 && n > *st->storage / bytes) : n * bytes > *st->storage)
+    return normalize_error_bool ();
+  *st->storage -= n * bytes;
+  return true;
+}
+
+ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
+static bool normalize_charge (struct normalize_state const * const st, const uint64_t bytes)
+{
+  return normalize_charge_n (st, 1, bytes);
+}
+
 static enum dds_stream_normalize_result normalize_recursion_error (struct normalize_state const * const st)
 {
 #ifndef NDEBUG
@@ -6056,6 +6098,9 @@ static enum dds_stream_normalize_result normalize_string (struct normalize_state
     return normalize_error ();
   if (st->data[*off + sz - 1] != 0)
     return normalize_error ();
+  /* Reading allocates an unbounded string, a bounded one has its place */
+  if (maxsz == SIZE_MAX && !normalize_charge (st, (uint64_t) sz + SAMPLE_STORAGE_ALLOCATION_COST))
+    return normalize_error ();
   const uint32_t start = *off;
   *off += sz;
   // A string in the key must not contain a NUL character: reading ends it at
@@ -6118,6 +6163,9 @@ static enum dds_stream_normalize_result normalize_wstring (struct normalize_stat
   if (!read_and_normalize_uint32 (st, off, &sz))
     return normalize_error ();
   if ((sz % 2) != 0 || st->size - *off < sz)
+    return normalize_error ();
+  /* As for strings, reading allocates an unbounded wide string */
+  if (maxsz == SIZE_MAX && !normalize_charge (st, (uint64_t) (sz / 2 + 1) * sizeof (wchar_t) + SAMPLE_STORAGE_ALLOCATION_COST))
     return normalize_error ();
   // even, fits in input
   dds_stream_maybe_swap16 (st, off, sz / 2);
@@ -6483,10 +6531,8 @@ static bool read_and_normalize_collection_dheader (struct normalize_state const 
 #define NORMALIZE_SEQ_ARR_BODY_X0 1u
 #define NORMALIZE_SEQ_ARR_BODY_X1 2u
 
-/* Sequences supply their own element-size counter. Arrays leave the counter
-   of any enclosing sequence in place for nested external members. */
 ddsrt_attribute_warn_unused_result ddsrt_nonnull ((1, 2, 3))
-static enum dds_stream_normalize_result normalize_seq_arr_body (struct normalize_state * const st1, uint32_t * restrict const off, uint32_t const * * const ops, const uint32_t num, const uint32_t flags, uint32_t * const native_size)
+static enum dds_stream_normalize_result normalize_seq_arr_body (struct normalize_state * const st1, uint32_t * restrict const off, uint32_t const * * const ops, const uint32_t num, const uint32_t flags)
 {
   enum dds_stream_normalize_result res;
   const enum dds_stream_typecode subtype = DDS_OP_SUBTYPE (**ops);
@@ -6581,12 +6627,14 @@ static enum dds_stream_normalize_result normalize_seq_arr_body (struct normalize
     case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: case DDS_SOP_VAL_ARR:
     case DDS_SOP_VAL_UNI: case DDS_SOP_VAL_STU: {
       const bool contain = elements_contain_failures (normalize_construct_ctx (st1), st1->cdr_kind, **ops);
-      const uint32_t elem_size = native_size ? (*ops)[2 + x0] : 0;
+      /* For a sequence, normalize_seq has charged the buffer, and an element
+         that has no bytes in the serialized form counts as at least
+         SAMPLE_STORAGE_ALLOCATION_COST */
+      const bool seq = !(flags & NORMALIZE_SEQ_ARR_BODY_X1);
+      const uint32_t elem_size = seq ? (*ops)[2 + x0] : 0;
       if (elem_size != 0 && num > UINT32_MAX / elem_size)
         return normalize_error ();
-      uint32_t * const budget = native_size ? st1->empty_sequence_budget : NULL;
-      if (budget)
-        st1->sequence_element_size = native_size;
+      const uint64_t empty_elem_storage = (seq && elem_size < SAMPLE_STORAGE_ALLOCATION_COST) ? SAMPLE_STORAGE_ALLOCATION_COST - elem_size : 0;
       if (DDS_OP_ADR_JSR ((*ops)[3 + x0 - x1]) <= 0 && st1->depth++ >= NORMALIZE_MAX_DEPTH)
         return normalize_recursion_error (st1);
       /* Reading skips the elements of a bounded sequence beyond its bound */
@@ -6597,22 +6645,16 @@ static enum dds_stream_normalize_result normalize_seq_arr_body (struct normalize
       *ops += jmp ? jmp : 4 + x0;
       if (datafree)
       {
-        /* Nothing to validate, only the storage of a sequence to bound (see
-           below for elements without serialized bytes) */
-        if (budget)
-        {
-          const uint32_t size = elem_size > 0 ? elem_size : 1;
-          if (num > *budget / size)
-            return normalize_error ();
-          *budget -= num * size;
-        }
+        /* Nothing to validate, and nothing to allocate for an element beyond
+           its place in the buffer */
+        if (!normalize_charge_n (st1, num, empty_elem_storage))
+          return normalize_error ();
         break;
       }
       for (uint32_t i = 0; i < num; i++)
       {
-        if (budget)
-          *native_size = elem_size;
         const uint32_t start = *off;
+        const uint64_t storage0 = st1->storage ? *st1->storage : 0;
         uint32_t const * jsr_ops1 = jsr_ops;
         const uint32_t count0 = normalize_containment_begin ();
         if (contain)
@@ -6635,16 +6677,15 @@ static enum dds_stream_normalize_result normalize_seq_arr_body (struct normalize
         if (*off == start)
         {
           /* Identical elements at an unchanged offset have no more bytes to
-             validate. A direct KeyHash can encode any number of these in its
-             length word, so also bound their native sequence storage, and
-             the number of elements without storage (empty structs in a
-             descriptor from the type builder). */
-          if (budget)
+             validate, but reading allocates for each what it does for this
+             one. The length word can be anything, even in a key hash. */
+          if (st1->storage)
           {
-            const uint32_t size = *native_size > 0 ? *native_size : 1;
-            if (num > *budget / size)
+            const uint64_t elem_storage = storage0 - *st1->storage;
+            if (!normalize_charge_n (st1, num - i - 1, elem_storage))
               return normalize_error ();
-            *budget -= num * size;
+            if (elem_storage < empty_elem_storage && !normalize_charge_n (st1, num - i, empty_elem_storage - elem_storage))
+              return normalize_error ();
           }
           break;
         }
@@ -6659,6 +6700,37 @@ static enum dds_stream_normalize_result normalize_seq_arr_body (struct normalize
   if (st1->dheader && *off != st1->size)
     return normalize_error ();
   return normalize_success ();
+}
+
+/* The native size of an element of the sequence with instruction OPS[0] */
+ddsrt_nonnull_all
+static uint64_t seq_elem_native_size (const uint32_t *ops)
+{
+  const uint32_t bound_op = seq_is_bounded (DDS_OP_TYPE (*ops)) ? 1 : 0;
+  const enum dds_stream_typecode subtype = DDS_OP_SUBTYPE (*ops);
+  switch (subtype)
+  {
+    case DDS_SOP_VAL_BLN: case DDS_SOP_VAL_1BY: case DDS_SOP_VAL_2BY: case DDS_SOP_VAL_4BY: case DDS_SOP_VAL_8BY: case DDS_SOP_VAL_16BY:
+      return get_primitive_size (subtype);
+    case DDS_SOP_VAL_ENU:
+      return sizeof (uint32_t);
+    case DDS_SOP_VAL_BMK:
+      return DDS_OP_TYPE_SZ (*ops);
+    case DDS_SOP_VAL_STR:
+      return sizeof (char *);
+    case DDS_SOP_VAL_WSTR:
+      return sizeof (wchar_t *);
+    case DDS_SOP_VAL_WCHAR:
+      return sizeof (wchar_t);
+    case DDS_SOP_VAL_BWSTR:
+      return (uint64_t) ops[2 + bound_op] * sizeof (wchar_t);
+    case DDS_SOP_VAL_BST:
+    case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: case DDS_SOP_VAL_ARR: case DDS_SOP_VAL_UNI: case DDS_SOP_VAL_STU:
+      return ops[2 + bound_op];
+    case DDS_SOP_VAL_EXT:
+      break;
+  }
+  return 0;
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
@@ -6709,8 +6781,12 @@ static enum dds_stream_normalize_result normalize_seq (struct normalize_state co
       }
     }
   }
-  uint32_t native_size;
-  return normalize_seq_arr_body (&st1, off, ops, num, flags, &native_size);
+  /* Reading allocates the buffer. The elements of a bounded sequence beyond
+     its bound, which reading skips, count as well: that bounds them like
+     the others. */
+  if (!normalize_charge_n (&st1, num, seq_elem_native_size (*ops)) || !normalize_charge (&st1, SAMPLE_STORAGE_ALLOCATION_COST))
+    return normalize_error ();
+  return normalize_seq_arr_body (&st1, off, ops, num, flags);
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
@@ -6721,7 +6797,7 @@ static enum dds_stream_normalize_result normalize_arr (struct normalize_state co
     return normalize_error ();
   const uint32_t num = (*ops)[2];
   const uint32_t flags = NORMALIZE_SEQ_ARR_BODY_X0 | NORMALIZE_SEQ_ARR_BODY_X1;
-  return normalize_seq_arr_body (&st1, off, ops, num, flags, NULL);
+  return normalize_seq_arr_body (&st1, off, ops, num, flags);
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
@@ -6893,6 +6969,9 @@ static enum dds_stream_normalize_result normalize_union_case_value (struct norma
     // not matching a case label, no body
     return normalize_success ();
   }
+  /* Reading allocates the storage of an external case */
+  if (op_type_external (jeq_op[0]) && !normalize_charge (st, (uint64_t) get_jeq4_type_size (DDS_JEQ_TYPE (jeq_op[0]), jeq_op) + SAMPLE_STORAGE_ALLOCATION_COST))
+    return normalize_error ();
   if (!case_contains_failures (normalize_construct_ctx (st), st->cdr_kind, jeq_op[0]))
     return normalize_union_case_value_impl (st, off, jeq_op);
   /* Reading constructs the default for a case with a failure */
@@ -7365,14 +7444,6 @@ static enum dds_stream_normalize_result normalize_member_value (struct normalize
         *ops += jmp ? jmp : 3;
         return normalize_success ();
       }
-      if (st->sequence_element_size && op_type_external (**ops))
-      {
-        /* A zero-width struct key can still allocate its external members.
-           Other external values consume wire bytes in XCDR2. */
-        const uint32_t sz = get_adr_type_size (**ops, *ops);
-        const uint32_t prev = *st->sequence_element_size;
-        *st->sequence_element_size = sz > UINT32_MAX - prev ? UINT32_MAX : prev + sz;
-      }
       const int16_t jsr = DDS_OP_ADR_JSR ((*ops)[2]);
       const uint32_t *jsr_ops = *ops + jsr;
       const bool appendable_base = op_type_base (**ops) && op_is_dlc (*jsr_ops);
@@ -7405,6 +7476,10 @@ static enum dds_stream_normalize_result normalize_member_value (struct normalize
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
 static enum dds_stream_normalize_result stream_normalize_adr_impl (struct normalize_state const * const st, uint32_t * restrict const off, uint32_t const * * const ops)
 {
+  /* Reading allocates the storage of an external member, which includes an
+     optional one that is present, unless it is a string */
+  if (op_type_external (**ops) && !normalize_charge (st, (uint64_t) get_adr_type_size (**ops, *ops) + SAMPLE_STORAGE_ALLOCATION_COST))
+    return normalize_error ();
   if (!member_contains_failures (normalize_construct_ctx (st), st->cdr_kind, **ops))
     return normalize_member_value (st, off, ops);
   /* Reading constructs the default for a member with a failure */
@@ -8127,6 +8202,7 @@ enum dds_stream_normalize_result dds_stream_normalize_xcdr2_data (char * restric
   const uint32_t *tmp_ops = ops;
   /* The same context as dds_stream_read uses for reading the result */
   const struct construct_ctx ctx = construct_ctx_initial (CDR_KIND_DATA, ops);
+  uint64_t storage = sample_storage_budget (size > *off ? size - *off : 0);
   const struct normalize_state st = {
     .data = (unsigned char * restrict) data,
     .size = size,
@@ -8137,6 +8213,7 @@ enum dds_stream_normalize_result dds_stream_normalize_xcdr2_data (char * restric
     .max_align_lg2 = 2,
     .xcdr_version = DDSI_RTPS_CDR_ENC_VERSION_2,
     .cdr_kind = CDR_KIND_DATA,
+    .storage = &storage,
     .mid_table = &empty_mid_table
 #ifndef NDEBUG
     , .stack_witness = &st
@@ -8169,6 +8246,9 @@ static enum dds_stream_normalize_result stream_normalize_key_impl (struct normal
     case DDS_SOP_VAL_ARR: if ((res = normalize_arr (st, offs, &ops)) != DDS_STREAM_NORMALIZE_SUCCESS) return res; break;
     case DDS_SOP_VAL_EXT: {
       assert (key_offset_count > 0);
+      /* As for a sample, reading allocates an external member */
+      if (op_type_external (insn) && !normalize_charge (st, (uint64_t) get_adr_type_size (insn, ops) + SAMPLE_STORAGE_ALLOCATION_COST))
+        return normalize_error ();
       const uint32_t *jsr_ops = ops + DDS_OP_ADR_JSR (ops[2]) + *key_offset_insn;
       if ((res = stream_normalize_key_impl (st, offs, jsr_ops, --key_offset_count, ++key_offset_insn)) != DDS_STREAM_NORMALIZE_SUCCESS)
         return res;
@@ -8243,6 +8323,7 @@ enum dds_stream_normalize_result dds_stream_normalize_with_flags (void *data, ui
 
   const enum cdr_data_kind cdr_kind = just_key ? CDR_KIND_KEY : CDR_KIND_DATA;
   const struct construct_ctx ctx = construct_ctx_initial (cdr_kind, desc->ops.ops);
+  uint64_t storage = sample_storage_budget (size);
   const struct normalize_state st = {
     .data = (unsigned char * restrict) data,
     .size = size,
@@ -8254,6 +8335,7 @@ enum dds_stream_normalize_result dds_stream_normalize_with_flags (void *data, ui
     .xcdr_version = xcdr_version,
     .cdr_kind = cdr_kind,
     .normalize_flags = flags,
+    .storage = &storage,
     .mid_table = &desc->member_ids
 #ifndef NDEBUG
   , .stack_witness = &st
@@ -9343,7 +9425,7 @@ bool dds_stream_read_keyhash (const unsigned char keyhash[DDS_FIXED_KEY_MAX_SIZE
 
   union { unsigned char data[DDS_FIXED_KEY_MAX_SIZE]; uint32_t align; } buf;
   memcpy (buf.data, keyhash, sizeof (buf.data));
-  uint32_t empty_sequence_budget = KEYHASH_EMPTY_SEQUENCE_BYTES;
+  uint64_t storage = KEYHASH_EMPTY_SEQUENCE_BYTES;
   const enum cdr_data_kind cdr_kind = desc->member_ids.keyhash_needs_projection ? CDR_KIND_KEYHASH : CDR_KIND_KEY;
   const struct normalize_state st = {
     .data = buf.data,
@@ -9353,7 +9435,7 @@ bool dds_stream_read_keyhash (const unsigned char keyhash[DDS_FIXED_KEY_MAX_SIZE
     .xcdr_version = DDSI_RTPS_CDR_ENC_VERSION_2,
     .cdr_kind = cdr_kind,
     .normalize_flags = flags,
-    .empty_sequence_budget = &empty_sequence_budget,
+    .storage = &storage,
     .mid_table = &desc->member_ids
 #ifndef NDEBUG
     , .stack_witness = &st

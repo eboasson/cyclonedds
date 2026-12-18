@@ -2341,7 +2341,10 @@ CU_Test(ddsc_cdrstream, direct_keyhash_empty_sequence_budget)
   const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
   struct dds_cdrstream_desc desc;
   CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, &CdrStreamKeySize_empty_key_seq_desc), DDS_RETCODE_OK);
-  const uint32_t limit = 65536 / sizeof (CdrStreamKeySize_empty_key_element);
+  /* A key hash has a storage budget of 64 KiB: the buffer counts as 16 bytes
+     more than its size, and each element without bytes as at least 16 */
+  const uint32_t elem_cost = sizeof (CdrStreamKeySize_empty_key_element) > 16 ? (uint32_t) sizeof (CdrStreamKeySize_empty_key_element) : 16;
+  const uint32_t limit = (65536 - 16) / elem_cost;
   for (uint32_t n = limit; n <= limit + 1; n++)
   {
     CdrStreamKeySize_empty_key_seq src = { .elements = {
@@ -2365,7 +2368,8 @@ CU_Test(ddsc_cdrstream, direct_keyhash_empty_external_sequence_budget)
   CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, &CdrStreamKeySize_empty_external_seq_desc), DDS_RETCODE_OK);
   CdrStreamKeySize_empty_external_leaf leaf = { .payload = { 1 } };
   CdrStreamKeySize_empty_external_middle middle = { .leaf = &leaf };
-  const uint32_t limit = 65536 / (sizeof (CdrStreamKeySize_empty_external_element) + sizeof (middle) + sizeof (leaf));
+  /* Each external member counts as 16 bytes more than its size */
+  const uint32_t limit = (65536 - 16) / (sizeof (CdrStreamKeySize_empty_external_element) + sizeof (middle) + 16 + sizeof (leaf) + 16);
   for (uint32_t n = limit; n <= limit + 1; n++)
   {
     CdrStreamKeySize_empty_external_seq src = { .elements = {
@@ -2457,8 +2461,9 @@ CU_Test(ddsc_cdrstream, direct_keyhash_zero_stride_sequence)
 {
   /* A descriptor from the type builder gives an empty struct a zero stride.
      Its key fits in a key hash, which must give the key back, but direct
-     KeyHash recovery charges such an element one byte of its budget, as
-     reading it takes time and the length word can be anything. */
+     KeyHash recovery charges such an element 16 bytes of its budget of 64
+     KiB, as reading it takes time and the length word can be anything. The
+     buffer costs 16 bytes as well. */
   static const uint32_t ops[] = {
     DDS_OP_ADR | DDS_OP_FLAG_KEY | DDS_OP_TYPE_SEQ | DDS_OP_SUBTYPE_STU, 0, 0, (4u << 16) + 5u,
     DDS_OP_RTS, DDS_OP_RTS
@@ -2468,11 +2473,12 @@ CU_Test(ddsc_cdrstream, direct_keyhash_zero_stride_sequence)
   struct dds_cdrstream_desc desc;
   CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_init_with_nops (&desc, a, sizeof (dds_sequence_t), dds_alignof (dds_sequence_t), 0,
     ops, sizeof (ops) / sizeof (ops[0]), keys, 1), DDS_RETCODE_OK);
-  static const uint32_t ns[] = { 0, 1, 65536, 65537, UINT32_MAX };
+  const uint32_t limit = (65536 - 16) / 16;
+  const uint32_t ns[] = { 0, 1, limit, limit + 1, UINT32_MAX };
   for (size_t i = 0; i < sizeof (ns) / sizeof (ns[0]); i++)
   {
     const uint32_t n = ns[i];
-    const bool ok = n <= 65536;
+    const bool ok = n <= limit;
     uint8_t placeholder = 0;
     dds_sequence_t src = { ._length = n, ._maximum = n, ._buffer = &placeholder }, dst = { 0 };
     unsigned char hash[DDS_FIXED_KEY_MAX_SIZE] = { 0 };

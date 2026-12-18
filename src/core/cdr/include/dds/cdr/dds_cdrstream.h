@@ -387,6 +387,44 @@ dds_ostream_t dds_ostream_from_buffer (void *buffer, size_t size, enum dds_cdr_e
   ddsrt_nonnull_all;
 
 /**
+ * @anchor DDS_STREAM_SAMPLE_STORAGE_BASE
+ * @brief Storage that reading a sample may allocate, whatever its size
+ *
+ * Reading a sample allocates the buffer of each sequence, each unbounded
+ * string and each external member, which includes each optional member that
+ * is present, other than a string. Normalization bounds the total storage
+ * that reading the data allocates by @ref DDS_STREAM_SAMPLE_STORAGE_BASE
+ * plus @ref DDS_STREAM_SAMPLE_STORAGE_FACTOR times the size of the data in
+ * the serialized form, and refuses data that would need more, so that a
+ * reader drops such a sample as invalid. Each allocation counts as 16 bytes
+ * more than its size. An element of a sequence that has no bytes in the
+ * serialized form, such as an empty struct, counts as at least 16 bytes, so
+ * that a small sample has at most about a million of them. The same limit
+ * applies to a serialized key, type information and type mappings from
+ * discovery and the messages of the type lookup service. A key recovered
+ * from a key hash has a budget of 64 KiB.
+ *
+ * Data in which no value takes more than 64 times as many bytes in memory
+ * as in the serialized form are always within the limit. That holds for all
+ * values of most types: an absent optional member, which is one byte in the
+ * serialized form and a pointer in memory, is the worst case. Otherwise, the
+ * base covers what memory the values take beyond that, which leaves only
+ * sequences with many elements that take far more memory than bytes on the
+ * wire, such as long bounded strings that are mostly empty, a union with
+ * cases that differ much in size, or a mutable type with many optional
+ * members that are absent.
+ */
+#define DDS_STREAM_SAMPLE_STORAGE_BASE (16u * 1024u * 1024u)
+
+/**
+ * @anchor DDS_STREAM_SAMPLE_STORAGE_FACTOR
+ * @brief Storage that reading data may allocate per serialized byte
+ *
+ * See @ref DDS_STREAM_SAMPLE_STORAGE_BASE.
+ */
+#define DDS_STREAM_SAMPLE_STORAGE_FACTOR 64u
+
+/**
  * @brief Normalize and validate CDR data.
  * @component cdr_serializer
  *
@@ -397,7 +435,9 @@ dds_ostream_t dds_ostream_from_buffer (void *buffer, size_t size, enum dds_cdr_e
  * array or element), so that printing, skipping and key extraction need not
  * know about such values. A failure after which the rest of a value cannot be
  * validated, which is an invalid discriminator with try-construct DISCARD,
- * therefore discards the sample, also inside such a value.
+ * therefore discards the sample, also inside such a value. Data of which
+ * reading would allocate more storage than @ref DDS_STREAM_SAMPLE_STORAGE_BASE
+ * allows are invalid.
  *
  * @param data          serialized sample or key CDR buffer, normalized in place
  * @param size          size of @p data in bytes

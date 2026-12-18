@@ -1,0 +1,35 @@
+// Copyright(c) 2026 ZettaScale Technology and others
+//
+// This program and the accompanying materials are made available under the
+// terms of the Eclipse Public License v. 2.0 which is available at
+// http://www.eclipse.org/legal/epl-2.0, or the Eclipse Distribution License
+// v. 1.0 which is available at
+// http://www.eclipse.org/org/documents/edl-v10.php.
+//
+// SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
+
+module CdrStreamStorage {
+  @final struct Big { octet b[32768]; };
+  // Sequences of elements of 8 bytes in the serialized form that take 32 KiB
+  // in memory: a bounded string of three characters, a union with the small
+  // case selected, and an appendable struct of which an older writer sends
+  // only the first member
+  @appendable struct SeqBStr { sequence<string<32767> > s; };
+  @final union U switch (int32) { case 1: Big b; case 2: int32 i; };
+  @appendable struct SeqU { sequence<U> s; };
+  @appendable struct EI { int32 v; Big b; };
+  @appendable struct SeqEI { sequence<EI> s; };
+  // Elements of 8 bytes in the serialized form and 512 bytes in memory
+  @appendable struct E512 { int32 v; octet b[508]; };
+  @appendable struct SeqE512 { sequence<E512> s; };
+  // Strings and external members
+  @appendable struct SeqStr { sequence<string> s; };
+  @final struct EX4 { @external int32 x; };
+  @appendable struct SeqEX4 { sequence<EX4> s; };
+  // A key of bounded strings
+  @topic @final struct KeyBStr { @key sequence<string<4095> > k; int32 v; };
+  // An older and a newer version of a type
+  @appendable struct OldE { int32 v; };
+  @topic @appendable struct Old { sequence<OldE> s; };
+  @topic @appendable struct NewI { sequence<EI> s; };
+};

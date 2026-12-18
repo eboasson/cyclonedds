@@ -607,6 +607,23 @@ Limitations on backwards compatibility:
   which writers of this version can now write. Such readers can have a
   topic descriptor built from type information, or one that ``idlc``
   generated for a union of which the only case is the default one.
+* Validation limits the storage that reading a sample, a serialized key,
+  and type information or a type mapping from discovery allocates to
+  16 MiB plus 64 times its size in bytes: the buffer of each sequence, each
+  unbounded string and each external or optional member, each counting 16
+  bytes more than its size, and each element of a sequence that has no
+  bytes in the serialized form, such as an empty struct, counting at least
+  16 bytes. Elements of a sequence that take much more memory than bytes in
+  the serialized form, such as bounded strings, a union with cases that
+  differ in size, appendable structs of which an older writer sends only
+  the first members, and above all empty structs, of which the length of
+  the sequence is all a writer sends, could make a reader, or a language
+  binding reading the data, allocate and construct gigabytes for a sample
+  of a few bytes. Data over the limit are rejected as invalid, data in
+  which nothing takes more than 64 times as many bytes in memory as in the
+  serialized form never are (see ``DDS_STREAM_SAMPLE_STORAGE_BASE``).
+  Recovering a key from a key hash counts the same against 64 KiB, rather
+  than one byte for each element without bytes.
 
 Noteworthy bug fixes:
 

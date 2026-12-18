@@ -710,6 +710,71 @@ CU_Test (ddsc_cdrstream_datafree, older_writer)
   dds_delete (pp);
 }
 
+/* Sequences with many elements that have nothing in the serialized form
+   still cost time and memory in reading, and the number of such elements in
+   a sample is limited: each counts as 16 bytes against the storage budget of
+   the sample, as does the buffer, which here has no size */
+CU_Test (ddsc_cdrstream_datafree, sequence_budget, .timeout = 60)
+{
+  const dds_entity_t pp = dds_create_participant (DDS_DOMAIN_DEFAULT, NULL, NULL);
+  CU_ASSERT_GT_FATAL (pp, 0);
+  for (int depth = 0; depth <= 30; depth += 30)
+  {
+    dds_dynamic_type_t l = df_level (pp, "L", depth, DF_PAIR, F);
+    dds_dynamic_type_t s = dds_dynamic_type_create (pp, (dds_dynamic_type_descriptor_t) {
+      .kind = DDS_DYNAMIC_SEQUENCE, .name = "S", .element_type = DDS_DYNAMIC_TYPE_SPEC (l) });
+    dds_dynamic_type_t t = dds_dynamic_type_create (pp, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "T" });
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&t, F), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&t, DDS_DYNAMIC_MEMBER (s, "s")), DDS_RETCODE_OK);
+    struct df_tb tb;
+    df_tb_init (&tb, pp, &t);
+    for (int v = 1; v <= 2; v++)
+    {
+      const uint32_t limit = (uint32_t) ((DDS_STREAM_SAMPLE_STORAGE_BASE + DDS_STREAM_SAMPLE_STORAGE_FACTOR * (v == 1 ? 4u : 8u) - 16u) / 16u);
+      const uint32_t lengths[] = { limit, limit + 1, UINT32_MAX };
+      for (size_t i = 0; i < sizeof (lengths) / sizeof (lengths[0]); i++)
+      {
+        tprintf ("depth %d XCDR%d length %"PRIu32"\n", depth, v, lengths[i]);
+        uint32_t data[2];
+        uint32_t size;
+        enum dds_cdr_enc_version xv;
+        if (v == 1)
+        {
+          xv = DDSI_RTPS_CDR_ENC_VERSION_1;
+          data[0] = lengths[i];
+          size = 4;
+        }
+        else
+        {
+          xv = DDSI_RTPS_CDR_ENC_VERSION_2;
+          data[0] = 4;
+          data[1] = lengths[i];
+          size = 8;
+        }
+        uint32_t actsize;
+        const enum dds_stream_normalize_result res = dds_stream_normalize (data, size, false, xv, &tb.desc, false, &actsize);
+        CU_ASSERT_EQ (res, (lengths[i] <= limit) ? DDS_STREAM_NORMALIZE_SUCCESS : DDS_STREAM_NORMALIZE_ERROR);
+        if (res != DDS_STREAM_NORMALIZE_SUCCESS)
+          continue;
+        dds_istream_t is;
+        dds_istream_init_well_formed (&is, size, data, xv);
+        void *rd = ddsrt_calloc (1, tb.desc.size);
+        dds_stream_read_sample (&is, rd, alloc, &tb.desc);
+        CU_ASSERT_EQ (((dds_sequence_t *) rd)->_length, lengths[i]);
+        dds_ostream_t os;
+        dds_ostream_init (&os, alloc, 0, xv);
+        CU_ASSERT_FATAL (dds_stream_write_sample (&os, alloc, rd, &tb.desc));
+        CU_ASSERT_MEMEQ (os.m_buffer, os.m_index, data, size);
+        dds_ostream_fini (&os, alloc);
+        dds_stream_free_sample (rd, alloc, tb.desc.ops.ops);
+        ddsrt_free (rd);
+      }
+    }
+    df_tb_fini (&tb);
+  }
+  dds_delete (pp);
+}
+
 /* A sequence of structs in a key has a key holder layout for the elements,
    which leaves out their headers in the key hash: then appendable and
    mutable empty structs have no bytes in a key hash */
