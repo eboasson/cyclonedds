@@ -917,6 +917,45 @@ static inline bool dds_op_key_member_may_allocate (enum dds_stream_typecode type
  */
 #define DDS_MAX_TYPE_NESTING_DEPTH (100)
 
+/**
+ * @anchor DDS_MAX_SAMPLE_NESTING_DEPTH
+ * @brief Maximum nesting depth of the values in a sample
+ *
+ * The values in a sample nest: a struct contains the values of its members
+ * and of its base type, a union the value of its case and a collection its
+ * elements. The nesting depth of a value is the number of steps from the
+ * sample to it, where a step goes to the value of a member of a struct or
+ * union type, to the members of a base type, to an element of a collection
+ * of structs, unions or collections, or to the value of a union case of such
+ * a type, a bounded string, a bounded wide string or a bitmask. Other values,
+ * such as integers, strings, enums and sequences of integers, are not a step
+ * of their own. The steps are those of the serializer instructions in the
+ * topic descriptor, in which an array of a typedef'd array is a collection
+ * of collections, except in one with legacy flat typedef arrays
+ * (DDS_TOPIC_DESCRIPTOR_LEGACY_FLAT_TYPEDEF_ARRAYS, or IDLC with
+ * `-f legacy-flat-typedef-arrays`), where it is a single collection.
+ *
+ * A reader drops a sample that nests deeper than this, which bounds the
+ * recursion through the sample in everything that handles it. A sample of a
+ * type that is not recursive never nests this deep, because the type nests
+ * at most @ref DDS_MAX_TYPE_NESTING_DEPTH deep. For a recursive type, it
+ * limits the depth of the recursion, to 200 levels if each level is one
+ * step, as for a struct with a sequence of itself.
+ *
+ * Reading, taking, writing and freeing a sample recurse through it, also on
+ * the threads of the application. For a sample of a recursive type that
+ * nests as deep as allowed, this takes up to about 650 KiB of stack in a
+ * debug build, 400 KiB in a release build, about 3 MiB in a debug build with
+ * UndefinedBehaviorSanitizer and several MiB with AddressSanitizer, more
+ * than some platforms give a thread by default: macOS gives threads other
+ * than the main thread 512 KiB, musl gives 128 KiB. Cyclone's own threads
+ * get at least 1 MiB, 8 MiB with AddressSanitizer or
+ * UndefinedBehaviorSanitizer (ddsrt_thread_min_stack_size), and
+ * application threads that read or take samples of a recursive type need as
+ * much, as a peer may send samples that nest as deep as allowed.
+ */
+#define DDS_MAX_SAMPLE_NESTING_DEPTH (200)
+
 #if defined(__cplusplus)
 }
 #endif

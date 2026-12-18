@@ -242,11 +242,44 @@ enum tryconstruct {
   TC_USE_DEFAULT  // replace by default value
 };
 
-/* Max nesting for recursive types in normalize. This also limits the nesting
-   of type identifiers in type objects, where a struct with a member of a plain
-   collection of a plain collection ... nests one deeper than the type
-   (DDS_MAX_TYPE_NESTING_DEPTH), which must still be possible. */
-#define NORMALIZE_MAX_DEPTH (DDS_MAX_TYPE_NESTING_DEPTH + 1)
+/* Max nesting of the values in a sample or key in normalize, counting each
+   step into the instructions of a nested type: a member, a union case or a
+   collection element of a type of its own, and a base type, also the base of
+   a mutable type when none of its members is present (see
+   DDS_MAX_SAMPLE_NESTING_DEPTH). The limit is the same for every type. It
+   bounds the stack that normalizing and everything that later follows the
+   normalized data need, whatever the type: counting only the steps back to
+   the instructions of a type that contains the current one would allow a
+   ring of k types to nest k times deeper, as only one step in each round of
+   the ring goes back.
+
+   It does not limit the samples of a type that is not recursive: descriptor
+   initialization refuses instructions with a chain of nested types longer
+   than DDS_MAX_TYPE_NESTING_DEPTH (see datafree_type), counting the same
+   steps as normalize, except for a union case of a bounded string or a
+   bitmask, which normalize counts but which has nothing nested in it, so
+   that their samples nest at most DDS_MAX_TYPE_NESTING_DEPTH + 1 deep. It
+   leaves a recursive type that nests deep apart from its recursion room for
+   about as many levels of recursion as a type may nest, and a recursion of
+   one nested value per level, such as a struct with a sequence of itself,
+   200 levels. */
+#define NORMALIZE_MAX_DEPTH ((uint32_t) DDS_MAX_SAMPLE_NESTING_DEPTH)
+/* Max nesting of type information and type mappings: a type identifier of a
+   plain collection contains that of its element through a struct for the
+   kind of collection, two steps per level of the type, and the type objects
+   add a few steps around the type identifiers. A type that nests as deep as
+   allowed must still be possible, also with a struct with a member of a
+   plain collection of a plain collection ..., of which the type identifiers
+   nest one deeper than the type. This applies to type information and type
+   mappings in discovery (dds_stream_normalize_xcdr2_data) and to the
+   messages of the type lookup service
+   (DDS_STREAM_NORMALIZE_PRIVATE_FLAG_TYPE_DATA). */
+#define NORMALIZE_TYPE_DATA_MAX_DEPTH (2u * (DDS_MAX_TYPE_NESTING_DEPTH + 1u) + 16u)
+/* Checking whether a value can be constructed (dds_stream_value_construct_fails)
+   uses the higher limit for data that normalizing accepted with either
+   limit */
+DDSRT_STATIC_ASSERT (NORMALIZE_MAX_DEPTH <= NORMALIZE_TYPE_DATA_MAX_DEPTH);
+
 #define KEYHASH_EMPTY_SEQUENCE_BYTES (64u * 1024u)
 /* Normalizing a sample, a serialized key, or type information and type
    mappings (dds_stream_normalize_xcdr2_data) charges the storage that
@@ -294,7 +327,8 @@ struct construct_ctx {
 struct normalize_state {
   unsigned char * restrict data;  // payload
   uint32_t size;                  // data[0 .. size-1] is valid
-  uint32_t depth;                 // recursion depth for recursive types
+  uint32_t depth;                 // nesting depth of the current value
+  uint32_t max_depth;             // limit of depth
   bool bswap;                     // whether byteswap is needed
   bool dheader;                   // whether size is constrained because of a dheader
   bool outside_key;               // a containing field or union arm is excluded from the topic key
@@ -6549,7 +6583,7 @@ static struct normalize_state shorten_normalize_state (struct normalize_state co
 
 static struct normalize_state nested_normalize_state (struct normalize_state const * const st)
 {
-  assert (st->depth < NORMALIZE_MAX_DEPTH);
+  assert (st->depth < st->max_depth);
   struct normalize_state x = *st;
   x.depth++;
   return x;
@@ -6684,7 +6718,7 @@ static enum dds_stream_normalize_result normalize_seq_arr_body (struct normalize
       if (elem_size != 0 && num > UINT32_MAX / elem_size)
         return normalize_error ();
       const uint64_t empty_elem_storage = (seq && elem_size < SAMPLE_STORAGE_ALLOCATION_COST) ? SAMPLE_STORAGE_ALLOCATION_COST - elem_size : 0;
-      if (DDS_OP_ADR_JSR ((*ops)[3 + x0 - x1]) <= 0 && st1->depth++ >= NORMALIZE_MAX_DEPTH)
+      if (st1->depth++ >= st1->max_depth)
         return normalize_recursion_error (st1);
       /* Reading skips the elements of a bounded sequence beyond its bound */
       const uint32_t num_read = ((flags & NORMALIZE_SEQ_ARR_BODY_X0) && !(flags & NORMALIZE_SEQ_ARR_BODY_X1) && num > (*ops)[2]) ? (*ops)[2] : num;
@@ -6990,19 +7024,11 @@ static enum dds_stream_normalize_result normalize_union_case_value_impl (struct 
     case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: case DDS_SOP_VAL_ARR:
     case DDS_SOP_VAL_UNI: case DDS_SOP_VAL_STU:
     case DDS_SOP_VAL_BMK: {
-      if (DDS_OP_ADR_JSR (jeq_op[0]) > 0)
-      {
-        uint32_t const * jsr_ops = jeq_op + DDS_OP_ADR_JSR (jeq_op[0]);
-        return stream_normalize_data_impl (st, off, &jsr_ops, key_scope_for_type (valtype));
-      }
-      else
-      {
-        if (st->depth >= NORMALIZE_MAX_DEPTH)
-          return normalize_recursion_error (st);
-        const struct normalize_state st1 = nested_normalize_state (st);
-        uint32_t const * jsr_ops = jeq_op + DDS_OP_ADR_JSR (jeq_op[0]);
-        return stream_normalize_data_impl (&st1, off, &jsr_ops, key_scope_for_type (valtype));
-      }
+      if (st->depth >= st->max_depth)
+        return normalize_recursion_error (st);
+      const struct normalize_state st1 = nested_normalize_state (st);
+      uint32_t const * jsr_ops = jeq_op + DDS_OP_ADR_JSR (jeq_op[0]);
+      return stream_normalize_data_impl (&st1, off, &jsr_ops, key_scope_for_type (valtype));
     }
     case DDS_SOP_VAL_EXT:
       abort (); /* not supported */
@@ -7497,15 +7523,10 @@ static enum dds_stream_normalize_result normalize_member_value (struct normalize
       const uint32_t *jsr_ops = *ops + jsr;
       const bool appendable_base = op_type_base (**ops) && op_is_dlc (*jsr_ops);
       *ops += jmp ? jmp : 3;
-      struct normalize_state nested;
-      const struct normalize_state *value_st = st;
-      if (jsr <= 0)
-      {
-        if (st->depth >= NORMALIZE_MAX_DEPTH)
-          return normalize_recursion_error (st);
-        nested = nested_normalize_state (st);
-        value_st = &nested;
-      }
+      if (st->depth >= st->max_depth)
+        return normalize_recursion_error (st);
+      const struct normalize_state nested = nested_normalize_state (st);
+      const struct normalize_state *value_st = &nested;
       if (appendable_base)
       {
         if (st->cdr_kind == CDR_KIND_DATA)
@@ -7697,7 +7718,7 @@ static enum dds_stream_normalize_result stream_normalize_delimited_members (cons
         break;
       case DDS_SOP_JSR: {
         struct normalize_state st1 = *st;
-        if (DDS_OP_JUMP (insn) <= 0 && st1.depth++ >= NORMALIZE_MAX_DEPTH)
+        if (st1.depth++ >= st1.max_depth)
           return normalize_recursion_error (&st1);
         uint32_t const * tmp_ops = *ops + DDS_OP_JUMP (insn);
         if ((res = stream_normalize_data_impl (&st1, off, &tmp_ops, scope)) != DDS_STREAM_NORMALIZE_SUCCESS)
@@ -7790,8 +7811,16 @@ static bool dds_stream_pl_required_mask (const struct normalize_state *st, const
       assert (DDS_OP (plm_ops[0]) == DDS_OP_PLC);
       if (plm_base_selected (DDS_PLM_FLAGS (insn), st->cdr_kind))
       {
+        /* The base is a nested value, whether or not any of its members is
+           present */
+        if (st->depth >= st->max_depth)
+        {
+          (void) normalize_recursion_error (st);
+          return false;
+        }
+        const struct normalize_state nested = nested_normalize_state (st);
         struct normalize_state base_x;
-        const struct normalize_state *base_st = normalize_state_with_ctx (st, &base_x, construct_ctx_enter_base (normalize_construct_ctx (st), st->cdr_kind, DDS_PLM_FLAGS (insn)));
+        const struct normalize_state *base_st = normalize_state_with_ctx (&nested, &base_x, construct_ctx_enter_base (normalize_construct_ctx (&nested), nested.cdr_kind, DDS_PLM_FLAGS (insn)));
         if (!dds_stream_pl_required_mask (base_st, plm_ops + 1, slot, missing))
           return false;
       }
@@ -7809,19 +7838,19 @@ static bool dds_stream_pl_required_mask (const struct normalize_state *st, const
   return true;
 }
 
-/* As for any other backward jump, following a PLM that jumps backwards
-   counts towards the nesting depth: the base of a mutable type can refer back
-   to a type that contains it, so that the only backward jump in a cycle is in
-   a PLM (see dds_stream_get_ops_info_plc_members). Sets *PLM_ST to the state
-   for following the PLM INSN, which is NESTED if it counts. */
-static bool normalize_plm_state (struct normalize_state const * const st, const uint32_t insn, struct normalize_state *nested, const struct normalize_state **plm_st)
+/* Following a PLM is a step into a nested type if it is for the base or for
+   a member of which the instructions are those of a type of its own (see
+   plm_ops_nested_type), and that counts towards the nesting depth like any
+   other. Sets *PLM_ST to the state for following the PLM, which is NESTED if
+   it counts. */
+static bool normalize_plm_state (struct normalize_state const * const st, bool nested_type, struct normalize_state *nested, const struct normalize_state **plm_st)
 {
-  if (DDS_OP_ADR_PLM (insn) > 0)
+  if (!nested_type)
   {
     *plm_st = st;
     return true;
   }
-  if (st->depth >= NORMALIZE_MAX_DEPTH)
+  if (st->depth >= st->max_depth)
   {
     (void) normalize_recursion_error (st);
     return false;
@@ -7849,7 +7878,7 @@ static enum normalize_pl_member_result dds_stream_normalize_pl_member (struct no
       {
         struct normalize_state nested, base_x;
         const struct normalize_state *plm_st;
-        if (!normalize_plm_state (st, insn, &nested, &plm_st))
+        if (!normalize_plm_state (st, true, &nested, &plm_st))
           return NPMR_ERROR;
         const struct normalize_state *base_st = normalize_state_with_ctx (plm_st, &base_x, construct_ctx_enter_base (normalize_construct_ctx (plm_st), plm_st->cdr_kind, flags));
         result = dds_stream_normalize_pl_member (base_st, off, m_id, plm_ops, slot, missing, seen);
@@ -7863,7 +7892,7 @@ static enum normalize_pl_member_result dds_stream_normalize_pl_member (struct no
       mutable_member_mask_set (seen, matched_slot);
       struct normalize_state nested;
       const struct normalize_state *plm_st;
-      if (!normalize_plm_state (st, insn, &nested, &plm_st))
+      if (!normalize_plm_state (st, plm_ops_nested_type (false, plm_ops), &nested, &plm_st))
         return NPMR_ERROR;
       enum dds_stream_normalize_result nres = stream_normalize_data_impl (plm_st, off, &plm_ops, CDR_PL_MEMBER);
       switch (nres)
@@ -8132,19 +8161,12 @@ static enum dds_stream_normalize_result stream_normalize_data_impl (struct norma
         break;
       }
       case DDS_SOP_JSR: {
-        if (DDS_OP_JUMP (insn) > 0)
-        {
-          uint32_t const * jsr_ops = *ops + DDS_OP_JUMP (insn);
-          if ((res = stream_normalize_data_impl (st, off, &jsr_ops, scope)) != DDS_STREAM_NORMALIZE_SUCCESS)
-            return res;
-        } else {
-          if (st->depth >= NORMALIZE_MAX_DEPTH)
-            return normalize_recursion_error (st);
-          struct normalize_state st1 = nested_normalize_state (st);
-          uint32_t const * jsr_ops = *ops + DDS_OP_JUMP (insn);
-          if ((res = stream_normalize_data_impl (&st1, off, &jsr_ops, scope)) != DDS_STREAM_NORMALIZE_SUCCESS)
-            return res;
-        }
+        if (st->depth >= st->max_depth)
+          return normalize_recursion_error (st);
+        struct normalize_state st1 = nested_normalize_state (st);
+        uint32_t const * jsr_ops = *ops + DDS_OP_JUMP (insn);
+        if ((res = stream_normalize_data_impl (&st1, off, &jsr_ops, scope)) != DDS_STREAM_NORMALIZE_SUCCESS)
+          return res;
         (*ops)++;
         break;
       }
@@ -8195,6 +8217,9 @@ static bool dds_stream_value_construct_fails (const dds_istream_t *is, const str
   const struct normalize_state st = {
     .data = (unsigned char *) is->m_buffer, // check_only: never written
     .size = is->m_size,
+    /* Normalizing the data accepted the nesting of the value, perhaps with
+       the higher limit for type data */
+    .max_depth = NORMALIZE_TYPE_DATA_MAX_DEPTH,
     .bswap = false,
     .dheader = false,
     .outside_key = ctx.outside_key,
@@ -8255,6 +8280,7 @@ enum dds_stream_normalize_result dds_stream_normalize_xcdr2_data (char * restric
   const struct normalize_state st = {
     .data = (unsigned char * restrict) data,
     .size = size,
+    .max_depth = NORMALIZE_TYPE_DATA_MAX_DEPTH,
     .bswap = bswap,
     .dheader = false,
     .outside_key = ctx.outside_key,
@@ -8376,6 +8402,7 @@ enum dds_stream_normalize_result dds_stream_normalize_with_flags (void *data, ui
   const struct normalize_state st = {
     .data = (unsigned char * restrict) data,
     .size = size,
+    .max_depth = (flags & DDS_STREAM_NORMALIZE_PRIVATE_FLAG_TYPE_DATA) ? NORMALIZE_TYPE_DATA_MAX_DEPTH : NORMALIZE_MAX_DEPTH,
     .bswap = bswap,
     .dheader = false,
     .outside_key = ctx.outside_key,
@@ -9479,6 +9506,7 @@ bool dds_stream_read_keyhash (const unsigned char keyhash[DDS_FIXED_KEY_MAX_SIZE
   const struct normalize_state st = {
     .data = buf.data,
     .size = sizeof (buf.data),
+    .max_depth = NORMALIZE_MAX_DEPTH,
     .bswap = DDSRT_ENDIAN != DDSRT_BIG_ENDIAN,
     .max_align_lg2 = 2,
     .xcdr_version = DDSI_RTPS_CDR_ENC_VERSION_2,

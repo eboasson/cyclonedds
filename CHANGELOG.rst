@@ -1001,6 +1001,25 @@ Noteworthy bug fixes:
   hash is the same as with the descriptor of ``idlc``: the length in
   bytes and the UTF-16 code units in big-endian order, or the MD5 hash
   of them.
+* Samples may nest at most 200 deep, ``DDS_MAX_SAMPLE_NESTING_DEPTH``,
+  counting every nested struct, union, collection element and base type.
+  Validation counted only the steps back to a type that contains the
+  current one, which a ring of types takes once per round, so that a
+  sample of a ring of 50 types could nest 5000 deep and a peer could make
+  the receive thread run out of stack space. Samples of types that are
+  not recursive are not affected, as they nest at most one deeper than
+  the type. A recursive type allows 200 levels of recursion where each
+  level is one nested value, and fewer where a level is more, as for the
+  element of a sequence that derives from the type with the sequence,
+  which allows 100. Reading, taking, writing and freeing a sample recurse
+  through it on the application's thread, which for a sample of a
+  recursive type that nests as deep as allowed needs up to about 650 KiB
+  of stack in a debug build, 400 KiB in a release build, about 3 MiB in a
+  debug build with UndefinedBehaviorSanitizer and several MiB with
+  AddressSanitizer. That is more than macOS (512 KiB) and musl
+  (128 KiB) give threads other than the main thread, so application
+  threads that read or take samples of recursive types need at least as
+  much as Cyclone's own threads get.
 * Creating a topic for a type of which the type information is known but
   the type map is missing or cannot be read, for example because the one
   in the topic descriptor is malformed, fails where it crashed: the type

@@ -23,6 +23,7 @@
 #include "ddsi__radmin.h"
 #include "ddsi__serdata_cdr.h"
 #include "dds/cdr/dds_cdrstream.h"
+#include "dds__cdrstream.h"
 
 #define DEFAULT_NEW_SIZE 128
 #define CHUNK_SIZE 128
@@ -177,7 +178,8 @@ static struct ddsi_serdata_cdr *serdata_cdr_from_ser_common (const struct ddsi_s
     goto err;
 
   uint32_t actual_size;
-  if (d->pos < pad || (dds_stream_normalize (d->data, d->pos - pad, needs_bswap, DDSI_RTPS_CDR_ENC_VERSION_2, &tp->type, false, &actual_size) != DDS_STREAM_NORMALIZE_SUCCESS))
+  /* This sertype is only for the type lookup service */
+  if (d->pos < pad || (dds_stream_normalize_with_flags (d->data, d->pos - pad, needs_bswap, DDSI_RTPS_CDR_ENC_VERSION_2, &tp->type, false, DDS_STREAM_NORMALIZE_PRIVATE_FLAG_TYPE_DATA, &actual_size) != DDS_STREAM_NORMALIZE_SUCCESS))
     goto err;
 
   return d;

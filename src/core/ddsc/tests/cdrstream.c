@@ -1988,18 +1988,18 @@ CU_Test (ddsc_cdrstream, desc_rejects_inheritance_cycle)
 }
 
 /* In data of that type, the only backward jumps in the ops are in the PLMs
-   of the bases, but these count towards the depth of nesting just the same:
+   of the bases, but every nested value counts towards the depth of nesting:
    otherwise a sender could make normalizing recurse until the stack
-   overflowed. 101 levels are accepted, in either byte order, one more than
-   types can nest so that type objects as deep as the deepest type can be
-   read. */
+   overflowed. Each level is the element of the sequence and its base, two
+   nested values, so that 100 levels, 200 nested values, are accepted, in
+   either byte order, and 101 are not. */
 CU_Test (ddsc_cdrstream, recursion_through_derived_type_depth)
 {
   struct dds_cdrstream_desc desc;
   CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, D(dti_base_seq)), DDS_RETCODE_OK);
   enum { MAXN = 150 };
   CdrStreamDataTypeInfo_dti_derived *nodes = ddsrt_calloc (MAXN, sizeof (*nodes));
-  const struct { uint32_t n; bool valid; } tests[] = { { 50, true }, { 100, true }, { 101, true }, { 102, false }, { MAXN, false } };
+  const struct { uint32_t n; bool valid; } tests[] = { { 50, true }, { 99, true }, { 100, true }, { 101, false }, { MAXN, false } };
   for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
   {
     /* sample.f1[0] is nodes[0], nodes[k].parent.f1[0] is nodes[k+1] */

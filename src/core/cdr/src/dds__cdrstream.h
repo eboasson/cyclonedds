@@ -34,9 +34,18 @@ extern "C" {
    for an error (see enum dds_stream_normalize_flags). */
 #define DDS_STREAM_NORMALIZE_PRIVATE_FLAG_EXACT_TYPE (1u << 31)
 
+/* The data are type objects, as in the replies of the type lookup service,
+   rather than a sample of an application type. Type objects of a type nest
+   about twice as deep as the type, and so this flag raises the limit on
+   nesting. It is the only flag that accepts data that would otherwise be
+   rejected, which is harmless for reading the normalized data, because
+   checking whether a value can be constructed uses the higher limit (see
+   dds_stream_value_construct_fails). */
+#define DDS_STREAM_NORMALIZE_PRIVATE_FLAG_TYPE_DATA (1u << 30)
+
 /* A private flag must not coincide with a public one. List every public
    flag here. */
-DDSRT_STATIC_ASSERT ((DDS_STREAM_NORMALIZE_PRIVATE_FLAG_EXACT_TYPE &
+DDSRT_STATIC_ASSERT (((DDS_STREAM_NORMALIZE_PRIVATE_FLAG_EXACT_TYPE | DDS_STREAM_NORMALIZE_PRIVATE_FLAG_TYPE_DATA) &
                       (DDS_STREAM_NORMALIZE_FLAG_PREVENT_TYPE_WIDENING |
                        DDS_STREAM_NORMALIZE_FLAG_REQUIRE_FULL_CONSUMPTION)) == 0);
 
