@@ -152,6 +152,22 @@ CU_Test(ddsc_topic_create, incomplete_metadata, .init = ddsc_topic_init, .fini =
   CU_ASSERT_EQ (dds_create_topic (g_participant, &desc, "incomplete", NULL, NULL), DDS_RETCODE_BAD_PARAMETER);
 }
 
+/* A descriptor with type information, of which the type map cannot be read
+   (here: is truncated), is refused, as the type library needs the type
+   objects of a local type */
+CU_Test(ddsc_topic_create, unreadable_type_map)
+{
+  const dds_entity_t pp = dds_create_participant (DDS_DOMAIN_DEFAULT, NULL, NULL);
+  CU_ASSERT_GT_FATAL (pp, 0);
+  dds_topic_descriptor_t desc = RoundTripModule_Address_desc;
+  CU_ASSERT_GT_FATAL (desc.type_mapping.sz, 8);
+  desc.type_mapping.sz = 8;
+  char name[MAX_NAME_SIZE];
+  create_unique_topic_name ("ddsc_topic_unreadable_type_map", name, sizeof (name));
+  CU_ASSERT_EQ (dds_create_topic (pp, &desc, name, NULL, NULL), DDS_RETCODE_BAD_PARAMETER);
+  CU_ASSERT_EQ (dds_delete (pp), DDS_RETCODE_OK);
+}
+
 CU_TheoryDataPoints(ddsc_topic_create, invalid_names) = {
     CU_DataPoints(char *, NULL, "", "DCPSmytopic", "sp ace", " space", "space ","cr\r\nlf", "t\tabbed", "d\"quote", "s\'quote","select*from#table","[mytopic]"),
 };

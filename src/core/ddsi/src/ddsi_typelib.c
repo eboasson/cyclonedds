@@ -2645,6 +2645,10 @@ static dds_return_t type_add_ref_impl (struct ddsi_domaingv *gv, struct ddsi_typ
   uint32_t n_scc_import_refs = 0;
   struct ddsi_type **scc_import_refs = NULL;
   const struct DDS_XTypes_TypeIdentifier *type_id = (kind == DDSI_TYPEID_KIND_MINIMAL) ? &type_info->x.minimal.typeid_with_size.type_id : &type_info->x.complete.typeid_with_size.type_id;
+  /* The type objects are needed for a local type: a type map that is missing
+     or could not be read means its type information is unusable */
+  if (type_map == NULL)
+    return DDS_RETCODE_BAD_PARAMETER;
   const struct DDS_XTypes_TypeObject *type_obj = ddsi_typemap_typeobj (type_map, type_id);
 
   assert (kind == DDSI_TYPEID_KIND_MINIMAL || kind == DDSI_TYPEID_KIND_COMPLETE);
@@ -2657,12 +2661,12 @@ static dds_return_t type_add_ref_impl (struct ddsi_domaingv *gv, struct ddsi_typ
   gv->typelib_match_updates = &matches;
   struct ddsi_type *t = ddsi_type_lookup_locked_impl (gv, type_id);
   const bool resolved_ignore_deps = t != NULL && ddsi_type_resolved_locked (gv, t, DDSI_TYPE_IGNORE_DEPS);
-  TYPELIB_IMPORT_TRACE ("top-level add kind=%s id=%s existing=%p state=%s resolved-ignore-deps=%d scc=%p materialized=%d typemap=%d typeobj=%d\n",
+  TYPELIB_IMPORT_TRACE ("top-level add kind=%s id=%s existing=%p state=%s resolved-ignore-deps=%d scc=%p materialized=%d typeobj=%d\n",
                         kind == DDSI_TYPEID_KIND_MINIMAL ? "minimal" : "complete",
                         typelib_trace_make_typeid_str (&tistr, type_id),
                         (void *) t, t ? type_state_str (t->state) : "(new)",
                         resolved_ignore_deps, t ? (void *) t->scc : NULL,
-                        ddsi_type_scc_materialized (t), type_map != NULL, type_obj != NULL);
+                        ddsi_type_scc_materialized (t), type_obj != NULL);
   if (!gv->config.allow_recursive_types && ddsi_typeid_contains_scc_impl (type_id))
   {
     ret = DDS_RETCODE_UNSUPPORTED;
@@ -2676,7 +2680,7 @@ static dds_return_t type_add_ref_impl (struct ddsi_domaingv *gv, struct ddsi_typ
   }
   if (type_id->_d == DDS_XTypes_TI_STRONGLY_CONNECTED_COMPONENT)
   {
-    if (type_map != NULL && (t == NULL || !ddsi_type_resolved_locked (gv, t, DDSI_TYPE_IGNORE_DEPS) || !ddsi_type_scc_materialized (t)))
+    if (t == NULL || !ddsi_type_resolved_locked (gv, t, DDSI_TYPE_IGNORE_DEPS) || !ddsi_type_scc_materialized (t))
     {
       bool complete = false;
       const dds_sequence_DDS_XTypes_TypeIdentifierTypeObjectPair *pairs = typemap_typeobj_pairseq (type_map, type_id);
@@ -2711,14 +2715,13 @@ static dds_return_t type_add_ref_impl (struct ddsi_domaingv *gv, struct ddsi_typ
     }
     else
     {
-      TYPELIB_IMPORT_TRACE ("skip top-level SCC import %s: typemap=%d existing=%p state=%s materialized=%d\n",
-                            typelib_trace_make_typeid_str (&tistr, type_id), type_map != NULL,
+      TYPELIB_IMPORT_TRACE ("skip top-level SCC import %s: existing=%p state=%s materialized=%d\n",
+                            typelib_trace_make_typeid_str (&tistr, type_id),
                             (void *) t, t ? type_state_str (t->state) : "(none)",
                             ddsi_type_scc_materialized (t));
     }
     type_obj = NULL;
-    if (type_map != NULL)
-      assert_scc_materialized (gv, t, type_id, "top-level SCC import");
+    assert_scc_materialized (gv, t, type_id, "top-level SCC import");
   }
   if (!t)
   {
@@ -2931,8 +2934,11 @@ dds_return_t ddsi_type_ref_local (struct ddsi_domaingv *gv, struct ddsi_type **t
     const struct DDS_XTypes_TypeIdentifier *type_id = (kind == DDSI_TYPEID_KIND_MINIMAL) ? &type_info->x.minimal.typeid_with_size.type_id : &type_info->x.complete.typeid_with_size.type_id;
     TYPELIB_TRACE ("ref ddsi_type local sertype %p id %s", sertype, typelib_trace_make_typeid_str (&tistr, type_id));
     ret = type_add_ref_impl (gv, type, type_info, type_map, kind);
-    ddsi_typemap_fini (type_map);
-    ddsrt_free (type_map);
+    if (type_map)
+    {
+      ddsi_typemap_fini (type_map);
+      ddsrt_free (type_map);
+    }
     ddsi_typeinfo_fini (type_info);
     ddsrt_free (type_info);
   }

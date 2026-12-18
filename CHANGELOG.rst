@@ -1001,6 +1001,10 @@ Noteworthy bug fixes:
   hash is the same as with the descriptor of ``idlc``: the length in
   bytes and the UTF-16 code units in big-endian order, or the MD5 hash
   of them.
+* Creating a topic for a type of which the type information is known but
+  the type map is missing or cannot be read, for example because the one
+  in the topic descriptor is malformed, fails where it crashed: the type
+  library needs the type objects in it.
 * Types may nest at most 100 deep, ``DDS_MAX_TYPE_NESTING_DEPTH``,
   counting each base type, member type, discriminator and case type,
   element and key type and aliased type as one level, and the types of
