@@ -13,6 +13,7 @@
 #include "dds/ddsrt/environ.h"
 #include "dds/ddsrt/misc.h"
 #include "dds/ddsrt/heap.h"
+#include "dds/ddsrt/bswap.h"
 #include "dds/ddsrt/string.h"
 #include "dds/ddsi/ddsi_xqos.h"
 #include "dds/cdr/dds_cdrstream.h"
@@ -934,4 +935,71 @@ CU_Test (ddsc_data_representation, mutable_union_xcdr1, .init = data_representat
     dds_return_loan (rd, rds, 1);
   }
   dds_delete (ws);
+}
+
+/* A reader refuses received data in a representation that the type does
+   not allow, as a writer of the type cannot use it: XCDR1 for a type that
+   allows only XCDR2, because of its annotation or because XCDR1 cannot
+   delimit an appendable struct in it, and XCDR2 for a type that allows only
+   XCDR1. The same holds for a serialized key. */
+CU_Test (ddsc_data_representation, receive_restriction, .init = data_representation_init, .fini = data_representation_fini)
+{
+  const struct {
+    const dds_topic_descriptor_t *desc;
+    uint32_t allowed;
+    bool dheader; /* the member is an appendable struct */
+  } tests[] = {
+    { &DESC (TypeXcdr1), DDS_DATA_REPRESENTATION_FLAG_XCDR1, false },
+    { &DESC (TypeXcdr2), DDS_DATA_REPRESENTATION_FLAG_XCDR2, false },
+    { &DESC (TypeXcdr1_2), DDS_DATA_REPRESENTATION_FLAG_XCDR1 | DDS_DATA_REPRESENTATION_FLAG_XCDR2, false },
+    { &DESC (TypeXcdrNestedA), DDS_DATA_REPRESENTATION_FLAG_XCDR2, true },
+    { &DESC (TypeNestedAppendable), DDS_DATA_REPRESENTATION_FLAG_XCDR2, true }
+  };
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    tprintf ("%s\n", tests[i].desc->m_typename);
+    char topicname[100];
+    create_unique_topic_name ("ddsc_data_representation", topicname, sizeof topicname);
+    const dds_entity_t tp = dds_create_topic (dp1, tests[i].desc, topicname, NULL, NULL);
+    CU_ASSERT_GT_FATAL (tp, 0);
+    const struct ddsi_sertype *st;
+    CU_ASSERT_EQ_FATAL (dds_get_entity_sertype (tp, &st), DDS_RETCODE_OK);
+    CU_ASSERT_EQ (st->allowed_data_representation & (DDS_DATA_REPRESENTATION_FLAG_XCDR1 | DDS_DATA_REPRESENTATION_FLAG_XCDR2), tests[i].allowed);
+    for (int v = 1; v <= 2; v++)
+    {
+      const bool allowed = (tests[i].allowed & ((v == 1) ? DDS_DATA_REPRESENTATION_FLAG_XCDR1 : DDS_DATA_REPRESENTATION_FLAG_XCDR2)) != 0;
+      for (int be = 0; be <= 1; be++)
+      {
+        /* the encapsulation header, then 1234 for the member, which in
+           XCDR2 an appendable struct precedes with a DHEADER */
+        unsigned char data[12] = { 0, (unsigned char) (((v == 1) ? 0 : 6) + (be ? 0 : 1)), 0, 0 };
+        uint32_t size = 4;
+        const uint32_t words[2] = { 4, 1234 };
+        for (int w = (v == 2 && tests[i].dheader) ? 0 : 1; w < 2; w++, size += 4)
+        {
+          const uint32_t x = be ? ddsrt_toBE4u (words[w]) : ddsrt_toLE4u (words[w]);
+          memcpy (data + size, &x, 4);
+        }
+        tprintf ("XCDR%d %s: %s\n", v, be ? "BE" : "LE", allowed ? "accepted" : "refused");
+        const ddsrt_iovec_t iov = { .iov_base = data, .iov_len = size };
+        struct ddsi_serdata *sd = ddsi_serdata_from_ser_iov (st, SDK_DATA, 1, &iov, size);
+        CU_ASSERT_EQ (sd != NULL, allowed);
+        if (sd != NULL)
+        {
+          void *sample = ddsi_sertype_alloc_sample (st);
+          CU_ASSERT_FATAL (ddsi_serdata_to_sample (sd, sample, NULL, NULL));
+          CU_ASSERT_EQ (*(int32_t *) sample, 1234);
+          ddsi_sertype_free_sample (st, sample, DDS_FREE_ALL);
+          ddsi_serdata_unref (sd);
+        }
+        /* the types have no key, so that the key has no bytes */
+        const ddsrt_iovec_t iovk = { .iov_base = data, .iov_len = 4 };
+        sd = ddsi_serdata_from_ser_iov (st, SDK_KEY, 1, &iovk, 4);
+        CU_ASSERT_EQ (sd != NULL, allowed);
+        if (sd != NULL)
+          ddsi_serdata_unref (sd);
+      }
+    }
+    dds_delete (tp);
+  }
 }

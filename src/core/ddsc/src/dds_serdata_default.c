@@ -244,6 +244,17 @@ static inline bool is_valid_xcdr_id (unsigned short cdr_identifier)
   return is_valid_xcdr1_id (cdr_identifier) || is_valid_xcdr2_id (cdr_identifier);
 }
 
+/* Whether the type allows data in XCDR version XCDR_VERSION. A writer of
+   the type uses only a representation that the type allows, and the
+   serializer reads a type correctly only in those: in another one the data
+   may lack the delimiters the type needs, such as the DHEADER of an
+   appendable struct in XCDR1. */
+static bool xcdr_version_allowed (const struct dds_sertype_default *tp, uint32_t xcdr_version)
+{
+  const uint32_t flag = (xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_1) ? DDS_DATA_REPRESENTATION_FLAG_XCDR1 : DDS_DATA_REPRESENTATION_FLAG_XCDR2;
+  return (tp->c.allowed_data_representation & flag) != 0;
+}
+
 enum gen_serdata_key_input_kind {
   GSKIK_SAMPLE,
   GSKIK_CDRSAMPLE,
@@ -384,6 +395,8 @@ static enum from_ser_result serdata_default_from_ser_common (const struct ddsi_s
   const uint32_t encoding_format = ddsi_sertype_enc_id_enc_format (d->hdr.identifier);
   if (ddsi_sertype_get_native_enc_identifier (xcdr_version, encoding_format) != ddsi_sertype_get_native_enc_identifier (xcdr_version, tp->encoding_format))
     goto err;
+  if (!xcdr_version_allowed (tp, xcdr_version))
+    goto err;
 
   enum dds_stream_normalize_result nres;
   uint32_t actual_size = 0;
@@ -447,6 +460,8 @@ static enum from_ser_result serdata_default_from_ser_iov_common (const struct dd
   const uint32_t xcdr_version = ddsi_sertype_enc_id_xcdr_version (d->hdr.identifier);
   const uint32_t encoding_format = ddsi_sertype_enc_id_enc_format (d->hdr.identifier);
   if (ddsi_sertype_get_native_enc_identifier (xcdr_version, encoding_format) != ddsi_sertype_get_native_enc_identifier (xcdr_version, tp->encoding_format))
+    goto err;
+  if (!xcdr_version_allowed (tp, xcdr_version))
     goto err;
 
   enum dds_stream_normalize_result nres;
@@ -999,6 +1014,8 @@ static struct ddsi_serdata * serdata_default_from_psmx (const struct ddsi_sertyp
   else if (md->cdr_identifier == DDSI_RTPS_SAMPLE_NATIVE)
     xcdr_version = DDSI_RTPS_CDR_ENC_VERSION_UNDEF;
   else
+    return NULL;
+  if (xcdr_version != DDSI_RTPS_CDR_ENC_VERSION_UNDEF && !xcdr_version_allowed (tp, xcdr_version))
     return NULL;
 
   const uint32_t pad = ddsrt_fromBE2u (md->cdr_options) & DDS_CDR_HDR_PADDING_MASK;

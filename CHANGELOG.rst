@@ -1016,6 +1016,13 @@ Noteworthy bug fixes:
   match endpoints of other types that are assignable, and
   ``dds_find_topic`` for a remote topic of such a type fails with
   ``DDS_RETCODE_UNSUPPORTED``.
+* A reader drops received data and serialized keys in a representation
+  that its type does not allow, such as XCDR1 for a type annotated with
+  ``@data_representation(XCDR2)`` or for a final struct with an appendable
+  member, which XCDR1 cannot delimit. A writer of the type cannot use such
+  a representation, and endpoints only match if the writer's
+  representation is one the reader allows, but data in it from a remote
+  writer, or through a PSMX, was read as if the type allowed it.
 * Reading a serialized key, also to compute the key hash of a sample that
   arrives without one, skips the members in the key that have no bytes in
   it, also when the members outside the key do have bytes or storage. Its
