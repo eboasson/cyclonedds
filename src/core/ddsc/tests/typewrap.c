@@ -2418,7 +2418,8 @@ CU_Test (ddsc_typewrap, scc_import_rolls_back_suffix_cycle_on_realloc_failure, .
 /* A recursive type of a single struct S, of which the members refer to S
    through plain collections and possibly through an alias A outside its
    component (the type identifier of which then does not match its type
-   object) */
+   object). With the alias, S also refers to itself, through a sequence or
+   through an optional member. */
 struct scc_suffix_case {
   struct DDS_XTypes_TypeIdentifier self, int32;
   struct DDS_XTypes_TypeIdentifier seq_s, map_seq_s, seq_seq_s, seq_int32, arr_s, seq_a;
@@ -2442,8 +2443,15 @@ static struct DDS_XTypes_TypeIdentifier plain_seq (const struct DDS_XTypes_TypeI
   };
 }
 
-static void init_scc_suffix_case (struct scc_suffix_case *c, bool with_alias)
+enum scc_suffix_shape {
+  SCC_SUFFIX_MAPS,          /* map<int32, sequence<S>>, sequence<sequence<S>>, sequence<int32> */
+  SCC_SUFFIX_ALIAS,         /* sequence<A>, sequence<S> */
+  SCC_SUFFIX_ALIAS_OPTIONAL /* sequence<A>, @optional S */
+};
+
+static void init_scc_suffix_case (struct scc_suffix_case *c, enum scc_suffix_shape shape)
 {
+  const bool with_alias = (shape != SCC_SUFFIX_MAPS);
   static DDS_XTypes_SBound arr_bound = 2;
   memset (c, 0, sizeof (*c));
   c->self._d = DDS_XTypes_TI_STRONGLY_CONNECTED_COMPONENT;
@@ -2485,7 +2493,7 @@ static void init_scc_suffix_case (struct scc_suffix_case *c, bool with_alias)
         sizeof (c->alias_obj._u.complete._u.alias_type.header.detail.type_name));
     c->members[n++].common.member_type_id = c->seq_a;
     /* it must refer to itself without A, too, for A need not be known */
-    c->members[n++].common.member_type_id = c->seq_s;
+    c->members[n++].common.member_type_id = (shape == SCC_SUFFIX_ALIAS_OPTIONAL) ? c->self : c->seq_s;
   }
   else
   {
@@ -2497,6 +2505,8 @@ static void init_scc_suffix_case (struct scc_suffix_case *c, bool with_alias)
   {
     c->members[i].common.member_id = i;
     c->members[i].common.member_flags = DDS_XTypes_TRY_CONSTRUCT1;
+    if (shape == SCC_SUFFIX_ALIAS_OPTIONAL && i == 1)
+      c->members[i].common.member_flags |= DDS_XTypes_IS_OPTIONAL;
     (void) snprintf (c->members[i].detail.name, sizeof (c->members[i].detail.name), "m%"PRIu32, i);
   }
   c->obj._d = DDS_XTypes_EK_COMPLETE;
@@ -2510,6 +2520,8 @@ static void init_scc_suffix_case (struct scc_suffix_case *c, bool with_alias)
      itself without a hash, and those refer to c->self */
   CU_ASSERT_EQ_FATAL (ddsi_typeobj_get_scc_hash (c->self._u.sc_component_id.sc_component_id._u.hash, &c->obj, 1), DDS_RETCODE_OK);
   c->pair.type_identifier = c->self;
+  if (shape == SCC_SUFFIX_ALIAS_OPTIONAL)
+    c->members[1].common.member_type_id = c->self;
   if (with_alias)
     c->alias_obj._u.complete._u.alias_type.body.common.related_type = c->self;
   c->pair.type_object = c->obj;
@@ -2553,7 +2565,7 @@ static void check_scc_suffix_types (struct ddsi_domaingv *gv, const struct scc_s
 CU_Test (ddsc_typewrap, scc_suffix_types_through_maps, .init = typewrap_init, .fini = typewrap_fini)
 {
   struct scc_suffix_case c;
-  init_scc_suffix_case (&c, false);
+  init_scc_suffix_case (&c, SCC_SUFFIX_MAPS);
   struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
   struct ddsi_type *type = NULL;
   bool complete = false;
@@ -2570,7 +2582,7 @@ CU_Test (ddsc_typewrap, scc_suffix_types_through_maps, .init = typewrap_init, .f
 CU_Test (ddsc_typewrap, scc_suffix_types_search_out_of_resources, .init = typewrap_init, .fini = typewrap_fini)
 {
   struct scc_suffix_case c;
-  init_scc_suffix_case (&c, false);
+  init_scc_suffix_case (&c, SCC_SUFFIX_MAPS);
   struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
   struct ddsi_type *type = NULL;
   bool complete = false;
@@ -2599,7 +2611,7 @@ CU_Test (ddsc_typewrap, scc_suffix_types_search_out_of_resources, .init = typewr
 CU_Test (ddsc_typewrap, scc_active_rejects_suffix_types, .init = typewrap_init, .fini = typewrap_fini)
 {
   struct scc_suffix_case c;
-  init_scc_suffix_case (&c, false);
+  init_scc_suffix_case (&c, SCC_SUFFIX_MAPS);
   struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
   struct ddsi_type *type = NULL, *arr = NULL, *seq_int32 = NULL;
   bool complete = false;
@@ -2633,7 +2645,7 @@ CU_TheoryDataPoints (ddsc_typewrap, scc_suffix_alias_definition) = {
 CU_Theory ((bool alias_first), ddsc_typewrap, scc_suffix_alias_definition, .init = typewrap_init, .fini = typewrap_fini)
 {
   struct scc_suffix_case c;
-  init_scc_suffix_case (&c, true);
+  init_scc_suffix_case (&c, SCC_SUFFIX_ALIAS);
   struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
   struct ddsi_type *type = NULL, *alias = NULL;
   bool complete = false;
@@ -2672,6 +2684,71 @@ CU_Theory ((bool alias_first), ddsc_typewrap, scc_suffix_alias_definition, .init
   CU_ASSERT_NEQ_FATAL (seq_a, NULL);
   CU_ASSERT_EQ (seq_a->scc, type->scc);
 done:
+  ddsi_type_unref_locked (gv, alias);
+  ddsi_type_unref_locked (gv, type);
+  check_typelib_empty (gv);
+  gv->config.allow_mismatching_typeid = saved;
+  ddsrt_mutex_unlock (&gv->typelib_lock);
+}
+
+static ddsrt_thread_local bool fail_import_validation;
+
+static void *fail_import_validation_malloc (size_t size)
+{
+  if (fail_import_validation && size == ddsi_xt_validate_context_size ())
+  {
+    fail_import_validation = false;
+    return NULL;
+  }
+  return malloc (size);
+}
+
+/* The suffix types are found incrementally, remembering the free types
+   found not to lead back to the component. That no longer holds once an
+   alias gets its definition: S { sequence<A> m0; @optional S m1; } with A
+   an alias of S fails to import for lack of memory after finding that
+   sequence<A> does not lead back to S, then A gets its definition, and
+   importing S again must find sequence<A> and A after all, which only a
+   new search from all of S does. */
+CU_Test (ddsc_typewrap, scc_suffix_types_after_alias_definition_between_imports, .init = typewrap_init, .fini = typewrap_fini)
+{
+  struct scc_suffix_case c;
+  init_scc_suffix_case (&c, SCC_SUFFIX_ALIAS_OPTIONAL);
+  struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+  struct ddsi_type *type = NULL, *alias = NULL, *seq_a = NULL;
+  bool complete = false;
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  const bool saved = gv->config.allow_mismatching_typeid;
+  gv->config.allow_mismatching_typeid = true;
+  CU_ASSERT_EQ_FATAL (ddsi_type_ref_id_locked (gv, &type, &(ddsi_typeid_t) { .x = c.self }), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (ddsi_type_ref_id_locked (gv, &alias, &c.alias_id), DDS_RETCODE_OK);
+  /* sequence<A> outlives the failed import */
+  CU_ASSERT_EQ_FATAL (ddsi_type_ref_id_locked (gv, &seq_a, &(ddsi_typeid_t) { .x = c.seq_a }), DDS_RETCODE_OK);
+
+  ddsrt_set_allocator ((ddsrt_allocation_ops_t) { .malloc = fail_import_validation_malloc });
+  fail_import_validation = true;
+  dds_return_t ret = ddsi_type_add_scc_typeobjs_locked (gv, &c.pairseq, &c.self, true, &complete);
+  fail_import_validation = false;
+  restore_allocator ();
+  CU_ASSERT_EQ (ret, DDS_RETCODE_OUT_OF_RESOURCES);
+  CU_ASSERT_EQ (type->state, DDSI_TYPE_UNRESOLVED);
+  CU_ASSERT_NEQ_FATAL (type->scc, NULL);
+  CU_ASSERT_EQ (type->scc->n_types, 1u);
+  CU_ASSERT_EQ (seq_a->scc, NULL);
+
+  CU_ASSERT_EQ (ddsi_type_add_typeobj (gv, alias, &c.alias_obj), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (alias->scc, NULL);
+  CU_ASSERT_EQ (alias->state, DDSI_TYPE_PARTIAL_RESOLVED);
+
+  CU_ASSERT_EQ (ddsi_type_add_scc_typeobjs_locked (gv, &c.pairseq, &c.self, true, &complete), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (type->state, DDSI_TYPE_RESOLVED);
+  CU_ASSERT (type->scc->active);
+  CU_ASSERT_EQ (type->scc->n_types, 3u);
+  CU_ASSERT_EQ (seq_a->scc, type->scc);
+  CU_ASSERT_EQ (alias->scc, type->scc);
+  CU_ASSERT_EQ (alias->state, DDSI_TYPE_RESOLVED);
+
+  ddsi_type_unref_locked (gv, seq_a);
   ddsi_type_unref_locked (gv, alias);
   ddsi_type_unref_locked (gv, type);
   check_typelib_empty (gv);
