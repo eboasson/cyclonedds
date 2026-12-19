@@ -242,6 +242,34 @@ if(BUILD_TESTING)
 endif()
 
 if(BUILD_TESTING)
+  # An optional or external array of the struct or union that contains it
+  # needs a complete element type in C, which it is not yet, and is refused
+  set(_check "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_output.cmake")
+  set(_idl "${CMAKE_CURRENT_SOURCE_DIR}/tests/self_array.idl")
+  function(idlc_self_array name)
+    cmake_parse_arguments(CHECK "FAIL" "" "ARGS;EXPECT;REJECT" ${ARGN})
+    set(_out "${CMAKE_CURRENT_BINARY_DIR}/tests/self_array_${name}")
+    file(MAKE_DIRECTORY "${_out}")
+    add_test(
+      NAME idlc_self_array_${name}
+      COMMAND "${CMAKE_COMMAND}" "-Didlc=$<TARGET_FILE:idlc>"
+        "-Dargs=-o;${_out};${CHECK_ARGS};${_idl}" "-Dfail=${CHECK_FAIL}"
+        "-Dexpect=${CHECK_EXPECT}" "-Dreject=${CHECK_REJECT}" -P "${_check}")
+  endfunction()
+  idlc_self_array(external FAIL ARGS -DEXTERNAL
+    EXPECT "14:[0-9]+: Array 'next' has incomplete element type 'S'")
+  idlc_self_array(optional FAIL ARGS -DOPTIONAL
+    EXPECT "17:[0-9]+: Array 'next' has incomplete element type 'S'")
+  idlc_self_array(optional_external FAIL ARGS -DOPTIONAL_EXTERNAL
+    EXPECT "20:[0-9]+: Array 'next' has incomplete element type 'S'")
+  idlc_self_array(alias FAIL ARGS -DALIAS
+    EXPECT "25:[0-9]+: Array 'next' has incomplete element type 'S'")
+  idlc_self_array(union FAIL ARGS -DUNION
+    EXPECT "28:[0-9]+: Array 'next' has incomplete element type 'U'")
+  idlc_self_array(accepted ARGS -DACCEPTED REJECT "incomplete")
+endif()
+
+if(BUILD_TESTING)
   # The warning for a topic type that the C binding cannot encode in any of
   # the data representations it allows, and the option that leaves it out
   set(_idl "${CMAKE_CURRENT_SOURCE_DIR}/tests/unsupported_data_representation.idl")

@@ -1001,6 +1001,11 @@ Noteworthy bug fixes:
   hash is the same as with the descriptor of ``idlc``: the length in
   bytes and the UTF-16 code units in big-endian order, or the MD5 hash
   of them.
+* ``idlc`` reports an error for an optional or external member that is an
+  array of the struct or union that contains it, as it does for an array
+  of a type that is only forward declared. It generated a pointer to an
+  array of the type, which is not yet complete there, so that the C
+  compiler refused the generated code.
 * The type builder, and so ``dds_create_topic_descriptor``, refuses the
   types that creating a topic refuses for any descriptor, with the same
   error: types without a finite default value and types of which a value

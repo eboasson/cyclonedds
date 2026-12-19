@@ -159,6 +159,14 @@ emit_field(
 
   if (idl_is_external(root) || idl_is_optional(root)) {
     idl_type_spec_t *actual_type = idl_strip(type_spec, IDL_STRIP_ALIASES|IDL_STRIP_FORWARD);
+    /* A pointer to an array needs a complete element type in C, and the
+       struct or union that contains the member is not complete yet. Such a
+       type cannot be used from C anyway: if the member is not optional,
+       constructing a value never ends. */
+    if (idl_is_array(node) && actual_type == idl_parent(root)) {
+      idl_error(pstate, idl_location(node), "Array '%s' has incomplete element type '%s'", name, idl_identifier(actual_type));
+      return IDL_RETCODE_SEMANTIC_ERROR;
+    }
     if (idl_is_array(node) || (idl_is_xstring(actual_type) && idl_is_bounded(actual_type))) {
       /* for arrays and bounded strings, add paratheses so that it won't be an
          array of pointers but a pointer to the array, e.g. long (*member_name)[5] */
