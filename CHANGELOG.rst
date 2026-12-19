@@ -1016,6 +1016,11 @@ Noteworthy bug fixes:
   match endpoints of other types that are assignable, and
   ``dds_find_topic`` for a remote topic of such a type fails with
   ``DDS_RETCODE_UNSUPPORTED``.
+* ``dds_dynamic_type_unref`` accepts a handle that holds no type because
+  creating it failed, or because it was obtained from such a handle with
+  ``dds_dynamic_type_ref`` or ``dds_dynamic_type_dup``, and does nothing,
+  where it dereferenced a null pointer. The other operations refuse a
+  zero-initialized handle with ``DDS_RETCODE_BAD_PARAMETER``.
 * Descriptor initialization, and so creating a topic, refuses a type of
   which constructing the default value does not end, as for a struct with an
   external member of its own type that is not optional, or a union of which

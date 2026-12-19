@@ -772,16 +772,18 @@ DDS_EXPORT dds_dynamic_type_t dds_dynamic_type_ref (dds_dynamic_type_t *type);
 /**
  * @brief Unref a Dynamic Type
  *
+ * Releases the references held by the handle. This also accepts a handle in
+ * an error state, including one that holds no type because creating it
+ * failed; releasing that one does nothing.
+ *
  * @param type The Dynamic Type to dereference.
  *
  * @return dds_return_t Return code.
  *
  * @retval DDS_RETCODE_OK
- *            The type was successfully registered.
+ *            The references held by the handle were released.
  * @retval DDS_RETCODE_BAD_PARAMETER
- *            One or more of the provided parameters are invalid.
- * @retval DDS_RETCODE_PRECONDITION_NOT_MET
- *            The provided type is not in the CONSTRUCTING state.
+ *            The handle is null.
  */
 DDS_EXPORT dds_return_t dds_dynamic_type_unref (dds_dynamic_type_t *type);
 

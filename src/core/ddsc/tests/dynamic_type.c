@@ -1814,6 +1814,53 @@ CU_Test (ddsc_dynamic_type, abort_construction, .init = dynamic_type_init, .fini
   CU_ASSERT_EQ (dds_dynamic_type_unref (&existing), DDS_RETCODE_OK);
 }
 
+CU_Test (ddsc_dynamic_type, unref_error_state, .init = dynamic_type_init, .fini = dynamic_type_fini)
+{
+  /* Creating these fails before there is a type, the handles in an error
+     state then hold none and releasing them is a no-op */
+  const dds_dynamic_type_descriptor_t descs[] = {
+    { .kind = DDS_DYNAMIC_NONE, .name = "t" },
+    { .kind = DDS_DYNAMIC_MAP, .name = "t" },
+    { .kind = DDS_DYNAMIC_STRUCTURE, .name = "" }
+  };
+  for (size_t i = 0; i < sizeof (descs) / sizeof (descs[0]); i++)
+  {
+    dds_dynamic_type_t t = dds_dynamic_type_create (participant, descs[i]);
+    CU_ASSERT_NEQ_FATAL (t.ret, DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (t.x[0], NULL);
+    dds_dynamic_type_t r = dds_dynamic_type_ref (&t);
+    CU_ASSERT_EQ (r.ret, t.ret);
+    dds_dynamic_type_t d = dds_dynamic_type_dup (&t);
+    CU_ASSERT_EQ (d.ret, t.ret);
+    CU_ASSERT_EQ (dds_dynamic_type_unref (&d), DDS_RETCODE_OK);
+    CU_ASSERT_EQ (dds_dynamic_type_unref (&r), DDS_RETCODE_OK);
+    CU_ASSERT_EQ (dds_dynamic_type_unref (&t), DDS_RETCODE_OK);
+  }
+  dds_dynamic_type_t t = dds_dynamic_type_create (DDS_CYCLONEDDS_HANDLE, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "t" });
+  CU_ASSERT_EQ_FATAL (t.ret, DDS_RETCODE_BAD_PARAMETER);
+  CU_ASSERT_EQ (dds_dynamic_type_unref (&t), DDS_RETCODE_OK);
+
+  /* A zero-initialized handle reports success but holds no type either */
+  dds_dynamic_type_t empty = { 0 };
+  dds_typeinfo_t *type_info = NULL;
+  CU_ASSERT_EQ (dds_dynamic_type_ref (&empty).ret, DDS_RETCODE_BAD_PARAMETER);
+  CU_ASSERT_EQ (dds_dynamic_type_dup (&empty).ret, DDS_RETCODE_BAD_PARAMETER);
+  CU_ASSERT_EQ (dds_dynamic_type_register (&empty, &type_info), DDS_RETCODE_BAD_PARAMETER);
+  CU_ASSERT_EQ (type_info, NULL);
+  CU_ASSERT_EQ (dds_dynamic_type_add_member (&empty, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_UINT32, "m")), DDS_RETCODE_BAD_PARAMETER);
+  CU_ASSERT_EQ (dds_dynamic_type_unref (&empty), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (dds_dynamic_type_unref (NULL), DDS_RETCODE_BAD_PARAMETER);
+
+  /* A failed construction operation leaves the type in place, so releasing
+     it still frees it */
+  t = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "t" });
+  CU_ASSERT_EQ_FATAL (t.ret, DDS_RETCODE_OK);
+  CU_ASSERT_EQ (dds_dynamic_type_add_member (&t, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_UINT32, "")), DDS_RETCODE_BAD_PARAMETER);
+  CU_ASSERT_EQ (t.ret, DDS_RETCODE_BAD_PARAMETER);
+  CU_ASSERT_NEQ (t.x[0], NULL);
+  CU_ASSERT_EQ (dds_dynamic_type_unref (&t), DDS_RETCODE_OK);
+}
+
 CU_Test (ddsc_dynamic_type, recursive_struct_disabled, .init = dynamic_type_no_recursive_init, .fini = dynamic_type_fini)
 {
   struct ddsi_domaingv *gv = get_domaingv (participant);

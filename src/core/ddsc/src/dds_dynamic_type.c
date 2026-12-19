@@ -253,6 +253,8 @@ static dds_return_t check_type_param (const dds_dynamic_type_t *type, bool allow
     return DDS_RETCODE_BAD_PARAMETER;
   if (type->ret != DDS_RETCODE_OK)
     return type->ret;
+  if (get_dtype_complete_c (type) == NULL)
+    return DDS_RETCODE_BAD_PARAMETER;
   if (!allow_non_constructing && !ddsi_dynamic_type_is_constructing (get_dtype_complete_c (type)))
     return DDS_RETCODE_PRECONDITION_NOT_MET;
   return DDS_RETCODE_OK;
@@ -593,8 +595,11 @@ dds_return_t dds_dynamic_type_unref (dds_dynamic_type_t *type)
 {
   if (type == NULL)
     return DDS_RETCODE_BAD_PARAMETER;
+  /* A handle in an error state holds no type if creating it failed (or if it
+     was obtained from one that did), releasing it then is a no-op */
   struct ddsi_type *tc = get_dtype_complete (type), *tm = get_dtype_minimal (type);
-  ddsi_type_unref (ddsi_type_get_gv (tc), tc);
+  if (tc != NULL)
+    ddsi_type_unref (ddsi_type_get_gv (tc), tc);
   if (tm != NULL)
     ddsi_type_unref (ddsi_type_get_gv (tm), tm);
   return DDS_RETCODE_OK;
