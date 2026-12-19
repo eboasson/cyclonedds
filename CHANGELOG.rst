@@ -1268,6 +1268,15 @@ Noteworthy bug fixes:
   such members at each of k levels of nesting needs 2^k of them, so that
   a sample of a few bytes from a peer could make a reader allocate a
   billion objects.
+* Reading XCDR1 data skips a parameter with a reserved short parameter id,
+  from 0x3F04 to 0x3FFF, as validation does, so that the case of a mutable
+  union is then absent. It read such a parameter as the case of a mutable
+  union or the member with that id of a mutable struct, from bytes that
+  validation had not checked, so that a peer could make a reader read far
+  beyond the end of the sample, as with a sequence length of a million in a
+  parameter of 8 bytes. A member with such an id has an extended parameter
+  header, as Cyclone writes it. Validation also charges the default value
+  of the case to the storage budget of the sample.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

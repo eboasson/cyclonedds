@@ -4542,9 +4542,24 @@ static void adjust_sequence_buffer (dds_sequence_t *seq, const struct dds_cdrstr
   }
 }
 
+/* Short parameter ids 0x3F04 .. 0x3FFF are reserved: a member id from
+   0x3F00 up needs the extended parameter header. Validation skips a
+   parameter with a reserved id as one of an unknown member
+   (stream_read_normalize_xcdr1_paramheader), without looking at its bytes,
+   and so reading must skip it too. */
+static inline bool xcdr1_pl_short_pid_reserved (uint32_t pid)
+{
+  return pid >= 0x3F04 && pid <= 0x3FFF;
+}
+
+/* The member id that reading gives a parameter with a reserved short id,
+   one that no member has, as member ids have 28 bits */
+#define XCDR1_PL_RESERVED_MID UINT32_MAX
+
 /**
  * @param[in,out] is                  input stream
- * @param[out]    param_mid  parameter id if return is true, else left unchanged
+ * @param[out]    param_mid  parameter id if return is true, else left unchanged;
+ *                           XCDR1_PL_RESERVED_MID for a reserved parameter id
  * @param[out]    param_len  parameter length if return is true, else left unchanged
  * @return true if a parameter was read, false if parameter list end marker was read */
 ddsrt_attribute_warn_unused_result ddsrt_nonnull ((1))
@@ -4567,7 +4582,10 @@ static bool stream_read_xcdr1_paramheader (dds_istream_t *is, uint32_t *param_mi
   else
   {
     if (param_mid)
-      *param_mid = (phdr & DDS_XCDR1_PL_SHORT_PID_MASK);
+    {
+      const uint32_t pid = (phdr & DDS_XCDR1_PL_SHORT_PID_MASK);
+      *param_mid = xcdr1_pl_short_pid_reserved (pid) ? XCDR1_PL_RESERVED_MID : pid;
+    }
     *param_len = (uint32_t) slen;
     return true;
   }
@@ -5177,7 +5195,16 @@ static const uint32_t *dds_stream_read_mutable_uni_xcdr1 (dds_istream_t *is, cha
   is->m_index += param_len;
   ops += DDS_OP_ADR_JMP (ops[3]);
 
-  if (stream_read_xcdr1_paramheader (is, &param_mid, &param_len))
+  bool have_case = stream_read_xcdr1_paramheader (is, &param_mid, &param_len);
+  if (have_case && param_mid == XCDR1_PL_RESERVED_MID)
+  {
+    /* Validation skips it and requires the end of the list to follow, so
+       the union has no case */
+    is->m_index += param_len;
+    have_case = stream_read_xcdr1_paramheader (is, &param_mid, &param_len);
+    assert (!have_case);
+  }
+  if (have_case)
   {
     dds_istream_t member_is = *is;
     member_is.m_buffer += member_is.m_index;
@@ -7520,7 +7547,7 @@ static enum normalize_xcdr1_paramheader_result stream_read_normalize_xcdr1_param
     uint32_t pid = (phdr & DDS_XCDR1_PL_SHORT_PID_MASK);
     if (pid == DDS_XCDR1_PL_SHORT_PID_LIST_END)
       return NPHR1_LIST_END;
-    if (pid >= 0x3F04 && pid <= 0x3FFF) // reserved value
+    if (xcdr1_pl_short_pid_reserved (pid))
       return NPHR1_NOT_FOUND;
     *phdr_mid = pid;
   }
@@ -7707,6 +7734,10 @@ static enum dds_stream_normalize_result normalize_mutable_uni_xcdr1 (struct norm
       return normalize_error ();
     case NPHR1_NOT_FOUND:
       if (must_understand)
+        return normalize_error ();
+      /* Reading skips a parameter with a reserved id, and then constructs
+         the default value of the case, as the end of the list must follow */
+      if (jeq_op && !normalize_charge (st, normalize_default_storage (st, jeq_op)))
         return normalize_error ();
       *off += param_length;
       break;
@@ -10372,7 +10403,15 @@ static const uint32_t *prtf_mutable_uni_xcdr1 (char **buf, size_t *bufsize, dds_
   is->m_index += param_len;
   ops += DDS_OP_ADR_JMP (ops[3]);
 
-  if (stream_read_xcdr1_paramheader (is, &param_mid, &param_len))
+  bool have_case = stream_read_xcdr1_paramheader (is, &param_mid, &param_len);
+  if (have_case && param_mid == XCDR1_PL_RESERVED_MID)
+  {
+    /* skipped by validation and reading, see dds_stream_read_mutable_uni_xcdr1 */
+    is->m_index += param_len;
+    have_case = stream_read_xcdr1_paramheader (is, &param_mid, &param_len);
+    assert (!have_case);
+  }
+  if (have_case)
   {
     dds_istream_t member_is = *is;
     member_is.m_buffer += member_is.m_index;

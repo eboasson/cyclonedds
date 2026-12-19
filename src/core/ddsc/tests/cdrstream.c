@@ -6861,6 +6861,144 @@ CU_Test (ddsc_cdrstream, check_xcdr1_param_normalize)
 }
 #undef D
 
+/* Validates CDR as XCDR1 and, if valid, reads and prints it into SAMPLE */
+static enum dds_stream_normalize_result xcdr1_normalize_read (const struct dds_cdrstream_desc *desc, uint32_t cdrsize, const uint8_t *cdr, void *sample)
+{
+  void *cdr_copy = ddsrt_memdup (cdr, cdrsize);
+  uint32_t act_size;
+  const enum dds_stream_normalize_result res = dds_stream_normalize (cdr_copy, cdrsize, false, XCDR1, desc, false, &act_size);
+  if (res == DDS_STREAM_NORMALIZE_SUCCESS)
+  {
+    dds_istream_t is;
+    dds_istream_init_well_formed (&is, act_size, cdr_copy, XCDR1);
+    dds_stream_read_sample (&is, sample, &dds_cdrstream_default_allocator, desc);
+    char buf[200];
+    dds_istream_init_well_formed (&is, act_size, cdr_copy, XCDR1);
+    (void) dds_stream_print_sample (&is, desc, buf, sizeof (buf));
+    tprintf ("%s\n", buf);
+  }
+  ddsrt_free (cdr_copy);
+  return res;
+}
+
+/* Short parameter ids 0x3F04 .. 0x3FFF are reserved: validation skips such
+   a parameter as one of an unknown member, without looking at its bytes, and
+   so reading must skip it too, rather than reading it as the case of a
+   mutable union or a member with that id. The bytes below are a sequence
+   length of 2^20 with nothing following it. */
+CU_Test (ddsc_cdrstream, xcdr1_reserved_param_id)
+{
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  struct dds_cdrstream_desc udesc, sdesc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&udesc, &CdrStreamReservedPid_tu_desc), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&sdesc, &CdrStreamReservedPid_ms_desc), DDS_RETCODE_OK);
+  const uint16_t mu = DDS_XCDR1_PL_SHORT_FLAG_MU;
+  const uint16_t end = DDS_XCDR1_PL_SHORT_PID_LIST_END;
+
+  {
+    /* the union has no case, which reading constructs with its default */
+    CdrStreamReservedPid_tu u;
+    memset (&u, 0, sizeof (u));
+    CU_ASSERT_EQ (xcdr1_normalize_read (&udesc, CDR (PHDR (0, 4), 32,1, PHDR (0x3F04, 8), 32,0x100000, 32,0, PHDR (end, 0)), &u), DDS_STREAM_NORMALIZE_SUCCESS);
+    CU_ASSERT_EQ (u.v._d, 1);
+    CU_ASSERT_EQ (u.v._u.q._length, 0);
+    dds_stream_free_sample (&u, a, udesc.ops.ops);
+    memset (&u, 0, sizeof (u));
+    CU_ASSERT_EQ (xcdr1_normalize_read (&udesc, CDR (PHDR (0, 4), 32,1, PHDR (0x3FFF, 4), 32,0x100000, PHDR (end, 0)), &u), DDS_STREAM_NORMALIZE_SUCCESS);
+    CU_ASSERT_EQ (u.v._d, 1);
+    CU_ASSERT_EQ (u.v._u.q._length, 0);
+    dds_stream_free_sample (&u, a, udesc.ops.ops);
+    /* with must-understand, it is refused, and so is a case following it */
+    CU_ASSERT_EQ (xcdr1_normalize_read (&udesc, CDR (PHDR (0, 4), 32,1, PHDR (mu | 0x3F04, 4), 32,0x100000, PHDR (end, 0)), &u), DDS_STREAM_NORMALIZE_ERROR);
+    CU_ASSERT_EQ (xcdr1_normalize_read (&udesc, CDR (PHDR (0, 4), 32,1, PHDR (0x3F04, 0), PHDR (1, 4), 32,0, PHDR (end, 0)), &u), DDS_STREAM_NORMALIZE_ERROR);
+    /* an ordinary case is still read */
+    CU_ASSERT_EQ (xcdr1_normalize_read (&udesc, CDR (PHDR (0, 4), 32,2, PHDR (1, 4), 32,7, PHDR (end, 0)), &u), DDS_STREAM_NORMALIZE_SUCCESS);
+    CU_ASSERT_EQ (u.v._d, 2);
+    CU_ASSERT_EQ (u.v._u.i, 7);
+    dds_stream_free_sample (&u, a, udesc.ops.ops);
+  }
+
+  {
+    /* the member with id 0x3F04 is absent from the data */
+    CdrStreamReservedPid_ms m;
+    memset (&m, 0, sizeof (m));
+    CU_ASSERT_EQ (xcdr1_normalize_read (&sdesc, CDR (PHDR (0x3F04, 8), 32,0x100000, 32,0, PHDR (1, 4), 32,7, PHDR (end, 0)), &m), DDS_STREAM_NORMALIZE_SUCCESS);
+    CU_ASSERT_EQ (m.q._length, 0);
+    CU_ASSERT_EQ (m.x, 7);
+    dds_stream_free_sample (&m, a, sdesc.ops.ops);
+    CU_ASSERT_EQ (xcdr1_normalize_read (&sdesc, CDR (PHDR (mu | 0x3F04, 4), 32,0x100000, PHDR (end, 0)), &m), DDS_STREAM_NORMALIZE_ERROR);
+
+    /* with the extended header that writing uses, it is present */
+    memset (&m, 0, sizeof (m));
+    CU_ASSERT_EQ (xcdr1_normalize_read (&sdesc, CDR (PHDR_EXT (0x3F04, 8), 32,1, 32,5, PHDR (1, 4), 32,7, PHDR (end, 0)), &m), DDS_STREAM_NORMALIZE_SUCCESS);
+    CU_ASSERT_EQ_FATAL (m.q._length, 1);
+    CU_ASSERT_EQ (m.q._buffer[0], 5);
+    CU_ASSERT_EQ (m.x, 7);
+    dds_stream_free_sample (&m, a, sdesc.ops.ops);
+
+    int32_t q[] = { 1, 2, 3 };
+    const CdrStreamReservedPid_ms w = { .q = { ._length = 3, ._maximum = 3, ._buffer = q }, .x = 9 };
+    dds_ostream_t os;
+    dds_ostream_init (&os, a, 0, XCDR1);
+    CU_ASSERT_FATAL (dds_stream_write_sample (&os, a, &w, &sdesc));
+    memset (&m, 0, sizeof (m));
+    CU_ASSERT_EQ (xcdr1_normalize_read (&sdesc, os.m_index, os.m_buffer, &m), DDS_STREAM_NORMALIZE_SUCCESS);
+    CU_ASSERT_EQ_FATAL (m.q._length, 3);
+    CU_ASSERT_EQ (m.q._buffer[2], 3);
+    CU_ASSERT_EQ (m.x, 9);
+    dds_stream_free_sample (&m, a, sdesc.ops.ops);
+    dds_ostream_fini (&os, a);
+  }
+
+  dds_cdrstream_desc_fini (&udesc, a);
+  dds_cdrstream_desc_fini (&sdesc, a);
+}
+
+/* A union case that reading constructs because the data have a parameter
+   with a reserved id instead counts against the storage budget of the
+   sample, like one that is absent: N elements of 16 bytes each, of which
+   the default case needs 32 KiB */
+CU_Test (ddsc_cdrstream, xcdr1_reserved_param_id_storage)
+{
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  struct dds_cdrstream_desc desc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, &CdrStreamReservedPid_tub_desc), DDS_RETCODE_OK);
+  const uint32_t ns[] = { 100, 1000 };
+  for (size_t k = 0; k < sizeof (ns) / sizeof (ns[0]); k++)
+  {
+    const uint32_t n = ns[k];
+    const uint32_t size = 4 + 16 * n;
+    uint32_t *cdr = ddsrt_malloc (size);
+    cdr[0] = n;
+    for (uint32_t i = 0; i < n; i++)
+    {
+      uint16_t *ph = (uint16_t *) &cdr[1 + 4 * i];
+      ph[0] = 0; ph[1] = 4; // discriminator
+      cdr[2 + 4 * i] = 1;
+      ph[4] = 0x3F04; ph[5] = 0; // reserved, no bytes
+      ph[6] = DDS_XCDR1_PL_SHORT_PID_LIST_END; ph[7] = 0;
+    }
+    CdrStreamReservedPid_tub s;
+    memset (&s, 0, sizeof (s));
+    const enum dds_stream_normalize_result res = xcdr1_normalize_read (&desc, size, (const uint8_t *) cdr, &s);
+    tprintf ("%"PRIu32" elements: %d\n", n, (int) res);
+    if (n * (32768u + 16u) <= DDS_STREAM_SAMPLE_STORAGE_BASE + DDS_STREAM_SAMPLE_STORAGE_FACTOR * size)
+    {
+      CU_ASSERT_EQ_FATAL (res, DDS_STREAM_NORMALIZE_SUCCESS);
+      CU_ASSERT_EQ_FATAL (s.s._length, n);
+      CU_ASSERT_EQ (s.s._buffer[n - 1]._d, 1);
+      CU_ASSERT_NEQ (s.s._buffer[n - 1]._u.e.b, NULL);
+      dds_stream_free_sample (&s, a, desc.ops.ops);
+    }
+    else
+    {
+      CU_ASSERT_EQ (res, DDS_STREAM_NORMALIZE_ERROR);
+    }
+    ddsrt_free (cdr);
+  }
+  dds_cdrstream_desc_fini (&desc, a);
+}
+
 #define D(n) (&CdrStreamAppendable_ ## n ## _desc)
 CU_Test (ddsc_cdrstream, check_xcdr1_appendable_normalize)
 {
