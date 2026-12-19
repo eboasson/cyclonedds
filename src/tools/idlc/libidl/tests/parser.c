@@ -368,11 +368,72 @@ CU_Test(idl_parser, require_xcdr2)
     { U(F, "u", UMEM_DEF), { false } },
     { U(A, "u", UMEM_DEF), { false } },
     { S(A, "n", MEM_DEF) U(F, "u", "case 1: n f1;"), { true, true } }, // n needs XCDR2 because of nesting in u
+    // a recursive type contains itself where XCDR1 does not delimit it
+    { S(A, "t", "sequence<t> f1;"), { true } },
+    { U(A, "u", "case 1: sequence<u> f1;"), { true } },
+    { S(F, "t", "@optional sequence<t> f1;"), { false } },
+    // n occurs in t where nothing delimits it, whatever t contains before it
+    { S(A, "n", MEM_DEF) U(M, "u", UMEM_DEF) S(F, "t", "u f1; n f2;"), { true, true, true } },
+    { S(A, "n", MEM_DEF) U(M, "u", UMEM_DEF) S(F, "t", "n f1; u f2;"), { true, true, true } },
+    // a recursive type that occurs both delimited and not delimited within
+    // itself: two states of one component
+    { "struct t; " S(A, "t", "long v; sequence<t> f1; @optional @external t f2;"), { true } },
+    { "struct t; " S(A, "t", "long v; @optional @external t f1; @external t f2;"), { true } },
+    { "struct t; " S(A, "t", "sequence<t> f1; @optional @external t f2;"), { true } },
   };
 
   for (size_t i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {
     printf("idl_parser_require_xcdr2 for idl: %s\n", tests[i].idl);
     test_require_xcdr2(&tests[i]);
+  }
+}
+
+/* Every type in a chain of N types that each contain the previous one twice
+   is reachable from the last one along 2^N paths */
+static char *make_shared_types_idl(int n, const char *first)
+{
+  size_t size = 128 + (size_t)n * 64;
+  char *idl = malloc(size);
+  CU_ASSERT_NEQ_FATAL(idl, NULL);
+  int pos = snprintf(idl, size, "%s struct s0 { long f1; };", first);
+  for (int i = 1; i < n; i++)
+    pos += snprintf(idl + pos, size - (size_t)pos, " @final struct s%d { s%d f1; s%d f2; };", i, i - 1, i - 1);
+  return idl;
+}
+
+static idl_retcode_t test_shared_types_flags(const idl_pstate_t* pstate, const bool revisit, const idl_path_t* path, const void* node, void* user_data)
+{
+  (void) pstate;
+  (void) revisit;
+  (void) path;
+  const bool *expected = user_data;
+  CU_ASSERT_EQ (idl_requires_xcdr2(node), expected[0]);
+  CU_ASSERT_EQ (idl_xcdr2_is_default(node), expected[1]);
+  return IDL_RETCODE_OK;
+}
+
+CU_Test(idl_parser, xcdr2_shared_types)
+{
+  static const struct { const char *first; bool expected[2]; } cases[] = {
+    { "@final", { false, false } },
+    /* s0 needs XCDR2 because it occurs in a final struct */
+    { "@appendable", { true, true } }
+  };
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+    char *idl = make_shared_types_idl(64, cases[i].first);
+    idl_pstate_t *pstate = NULL;
+    idl_retcode_t ret = idl_create_pstate(IDL_FLAG_ANNOTATIONS, NULL, &pstate);
+    CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
+    pstate->config.default_extensibility = IDL_FINAL;
+    ret = idl_parse_string(pstate, idl);
+    CU_ASSERT_EQ (ret, IDL_RETCODE_OK);
+    idl_visitor_t visitor;
+    memset(&visitor, 0, sizeof(visitor));
+    visitor.visit = IDL_STRUCT;
+    visitor.accept[IDL_ACCEPT_STRUCT] = &test_shared_types_flags;
+    (void) idl_visit(pstate, pstate->root, &visitor, (void *)cases[i].expected);
+    idl_delete_pstate(pstate);
+    free(idl);
   }
 }
 

@@ -1703,175 +1703,289 @@ idl_propagate_autoid(idl_pstate_t *pstate, void *list, idl_autoid_t autoid)
   return ret;
 }
 
-static bool
-set_node_xcdr2_required(void *node, bool in_xcdr1_delimited_scope)
+/* Whether a struct or union requires XCDR2, and whether XCDR2 is its default,
+   both depend on the types reachable from it. A type can be reached along
+   many paths, and recursive types along cycles, so these are computed for all
+   types at once, as the least fixpoint of the rules below over the graph of
+   states, where a state is a struct or union with, for whether it requires
+   XCDR2, the kind of scope in which it occurs. Tarjan's algorithm finds the
+   strongly connected components of this graph, and a state's value is that of
+   its component, which is known once the components it can reach are.
+
+   Every struct or union occurs at the top level, which is an XCDR1 delimited
+   scope. One that also occurs in a scope that XCDR1 does not delimit requires
+   XCDR2 if it does so there, as an appendable type needs a delimiter. */
+
+struct xcdr2_state {
+  const void *node;
+  bool delimited;
+  bool on_stack;
+  bool value;
+  uint32_t index, lowlink;
+};
+
+struct xcdr2_walk {
+  bool default_rule; /* whether XCDR2 is the default, else whether it is required */
+  struct xcdr2_state *states;
+  uint32_t n_states, size_states;
+  uint32_t *slots; /* open addressing, 1 + index in states, 0 if free */
+  size_t size_slots;
+  uint32_t *stack;
+  uint32_t n_stack;
+};
+
+static size_t xcdr2_slot(const struct xcdr2_walk *walk, const void *node, bool delimited)
 {
-  while (idl_is_alias(node)) {
-    if (idl_is_array(node))
-      in_xcdr1_delimited_scope = false;
-    node = idl_type_spec(node);
+  /* size_slots is a power of two */
+  size_t i = ((((uintptr_t)node >> 4) << 1) | delimited) * (size_t)0x9e3779b1u;
+  i &= walk->size_slots - 1;
+  while (walk->slots[i] != 0) {
+    const struct xcdr2_state *s = &walk->states[walk->slots[i] - 1];
+    if (s->node == node && s->delimited == delimited)
+      break;
+    i = (i + 1) & (walk->size_slots - 1);
   }
-  if (idl_is_sequence(node)) {
-    return set_node_xcdr2_required(idl_type_spec(node), false);
+  return i;
+}
+
+static idl_retcode_t xcdr2_grow(struct xcdr2_walk *walk)
+{
+  if (walk->n_states == walk->size_states) {
+    const uint32_t size = walk->size_states ? 2 * walk->size_states : 32;
+    struct xcdr2_state *states;
+    uint32_t *stack;
+    if (size < walk->size_states)
+      return IDL_RETCODE_NO_MEMORY;
+    if (!(states = idl_realloc(walk->states, size * sizeof(*states))))
+      return IDL_RETCODE_NO_MEMORY;
+    walk->states = states;
+    if (!(stack = idl_realloc(walk->stack, size * sizeof(*stack))))
+      return IDL_RETCODE_NO_MEMORY;
+    walk->stack = stack;
+    walk->size_states = size;
+  }
+  if (2 * ((size_t)walk->n_states + 1) > walk->size_slots) {
+    const size_t size = walk->size_slots ? 2 * walk->size_slots : 64;
+    uint32_t *slots, *old = walk->slots;
+    if (!(slots = idl_calloc(size, sizeof(*slots))))
+      return IDL_RETCODE_NO_MEMORY;
+    walk->slots = slots;
+    walk->size_slots = size;
+    for (uint32_t i = 0; i < walk->n_states; i++)
+      walk->slots[xcdr2_slot(walk, walk->states[i].node, walk->states[i].delimited)] = i + 1;
+    idl_free(old);
+  }
+  return IDL_RETCODE_OK;
+}
+
+/* What a state is true for by itself, irrespective of the types reachable
+   from it */
+static bool xcdr2_own_value(const struct xcdr2_walk *walk, const void *node, bool delimited)
+{
+  if (walk->default_rule) {
+    if (idl_requires_xcdr2(node))
+      return true;
+    if (idl_is_extensible(node, IDL_MUTABLE) || idl_is_extensible(node, IDL_APPENDABLE))
+      return true;
+    if (idl_is_struct(node)) {
+      const idl_member_t *member;
+      IDL_FOREACH(member, ((const idl_struct_t *)node)->members) {
+        if (idl_is_optional(&member->node))
+          return true;
+      }
+    }
+    return false;
   } else if (idl_is_struct(node)) {
-    idl_struct_t *_struct = (idl_struct_t*)node;
-    if (_struct->requires_xcdr2 == IDL_REQUIRES_XCDR2_SETTING)
-      return false;
-    _struct->requires_xcdr2 = IDL_REQUIRES_XCDR2_SETTING;
-
     /* An appendable base shares the enclosing value's XCDR1 boundary. */
-    bool ret = (!in_xcdr1_delimited_scope && idl_is_extensible(node, IDL_APPENDABLE))
-        || (_struct->inherit_spec && set_node_xcdr2_required(idl_type_spec(_struct->inherit_spec), in_xcdr1_delimited_scope));
+    return !delimited && idl_is_extensible(node, IDL_APPENDABLE);
+  } else {
+    return idl_is_extensible(node, IDL_MUTABLE) || (!delimited && idl_is_extensible(node, IDL_APPENDABLE));
+  }
+}
 
+static idl_retcode_t xcdr2_visit(struct xcdr2_walk *walk, const void *node, bool delimited, uint32_t *state);
+
+/* Follows an edge from state FROM to the type TYPE_SPEC occurring in a scope
+   that is delimited for XCDR1 if DELIMITED */
+static idl_retcode_t xcdr2_edge(struct xcdr2_walk *walk, uint32_t from, const void *type_spec, bool delimited)
+{
+  if (walk->default_rule) {
+    delimited = false;
+    for (;;) {
+      if (idl_is_alias(type_spec))
+        type_spec = idl_unalias(type_spec);
+      else if (idl_is_sequence(type_spec))
+        type_spec = idl_type_spec(type_spec);
+      else
+        break;
+    }
+  } else {
+    for (;;) {
+      if (idl_is_alias(type_spec)) {
+        if (idl_is_array(type_spec))
+          delimited = false;
+        type_spec = idl_type_spec(type_spec);
+      } else if (idl_is_sequence(type_spec)) {
+        delimited = false;
+        type_spec = idl_type_spec(type_spec);
+      } else {
+        break;
+      }
+    }
+  }
+  if (!idl_is_struct(type_spec) && !idl_is_union(type_spec))
+    return IDL_RETCODE_OK;
+
+  const size_t slot = xcdr2_slot(walk, type_spec, delimited);
+  if (walk->slots[slot] == 0) {
+    idl_retcode_t ret;
+    uint32_t to;
+    if ((ret = xcdr2_visit(walk, type_spec, delimited, &to)) != IDL_RETCODE_OK)
+      return ret;
+    struct xcdr2_state *f = &walk->states[from];
+    const struct xcdr2_state *t = &walk->states[to];
+    if (t->on_stack) {
+      if (t->lowlink < f->lowlink)
+        f->lowlink = t->lowlink;
+    } else {
+      f->value = f->value || t->value;
+    }
+  } else {
+    struct xcdr2_state *f = &walk->states[from];
+    const struct xcdr2_state *t = &walk->states[walk->slots[slot] - 1];
+    if (t->on_stack) {
+      if (t->index < f->lowlink)
+        f->lowlink = t->index;
+    } else {
+      f->value = f->value || t->value;
+    }
+  }
+  return IDL_RETCODE_OK;
+}
+
+static idl_retcode_t xcdr2_visit(struct xcdr2_walk *walk, const void *node, bool delimited, uint32_t *state)
+{
+  idl_retcode_t ret;
+  if ((ret = xcdr2_grow(walk)) != IDL_RETCODE_OK)
+    return ret;
+  const uint32_t v = walk->n_states++;
+  walk->slots[xcdr2_slot(walk, node, delimited)] = v + 1;
+  walk->states[v] = (struct xcdr2_state){
+    .node = node, .delimited = delimited, .on_stack = true,
+    .value = xcdr2_own_value(walk, node, delimited), .index = v, .lowlink = v
+  };
+  walk->stack[walk->n_stack++] = v;
+  *state = v;
+
+  if (idl_is_struct(node)) {
+    const idl_struct_t *_struct = node;
     const bool is_mutable = idl_is_extensible(node, IDL_MUTABLE);
-    idl_member_t *_member;
-    IDL_FOREACH(_member, _struct->members) {
+    if (_struct->inherit_spec && (ret = xcdr2_edge(walk, v, idl_type_spec(_struct->inherit_spec), delimited)) != IDL_RETCODE_OK)
+      return ret;
+    const idl_member_t *member;
+    IDL_FOREACH(member, _struct->members) {
       bool is_array = false;
-      for (idl_declarator_t *d = _member->declarators; d && !is_array; d = idl_next(d))
+      for (const idl_declarator_t *d = member->declarators; d && !is_array; d = idl_next(d))
         is_array = idl_is_array(d);
       /* A parameter header bounds a direct member value. It provides no
          separate boundary for the elements of an array or sequence. */
-      const bool parameter = is_mutable || idl_is_optional(&_member->node);
-      if (set_node_xcdr2_required(idl_type_spec(_member), parameter && !is_array)) {
-        ret = true;
-        break;
-      }
-    };
-    // Struct may need XCDR2 because it's used in a non-delimited scope, so we'll
-    // don't do the transition from IDL_REQUIRES_XCDR2_FALSE to IDL_REQUIRES_XCDR2_TRUE
-    if (_struct->requires_xcdr2 != IDL_REQUIRES_XCDR2_TRUE)
-      _struct->requires_xcdr2 = ret ? IDL_REQUIRES_XCDR2_TRUE : IDL_REQUIRES_XCDR2_FALSE;
-    return ret;
-  } else if (idl_is_union(node)) {
-    idl_union_t *_union = (idl_union_t*)node;
-    if (_union->requires_xcdr2 == IDL_REQUIRES_XCDR2_SETTING)
-      return false;
-    _union->requires_xcdr2 = IDL_REQUIRES_XCDR2_SETTING;
-
-    bool ret = idl_is_extensible(node, IDL_MUTABLE)
-        || (!in_xcdr1_delimited_scope && idl_is_extensible(node, IDL_APPENDABLE))
-        || set_node_xcdr2_required(idl_type_spec(_union->switch_type_spec), in_xcdr1_delimited_scope);
-
-    idl_case_t *_case;
+      const bool parameter = is_mutable || idl_is_optional(&member->node);
+      if ((ret = xcdr2_edge(walk, v, idl_type_spec(member), parameter && !is_array)) != IDL_RETCODE_OK)
+        return ret;
+    }
+  } else {
+    const idl_union_t *_union = node;
+    const idl_case_t *_case;
+    if ((ret = xcdr2_edge(walk, v, idl_type_spec(_union->switch_type_spec), delimited)) != IDL_RETCODE_OK)
+      return ret;
     IDL_FOREACH(_case, _union->cases) {
-      if (set_node_xcdr2_required(idl_type_spec(_case), false))
-        ret = true;
-    };
-    // see comment for struct above
-    if (_union->requires_xcdr2 != IDL_REQUIRES_XCDR2_TRUE)
-      _union->requires_xcdr2 = ret ? IDL_REQUIRES_XCDR2_TRUE : IDL_REQUIRES_XCDR2_FALSE;
-    return ret;
+      if ((ret = xcdr2_edge(walk, v, idl_type_spec(_case), false)) != IDL_RETCODE_OK)
+        return ret;
+    }
   }
 
-  return false;
+  if (walk->states[v].lowlink == walk->states[v].index) {
+    /* V is the first state of its component: the states above it on the
+       stack form the component, and they all reach each other */
+    uint32_t k = walk->n_stack;
+    bool value = false;
+    do {
+      /* not "value = value || ...": k must move on once value is true */
+      if (walk->states[walk->stack[--k]].value)
+        value = true;
+    } while (walk->stack[k] != v);
+    for (uint32_t i = k; i < walk->n_stack; i++) {
+      walk->states[walk->stack[i]].value = value;
+      walk->states[walk->stack[i]].on_stack = false;
+    }
+    walk->n_stack = k;
+  }
+  return IDL_RETCODE_OK;
+}
+
+static idl_retcode_t xcdr2_visit_definitions(struct xcdr2_walk *walk, const void *node)
+{
+  idl_retcode_t ret = IDL_RETCODE_OK;
+  for (; ret == IDL_RETCODE_OK && node; node = idl_next(node)) {
+    if (idl_mask(node) == IDL_MODULE) {
+      ret = xcdr2_visit_definitions(walk, ((const idl_module_t *)node)->definitions);
+    } else if (idl_mask(node) == IDL_STRUCT || idl_mask(node) == IDL_UNION) {
+      /* the top level of a topic is delimited */
+      if (walk->slots == NULL || walk->slots[xcdr2_slot(walk, node, !walk->default_rule)] == 0) {
+        uint32_t state;
+        ret = xcdr2_visit(walk, node, !walk->default_rule, &state);
+      }
+    }
+  }
+  return ret;
+}
+
+static idl_retcode_t xcdr2_walk(void *node, bool default_rule)
+{
+  struct xcdr2_walk walk = { .default_rule = default_rule };
+  idl_retcode_t ret = xcdr2_visit_definitions(&walk, node);
+  if (ret == IDL_RETCODE_OK) {
+    for (uint32_t i = 0; i < walk.n_states; i++) {
+      const struct xcdr2_state *s = &walk.states[i];
+      assert(!s->on_stack);
+      /* a type requires XCDR2 if it does so in any of the scopes in which
+         it occurs */
+      if (!default_rule && !s->value) {
+        const size_t slot = xcdr2_slot(&walk, s->node, !s->delimited);
+        if (walk.slots[slot] != 0 && walk.states[walk.slots[slot] - 1].value)
+          continue;
+      }
+      if (default_rule) {
+        if (idl_is_struct(s->node))
+          ((idl_struct_t *)s->node)->xcdr2_is_default = s->value ? IDL_XCDR2_IS_DEFAULT_TRUE : IDL_XCDR2_IS_DEFAULT_FALSE;
+        else
+          ((idl_union_t *)s->node)->xcdr2_is_default = s->value ? IDL_XCDR2_IS_DEFAULT_TRUE : IDL_XCDR2_IS_DEFAULT_FALSE;
+      } else {
+        if (idl_is_struct(s->node))
+          ((idl_struct_t *)s->node)->requires_xcdr2 = s->value ? IDL_REQUIRES_XCDR2_TRUE : IDL_REQUIRES_XCDR2_FALSE;
+        else
+          ((idl_union_t *)s->node)->requires_xcdr2 = s->value ? IDL_REQUIRES_XCDR2_TRUE : IDL_REQUIRES_XCDR2_FALSE;
+      }
+    }
+  }
+  idl_free(walk.states);
+  idl_free(walk.slots);
+  idl_free(walk.stack);
+  return ret;
 }
 
 idl_retcode_t
 idl_set_xcdr2_required(void *node)
 {
-  idl_retcode_t ret = IDL_RETCODE_OK;
   assert(node);
-  for (; ret == IDL_RETCODE_OK && node; node = idl_next(node)) {
-    if (idl_mask(node) == IDL_MODULE) {
-      idl_module_t *_module = node;
-      ret = idl_set_xcdr2_required(_module->definitions);
-    } else if (idl_mask(node) == IDL_STRUCT) {
-      idl_struct_t *_struct = node;
-      if (_struct->requires_xcdr2 == IDL_REQUIRES_XCDR2_UNSET)
-        (void) set_node_xcdr2_required(node, true);
-      assert(_struct->requires_xcdr2 != IDL_REQUIRES_XCDR2_SETTING);
-    } else if (idl_mask(node) == IDL_UNION) {
-      idl_union_t *_union = node;
-      if (_union->requires_xcdr2 == IDL_REQUIRES_XCDR2_UNSET)
-        (void) set_node_xcdr2_required(node, true);
-      assert(_union->requires_xcdr2 != IDL_REQUIRES_XCDR2_SETTING);
-    }
-  }
-  return ret;
-}
-
-static bool
-set_node_xcdr2_is_default(void *node)
-{
-  if (idl_is_alias(node)) {
-    return set_node_xcdr2_is_default(idl_unalias(node));
-  } else if (idl_is_sequence(node)) {
-    return set_node_xcdr2_is_default(idl_type_spec(node));
-  } else if (idl_is_struct(node)) {
-    idl_struct_t *_struct = (idl_struct_t*)node;
-    assert (_struct->requires_xcdr2 == IDL_REQUIRES_XCDR2_FALSE || _struct->requires_xcdr2 == IDL_REQUIRES_XCDR2_TRUE);
-    if (_struct->xcdr2_is_default == IDL_XCDR2_IS_DEFAULT_SETTING)
-      return false;
-    if (_struct->requires_xcdr2 == IDL_REQUIRES_XCDR2_TRUE) {
-      _struct->xcdr2_is_default = IDL_XCDR2_IS_DEFAULT_TRUE;
-      return true;
-    }
-    _struct->xcdr2_is_default = IDL_XCDR2_IS_DEFAULT_SETTING;
-
-    bool ret = idl_is_extensible(node, IDL_MUTABLE)
-        || idl_is_extensible(node, IDL_APPENDABLE)
-        || (_struct->inherit_spec && set_node_xcdr2_is_default(idl_type_spec(_struct->inherit_spec)));
-
-    idl_member_t *_member;
-    IDL_FOREACH(_member, _struct->members) {
-      if (idl_is_optional(&_member->node))
-        ret = true;
-      if (set_node_xcdr2_is_default(idl_type_spec(_member)))
-        ret = true;
-    };
-    if (_struct->xcdr2_is_default != IDL_XCDR2_IS_DEFAULT_TRUE)
-      _struct->xcdr2_is_default = ret ? IDL_XCDR2_IS_DEFAULT_TRUE : IDL_XCDR2_IS_DEFAULT_FALSE;
-    return ret;
-  } else if (idl_is_union(node)) {
-    idl_union_t *_union = (idl_union_t*)node;
-    assert (_union->requires_xcdr2 == IDL_REQUIRES_XCDR2_FALSE || _union->requires_xcdr2 == IDL_REQUIRES_XCDR2_TRUE);
-    if (_union->xcdr2_is_default == IDL_XCDR2_IS_DEFAULT_SETTING)
-      return false;
-    if (_union->requires_xcdr2 == IDL_REQUIRES_XCDR2_TRUE) {
-      _union->xcdr2_is_default = IDL_XCDR2_IS_DEFAULT_TRUE;
-      return true;
-    }
-    _union->xcdr2_is_default = IDL_XCDR2_IS_DEFAULT_SETTING;
-
-    bool ret = idl_is_extensible(node, IDL_MUTABLE)
-        || idl_is_extensible(node, IDL_APPENDABLE)
-        || set_node_xcdr2_is_default(idl_type_spec(_union->switch_type_spec));
-
-    idl_case_t *_case;
-    IDL_FOREACH(_case, _union->cases) {
-      if (set_node_xcdr2_is_default(idl_type_spec(_case)))
-        ret = true;
-    };
-    if (_union->xcdr2_is_default != IDL_XCDR2_IS_DEFAULT_TRUE)
-      _union->xcdr2_is_default = ret ? IDL_XCDR2_IS_DEFAULT_TRUE : IDL_XCDR2_IS_DEFAULT_FALSE;
-    return ret;
-  }
-
-  return false;
+  return xcdr2_walk(node, false);
 }
 
 idl_retcode_t
 idl_set_xcdr2_is_default(void *node)
 {
-  idl_retcode_t ret = IDL_RETCODE_OK;
   assert(node);
-  for (; ret == IDL_RETCODE_OK && node; node = idl_next(node)) {
-    if (idl_mask(node) == IDL_MODULE) {
-      idl_module_t *_module = node;
-      ret = idl_set_xcdr2_is_default(_module->definitions);
-    } else if (idl_mask(node) == IDL_STRUCT) {
-      idl_struct_t *_struct = node;
-      if (_struct->xcdr2_is_default == IDL_XCDR2_IS_DEFAULT_UNSET)
-        (void) set_node_xcdr2_is_default(node);
-      assert(_struct->xcdr2_is_default != IDL_XCDR2_IS_DEFAULT_SETTING);
-    } else if (idl_mask(node) == IDL_UNION) {
-      idl_union_t *_union = node;
-      if (_union->xcdr2_is_default == IDL_XCDR2_IS_DEFAULT_UNSET)
-        (void) set_node_xcdr2_is_default(node);
-      assert(_union->xcdr2_is_default != IDL_XCDR2_IS_DEFAULT_SETTING);
-    }
-  }
-  return ret;
+  return xcdr2_walk(node, true);
 }
 
 /* XTypes 1.3 7.2.2.4.5 does not allow key members in a derived struct, 1.4

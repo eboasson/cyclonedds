@@ -1104,6 +1104,18 @@ Noteworthy bug fixes:
   size of the recursive type. A peer sending many recursive types could
   make the first take time quadratic in their number, and one sending a
   type with many collections on cycles through it the second.
+* ``idlc`` no longer takes time exponential in the number of types to
+  find out which types require XCDR2 and for which types it is the
+  default. It followed every path through the types each type contains,
+  so that a chain of 30 structs each containing the previous one twice,
+  or 30 structs each referring to all those before them, did not finish.
+  It now decides for all types at once. ``idl_requires_xcdr2`` now also
+  holds for a recursive type that contains itself where XCDR1 does not
+  delimit it, such as an appendable struct with a sequence of itself,
+  and for an appendable type that is a member of a final struct after a
+  member that requires XCDR2: following the paths, it missed these. The
+  code ``idlc`` generates for C and ``idl_xcdr2_is_default`` do not
+  change.
 * A topic descriptor of which the serializer instructions nest deeper
   than ``DDS_MAX_TYPE_NESTING_DEPTH`` is refused, as no valid type nests
   that deep, in whatever order the instructions of the nested types are.
