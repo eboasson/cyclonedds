@@ -211,6 +211,7 @@ if(ENABLE_TYPELIB)
     "typewrap.c"
     "typewrap_common.c"
     "typewrap_common.h"
+    "typewrap_cycles.c"
     "typewrap_validation.c"
     "type_nesting.c"
     "typewrap_tryconstruct.c"

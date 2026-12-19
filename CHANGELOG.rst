@@ -1055,6 +1055,19 @@ Noteworthy bug fixes:
   the member type and the registered types it referred to were leaked,
   and deleting the domain failed an assertion in a debug build. It also
   refuses a null member name instead of dereferencing it.
+* Type validation refuses every recursive type of which a value contains
+  itself, and every recursive type that is not a struct or union, also if
+  the cycle is not on the path by which it first reaches the types on it.
+  It accepted ``struct C { sequence<B> s; B b; }`` with ``struct B { A a;
+  C c[3]; }`` and ``struct A { sequence<C> s; }``, as the paths it took
+  went through the sequences, and ``struct T { T t; }`` when it reached
+  ``T`` through an optional member, so that the type library accepted
+  such types of infinite size from a peer or the Dynamic Type API, and the
+  type builder then refused them. It now checks all cycles once it has
+  found them, in time linear in the size of the type. Registering such a
+  type with the Dynamic Type API from a recursive type failed only after
+  the types got their identifiers, and left them in the type library, so
+  that deleting the domain failed an assertion in a debug build.
 * Descriptor initialization, and so creating a topic, refuses a type of
   which constructing the default value does not end, as for a struct with an
   external member of its own type that is not optional, or a union of which

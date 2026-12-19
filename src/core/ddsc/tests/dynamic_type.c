@@ -1766,6 +1766,64 @@ CU_Test (ddsc_dynamic_type, nested_minimal_dependencies, .init = dynamic_type_in
   ddsrt_mutex_unlock (&gv->typelib_lock);
 }
 
+/* A recursive type of which a value contains itself is refused, and
+   leaves nothing behind in the type library, also if the type that is
+   registered is recursive itself: T0 { @optional T0 m0; @external T1 m1; }
+   with T1 containing itself through an array, directly, through an alias
+   and through a union. Such a T1 was refused only after T0 and T1 got
+   their identifiers, which left them in the type library. */
+CU_Test (ddsc_dynamic_type, register_invalid_recursive_group, .init = dynamic_type_init, .fini = dynamic_type_fini)
+{
+  struct ddsi_domaingv *gv = get_domaingv (participant);
+  static const uint32_t bound = 1;
+  for (int variant = 0; variant < 4; variant++)
+  {
+    for (int self = 0; self <= 1; self++)
+    {
+      tprintf ("variant %d self %d\n", variant, self);
+      dds_dynamic_type_t t0 = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "T0" });
+      CU_ASSERT_EQ_FATAL (t0.ret, DDS_RETCODE_OK);
+      dds_dynamic_type_t t1 = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "T1" });
+      CU_ASSERT_EQ_FATAL (t1.ret, DDS_RETCODE_OK);
+      if (self)
+      {
+        CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&t0, DDS_DYNAMIC_MEMBER_ID (dds_dynamic_type_ref (&t0), "m0", 0)), DDS_RETCODE_OK);
+        CU_ASSERT_EQ_FATAL (dds_dynamic_member_set_optional (&t0, 0, true), DDS_RETCODE_OK);
+      }
+      CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&t0, DDS_DYNAMIC_MEMBER_ID (dds_dynamic_type_ref (&t1), "m1", 1)), DDS_RETCODE_OK);
+      CU_ASSERT_EQ_FATAL (dds_dynamic_member_set_external (&t0, 1, true), DDS_RETCODE_OK);
+      dds_dynamic_type_t m;
+      switch (variant)
+      {
+        case 0:
+          m = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_ARRAY, .name = "A", .num_bounds = 1, .bounds = &bound, .element_type = DDS_DYNAMIC_TYPE_SPEC (dds_dynamic_type_ref (&t1)) });
+          break;
+        case 1:
+          m = dds_dynamic_type_ref (&t1);
+          break;
+        case 2:
+          m = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_ALIAS, .name = "X", .base_type = DDS_DYNAMIC_TYPE_SPEC (dds_dynamic_type_ref (&t1)) });
+          break;
+        default:
+          m = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_UNION, .name = "U", .discriminator_type = DDS_DYNAMIC_TYPE_SPEC_PRIM (DDS_DYNAMIC_INT32) });
+          CU_ASSERT_EQ_FATAL (m.ret, DDS_RETCODE_OK);
+          CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&m, DDS_DYNAMIC_UNION_MEMBER_ID (dds_dynamic_type_ref (&t1), "c", 1, 1, ((int32_t[]) { 1 }))), DDS_RETCODE_OK);
+          break;
+      }
+      CU_ASSERT_EQ_FATAL (m.ret, DDS_RETCODE_OK);
+      CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&t1, DDS_DYNAMIC_MEMBER_ID (m, "x", 1)), DDS_RETCODE_OK);
+      dds_typeinfo_t *type_info;
+      CU_ASSERT_EQ (dds_dynamic_type_register (&t0, &type_info), DDS_RETCODE_BAD_PARAMETER);
+      CU_ASSERT_EQ (dds_dynamic_type_unref (&t0), DDS_RETCODE_OK);
+      CU_ASSERT_EQ (dds_dynamic_type_unref (&t1), DDS_RETCODE_OK);
+      ddsrt_mutex_lock (&gv->typelib_lock);
+      CU_ASSERT (ddsrt_avl_is_empty (&gv->typelib));
+      CU_ASSERT (ddsrt_avl_is_empty (&gv->typedeps));
+      ddsrt_mutex_unlock (&gv->typelib_lock);
+    }
+  }
+}
+
 CU_Test (ddsc_dynamic_type, abort_construction, .init = dynamic_type_init, .fini = dynamic_type_fini)
 {
   dds_dynamic_type_t empty = { 0 };

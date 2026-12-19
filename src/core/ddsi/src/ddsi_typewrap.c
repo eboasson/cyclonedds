@@ -91,6 +91,15 @@ struct xt_validate_node {
   bool component_depth;
   /* Validated using what is known about it, see xt_validate_summary */
   bool summary;
+  /* State in the search for invalid cycles, see xt_validate_cycles */
+  uint8_t cycle_mark;
+};
+
+/* A type on the path of the search for invalid cycles, and the index of the
+   next of its dependencies to follow */
+struct xt_validate_cycle_frame {
+  struct xt_validate_node *node;
+  uint32_t next;
 };
 
 struct xt_validate_path_entry {
@@ -109,6 +118,11 @@ struct xt_validate_context {
   bool too_deep;
   /* Whether it followed a member of a recursive type */
   bool component_seen;
+  /* Whether it found a cycle, see xt_validate_cycles */
+  bool cycle_seen;
+  /* The path of the search for invalid cycles, which most searches do not
+     exceed; a longer one is allocated as needed */
+  struct xt_validate_cycle_frame cycle_path[XT_VALIDATE_MAX_PATH];
 };
 
 /* Key designations matter only in the topic key, where they identify
@@ -2209,7 +2223,10 @@ static bool xt_validate_cycle_is_valid (const struct xt_validate_context *contex
   assert (node->path_index < depth);
   /* Recursive IDL types must be aggregates, with indirection provided by a
      sequence or map, or an @external/@optional edge. Aliases are transparent here
-     because they count as neither. */
+     because they count as neither. This looks only at the cycle along the
+     path, which xt_validate_cycles completes, but it refuses the cycles
+     along chains of aliases, array elements and base types before the
+     checks of the types on them follow those chains without end. */
   const struct xt_validate_path_entry *from = &context->path[node->path_index];
   const struct xt_validate_path_entry *to = &context->path[depth];
   const bool has_aggregate = to->aggregate != from->aggregate;
@@ -2293,9 +2310,14 @@ static dds_return_t xt_validate_enter (struct ddsi_domaingv *gv, struct xt_valid
   const struct xt_validate_node templ = { .type = t, .in_key = in_key };
   if ((*node = ddsrt_hh_lookup (context->types, &templ)) != NULL)
   {
-    if ((*node)->state == XT_VALIDATE_VALIDATED ||
-        (context->allow_recursive_types && xt_validate_cycle_is_valid (context, *node, indirect_edge, depth)))
+    if ((*node)->state == XT_VALIDATE_VALIDATED)
     {
+      *skip = true;
+      return DDS_RETCODE_OK;
+    }
+    if (context->allow_recursive_types && xt_validate_cycle_is_valid (context, *node, indirect_edge, depth))
+    {
+      context->cycle_seen = true;
       *skip = true;
       return DDS_RETCODE_OK;
     }
@@ -2750,6 +2772,118 @@ static bool xt_validate_dep_at (const struct xt_type *t, uint32_t index, const s
   }
 }
 
+/* The node of T of which the validation followed the dependencies, in or
+   outside the key, or NULL if it used a summary of T or T has no
+   definition. A type has the same dependencies in both. */
+static struct xt_validate_node *xt_validate_cycle_node (const struct xt_validate_context *context, const struct xt_type *t)
+{
+  for (int k = 0; k < 2; k++)
+  {
+    const struct xt_validate_node templ = { .type = t, .in_key = (k == 1) };
+    struct xt_validate_node *node = ddsrt_hh_lookup (context->types, &templ);
+    if (node != NULL && !node->summary)
+      return node;
+  }
+  return NULL;
+}
+
+enum xt_validate_cycle_kind {
+  XT_VALIDATE_CYCLE_CONTAINED,     /* a value contains itself */
+  XT_VALIDATE_CYCLE_NOT_AGGREGATE  /* a type that is not a struct or union is recursive */
+};
+
+/* Whether a cycle of kind KIND can go from T to DEP, given CONTAINED */
+static bool xt_validate_cycle_edge (enum xt_validate_cycle_kind kind, const struct xt_type *t, const struct ddsi_type *dep, bool contained)
+{
+  switch (kind)
+  {
+    case XT_VALIDATE_CYCLE_CONTAINED:
+      return contained;
+    case XT_VALIDATE_CYCLE_NOT_AGGREGATE:
+      return !xt_validate_is_aggregate (t) && !xt_validate_is_aggregate (&dep->xt);
+  }
+  return false;
+}
+
+/* Looks for a cycle of kind KIND through the types of which the validation
+   followed the dependencies, by a depth-first search from each that has
+   not been visited, restricted to the dependencies that such a cycle can
+   follow. A dependency on a type on the path closes one. Each search
+   marks the types it visits with its own values of cycle_mark, so that
+   each type and dependency is looked at once. */
+static dds_return_t xt_validate_cycles_kind (struct ddsi_domaingv *gv, struct xt_validate_context *context, enum xt_validate_cycle_kind kind,
+    struct xt_validate_cycle_frame **path, uint32_t *path_size)
+{
+  const uint8_t on_path = (kind == XT_VALIDATE_CYCLE_CONTAINED) ? 1 : 3, done = (uint8_t) (on_path + 1);
+  struct ddsrt_hh_iter it;
+  for (struct xt_validate_node *start = ddsrt_hh_iter_first (context->types, &it); start; start = ddsrt_hh_iter_next (&it))
+  {
+    if (start->cycle_mark >= on_path || xt_validate_cycle_node (context, start->type) != start ||
+        (kind == XT_VALIDATE_CYCLE_NOT_AGGREGATE && xt_validate_is_aggregate (start->type)))
+      continue;
+    uint32_t n = 0;
+    (*path)[n++] = (struct xt_validate_cycle_frame) { .node = start, .next = 0 };
+    start->cycle_mark = on_path;
+    while (n > 0)
+    {
+      struct xt_validate_cycle_frame * const frame = &(*path)[n - 1];
+      const struct ddsi_type *dep;
+      bool contained;
+      if (!xt_validate_dep_at (frame->node->type, frame->next++, &dep, &contained))
+      {
+        frame->node->cycle_mark = done;
+        n--;
+        continue;
+      }
+      struct xt_validate_node *dep_node;
+      if (dep == NULL || !xt_validate_cycle_edge (kind, frame->node->type, dep, contained) ||
+          (dep_node = xt_validate_cycle_node (context, &dep->xt)) == NULL || dep_node->cycle_mark == done)
+        continue;
+      if (dep_node->cycle_mark == on_path)
+      {
+        GVTRACE ("type " PTYPEIDFMT " %s: invalid recursive type, %s\n", PTYPEID (dep->xt.id.x), xt_typeid_gen_type_name (&dep->xt),
+                 (kind == XT_VALIDATE_CYCLE_CONTAINED) ? "it contains itself" : "a cycle through it has no struct or union");
+        return DDS_RETCODE_BAD_PARAMETER;
+      }
+      if (n == *path_size)
+      {
+        /* Bounded by the number of types */
+        const uint32_t size = 2 * *path_size;
+        struct xt_validate_cycle_frame *p = ddsrt_malloc_s ((size_t) size * sizeof (*p));
+        if (p == NULL)
+          return DDS_RETCODE_OUT_OF_RESOURCES;
+        memcpy (p, *path, (size_t) n * sizeof (*p));
+        if (*path != context->cycle_path)
+          ddsrt_free (*path);
+        *path = p;
+        *path_size = size;
+      }
+      (*path)[n++] = (struct xt_validate_cycle_frame) { .node = dep_node, .next = 0 };
+      dep_node->cycle_mark = on_path;
+    }
+  }
+  return DDS_RETCODE_OK;
+}
+
+/* A recursive IDL type must be an aggregate, with indirection provided by
+   a sequence or map, or an @external/@optional member. That is, every
+   cycle of types must have a struct or union, and a dependency that a value
+   need not contain, else it is of infinite size or not an aggregate. The
+   validation enters each type once, and a cycle need not be on the path by
+   which it entered its types, so that it checks the cycles once it knows
+   all types, if it found any. Aliases count as neither. */
+static dds_return_t xt_validate_cycles (struct ddsi_domaingv *gv, struct xt_validate_context *context)
+{
+  struct xt_validate_cycle_frame *path = context->cycle_path;
+  uint32_t path_size = (uint32_t) (sizeof (context->cycle_path) / sizeof (context->cycle_path[0]));
+  dds_return_t ret;
+  if ((ret = xt_validate_cycles_kind (gv, context, XT_VALIDATE_CYCLE_CONTAINED, &path, &path_size)) == DDS_RETCODE_OK)
+    ret = xt_validate_cycles_kind (gv, context, XT_VALIDATE_CYCLE_NOT_AGGREGATE, &path, &path_size);
+  if (path != context->cycle_path)
+    ddsrt_free (path);
+  return ret;
+}
+
 /* Clears key_valid of the nodes in a key in CONTEXT that contain one in a
    key that is not to be recorded as valid there, directly or through
    others, using what each type depends on, also the dependencies that the
@@ -2937,7 +3071,18 @@ static dds_return_t xt_validate_top (struct ddsi_domaingv *gv, const struct ddsi
   }
   uint32_t d;
   ret = xt_validate_impl (gv, context, NULL, &type->xt, in_key, XT_VALIDATE_EDGE_TOP, false, 0, &d);
-  xt_validate_record_key_validity (context, ret);
+  bool record = true;
+  if (ret == DDS_RETCODE_OK && context->cycle_seen && !in_key)
+  {
+    /* What matters in the key is not the validity of its cycles, as the
+       validation for resolution checks those. Nothing is recorded if they
+       are not known to be valid: the types on an invalid one become
+       invalid. */
+    ret = xt_validate_cycles (gv, context);
+    record = (ret == DDS_RETCODE_OK);
+  }
+  if (record)
+    xt_validate_record_key_validity (context, ret);
   xt_validate_context_fini (context);
   ddsrt_free (context);
   if (ret == DDS_RETCODE_NOT_ENOUGH_SPACE)
