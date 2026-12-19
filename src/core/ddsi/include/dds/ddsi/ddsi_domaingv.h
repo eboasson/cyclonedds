@@ -333,6 +333,18 @@ struct ddsi_domaingv {
      a cycle, and the source of unique marks */
   uint64_t typelib_suffix_gen;
   uint64_t typelib_suffix_stamp;
+  /* Changes whenever adding a member to a dynamic type under construction
+     may have made a cycle, which invalidates what is known about the
+     dynamic types reaching none (ddsi_type::acyclic_epoch) */
+  uint32_t typelib_acyclic_epoch;
+  /* References released from dynamic types under construction that may
+     reach a cycle, which the next search for unreachable types releases,
+     and the number of types that searches may still look at, which
+     releasing references and adding members raise, and that the next search
+     waits for (see ddsi_dynamic_type_unref) */
+  struct ddsi_type **typelib_unref_pending;
+  uint32_t typelib_unref_n_pending, typelib_unref_max_pending;
+  uint64_t typelib_unref_budget, typelib_unref_budget_needed;
 #endif
 #ifdef DDS_HAS_TOPIC_DISCOVERY
   ddsrt_mutex_t topic_defs_lock;

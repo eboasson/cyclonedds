@@ -72,6 +72,7 @@
 #include "ddsi__proxy_participant.h"
 #include "ddsi__topic.h"
 #include "ddsi__typelib.h"
+#include "dds/ddsi/ddsi_dynamic_type.h"
 #include "ddsi__vendor.h"
 #include "ddsi__sockwaitset.h"
 #include "ddsi__spdp_schedule.h"
@@ -1487,6 +1488,10 @@ int ddsi_init (struct ddsi_domaingv *gv, struct ddsi_psmx_instance_locators *psm
   ddsrt_avl_init (&ddsi_typedeps_treedef, &gv->typedeps);
   ddsrt_avl_init (&ddsi_typedeps_reverse_treedef, &gv->typedeps_reverse);
   gv->typelib_match_updates = NULL;
+  gv->typelib_acyclic_epoch = 1;
+  gv->typelib_unref_pending = NULL;
+  gv->typelib_unref_n_pending = gv->typelib_unref_max_pending = 0;
+  gv->typelib_unref_budget = gv->typelib_unref_budget_needed = 0;
   ddsrt_mutex_init (&gv->typelib_warned_lock);
   gv->typelib_warned = NULL;
   gv->typelib_warned_count = 0;
@@ -2166,6 +2171,8 @@ void ddsi_fini (struct ddsi_domaingv *gv)
   ddsrt_mutex_destroy (&gv->topic_defs_lock);
 #endif /* DDS_HAS_TOPIC_DISCOVERY */
 #ifdef DDS_HAS_TYPELIB
+  /* The types released last that remain unreachable */
+  ddsi_dynamic_type_unref_fini (gv);
 #ifndef NDEBUG
   {
     ddsi_typelib_dump_if_not_empty (gv);

@@ -1016,6 +1016,16 @@ Noteworthy bug fixes:
   match endpoints of other types that are assignable, and
   ``dds_find_topic`` for a remote topic of such a type fails with
   ``DDS_RETCODE_UNSUPPORTED``.
+* Releasing the last handle to a recursive type built with the Dynamic Type
+  API that was never registered frees it, such as a struct containing a
+  sequence of itself. Its types referred to each other, so that they were
+  never freed, nor the registered types they referred to, and deleting the
+  domain failed an assertion in a debug build. For a cycle that is large
+  compared to the work done in building it, as when releasing the handles
+  to a large cycle one by one, it may be a later release that frees it, or
+  deleting the domain, so that the time taken remains linear. After such a
+  cycle, the same holds for small cycles released before the next search,
+  and until then the types they refer to remain in the type library.
 * ``dds_dynamic_type_unref`` accepts a handle that holds no type because
   creating it failed, or because it was obtained from such a handle with
   ``dds_dynamic_type_ref`` or ``dds_dynamic_type_dup``, and does nothing,

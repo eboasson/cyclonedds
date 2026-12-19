@@ -776,6 +776,18 @@ DDS_EXPORT dds_dynamic_type_t dds_dynamic_type_ref (dds_dynamic_type_t *type);
  * an error state, including one that holds no type because creating it
  * failed; releasing that one does nothing.
  *
+ * Releasing the last handle to a type frees it, also if it is a recursive
+ * type that was never registered, of which the types refer to each other.
+ * Finding that such types are no longer used takes time proportional to
+ * their number. To keep releasing handles to the types of a large cycle
+ * one by one from taking quadratic time, releasing a handle to a type that
+ * may be part of a cycle searches only once the releases and the members
+ * added since the previous search pay for it. Until then the types remain,
+ * with the references they hold to other types, also registered ones, so
+ * that it may be a later release that frees them, or else deleting the
+ * domain. After a search that found too many types, this also holds for
+ * small cycles released before the next search.
+ *
  * @param type The Dynamic Type to dereference.
  *
  * @return dds_return_t Return code.

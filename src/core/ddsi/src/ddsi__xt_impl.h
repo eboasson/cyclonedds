@@ -337,6 +337,7 @@ struct ddsi_type {
   struct ddsi_type *replacement;              /* canonical type replacing this dynamic construction record */
   bool freeing;                               /* set while finalizing, so recursive back-edges can be ignored */
   struct ddsi_type *free_next;                /* next in the gv's list of types to finalize or free */
+  uint32_t acyclic_epoch;                     /* dynamic type under construction: reaches no cycle of such types if equal to gv->typelib_acyclic_epoch */
   ddsi_seqno_t request_seqno;                        /* sequence number of the last type lookup request message */
   struct ddsi_type_proxy_guid_list proxy_guids; /* administration for proxy endpoints (not proxy topics) that are using this type */
   uint32_t refc;                                /* refcount for this record */

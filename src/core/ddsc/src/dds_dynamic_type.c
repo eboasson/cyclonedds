@@ -599,7 +599,7 @@ dds_return_t dds_dynamic_type_unref (dds_dynamic_type_t *type)
      was obtained from one that did), releasing it then is a no-op */
   struct ddsi_type *tc = get_dtype_complete (type), *tm = get_dtype_minimal (type);
   if (tc != NULL)
-    ddsi_type_unref (ddsi_type_get_gv (tc), tc);
+    (void) ddsi_dynamic_type_unref (tc);
   if (tm != NULL)
     ddsi_type_unref (ddsi_type_get_gv (tm), tm);
   return DDS_RETCODE_OK;

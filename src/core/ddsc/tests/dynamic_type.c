@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include "CUnit/Theory.h"
 #include "dds/dds.h"
+#include "dds/ddsrt/atomics.h"
 #include "dds/ddsrt/heap.h"
 #include "dds/ddsrt/md5.h"
 #include "dds/ddsrt/threads.h"
@@ -1859,6 +1860,404 @@ CU_Test (ddsc_dynamic_type, unref_error_state, .init = dynamic_type_init, .fini 
   CU_ASSERT_EQ (t.ret, DDS_RETCODE_BAD_PARAMETER);
   CU_ASSERT_NEQ (t.x[0], NULL);
   CU_ASSERT_EQ (dds_dynamic_type_unref (&t), DDS_RETCODE_OK);
+}
+
+/* A registered struct for the unregistered graphs below to refer to, so
+   that the type library shows whether they released it */
+static dds_dynamic_type_t unref_graph_existing (dds_typeinfo_t **type_info)
+{
+  dds_dynamic_type_t e = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "UnrefExisting" });
+  CU_ASSERT_EQ_FATAL (e.ret, DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&e, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_UINT32, "v")), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_register (&e, type_info), DDS_RETCODE_OK);
+  return e;
+}
+
+/* struct name { sequence<name> n; UnrefExisting e; }, returning the struct,
+   and in *seq a handle to the sequence if SEQ is not null */
+static dds_dynamic_type_t unref_graph_ring (const char *name, dds_dynamic_type_t *existing, dds_dynamic_type_t *seq)
+{
+  dds_dynamic_type_t r = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = name });
+  CU_ASSERT_EQ_FATAL (r.ret, DDS_RETCODE_OK);
+  dds_dynamic_type_t q = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_SEQUENCE, .name = "UnrefSeq", .element_type = DDS_DYNAMIC_TYPE_SPEC (dds_dynamic_type_ref (&r)) });
+  CU_ASSERT_EQ_FATAL (q.ret, DDS_RETCODE_OK);
+  if (seq)
+    *seq = dds_dynamic_type_ref (&q);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&r, DDS_DYNAMIC_MEMBER (q, "n")), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&r, DDS_DYNAMIC_MEMBER (dds_dynamic_type_ref (existing), "e")), DDS_RETCODE_OK);
+  return r;
+}
+
+static uint32_t unref_graph_refc (const dds_typeinfo_t *type_info)
+{
+  struct ddsi_domaingv *gv = get_domaingv (participant);
+  struct ddsi_type *t = ddsi_type_lookup (gv, ddsi_typeinfo_complete_typeid (type_info));
+  if (t == NULL)
+    return 0;
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  uint32_t refc = t->refc;
+  ddsrt_mutex_unlock (&gv->typelib_lock);
+  return refc;
+}
+
+/* Releasing the last handle to a recursive type that was never registered
+   frees it, though its types refer to each other */
+CU_Test (ddsc_dynamic_type, unref_unregistered_cycle, .init = dynamic_type_init, .fini = dynamic_type_fini)
+{
+  dds_typeinfo_t *type_info;
+  dds_dynamic_type_t e = unref_graph_existing (&type_info);
+  const uint32_t refc0 = unref_graph_refc (type_info);
+  CU_ASSERT_NEQ_FATAL (refc0, 0);
+
+  dds_dynamic_type_t r = unref_graph_ring ("UnrefRing", &e, NULL);
+  CU_ASSERT_EQ (unref_graph_refc (type_info), refc0 + 1);
+  CU_ASSERT_EQ (dds_dynamic_type_unref (&r), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (unref_graph_refc (type_info), refc0);
+
+  /* Also through a type containing it, of which the handle is the last one
+     to the whole graph */
+  dds_dynamic_type_t w = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "UnrefWrapper" });
+  CU_ASSERT_EQ_FATAL (w.ret, DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&w, DDS_DYNAMIC_MEMBER (unref_graph_ring ("UnrefRing", &e, NULL), "r")), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (unref_graph_refc (type_info), refc0 + 1);
+  CU_ASSERT_EQ (dds_dynamic_type_unref (&w), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (unref_graph_refc (type_info), refc0);
+
+  /* And with a type that failed to construct */
+  r = unref_graph_ring ("UnrefRing", &e, NULL);
+  CU_ASSERT_EQ (dds_dynamic_type_add_member (&r, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_UINT32, "n")), DDS_RETCODE_BAD_PARAMETER);
+  CU_ASSERT_EQ (dds_dynamic_type_unref (&r), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (unref_graph_refc (type_info), refc0);
+
+  CU_ASSERT_EQ (dds_dynamic_type_unref (&e), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (unref_graph_refc (type_info), 0);
+  dds_free_typeinfo (type_info);
+}
+
+/* A cycle that a handle still refers to, directly or through other types,
+   remains, and can still be registered */
+CU_Test (ddsc_dynamic_type, unref_unregistered_cycle_held, .init = dynamic_type_init, .fini = dynamic_type_fini)
+{
+  dds_typeinfo_t *type_info, *type_info_r;
+  dds_dynamic_type_t e = unref_graph_existing (&type_info);
+  const uint32_t refc0 = unref_graph_refc (type_info);
+
+  /* The sequence in the cycle: releasing the struct keeps both, releasing
+     the sequence then frees both */
+  dds_dynamic_type_t q;
+  dds_dynamic_type_t r = unref_graph_ring ("UnrefRing", &e, &q);
+  CU_ASSERT_EQ (dds_dynamic_type_unref (&r), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (unref_graph_refc (type_info), refc0 + 1);
+  CU_ASSERT_EQ (((struct ddsi_type *) q.x[0])->state, DDSI_TYPE_CONSTRUCTING);
+  CU_ASSERT_EQ (dds_dynamic_type_unref (&q), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (unref_graph_refc (type_info), refc0);
+
+  /* A struct outside the cycle that the cycle refers to: releasing the
+     cycle keeps it intact */
+  dds_dynamic_type_t x = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "UnrefKept" });
+  CU_ASSERT_EQ_FATAL (x.ret, DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&x, DDS_DYNAMIC_MEMBER (dds_dynamic_type_ref (&e), "e")), DDS_RETCODE_OK);
+  r = unref_graph_ring ("UnrefRing", &e, NULL);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&r, DDS_DYNAMIC_MEMBER (dds_dynamic_type_ref (&x), "x")), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (unref_graph_refc (type_info), refc0 + 2);
+  CU_ASSERT_EQ (dds_dynamic_type_unref (&r), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (unref_graph_refc (type_info), refc0 + 1);
+  CU_ASSERT_EQ (((struct ddsi_type *) x.x[0])->refc, 1);
+  CU_ASSERT_EQ (((struct ddsi_type *) x.x[0])->state, DDSI_TYPE_CONSTRUCTING);
+  CU_ASSERT_EQ (((struct ddsi_type *) x.x[0])->xt._u.structure.members.length, 1);
+  CU_ASSERT_EQ (dds_dynamic_type_unref (&x), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (unref_graph_refc (type_info), refc0);
+
+  /* The struct, through a type containing it: registering after releasing
+     the handle to the cycle itself works */
+  dds_dynamic_type_t w = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "UnrefWrapper" });
+  CU_ASSERT_EQ_FATAL (w.ret, DDS_RETCODE_OK);
+  r = unref_graph_ring ("UnrefRing", &e, NULL);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&w, DDS_DYNAMIC_MEMBER (dds_dynamic_type_ref (&r), "r")), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (dds_dynamic_type_unref (&r), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (unref_graph_refc (type_info), refc0 + 1);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_register (&w, &type_info_r), DDS_RETCODE_OK);
+  dds_topic_descriptor_t *desc;
+  CU_ASSERT_EQ_FATAL (dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, participant, type_info_r, 0, &desc), DDS_RETCODE_OK);
+  dds_delete_topic_descriptor (desc);
+  CU_ASSERT_EQ (dds_dynamic_type_unref (&w), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (unref_graph_refc (type_info_r), 0);
+  dds_free_typeinfo (type_info_r);
+
+  CU_ASSERT_EQ (unref_graph_refc (type_info), refc0);
+  CU_ASSERT_EQ (dds_dynamic_type_unref (&e), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (unref_graph_refc (type_info), 0);
+  dds_free_typeinfo (type_info);
+}
+
+/* Types found to reach no cycle when releasing a handle are not searched
+   again, until adding a member may have made them reach one */
+CU_Test (ddsc_dynamic_type, unref_unregistered_cycle_later, .init = dynamic_type_init, .fini = dynamic_type_fini)
+{
+  dds_typeinfo_t *type_info;
+  dds_dynamic_type_t e = unref_graph_existing (&type_info);
+  const uint32_t refc0 = unref_graph_refc (type_info);
+
+  /* struct P { M m; }; struct M { A a; }; struct A { uint32 v; }, releasing
+     the handles to A and M while P refers to them */
+  dds_dynamic_type_t a = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "UnrefA" });
+  CU_ASSERT_EQ_FATAL (a.ret, DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&a, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_UINT32, "v")), DDS_RETCODE_OK);
+  dds_dynamic_type_t m = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "UnrefM" });
+  CU_ASSERT_EQ_FATAL (m.ret, DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&m, DDS_DYNAMIC_MEMBER (dds_dynamic_type_ref (&a), "a")), DDS_RETCODE_OK);
+  dds_dynamic_type_t a2 = dds_dynamic_type_ref (&a);
+  CU_ASSERT_EQ (dds_dynamic_type_unref (&a), DDS_RETCODE_OK);
+  dds_dynamic_type_t p = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "UnrefP" });
+  CU_ASSERT_EQ_FATAL (p.ret, DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&p, DDS_DYNAMIC_MEMBER (dds_dynamic_type_ref (&m), "m")), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (dds_dynamic_type_unref (&m), DDS_RETCODE_OK);
+
+  /* A then gets a member leading to a cycle: M and P now reach one */
+  dds_dynamic_type_t r = unref_graph_ring ("UnrefRing", &e, NULL);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&a2, DDS_DYNAMIC_MEMBER (r, "r")), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (dds_dynamic_type_unref (&a2), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (unref_graph_refc (type_info), refc0 + 1);
+  CU_ASSERT_EQ (dds_dynamic_type_unref (&p), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (unref_graph_refc (type_info), refc0);
+
+  /* Or a cycle through it: struct A { sequence<P> s; } */
+  a = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "UnrefA" });
+  CU_ASSERT_EQ_FATAL (a.ret, DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&a, DDS_DYNAMIC_MEMBER (dds_dynamic_type_ref (&e), "e")), DDS_RETCODE_OK);
+  p = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "UnrefP" });
+  CU_ASSERT_EQ_FATAL (p.ret, DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&p, DDS_DYNAMIC_MEMBER (dds_dynamic_type_ref (&a), "a")), DDS_RETCODE_OK);
+  a2 = dds_dynamic_type_ref (&a);
+  CU_ASSERT_EQ (dds_dynamic_type_unref (&a), DDS_RETCODE_OK);
+  dds_dynamic_type_t s = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_SEQUENCE, .name = "UnrefSeqP", .element_type = DDS_DYNAMIC_TYPE_SPEC (dds_dynamic_type_ref (&p)) });
+  CU_ASSERT_EQ_FATAL (s.ret, DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&a2, DDS_DYNAMIC_MEMBER (s, "s")), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (dds_dynamic_type_unref (&p), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (unref_graph_refc (type_info), refc0 + 1);
+  CU_ASSERT_EQ (dds_dynamic_type_unref (&a2), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (unref_graph_refc (type_info), refc0);
+
+  CU_ASSERT_EQ (dds_dynamic_type_unref (&e), DDS_RETCODE_OK);
+  dds_free_typeinfo (type_info);
+}
+
+/* A search for types to free after releasing a recursive type costs time
+   in the dependencies it looks at, not only in the types: releasing many
+   small recursive types R { S s; sequence<R> q; } that refer to a wide
+   recursive type S { sequence<S> q; int32 m0; ... } under construction
+   looks at all members of S each time, and so is charged for them. The
+   searches are then deferred until enough work has been done to pay for
+   them, rather than taking time quadratic in the number of operations. */
+CU_Test (ddsc_dynamic_type, unref_search_charges_dependencies, .init = dynamic_type_init, .fini = dynamic_type_fini)
+{
+  enum { WIDTH = 4000, K = 4000 };
+  struct ddsi_domaingv *gv = get_domaingv (participant);
+  dds_dynamic_type_t s = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "UnrefWideS" });
+  CU_ASSERT_EQ_FATAL (s.ret, DDS_RETCODE_OK);
+  dds_dynamic_type_t qs = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_SEQUENCE, .name = "UnrefWideQS", .element_type = DDS_DYNAMIC_TYPE_SPEC (dds_dynamic_type_ref (&s)) });
+  CU_ASSERT_EQ_FATAL (qs.ret, DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&s, DDS_DYNAMIC_MEMBER (qs, "q")), DDS_RETCODE_OK);
+  for (uint32_t i = 0; i < WIDTH; i++)
+  {
+    char name[32];
+    (void) snprintf (name, sizeof (name), "m%"PRIu32, i);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&s, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_INT32, name)), DDS_RETCODE_OK);
+  }
+  uint32_t deferred = 0;
+  const dds_time_t t0 = dds_time ();
+  for (uint32_t k = 0; k < K; k++)
+  {
+    dds_dynamic_type_t r = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "UnrefWideR" });
+    CU_ASSERT_EQ_FATAL (r.ret, DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&r, DDS_DYNAMIC_MEMBER (dds_dynamic_type_ref (&s), "s")), DDS_RETCODE_OK);
+    dds_dynamic_type_t q = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_SEQUENCE, .name = "UnrefWideQ", .element_type = DDS_DYNAMIC_TYPE_SPEC (dds_dynamic_type_ref (&r)) });
+    CU_ASSERT_EQ_FATAL (q.ret, DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&r, DDS_DYNAMIC_MEMBER (dds_dynamic_type_ref (&q), "q")), DDS_RETCODE_OK);
+    CU_ASSERT_EQ (dds_dynamic_type_unref (&q), DDS_RETCODE_OK);
+    CU_ASSERT_EQ (dds_dynamic_type_unref (&r), DDS_RETCODE_OK);
+    ddsrt_mutex_lock (&gv->typelib_lock);
+    if (gv->typelib_unref_n_pending > 0)
+      deferred++;
+    ddsrt_mutex_unlock (&gv->typelib_lock);
+  }
+  const dds_time_t t1 = dds_time ();
+  tprintf ("%d releases with width %d: %.3f s, %"PRIu32" deferred\n", (int) K, (int) WIDTH, (double) (t1 - t0) / 1e9, deferred);
+  /* A search costs about WIDTH steps, each pair of releases pays for 16 and
+     each member added for 8 */
+  CU_ASSERT_GT (deferred, K / 2);
+  CU_ASSERT_EQ (dds_dynamic_type_unref (&s), DDS_RETCODE_OK);
+}
+
+/* Building a deep type from the bottom up, releasing the handles to the
+   parts once used, takes linear time, and so does releasing it. A search of
+   all types reachable from each would take minutes. */
+CU_Test (ddsc_dynamic_type, unref_deep_chain_parts, .init = dynamic_type_init, .fini = dynamic_type_fini)
+{
+  dds_dynamic_type_t type = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "Deep" });
+  CU_ASSERT_EQ_FATAL (type.ret, DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&type, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_UINT32, "m")), DDS_RETCODE_OK);
+  for (uint32_t i = 0; i < 20000; i++)
+  {
+    dds_dynamic_type_t outer = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "Deep" });
+    CU_ASSERT_EQ_FATAL (outer.ret, DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&outer, DDS_DYNAMIC_MEMBER (dds_dynamic_type_ref (&type), "m")), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_unref (&type), DDS_RETCODE_OK);
+    type = outer;
+  }
+  ddsrt_threadattr_t tattr;
+  ddsrt_threadattr_init (&tattr);
+  tattr.stackSize = 256 * 1024;
+  ddsrt_thread_t tid;
+  CU_ASSERT_EQ_FATAL (ddsrt_thread_create (&tid, "unref", &tattr, unref_dynamic_type_thread, &type), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (ddsrt_thread_join (tid, NULL), DDS_RETCODE_OK);
+}
+
+/* A ring of K structs, struct R<i> { sequence<R<i+1>> n; UnrefExisting e; },
+   releasing the handles to them one by one */
+static void unref_large_ring (dds_dynamic_type_t *existing, uint32_t k)
+{
+  dds_dynamic_type_t *ring = ddsrt_malloc (k * sizeof (*ring));
+  for (uint32_t i = 0; i < k; i++)
+  {
+    char name[32];
+    (void) snprintf (name, sizeof (name), "UnrefLarge%"PRIu32, i);
+    ring[i] = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = name });
+    CU_ASSERT_EQ_FATAL (ring[i].ret, DDS_RETCODE_OK);
+  }
+  for (uint32_t i = 0; i < k; i++)
+  {
+    dds_dynamic_type_t q = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_SEQUENCE, .name = "UnrefLargeSeq", .element_type = DDS_DYNAMIC_TYPE_SPEC (dds_dynamic_type_ref (&ring[(i + 1) % k])) });
+    CU_ASSERT_EQ_FATAL (q.ret, DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&ring[i], DDS_DYNAMIC_MEMBER (q, "n")), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&ring[i], DDS_DYNAMIC_MEMBER (dds_dynamic_type_ref (existing), "e")), DDS_RETCODE_OK);
+  }
+  for (uint32_t i = 1; i <= k; i++)
+    CU_ASSERT_EQ (dds_dynamic_type_unref (&ring[i % k]), DDS_RETCODE_OK);
+  ddsrt_free (ring);
+}
+
+/* Releasing the handles to a large cycle one by one takes linear time, as
+   searching it on each release would take minutes. The cycle is then freed
+   on releasing the last one, or by a search on later releases, or when
+   deleting the domain. */
+CU_Test (ddsc_dynamic_type, unref_large_cycle, .init = dynamic_type_init, .fini = dynamic_type_fini, .timeout = 60)
+{
+  struct ddsi_domaingv *gv = get_domaingv (participant);
+  dds_typeinfo_t *type_info;
+  dds_dynamic_type_t e = unref_graph_existing (&type_info);
+  const uint32_t refc0 = unref_graph_refc (type_info);
+  const uint32_t k = 5000;
+
+  unref_large_ring (&e, k);
+  uint32_t refc = unref_graph_refc (type_info);
+  CU_ASSERT (refc == refc0 || refc == refc0 + k);
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  CU_ASSERT_EQ (refc == refc0, gv->typelib_unref_n_pending == 0);
+  ddsrt_mutex_unlock (&gv->typelib_lock);
+
+  /* releasing small recursive types eventually searches the large one, as
+     the work for that is spread over them */
+  uint32_t iter;
+  for (iter = 0; iter < 10000 && unref_graph_refc (type_info) != refc0; iter++)
+  {
+    dds_dynamic_type_t r = unref_graph_ring ("UnrefRing", &e, NULL);
+    CU_ASSERT_EQ (dds_dynamic_type_unref (&r), DDS_RETCODE_OK);
+  }
+  tprintf ("freed after %"PRIu32" more releases\n", iter);
+  CU_ASSERT_EQ (unref_graph_refc (type_info), refc0);
+
+  /* and deleting the domain frees what remains */
+  unref_large_ring (&e, k);
+  CU_ASSERT_EQ (dds_dynamic_type_unref (&e), DDS_RETCODE_OK);
+  dds_free_typeinfo (type_info);
+}
+
+struct unref_concurrent_arg {
+  dds_dynamic_type_t type;
+  ddsrt_atomic_uint32_t state; /* 0: starting, 1: running, 2: stop */
+  ddsrt_atomic_uint32_t added;
+  uint32_t iterations;
+};
+
+/* Builds and releases struct U { T t; } until told to stop: the release
+   walks T, of which the members change meanwhile */
+static uint32_t unref_concurrent_thread (void *varg)
+{
+  struct unref_concurrent_arg *arg = varg;
+  ddsrt_atomic_st32 (&arg->state, 1);
+  while (ddsrt_atomic_ld32 (&arg->state) == 1)
+  {
+    /* a few releases per member added, so that the other thread does not
+       wait for the lock most of the time */
+    if (arg->iterations > 4 * ddsrt_atomic_ld32 (&arg->added))
+      continue;
+    dds_dynamic_type_t u = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "UnrefConcurrentU" });
+    if (u.ret != DDS_RETCODE_OK)
+      return 1;
+    if (dds_dynamic_type_add_member (&u, DDS_DYNAMIC_MEMBER (dds_dynamic_type_ref (&arg->type), "t")) != DDS_RETCODE_OK)
+      return 1;
+    if (dds_dynamic_type_unref (&u) != DDS_RETCODE_OK)
+      return 1;
+    arg->iterations++;
+  }
+  return 0;
+}
+
+/* Adding members to a recursive type T while another thread releases a
+   type that refers to T: the members of T must not change while that
+   release looks at them */
+static void unref_concurrent_add_member (bool is_union)
+{
+  dds_dynamic_type_t t = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) {
+    .kind = is_union ? DDS_DYNAMIC_UNION : DDS_DYNAMIC_STRUCTURE, .name = "UnrefConcurrentT",
+    .discriminator_type = DDS_DYNAMIC_TYPE_SPEC_PRIM (DDS_DYNAMIC_INT32)
+  });
+  CU_ASSERT_EQ_FATAL (t.ret, DDS_RETCODE_OK);
+  dds_dynamic_type_t q = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_SEQUENCE, .name = "UnrefConcurrentQ", .element_type = DDS_DYNAMIC_TYPE_SPEC (dds_dynamic_type_ref (&t)) });
+  CU_ASSERT_EQ_FATAL (q.ret, DDS_RETCODE_OK);
+  int32_t label0 = 0;
+  if (is_union)
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&t, DDS_DYNAMIC_UNION_MEMBER (q, "q", 1, &label0)), DDS_RETCODE_OK);
+  else
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&t, DDS_DYNAMIC_MEMBER (q, "q")), DDS_RETCODE_OK);
+
+  struct unref_concurrent_arg arg = { .type = dds_dynamic_type_ref (&t), .iterations = 0 };
+  ddsrt_atomic_st32 (&arg.state, 0);
+  ddsrt_atomic_st32 (&arg.added, 0);
+  ddsrt_threadattr_t tattr;
+  ddsrt_threadattr_init (&tattr);
+  ddsrt_thread_t tid;
+  CU_ASSERT_EQ_FATAL (ddsrt_thread_create (&tid, "unref", &tattr, unref_concurrent_thread, &arg), DDS_RETCODE_OK);
+  while (ddsrt_atomic_ld32 (&arg.state) == 0)
+    dds_sleepfor (DDS_MSECS (1));
+  for (int32_t i = 1; i <= 2000; i++)
+  {
+    char name[32];
+    (void) snprintf (name, sizeof (name), "m%"PRId32, i);
+    /* inserting at the start also moves the members already there */
+    const uint32_t index = (i % 2) ? DDS_DYNAMIC_MEMBER_INDEX_START : DDS_DYNAMIC_MEMBER_INDEX_END;
+    dds_return_t ret;
+    if (is_union)
+      ret = dds_dynamic_type_add_member (&t, DDS_DYNAMIC_UNION_MEMBER_ (DDS_DYNAMIC_TYPE_SPEC_PRIM (DDS_DYNAMIC_INT32), name, DDS_DYNAMIC_MEMBER_ID_INVALID, index, 1, &i, false));
+    else
+      ret = dds_dynamic_type_add_member (&t, DDS_DYNAMIC_MEMBER_ (DDS_DYNAMIC_TYPE_SPEC_PRIM (DDS_DYNAMIC_INT32), name, DDS_DYNAMIC_MEMBER_ID_INVALID, index));
+    CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+    ddsrt_atomic_inc32 (&arg.added);
+  }
+  ddsrt_atomic_st32 (&arg.state, 2);
+  uint32_t result;
+  CU_ASSERT_EQ (ddsrt_thread_join (tid, &result), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (result, 0);
+  tprintf ("%s: %"PRIu32" releases while adding members\n", is_union ? "union" : "struct", arg.iterations);
+  CU_ASSERT_EQ (dds_dynamic_type_unref (&arg.type), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (dds_dynamic_type_unref (&t), DDS_RETCODE_OK);
+}
+
+CU_Test (ddsc_dynamic_type, unref_concurrent_add_member, .init = dynamic_type_init, .fini = dynamic_type_fini, .timeout = 60)
+{
+  unref_concurrent_add_member (false);
+  unref_concurrent_add_member (true);
 }
 
 CU_Test (ddsc_dynamic_type, recursive_struct_disabled, .init = dynamic_type_no_recursive_init, .fini = dynamic_type_fini)

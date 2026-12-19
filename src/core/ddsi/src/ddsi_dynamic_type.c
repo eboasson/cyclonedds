@@ -454,6 +454,387 @@ dds_return_t ddsi_dynamic_type_abort (struct ddsi_type *type)
   return ret;
 }
 
+/* Releasing a reference to a type under construction, of which the
+   dependencies hold construction references. A recursive type makes them
+   form a cycle, as in a struct containing a sequence of itself, so that
+   their reference counts never drop to 0 once the application has released
+   its handles. Registering a graph turns the references within each
+   strongly connected component into a single one for the component, but an
+   application may also release a graph without registering it.
+
+   Types that may become unreachable by releasing references are the
+   unidentified ones reachable from the types released: they are not in the
+   type library, only construction references and handles refer to them,
+   and only those released change. Subtracting from the reference count of
+   each the references held by the others, and those being released, leaves
+   the references from outside: handles, and types that are not part of it.
+   Those with any are reachable, as is everything reachable from them; what
+   remains is not and is torn down as dds_dynamic_type_abort does.
+
+   Only cycles need this, the reference counts take care of the others.
+   Types without dependencies under construction, and those known to reach
+   no cycle, are therefore left out, so that building a type from the bottom
+   up while releasing the handles to its parts takes linear time. Types are
+   known to reach no cycle when the graph searched has none, until a member
+   is added that may close one (see dynamic_type_note_member_locked).
+
+   A search costs time linear in the size of the graph, counting the types
+   and their dependencies, also those it does not follow, also when it finds
+   that everything remains reachable, as when releasing one by one the
+   handles to the types of a large cycle. The released references are
+   therefore kept until a search costs no more than a constant number of
+   steps per release and per member added since the previous one, and it
+   then handles all of them. Only a release searches: adding a member
+   only adds to the budget. A search that finds the graph too large gives
+   up, and the next one waits until the budget is twice as large. Types
+   then remain until later releases, or until the domain is deleted, but
+   the time taken stays linear in the number of operations. Meanwhile the
+   types released, also of small graphs, wait as well, and so do the
+   references they hold, also to types in the type library. For graphs
+   that are small compared to the work done in building them, which is the
+   usual case, and if no search gave up since, the search happens on
+   releasing the reference.
+
+   If memory runs out, it falls back to only releasing the references. */
+#define DYNAMIC_TYPE_UNREF_BUDGET_STEP 8u
+
+struct dynamic_type_unref_node {
+  struct ddsi_type *type;
+  uint32_t ext;     /* references from outside the graph */
+  uint32_t indeg;   /* references from inside the graph, while sorting */
+  bool reachable;
+};
+
+enum dynamic_type_unref_graph_result {
+  DTUG_OK,
+  DTUG_TOO_LARGE,
+  DTUG_NO_MEMORY
+};
+
+static bool dynamic_type_has_abortable_dep (const struct ddsi_type *type)
+{
+  bool more = true;
+  for (uint32_t d = 0; more; d++)
+    if (dynamic_type_abortable (dynamic_type_dep (type, d, &more)))
+      return true;
+  return false;
+}
+
+/* Whether TYPE is known to reach no cycle */
+static bool dynamic_type_known_acyclic (const struct ddsi_type *type)
+{
+  return type->acyclic_epoch == type->gv->typelib_acyclic_epoch;
+}
+
+/* Whether DEP is part of the graph searched, adding the dependencies of
+   DEP it looked at to *STEPS */
+static bool dynamic_type_unref_follow (const struct ddsi_type *dep, uint64_t *steps)
+{
+  if (!dynamic_type_abortable (dep) || dynamic_type_known_acyclic (dep))
+    return false;
+  bool more = true;
+  for (uint32_t d = 0; more; d++)
+  {
+    (*steps)++;
+    if (dynamic_type_abortable (dynamic_type_dep (dep, d, &more)))
+      return true;
+  }
+  return false;
+}
+
+static int dynamic_type_unref_node_cmp (const void *va, const void *vb)
+{
+  const struct dynamic_type_unref_node *a = va, *b = vb;
+  return (a->type > b->type) - (a->type < b->type);
+}
+
+static struct dynamic_type_unref_node *dynamic_type_unref_node_find (struct dynamic_type_unref_node *nodes, uint32_t n, const struct ddsi_type *type)
+{
+  const struct dynamic_type_unref_node templ = { .type = (struct ddsi_type *) type };
+  return bsearch (&templ, nodes, n, sizeof (*nodes), dynamic_type_unref_node_cmp);
+}
+
+/* The graph searched from the N_START types in START, sorted by address,
+   unless finding it takes more than LIMIT steps or memory runs out; *N_STEPS
+   is set to the number of steps it took. A step is looking at a type or at
+   a dependency of one, also one that is not followed, as the search and
+   the passes over the graph after it take time linear in that number. */
+static enum dynamic_type_unref_graph_result dynamic_type_unref_graph_locked (struct ddsi_type * const *start, uint32_t n_start, uint64_t limit, struct dynamic_type_unref_node **nodes, uint32_t *n_nodes, uint64_t *n_steps)
+{
+  struct ddsrt_hh *visited = ddsi_type_visit_new ();
+  struct dynamic_type_unref_node *ns = ddsrt_malloc_s (n_start * sizeof (*ns));
+  uint32_t n = 0, max = n_start;
+  uint64_t steps = 0;
+  enum dynamic_type_unref_graph_result res = (visited != NULL && ns != NULL) ? DTUG_OK : DTUG_NO_MEMORY;
+  for (uint32_t i = 0; res == DTUG_OK && i < n_start; i++)
+  {
+    steps++;
+    if (ddsi_type_visit_seen (visited, start[i]))
+      continue;
+    ns[n++] = (struct dynamic_type_unref_node) { .type = start[i], .ext = start[i]->refc };
+  }
+  for (uint32_t i = 0; res == DTUG_OK && i < n; i++)
+  {
+    bool more = true;
+    for (uint32_t d = 0; more; d++)
+    {
+      struct ddsi_type *dep = dynamic_type_dep (ns[i].type, d, &more);
+      /* Whether a type is followed does not change during the search, so
+         it is looked at only the first time */
+      if (++steps > limit)
+      {
+        res = DTUG_TOO_LARGE;
+        break;
+      }
+      if (dep == NULL || ddsi_type_visit_seen (visited, dep) || !dynamic_type_unref_follow (dep, &steps))
+        continue;
+      if (n == max)
+      {
+        struct dynamic_type_unref_node *nns = ddsrt_realloc_s (ns, 2 * max * sizeof (*ns));
+        if (nns == NULL)
+        {
+          res = DTUG_NO_MEMORY;
+          break;
+        }
+        ns = nns;
+        max *= 2;
+      }
+      ns[n++] = (struct dynamic_type_unref_node) { .type = dep, .ext = dep->refc };
+    }
+  }
+  if (visited)
+    ddsi_type_visit_free (visited);
+  *n_steps = steps;
+  if (res != DTUG_OK)
+  {
+    ddsrt_free (ns);
+    return res;
+  }
+  qsort (ns, n, sizeof (*ns), dynamic_type_unref_node_cmp);
+  for (uint32_t i = 0; i < n; i++)
+  {
+    bool more = true;
+    for (uint32_t d = 0; more; d++)
+    {
+      const struct ddsi_type *dep = dynamic_type_dep (ns[i].type, d, &more);
+      struct dynamic_type_unref_node *dn;
+      if (dep != NULL && (dn = dynamic_type_unref_node_find (ns, n, dep)) != NULL)
+      {
+        assert (dn->ext > 0);
+        dn->ext--;
+        dn->indeg++;
+      }
+    }
+  }
+  *nodes = ns;
+  *n_nodes = n;
+  return DTUG_OK;
+}
+
+/* Whether the graph has no cycle, by removing the types no other type in it
+   refers to until none is left */
+static bool dynamic_type_unref_graph_acyclic (struct dynamic_type_unref_node *ns, uint32_t n, uint32_t *stack)
+{
+  uint32_t n_stack = 0, n_done = 0;
+  for (uint32_t i = 0; i < n; i++)
+    if (ns[i].indeg == 0)
+      stack[n_stack++] = i;
+  while (n_stack > 0)
+  {
+    const struct ddsi_type *t = ns[stack[--n_stack]].type;
+    n_done++;
+    bool more = true;
+    for (uint32_t d = 0; more; d++)
+    {
+      const struct ddsi_type *dep = dynamic_type_dep (t, d, &more);
+      struct dynamic_type_unref_node *dn;
+      if (dep != NULL && (dn = dynamic_type_unref_node_find (ns, n, dep)) != NULL && --dn->indeg == 0)
+        stack[n_stack++] = (uint32_t) (dn - ns);
+    }
+  }
+  return n_done == n;
+}
+
+/* Marks the types in the graph reachable from those with references from
+   outside */
+static void dynamic_type_unref_graph_mark (struct dynamic_type_unref_node *ns, uint32_t n, uint32_t *stack)
+{
+  uint32_t n_stack = 0;
+  for (uint32_t i = 0; i < n; i++)
+  {
+    if (ns[i].ext > 0)
+    {
+      ns[i].reachable = true;
+      stack[n_stack++] = i;
+    }
+  }
+  while (n_stack > 0)
+  {
+    const struct ddsi_type *t = ns[stack[--n_stack]].type;
+    bool more = true;
+    for (uint32_t d = 0; more; d++)
+    {
+      const struct ddsi_type *dep = dynamic_type_dep (t, d, &more);
+      struct dynamic_type_unref_node *dn;
+      if (dep != NULL && (dn = dynamic_type_unref_node_find (ns, n, dep)) != NULL && !dn->reachable)
+      {
+        dn->reachable = true;
+        stack[n_stack++] = (uint32_t) (dn - ns);
+      }
+    }
+  }
+}
+
+static void dynamic_type_unref_drop_pending_locked (struct ddsi_domaingv *gv)
+{
+  for (uint32_t i = 0; i < gv->typelib_unref_n_pending; i++)
+    ddsi_type_unref_locked (gv, gv->typelib_unref_pending[i]);
+  gv->typelib_unref_n_pending = 0;
+}
+
+/* Releases the pending references, freeing the types that become
+   unreachable, if the graph has at most LIMIT types */
+static void dynamic_type_unref_search_locked (struct ddsi_domaingv *gv, uint64_t limit)
+{
+  /* Types registered since have the reference counts of the type library */
+  uint32_t n_pending = 0;
+  for (uint32_t i = 0; i < gv->typelib_unref_n_pending; i++)
+  {
+    struct ddsi_type *t = gv->typelib_unref_pending[i];
+    if (dynamic_type_abortable (t))
+      gv->typelib_unref_pending[n_pending++] = t;
+    else
+      ddsi_type_unref_locked (gv, t);
+  }
+  gv->typelib_unref_n_pending = n_pending;
+  if (n_pending == 0)
+    return;
+
+  struct dynamic_type_unref_node *ns = NULL;
+  uint32_t n, *stack = NULL;
+  uint64_t n_steps;
+  const enum dynamic_type_unref_graph_result res = dynamic_type_unref_graph_locked (gv->typelib_unref_pending, n_pending, limit, &ns, &n, &n_steps);
+  gv->typelib_unref_budget -= (n_steps < gv->typelib_unref_budget) ? n_steps : gv->typelib_unref_budget;
+  if (res == DTUG_TOO_LARGE)
+  {
+    gv->typelib_unref_budget_needed = 2 * limit;
+    return;
+  }
+  gv->typelib_unref_budget_needed = 0;
+  if (res == DTUG_NO_MEMORY || (stack = ddsrt_malloc_s (n * sizeof (*stack))) == NULL)
+  {
+    ddsrt_free (ns);
+    dynamic_type_unref_drop_pending_locked (gv);
+    return;
+  }
+
+  for (uint32_t i = 0; i < n_pending; i++)
+  {
+    struct dynamic_type_unref_node * const dn = dynamic_type_unref_node_find (ns, n, gv->typelib_unref_pending[i]);
+    assert (dn->ext > 0);
+    dn->ext--;
+  }
+  if (dynamic_type_unref_graph_acyclic (ns, n, stack))
+  {
+    /* Then nothing becomes unreachable that the reference counts don't
+       handle */
+    for (uint32_t i = 0; i < n; i++)
+    {
+      ns[i].type->acyclic_epoch = gv->typelib_acyclic_epoch;
+      ns[i].reachable = true;
+    }
+  }
+  else
+  {
+    dynamic_type_unref_graph_mark (ns, n, stack);
+  }
+  ddsrt_free (stack);
+
+  /* Hold a reference to each unreachable type, so that none disappears while
+     dropping the construction references of the others, including those to
+     the reachable ones */
+  for (uint32_t i = 0; i < n; i++)
+    if (!ns[i].reachable)
+      ddsi_type_ref_locked (gv, NULL, ns[i].type);
+  dynamic_type_unref_drop_pending_locked (gv);
+  for (uint32_t i = 0; i < n; i++)
+  {
+    if (!ns[i].reachable)
+    {
+      ns[i].type->state = DDSI_TYPE_INVALID;
+      ddsi_xt_type_fini_owned (gv, ns[i].type, &ns[i].type->xt, false);
+    }
+  }
+  for (uint32_t i = 0; i < n; i++)
+    if (!ns[i].reachable)
+      ddsi_type_unref_locked (gv, ns[i].type);
+  ddsrt_free (ns);
+}
+
+static void dynamic_type_unref_locked (struct ddsi_type *type)
+{
+  struct ddsi_domaingv *gv = type->gv;
+  if (!dynamic_type_abortable (type) || dynamic_type_known_acyclic (type) || !dynamic_type_has_abortable_dep (type))
+  {
+    ddsi_type_unref_locked (gv, type);
+    return;
+  }
+  if (gv->typelib_unref_n_pending == gv->typelib_unref_max_pending)
+  {
+    const uint32_t max = gv->typelib_unref_max_pending ? 2 * gv->typelib_unref_max_pending : 8;
+    struct ddsi_type **pending = ddsrt_realloc_s (gv->typelib_unref_pending, max * sizeof (*pending));
+    if (pending == NULL)
+    {
+      ddsi_type_unref_locked (gv, type);
+      return;
+    }
+    gv->typelib_unref_pending = pending;
+    gv->typelib_unref_max_pending = max;
+  }
+  gv->typelib_unref_pending[gv->typelib_unref_n_pending++] = type;
+  gv->typelib_unref_budget += DYNAMIC_TYPE_UNREF_BUDGET_STEP;
+  if (gv->typelib_unref_budget >= gv->typelib_unref_budget_needed)
+    dynamic_type_unref_search_locked (gv, gv->typelib_unref_budget);
+}
+
+dds_return_t ddsi_dynamic_type_unref (struct ddsi_type *type)
+{
+  struct ddsi_domaingv *gv = type->gv;
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  dynamic_type_unref_locked (type);
+  ddsrt_mutex_unlock (&gv->typelib_lock);
+  return DDS_RETCODE_OK;
+}
+
+void ddsi_dynamic_type_unref_fini (struct ddsi_domaingv *gv)
+{
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  dynamic_type_unref_search_locked (gv, UINT64_MAX);
+  assert (gv->typelib_unref_n_pending == 0);
+  ddsrt_free (gv->typelib_unref_pending);
+  gv->typelib_unref_pending = NULL;
+  gv->typelib_unref_max_pending = 0;
+  ddsrt_mutex_unlock (&gv->typelib_lock);
+}
+
+/* Called after adding MEMBER to TYPE, which is under construction. It may
+   close a cycle if MEMBER is a type under construction that reaches TYPE.
+   There is then a reference to TYPE from another type besides that of the
+   handle used for adding it, and MEMBER must have dependencies, which may
+   be TYPE itself. Without those, no type reaching no cycle can reach one
+   now, except TYPE. */
+static void dynamic_type_note_member_locked (struct ddsi_type *type, const struct ddsi_type *member)
+{
+  struct ddsi_domaingv *gv = type->gv;
+  type->acyclic_epoch = 0;
+  gv->typelib_unref_budget += DYNAMIC_TYPE_UNREF_BUDGET_STEP;
+  if (type->refc > 1 && dynamic_type_abortable (member) && dynamic_type_has_abortable_dep (member))
+  {
+    if (++gv->typelib_acyclic_epoch == 0)
+      gv->typelib_acyclic_epoch = 1;
+  }
+}
+
 static dds_return_t dynamic_type_register_dep (struct ddsi_type *type, struct ddsi_type **dep_type)
 {
   /* Dynamic construction hands dependency references to the containing type
@@ -1225,10 +1606,16 @@ dds_return_t ddsi_dynamic_type_add_struct_member (struct ddsi_type *type, struct
   if (name_in_use)
     return DDS_RETCODE_BAD_PARAMETER;
 
+  /* Releasing a handle to another type can walk the members of this one,
+     holding typelib_lock: the member array changes only while holding it */
+  ddsrt_mutex_lock (&type->gv->typelib_lock);
   struct xt_struct_member *tmp = ddsrt_realloc (type->xt._u.structure.members.seq,
       (type->xt._u.structure.members.length + 1) * sizeof (*type->xt._u.structure.members.seq));
   if (tmp == NULL)
+  {
+    ddsrt_mutex_unlock (&type->gv->typelib_lock);
     return DDS_RETCODE_OUT_OF_RESOURCES;
+  }
   type->xt._u.structure.members.length++;
   type->xt._u.structure.members.seq = tmp;
 
@@ -1251,6 +1638,8 @@ dds_return_t ddsi_dynamic_type_add_struct_member (struct ddsi_type *type, struct
     m->flags |= DDS_XTypes_IS_KEY;
   (void) ddsrt_strlcpy (m->detail.name, params.name, sizeof (m->detail.name));
   ddsi_xt_get_namehash (m->detail.name_hash, m->detail.name);
+  dynamic_type_note_member_locked (type, m->type);
+  ddsrt_mutex_unlock (&type->gv->typelib_lock);
   return DDS_RETCODE_OK;
 }
 
@@ -1346,11 +1735,15 @@ dds_return_t ddsi_dynamic_type_add_union_member (struct ddsi_type *type, struct 
   if ((ret = dynamic_type_init_union_labels (&label_seq, params.n_labels, params.labels)) != DDS_RETCODE_OK)
     return ret;
 
+  /* Releasing a handle to another type can walk the members of this one,
+     holding typelib_lock: the member array changes only while holding it */
+  ddsrt_mutex_lock (&type->gv->typelib_lock);
   const uint32_t length = type->xt._u.union_type.members.length;
   struct xt_union_member *tmp = ddsrt_realloc (type->xt._u.union_type.members.seq,
       (length + 1) * sizeof (*type->xt._u.union_type.members.seq));
   if (tmp == NULL)
   {
+    ddsrt_mutex_unlock (&type->gv->typelib_lock);
     ddsrt_free (label_seq._buffer);
     return DDS_RETCODE_OUT_OF_RESOURCES;
   }
@@ -1377,6 +1770,8 @@ dds_return_t ddsi_dynamic_type_add_union_member (struct ddsi_type *type, struct 
   if (params.is_default)
     m->flags |= DDS_XTypes_IS_DEFAULT;
   m->label_seq = label_seq;
+  dynamic_type_note_member_locked (type, m->type);
+  ddsrt_mutex_unlock (&type->gv->typelib_lock);
   return DDS_RETCODE_OK;
 }
 
@@ -1825,6 +2220,10 @@ struct ddsi_type *ddsi_dynamic_type_dup (const struct ddsi_type *src)
   assert (src->state == DDSI_TYPE_CONSTRUCTING);
   struct ddsi_type *dst = ddsrt_calloc (1, sizeof (*dst));
   dynamic_type_init (src->gv, dst, src->xt._d, src->xt.kind);
+  /* the copy references the dependencies of SRC, which releasing a handle
+     to another type can free once unreachable */
+  ddsrt_mutex_lock (&src->gv->typelib_lock);
   ddsi_xt_copy (src->gv, &dst->xt, &src->xt);
+  ddsrt_mutex_unlock (&src->gv->typelib_lock);
   return dst;
 }
