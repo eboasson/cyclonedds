@@ -99,7 +99,9 @@ static dds_dynamic_type_t dyntype_from_typespec (struct ddsi_domaingv *gv, dds_d
   return (dds_dynamic_type_t) { .ret = DDS_RETCODE_BAD_PARAMETER };
 }
 
-static bool typespec_valid (dds_dynamic_type_spec_t type_spec, bool allow_unset)
+/* Whether TYPE_SPEC can be used in a type of the domain with GV: a type
+   refers only to types in its own domain */
+static bool typespec_valid (const struct ddsi_domaingv *gv, dds_dynamic_type_spec_t type_spec, bool allow_unset)
 {
   switch (type_spec.kind)
   {
@@ -108,7 +110,8 @@ static bool typespec_valid (dds_dynamic_type_spec_t type_spec, bool allow_unset)
     case DDS_DYNAMIC_TYPE_KIND_PRIMITIVE:
       return type_spec.type.primitive >= DDS_DYNAMIC_BOOLEAN && type_spec.type.primitive <= DDS_DYNAMIC_CHAR16;
     case DDS_DYNAMIC_TYPE_KIND_DEFINITION:
-      return type_spec.type.type.ret == DDS_RETCODE_OK && get_dtype_complete (&type_spec.type.type) != NULL;
+      return type_spec.type.type.ret == DDS_RETCODE_OK && get_dtype_complete (&type_spec.type.type) != NULL &&
+        ddsi_type_get_gv (get_dtype_complete (&type_spec.type.type)) == gv;
   }
   return false;
 }
@@ -220,7 +223,7 @@ dds_dynamic_type_t dds_dynamic_type_create (dds_entity_t entity, dds_dynamic_typ
       type.ret = ddsi_dynamic_type_create_string16 (gv, get_dtype_complete_addr (&type), descriptor.num_bounds ? descriptor.bounds[0] : 0);
       break;
     case DDS_DYNAMIC_ALIAS: {
-      if (!typespec_valid (descriptor.base_type, false) || !typename_valid (descriptor.name))
+      if (!typespec_valid (gv, descriptor.base_type, false) || !typename_valid (descriptor.name))
         goto err_bad_param;
       dds_dynamic_type_t aliased_type = take_typespec (gv, &descriptor.base_type);
       if ((type.ret = aliased_type.ret) == DDS_RETCODE_OK)
@@ -238,7 +241,7 @@ dds_dynamic_type_t dds_dynamic_type_create (dds_entity_t entity, dds_dynamic_typ
       type.ret = ddsi_dynamic_type_create_bitmask (gv, get_dtype_complete_addr (&type), descriptor.name);
       break;
     case DDS_DYNAMIC_ARRAY: {
-      if (!typespec_valid (descriptor.element_type, false) || !typename_valid (descriptor.name) || descriptor.num_bounds == 0 || descriptor.bounds == NULL)
+      if (!typespec_valid (gv, descriptor.element_type, false) || !typename_valid (descriptor.name) || descriptor.num_bounds == 0 || descriptor.bounds == NULL)
         goto err_bad_param;
       for (uint32_t n = 0; n < descriptor.num_bounds; n++)
         if (descriptor.bounds[n] == 0)
@@ -249,7 +252,7 @@ dds_dynamic_type_t dds_dynamic_type_create (dds_entity_t entity, dds_dynamic_typ
       break;
     }
     case DDS_DYNAMIC_SEQUENCE: {
-      if (!typespec_valid (descriptor.element_type, false) || !typename_valid (descriptor.name) || descriptor.num_bounds > 1 || (descriptor.num_bounds == 1 && descriptor.bounds == NULL))
+      if (!typespec_valid (gv, descriptor.element_type, false) || !typename_valid (descriptor.name) || descriptor.num_bounds > 1 || (descriptor.num_bounds == 1 && descriptor.bounds == NULL))
         goto err_bad_param;
       dds_dynamic_type_t element_type = take_typespec (gv, &descriptor.element_type);
       if ((type.ret = element_type.ret) == DDS_RETCODE_OK)
@@ -257,7 +260,7 @@ dds_dynamic_type_t dds_dynamic_type_create (dds_entity_t entity, dds_dynamic_typ
       break;
     }
     case DDS_DYNAMIC_STRUCTURE: {
-      if (!typespec_valid (descriptor.base_type, true) || !typename_valid (descriptor.name))
+      if (!typespec_valid (gv, descriptor.base_type, true) || !typename_valid (descriptor.name))
         goto err_bad_param;
       dds_dynamic_type_t base_type = take_typespec (gv, &descriptor.base_type);
       if ((type.ret = base_type.ret) == DDS_RETCODE_OK)
@@ -265,7 +268,7 @@ dds_dynamic_type_t dds_dynamic_type_create (dds_entity_t entity, dds_dynamic_typ
       break;
     }
     case DDS_DYNAMIC_UNION: {
-      if (!typespec_valid (descriptor.discriminator_type, false) || !union_disc_valid (descriptor.discriminator_type) || !typename_valid (descriptor.name))
+      if (!typespec_valid (gv, descriptor.discriminator_type, false) || !union_disc_valid (descriptor.discriminator_type) || !typename_valid (descriptor.name))
         goto err_bad_param;
       dds_dynamic_type_t discriminator_type = take_typespec (gv, &descriptor.discriminator_type);
       if ((type.ret = discriminator_type.ret) == DDS_RETCODE_OK)
@@ -368,7 +371,7 @@ dds_return_t dds_dynamic_type_add_member (dds_dynamic_type_t *type, dds_dynamic_
       type->ret = dds_dynamic_type_add_bitmask_field (type, member_descriptor.name, DDS_DYNAMIC_BITMASK_POSITION_AUTO);
       break;
     case DDS_DYNAMIC_UNION: {
-      if (!typespec_valid (member_descriptor.type, false) ||
+      if (!typespec_valid (ddsi_type_get_gv (get_dtype_complete (type)), member_descriptor.type, false) ||
         (!member_descriptor.default_label && member_descriptor.num_labels == 0) ||
         (member_descriptor.num_labels > 0 && member_descriptor.labels == NULL))
       {
@@ -390,7 +393,7 @@ dds_return_t dds_dynamic_type_add_member (dds_dynamic_type_t *type, dds_dynamic_
       break;
     }
     case DDS_DYNAMIC_STRUCTURE: {
-      if (!typespec_valid (member_descriptor.type, false))
+      if (!typespec_valid (ddsi_type_get_gv (get_dtype_complete (type)), member_descriptor.type, false))
       {
         type->ret = DDS_RETCODE_BAD_PARAMETER;
         goto err;

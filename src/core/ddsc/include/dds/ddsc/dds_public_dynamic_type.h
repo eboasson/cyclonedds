@@ -340,7 +340,7 @@ typedef struct dds_dynamic_enum_literal_value {
  * In case these properties include a base-type, element-type or discriminator type, the
  * ownership of these types is transferred to the newly created type. If creating the type
  * fails, or the descriptor includes types that the kind of type does not use, these types
- * are released.
+ * are released. These types must be of the same domain as the entity.
  *
  * @param[in] entity A DDS entity (any entity, except the pseudo root entity identified by DDS_CYCLONEDDS_HANDLE). This entity is used to get the type library of the entity's domain, to add the type to.
  * @param[in] descriptor The Dynamic Type descriptor.
@@ -489,6 +489,7 @@ DDS_EXPORT dds_return_t dds_dynamic_type_set_autoid (dds_dynamic_type_t *type, e
  * ownership of the member type and dereferences the member type when it is deleted.
  * It does so also if adding the member fails, and then releases the member type at once,
  * as it does for a member of an enumeration or bitmask type, which has no type.
+ * The member type must be of the same domain as the parent type.
  * (@see dds_dynamic_type_ref for re-using a type)
  *
  * @param[in,out] type The Dynamic type to add the member to.

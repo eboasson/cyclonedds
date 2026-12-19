@@ -3677,3 +3677,77 @@ CU_Test (ddsc_dynamic_type, create_refusal_releases_types, .init = dynamic_type_
   CU_ASSERT_EQ (unref_graph_refc (type_info), 0);
   dds_free_typeinfo (type_info);
 }
+
+/* A type refers only to types of its own domain: a member, element, base
+   or discriminator type of another domain is refused, and released, which
+   leaves its reference count as it was */
+CU_Test (ddsc_dynamic_type, refuse_type_of_other_domain, .init = dynamic_type_init, .fini = dynamic_type_fini)
+{
+  char *config = test_config_from_env (DDS_CONFIG, 0);
+  const dds_entity_t domain1 = dds_create_domain (1, config);
+  ddsrt_free (config);
+  CU_ASSERT_GEQ_FATAL (domain1, 0);
+  const dds_entity_t participant1 = dds_create_participant (1, NULL, NULL);
+  CU_ASSERT_GEQ_FATAL (participant1, 0);
+  struct ddsi_domaingv *gv1 = get_domaingv (participant1);
+  CU_ASSERT_NEQ_FATAL (gv1, get_domaingv (participant));
+
+  dds_dynamic_type_t m = dds_dynamic_type_create (participant1, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "M" });
+  CU_ASSERT_EQ_FATAL (m.ret, DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&m, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_INT32, "x")), DDS_RETCODE_OK);
+  dds_dynamic_type_t e = dds_dynamic_type_create (participant1, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_ENUMERATION, .name = "E" });
+  CU_ASSERT_EQ_FATAL (e.ret, DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_enum_literal (&e, "E0", DDS_DYNAMIC_ENUM_LITERAL_VALUE_AUTO, false), DDS_RETCODE_OK);
+  dds_typeinfo_t *type_info_m, *type_info_e;
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_register (&m, &type_info_m), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_register (&e, &type_info_e), DDS_RETCODE_OK);
+  struct ddsi_type * const mt = (struct ddsi_type *) m.x[0], * const et = (struct ddsi_type *) e.x[0];
+  ddsrt_mutex_lock (&gv1->typelib_lock);
+  const uint32_t mrefc0 = mt->refc, erefc0 = et->refc;
+  ddsrt_mutex_unlock (&gv1->typelib_lock);
+
+  const dds_dynamic_type_descriptor_t descs[] = {
+    { .kind = DDS_DYNAMIC_SEQUENCE, .name = "S", .element_type = DDS_DYNAMIC_TYPE_SPEC (m) },
+    { .kind = DDS_DYNAMIC_ARRAY, .name = "A", .element_type = DDS_DYNAMIC_TYPE_SPEC (m), .num_bounds = 1, .bounds = (const uint32_t[]) { 2 } },
+    { .kind = DDS_DYNAMIC_ALIAS, .name = "L", .base_type = DDS_DYNAMIC_TYPE_SPEC (m) },
+    { .kind = DDS_DYNAMIC_STRUCTURE, .name = "D", .base_type = DDS_DYNAMIC_TYPE_SPEC (m) },
+    { .kind = DDS_DYNAMIC_UNION, .name = "U", .discriminator_type = DDS_DYNAMIC_TYPE_SPEC (e) }
+  };
+  for (size_t i = 0; i < sizeof (descs) / sizeof (descs[0]); i++)
+  {
+    dds_dynamic_type_descriptor_t desc = descs[i];
+    if (desc.element_type.kind == DDS_DYNAMIC_TYPE_KIND_DEFINITION)
+      desc.element_type.type.type = dds_dynamic_type_ref (&m);
+    if (desc.base_type.kind == DDS_DYNAMIC_TYPE_KIND_DEFINITION)
+      desc.base_type.type.type = dds_dynamic_type_ref (&m);
+    if (desc.discriminator_type.kind == DDS_DYNAMIC_TYPE_KIND_DEFINITION)
+      desc.discriminator_type.type.type = dds_dynamic_type_ref (&e);
+    dds_dynamic_type_t t = dds_dynamic_type_create (participant, desc);
+    CU_ASSERT_EQ (t.ret, DDS_RETCODE_BAD_PARAMETER);
+  }
+  dds_dynamic_type_t s = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "T" });
+  CU_ASSERT_EQ_FATAL (s.ret, DDS_RETCODE_OK);
+  CU_ASSERT_EQ (dds_dynamic_type_add_member (&s, DDS_DYNAMIC_MEMBER (dds_dynamic_type_ref (&m), "m")), DDS_RETCODE_BAD_PARAMETER);
+  dds_dynamic_type_t u = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_UNION, .name = "V", .discriminator_type = DDS_DYNAMIC_TYPE_SPEC_PRIM (DDS_DYNAMIC_INT32) });
+  CU_ASSERT_EQ_FATAL (u.ret, DDS_RETCODE_OK);
+  CU_ASSERT_EQ (dds_dynamic_type_add_member (&u, DDS_DYNAMIC_UNION_MEMBER (dds_dynamic_type_ref (&m), "m", 1, ((int32_t[]) { 1 }))), DDS_RETCODE_BAD_PARAMETER);
+  CU_ASSERT_EQ (dds_dynamic_type_unref (&s), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (dds_dynamic_type_unref (&u), DDS_RETCODE_OK);
+
+  ddsrt_mutex_lock (&gv1->typelib_lock);
+  CU_ASSERT_EQ (mt->refc, mrefc0);
+  CU_ASSERT_EQ (et->refc, erefc0);
+  ddsrt_mutex_unlock (&gv1->typelib_lock);
+  dds_free_typeinfo (type_info_m);
+  dds_free_typeinfo (type_info_e);
+  CU_ASSERT_EQ (dds_dynamic_type_unref (&m), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (dds_dynamic_type_unref (&e), DDS_RETCODE_OK);
+  struct ddsi_domaingv *gv0 = get_domaingv (participant);
+  ddsrt_mutex_lock (&gv0->typelib_lock);
+  CU_ASSERT (ddsrt_avl_is_empty (&gv0->typelib));
+  ddsrt_mutex_unlock (&gv0->typelib_lock);
+  ddsrt_mutex_lock (&gv1->typelib_lock);
+  CU_ASSERT (ddsrt_avl_is_empty (&gv1->typelib));
+  ddsrt_mutex_unlock (&gv1->typelib_lock);
+  CU_ASSERT_EQ (dds_delete (domain1), DDS_RETCODE_OK);
+}

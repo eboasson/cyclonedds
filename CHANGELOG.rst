@@ -1076,6 +1076,12 @@ Noteworthy bug fixes:
   type with the Dynamic Type API from a recursive type failed only after
   the types got their identifiers, and left them in the type library, so
   that deleting the domain failed an assertion in a debug build.
+* ``dds_dynamic_type_create`` and ``dds_dynamic_type_add_member`` refuse
+  a base, element, discriminator or member type of another domain with
+  ``DDS_RETCODE_BAD_PARAMETER``, and release it. They accepted it, and
+  registering the type then failed an assertion in a debug build and
+  crashed in a release build, while releasing a recursive type under
+  construction could look at it with the lock of the wrong domain.
 * Descriptor initialization, and so creating a topic, refuses a type of
   which constructing the default value does not end, as for a struct with an
   external member of its own type that is not optional, or a union of which
