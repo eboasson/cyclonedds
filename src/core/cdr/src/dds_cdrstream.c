@@ -293,7 +293,10 @@ DDSRT_STATIC_ASSERT (NORMALIZE_MAX_DEPTH <= NORMALIZE_TYPE_DATA_MAX_DEPTH);
    the normalized data may construct something for each of them, as the
    Python binding does: the length of the sequence is all there is of it on
    the wire. Recovering a key directly from a key hash, which has at most 16
-   bytes, charges the same to a budget of KEYHASH_EMPTY_SEQUENCE_BYTES. */
+   bytes, charges the same to a budget of KEYHASH_EMPTY_SEQUENCE_BYTES.
+   Data also charge what constructing the default values of missing members
+   allocates (normalize_default_storage), if they have a descriptor that
+   records it: type information and type mappings do not. */
 #define SAMPLE_STORAGE_ALLOCATION_COST 16u
 
 /* The storage budget of a sample, a key, or type information or a type
@@ -5560,6 +5563,64 @@ static bool normalize_charge (struct normalize_state const * const st, const uin
   return normalize_charge_n (st, 1, bytes);
 }
 
+/* The bytes that reading allocates in constructing default values, as
+   descriptor initialization recorded them for instruction OP
+   (datafree_record_defaults):
+   - the ADR or JSR of a member: that member and those that follow it in its
+     member list, as for an appendable struct of which the data end there;
+   - a JEQ or JEQ4: that case of a union, as for a case missing from the
+     data;
+   - a PLC: the mutable type, including its base types, as reading
+     constructs the default value of a mutable struct before it reads the
+     members that are in the data.
+   Only data have default values that allocate, a key gets null pointers.
+   This is 0 if storage is not counted or the descriptor has none. */
+ddsrt_nonnull_all
+static uint64_t normalize_default_storage (struct normalize_state const * const st, const uint32_t *op)
+{
+  const struct dds_cdrstream_desc_mid_table *table = st->mid_table;
+  if (st->storage == NULL || st->cdr_kind != CDR_KIND_DATA || table == NULL || table->default_storage == NULL)
+    return 0;
+  return table->default_storage[op - table->op0];
+}
+
+/* Whether constructing the default value of the member with instruction
+   INSN can allocate anything, which saves looking it up for a member of
+   a mutable struct that is in the data */
+static inline bool adr_may_have_default_storage (const uint32_t insn)
+{
+  if (DDS_OP (insn) != DDS_OP_ADR)
+    return true;
+  if (op_type_optional (insn))
+    return false;
+  if (op_type_external (insn))
+    return true;
+  switch (DDS_OP_TYPE (insn))
+  {
+    case DDS_SOP_VAL_STR: case DDS_SOP_VAL_WSTR: case DDS_SOP_VAL_ARR: case DDS_SOP_VAL_UNI: case DDS_SOP_VAL_EXT:
+      return true;
+    default:
+      return false;
+  }
+}
+
+/* The bytes that reading allocates in constructing the default value of
+   the member with instruction OP, which NEXT follows */
+ddsrt_nonnull_all
+static uint64_t normalize_member_default_storage (struct normalize_state const * const st, const uint32_t *op, const uint32_t *next)
+{
+  const uint64_t from_op = normalize_default_storage (st, op), from_next = normalize_default_storage (st, next);
+  return (from_op > from_next) ? from_op - from_next : 0;
+}
+
+/* The bytes that reading allocates in constructing the default value of the
+   type with instructions OPS */
+ddsrt_nonnull_all
+static uint64_t normalize_type_default_storage (struct normalize_state const * const st, const uint32_t *ops)
+{
+  return normalize_default_storage (st, (DDS_OP (*ops) == DDS_OP_DLC) ? ops + 1 : ops);
+}
+
 static enum dds_stream_normalize_result normalize_recursion_error (struct normalize_state const * const st)
 {
 #ifndef NDEBUG
@@ -6748,6 +6809,8 @@ static enum dds_stream_normalize_result normalize_seq_arr_body (struct normalize
           elem_st.tc_failed = &failed;
           res = stream_normalize_data_impl (&elem_st, off, &jsr_ops1, key_scope_for_type (subtype));
           normalize_containment_end (st1, count0, res, failed);
+          if (res == DDS_STREAM_NORMALIZE_SUCCESS && failed && !normalize_charge (st1, normalize_type_default_storage (st1, jsr_ops)))
+            return normalize_error ();
         }
         else
         {
@@ -7056,6 +7119,8 @@ static enum dds_stream_normalize_result normalize_union_case_value (struct norma
   const uint32_t count0 = normalize_containment_begin ();
   const enum dds_stream_normalize_result res = normalize_union_case_value_impl (&case_st, off, jeq_op);
   normalize_containment_end (st, count0, res, failed);
+  if (res == DDS_STREAM_NORMALIZE_SUCCESS && failed && !normalize_charge (st, normalize_default_storage (st, jeq_op)))
+    return normalize_error ();
   return res;
 }
 
@@ -7092,7 +7157,7 @@ static enum dds_stream_normalize_result normalize_uni (struct normalize_state co
      discriminator (its DHEADER in XCDR2, the bound of its position in XCDR1)
      shows that the writer did so. */
   if (case_may_be_absent && jeq_op && *off == st->size)
-    return normalize_success ();
+    return normalize_charge (st, normalize_default_storage (st, jeq_op)) ? normalize_success () : normalize_error ();
   return normalize_union_case_value (st, off, jeq_op);
 }
 
@@ -7302,6 +7367,9 @@ static enum dds_stream_normalize_result normalize_mutable_uni_xcdr2 (struct norm
   }
   if (*off == st1.size)
   {
+    /* Reading constructs the default value of an absent case */
+    if (jeq_op && !normalize_charge (st, normalize_default_storage (st, jeq_op)))
+      return normalize_error ();
     *ops = jeq_next_ops;
     return normalize_success ();
   }
@@ -7371,6 +7439,9 @@ static enum dds_stream_normalize_result normalize_mutable_uni_xcdr1 (struct norm
   switch (stream_read_normalize_xcdr1_paramheader (st, off, &param_length, &must_understand, &phdr_mid))
   {
     case NPHR1_LIST_END:
+      /* Reading constructs the default value of an absent case */
+      if (jeq_op && !normalize_charge (st, normalize_default_storage (st, jeq_op)))
+        return normalize_error ();
       *ops = jeq_next_ops;
       return normalize_success ();
     case NPHR1_ERROR:
@@ -7557,8 +7628,11 @@ static enum dds_stream_normalize_result stream_normalize_adr_impl (struct normal
   struct normalize_state member_st = *st;
   member_st.tc_failed = &failed;
   const uint32_t count0 = normalize_containment_begin ();
+  const uint32_t *op = *ops;
   const enum dds_stream_normalize_result res = normalize_member_value (&member_st, off, ops);
   normalize_containment_end (st, count0, res, failed);
+  if (res == DDS_STREAM_NORMALIZE_SUCCESS && failed && !normalize_charge (st, normalize_member_default_storage (st, op, *ops)))
+    return normalize_error ();
   return res;
 }
 
@@ -7693,6 +7767,9 @@ static enum dds_stream_normalize_result stream_normalize_delimited_members (cons
       {
         /* A writer of the reader's own type sends the whole tail */
         if (st->normalize_flags & DDS_STREAM_NORMALIZE_PRIVATE_FLAG_EXACT_TYPE)
+          return normalize_error ();
+        /* Reading constructs the default values of the members of the tail */
+        if (!normalize_charge (st, normalize_default_storage (st, *ops)))
           return normalize_error ();
         *ops = end;
         break;
@@ -7860,8 +7937,8 @@ static bool normalize_plm_state (struct normalize_state const * const st, bool n
   return true;
 }
 
-ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
-static enum normalize_pl_member_result dds_stream_normalize_pl_member (struct normalize_state const * const st, uint32_t * restrict const off, const uint32_t m_id, const uint32_t *ops, uint32_t *slot, uint32_t missing[MUTABLE_MEMBER_MASK_WORDS], uint32_t seen[MUTABLE_MEMBER_MASK_WORDS])
+ddsrt_attribute_warn_unused_result ddsrt_nonnull ((1, 2, 4, 5, 6, 7))
+static enum normalize_pl_member_result dds_stream_normalize_pl_member (struct normalize_state const * const st, uint32_t * restrict const off, const uint32_t m_id, const uint32_t *ops, uint32_t *slot, uint32_t missing[MUTABLE_MEMBER_MASK_WORDS], uint32_t seen[MUTABLE_MEMBER_MASK_WORDS], uint64_t * const present_default)
 {
   uint32_t insn, ops_csr = 0;
   enum normalize_pl_member_result result = NPMR_NOT_FOUND;
@@ -7881,7 +7958,7 @@ static enum normalize_pl_member_result dds_stream_normalize_pl_member (struct no
         if (!normalize_plm_state (st, true, &nested, &plm_st))
           return NPMR_ERROR;
         const struct normalize_state *base_st = normalize_state_with_ctx (plm_st, &base_x, construct_ctx_enter_base (normalize_construct_ctx (plm_st), plm_st->cdr_kind, flags));
-        result = dds_stream_normalize_pl_member (base_st, off, m_id, plm_ops, slot, missing, seen);
+        result = dds_stream_normalize_pl_member (base_st, off, m_id, plm_ops, slot, missing, seen, present_default);
       }
     }
     else if (ops[ops_csr + 1] == m_id)
@@ -7894,6 +7971,10 @@ static enum normalize_pl_member_result dds_stream_normalize_pl_member (struct no
       const struct normalize_state *plm_st;
       if (!normalize_plm_state (st, plm_ops_nested_type (false, plm_ops), &nested, &plm_st))
         return NPMR_ERROR;
+      /* The default value of a member in the data is not in addition to
+         the value that reading it allocates (see stream_normalize_pl_end) */
+      if (present_default && adr_may_have_default_storage (*plm_ops))
+        *present_default += normalize_default_storage (st, plm_ops);
       enum dds_stream_normalize_result nres = stream_normalize_data_impl (plm_st, off, &plm_ops, CDR_PL_MEMBER);
       switch (nres)
       {
@@ -7921,11 +8002,29 @@ static enum normalize_pl_member_result dds_stream_normalize_pl_member (struct no
 }
 
 
+/* Ends the member list of the mutable struct at *OPS, the instruction after
+   its PLC. Reading constructs the default value of the whole struct, which
+   takes ALL_DEFAULT bytes, before it reads the members that are in the
+   data. Their default values take PRESENT_DEFAULT bytes of that, and for
+   them reading allocates what their normalization charged instead. */
+ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
+static enum dds_stream_normalize_result stream_normalize_pl_end (struct normalize_state const * const st, uint32_t const * * const ops, const uint64_t all_default, const uint64_t present_default)
+{
+  if (all_default > present_default && !normalize_charge (st, all_default - present_default))
+    return normalize_error ();
+  /* skip all PLM-memberid pairs */
+  while (**ops != DDS_OP_RTS)
+    *ops += 2;
+  return normalize_success ();
+}
+
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
 static enum dds_stream_normalize_result stream_normalize_xcdr1_pl (struct normalize_state const * const st, uint32_t * restrict const off, uint32_t const * * const ops)
 {
   uint32_t missing[MUTABLE_MEMBER_MASK_WORDS] = { 0 };
   uint32_t seen[MUTABLE_MEMBER_MASK_WORDS] = { 0 };
+  const uint64_t all_default = normalize_default_storage (st, *ops - 1);
+  uint64_t present_default = 0, * const present_default_ptr = (all_default > 0) ? &present_default : NULL;
   uint32_t required_slot = 0;
   if (!dds_stream_pl_required_mask (st, *ops, &required_slot, missing))
     return normalize_error ();
@@ -7962,7 +8061,7 @@ static enum dds_stream_normalize_result stream_normalize_xcdr1_pl (struct normal
         const struct normalize_state st1 = offset_and_shorten_normalize_state (st, input_offset, param_length);
         uint32_t off1 = 0;
         uint32_t slot = 0;
-        switch (dds_stream_normalize_pl_member (&st1, &off1, phdr_mid, *ops, &slot, missing, seen))
+        switch (dds_stream_normalize_pl_member (&st1, &off1, phdr_mid, *ops, &slot, missing, seen, present_default_ptr))
         {
           case NPMR_NOT_FOUND: // FIXME: can now fix this FIXME!
             /* FIXME: the caller should be able to differentiate between a sample that
@@ -8001,12 +8100,7 @@ static enum dds_stream_normalize_result stream_normalize_xcdr1_pl (struct normal
 
   if (mutable_member_mask_nonzero (missing))
     return normalize_error ();
-
-  /* skip all PLM-memberid pairs */
-  while (**ops != DDS_OP_RTS)
-    *ops += 2;
-
-  return normalize_success ();
+  return stream_normalize_pl_end (st, ops, all_default, present_default);
 }
 
 
@@ -8015,6 +8109,8 @@ static enum dds_stream_normalize_result stream_normalize_xcdr2_pl (struct normal
 {
   uint32_t missing[MUTABLE_MEMBER_MASK_WORDS] = { 0 };
   uint32_t seen[MUTABLE_MEMBER_MASK_WORDS] = { 0 };
+  const uint64_t all_default = normalize_default_storage (st, *ops - 1);
+  uint64_t present_default = 0, * const present_default_ptr = (all_default > 0) ? &present_default : NULL;
   uint32_t required_slot = 0;
   if (!dds_stream_pl_required_mask (st, *ops, &required_slot, missing))
     return normalize_error ();
@@ -8074,7 +8170,7 @@ static enum dds_stream_normalize_result stream_normalize_xcdr2_pl (struct normal
     // don't allow member values that exceed its declared size
     const struct normalize_state st2 = shorten_normalize_state (&st1, *off + msz);
     uint32_t slot = 0;
-    switch (dds_stream_normalize_pl_member (&st2, off, m_id, *ops, &slot, missing, seen))
+    switch (dds_stream_normalize_pl_member (&st2, off, m_id, *ops, &slot, missing, seen, present_default_ptr))
     {
       case NPMR_NOT_FOUND:
         /* FIXME: the caller should be able to differentiate between a sample that
@@ -8104,12 +8200,7 @@ static enum dds_stream_normalize_result stream_normalize_xcdr2_pl (struct normal
 
   if (mutable_member_mask_nonzero (missing))
     return normalize_error ();
-
-  /* skip all PLM-memberid pairs */
-  while (**ops != DDS_OP_RTS)
-    *ops += 2;
-
-  return normalize_success ();
+  return stream_normalize_pl_end (st, ops, all_default, present_default);
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
@@ -11585,7 +11676,28 @@ static dds_return_t prepare_desc_metadata (struct dds_cdrstream_desc *desc, cons
    a type that it uses twice at each of k levels of nesting needs 2^k of
    them, also for a sample of a few bytes, and also for a member that is
    missing from the data. Descriptor initialization refuses a type with a
-   value that needs more than DATAFREE_EXTERNAL_OBJECT_LIMIT.
+   value that needs more than DATAFREE_EXTERNAL_OBJECT_LIMIT. It also counts
+   the bytes those objects take, and the strings that constructing a value
+   allocates, each also at DATAFREE_ALLOCATION_COST, and refuses a type with
+   a value that needs more than DATAFREE_STORAGE_LIMIT, which is as much as
+   a type may have inline. Without that, a type using a large struct twice
+   at each of k levels made reading a few bytes allocate 2^k times its size.
+
+   Constructing the default value of a type, as reading does for a member
+   that is missing from the data, follows the members that are not optional,
+   the default case of a union and the elements of an array. A type that
+   contains itself in that way, as through an external member that is not
+   optional, has no finite default value, and its construction would not
+   end, so a descriptor of such a type is refused as well, also if the type
+   is only used in a sequence, an optional member or a case of a union, as
+   reading constructs the default value of a member that is missing from the
+   data wherever it is. The other values of such a type need not be
+   infinite, for example if the default case of a union leads back to the
+   type and another case does not. Of a finite default value, it records
+   the storage that constructing it allocates (datafree_record_defaults):
+   a value of a few bytes in the data can need default values of up to
+   DATAFREE_STORAGE_LIMIT, and normalization charges them to the storage
+   budget of the sample whenever reading constructs them.
 
    It also follows every nested type, also those that the nesting check of
    dds_stream_get_ops_info sees only as the last step of a recursion because
@@ -11599,19 +11711,31 @@ static dds_return_t prepare_desc_metadata (struct dds_cdrstream_desc *desc, cons
    without marking anything, as the marking needs the metadata of the
    descriptor. */
 #define DATAFREE_EXTERNAL_OBJECT_LIMIT (64u * 1024u)
+#define DATAFREE_ALLOCATION_COST SAMPLE_STORAGE_ALLOCATION_COST
+#define DATAFREE_STORAGE_LIMIT ((uint64_t) UINT32_MAX)
+
+enum datafree_default_state {
+  DATAFREE_DEFAULT_UNKNOWN,
+  DATAFREE_DEFAULT_BUSY,
+  DATAFREE_DEFAULT_FINITE
+};
 
 struct datafree_type {
   const uint32_t *ops;
   uint32_t value;   /* flags for a value of the type */
   uint32_t members; /* flags for the members as the base of a derived type */
   uint32_t objects; /* external objects of a value, saturating */
+  uint64_t storage; /* bytes allocated for a value, saturating */
   uint32_t height;  /* longest chain of nested types in it */
   bool done;        /* false while still being looked at */
+  enum datafree_default_state default_state;
+  uint64_t default_storage; /* bytes allocated for the default value, if finite */
 };
 
 struct datafree_member {
   uint32_t flags;   /* flags for the value of the member */
   uint32_t objects; /* external objects of the value of the member */
+  uint64_t storage; /* bytes allocated for the value of the member */
   uint32_t height;  /* longest chain of nested types in the member */
 };
 
@@ -11620,10 +11744,13 @@ struct datafree_state {
   const struct dds_cdrstream_desc_mid_table *mid_table; /* NULL if not marking */
   uint32_t *ops0;
   const uint32_t *top; /* ops of the top-level type, not in types */
+  enum datafree_default_state top_default_state;
+  uint64_t top_default_storage;
   bool mark;        /* set the flags in the ops */
   uint32_t depth;   /* nested types being looked at */
   bool too_many_objects;
   bool too_deep;
+  uint32_t default_depth; /* types followed in checking a default value */
 };
 
 static uint32_t datafree_type_hash (const void *va)
@@ -11648,6 +11775,29 @@ static uint32_t datafree_objects_mul (uint32_t a, uint32_t n)
   return (n != 0 && a > UINT32_MAX / n) ? UINT32_MAX : a * n;
 }
 
+static uint64_t datafree_storage_add (uint64_t a, uint64_t b)
+{
+  return (b > UINT64_MAX - a) ? UINT64_MAX : a + b;
+}
+
+static uint64_t datafree_storage_mul (uint64_t a, uint32_t n)
+{
+  return (n != 0 && a > UINT64_MAX / n) ? UINT64_MAX : a * n;
+}
+
+/* The bytes that constructing a value of a member, a union case or an
+   element of type TYPE allocates for a string, which is never NULL: an
+   empty string */
+static uint64_t datafree_string_storage (enum dds_stream_typecode type)
+{
+  switch (type)
+  {
+    case DDS_SOP_VAL_STR: return sizeof (char) + DATAFREE_ALLOCATION_COST;
+    case DDS_SOP_VAL_WSTR: return sizeof (wchar_t) + DATAFREE_ALLOCATION_COST;
+    default: return 0;
+  }
+}
+
 static struct datafree_type datafree_type (struct datafree_state *st, const uint32_t *ops, bool nested, uint32_t *height);
 
 static void datafree_set (struct datafree_state *st, const uint32_t *op, uint32_t flags)
@@ -11658,31 +11808,41 @@ static void datafree_set (struct datafree_state *st, const uint32_t *op, uint32_
   *w = (*w & ~DDS_OP_PRIVATE_FLAGS_DATAFREE) | flags;
 }
 
-/* The external objects of a value of the union, which are those of the
-   case that needs the most */
-static uint32_t datafree_union_cases (struct datafree_state *st, const uint32_t *ops, uint32_t *height)
+/* The external objects and storage of a value of the union, which are
+   those of the case that needs the most */
+static void datafree_union_cases (struct datafree_state *st, const uint32_t *ops, uint32_t *height, uint32_t *objects, uint64_t *storage)
 {
   const uint32_t numcases = ops[2];
   const uint32_t *jeq_op = ops + DDS_OP_ADR_JSR (ops[3]);
-  uint32_t objects = 0;
+  *objects = 0;
+  *storage = 0;
   for (uint32_t i = 0; i < numcases; i++)
   {
+    const enum dds_stream_typecode valtype = DDS_JEQ_TYPE (jeq_op[0]);
     uint32_t case_objects = 0;
-    switch (DDS_JEQ_TYPE (jeq_op[0]))
+    uint64_t case_storage = datafree_string_storage (valtype);
+    switch (valtype)
     {
-      case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: case DDS_SOP_VAL_ARR: case DDS_SOP_VAL_UNI: case DDS_SOP_VAL_STU:
-        case_objects = datafree_type (st, jeq_op + DDS_OP_ADR_JSR (jeq_op[0]), true, height).objects;
+      case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: case DDS_SOP_VAL_ARR: case DDS_SOP_VAL_UNI: case DDS_SOP_VAL_STU: {
+        const struct datafree_type t = datafree_type (st, jeq_op + DDS_OP_ADR_JSR (jeq_op[0]), true, height);
+        case_objects = t.objects;
+        case_storage = t.storage;
         break;
+      }
       default:
         break;
     }
     if (jeq_op[0] & DDS_OP_FLAG_EXT)
+    {
       case_objects = datafree_objects_add (case_objects, 1);
-    if (case_objects > objects)
-      objects = case_objects;
+      case_storage = datafree_storage_add (case_storage, (uint64_t) get_jeq4_type_size (valtype, jeq_op) + DATAFREE_ALLOCATION_COST);
+    }
+    if (case_objects > *objects)
+      *objects = case_objects;
+    if (case_storage > *storage)
+      *storage = case_storage;
     jeq_op += (DDS_OP (jeq_op[0]) == DDS_OP_JEQ) ? 3 : 4;
   }
-  return objects;
 }
 
 /* The value of the member with instruction OP, also setting the flags of OP
@@ -11693,7 +11853,7 @@ static struct datafree_member datafree_adr (struct datafree_state *st, const uin
   /* An external or optional member has storage of its own, and an optional
      member also something in the serialized form */
   const bool indirect = op_type_external (insn) || op_type_optional (insn);
-  struct datafree_member m = { .flags = 0, .objects = 0, .height = 0 };
+  struct datafree_member m = { .flags = 0, .objects = 0, .storage = datafree_string_storage (DDS_OP_TYPE (insn)), .height = 0 };
   switch (DDS_OP_TYPE (insn))
   {
     case DDS_SOP_VAL_EXT: {
@@ -11702,41 +11862,56 @@ static struct datafree_member datafree_adr (struct datafree_state *st, const uin
       /* An appendable base shares the header of the derived type */
       m.flags = indirect ? 0 : (op_type_base (insn) && op_is_dlc (*target)) ? t.members : t.value;
       m.objects = t.objects;
+      m.storage = t.storage;
       datafree_set (st, op, m.flags);
       break;
     }
     case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: case DDS_SOP_VAL_ARR: {
-      if (!type_has_subtype_or_members (DDS_OP_SUBTYPE (insn)))
+      const enum dds_stream_typecode subtype = DDS_OP_SUBTYPE (insn);
+      /* A sequence is empty by default, and its elements are bounded each
+         on its own */
+      if (!type_has_subtype_or_members (subtype))
+      {
+        if (DDS_OP_TYPE (insn) == DDS_SOP_VAL_ARR)
+          m.storage = datafree_storage_mul (datafree_string_storage (subtype), op[2]);
         break;
+      }
       const uint32_t jsr_word = (DDS_OP_TYPE (insn) == DDS_SOP_VAL_BSQ) ? 4 : 3;
       const struct datafree_type elem = datafree_type (st, op + DDS_OP_ADR_JSR (op[jsr_word]), true, &m.height);
       datafree_set (st, op, elem.value);
       /* An array of aggregates has a DHEADER in XCDR2, a sequence always
-         has a length, and it is empty by default */
+         has a length */
       if (DDS_OP_TYPE (insn) == DDS_SOP_VAL_ARR)
       {
         if (!indirect)
           m.flags = elem.value & (DDS_OP_PRIVATE_FLAG_DATAFREE | DDS_OP_PRIVATE_FLAG_DATAFREE_XCDR1);
         m.objects = datafree_objects_mul (elem.objects, op[2]);
+        m.storage = datafree_storage_mul (elem.storage, op[2]);
       }
       break;
     }
     case DDS_SOP_VAL_UNI:
-      m.objects = datafree_union_cases (st, op, &m.height);
+      datafree_union_cases (st, op, &m.height, &m.objects, &m.storage);
       break;
     default:
       break;
   }
   if (op_type_optional (insn))
+  {
     m.objects = 0;
+    m.storage = 0;
+  }
   else if (op_type_external (insn))
+  {
     m.objects = datafree_objects_add (m.objects, 1);
+    m.storage = datafree_storage_add (m.storage, (uint64_t) get_adr_type_size (insn, op) + DATAFREE_ALLOCATION_COST);
+  }
   return m;
 }
 
 static struct datafree_member datafree_members (struct datafree_state *st, const uint32_t *ops)
 {
-  struct datafree_member ms = { .flags = DDS_OP_PRIVATE_FLAGS_DATAFREE, .objects = 0, .height = 0 };
+  struct datafree_member ms = { .flags = DDS_OP_PRIVATE_FLAGS_DATAFREE, .objects = 0, .storage = 0, .height = 0 };
   while (ops != NULL && *ops != DDS_OP_RTS)
   {
     struct datafree_member m;
@@ -11751,15 +11926,17 @@ static struct datafree_member datafree_members (struct datafree_state *st, const
         const struct datafree_type t = datafree_type (st, ops + DDS_OP_JUMP (*ops), true, &m.height);
         m.flags = t.value;
         m.objects = t.objects;
+        m.storage = t.storage;
         ops++;
         break;
       }
       default:
         /* ops validation rejects anything else */
-        return (struct datafree_member) { .flags = 0, .objects = ms.objects, .height = ms.height };
+        return (struct datafree_member) { .flags = 0, .objects = ms.objects, .storage = ms.storage, .height = ms.height };
     }
     ms.flags &= m.flags;
     ms.objects = datafree_objects_add (ms.objects, m.objects);
+    ms.storage = datafree_storage_add (ms.storage, m.storage);
     if (m.height > ms.height)
       ms.height = m.height;
   }
@@ -11768,11 +11945,11 @@ static struct datafree_member datafree_members (struct datafree_state *st, const
 
 static struct datafree_member datafree_pl_members (struct datafree_state *st, const uint32_t *ops)
 {
-  struct datafree_member ms = { .flags = DDS_OP_PRIVATE_FLAGS_DATAFREE, .objects = 0, .height = 0 };
+  struct datafree_member ms = { .flags = DDS_OP_PRIVATE_FLAGS_DATAFREE, .objects = 0, .storage = 0, .height = 0 };
   if (op_is_union_adr (*ops))
   {
     ms.flags = 0;
-    ms.objects = datafree_union_cases (st, ops, &ms.height);
+    datafree_union_cases (st, ops, &ms.height, &ms.objects, &ms.storage);
     return ms;
   }
   while (*ops != DDS_OP_RTS)
@@ -11787,6 +11964,7 @@ static struct datafree_member datafree_pl_members (struct datafree_state *st, co
     const struct datafree_type t = datafree_type (st, plm_ops, plm_ops_nested_type (base, plm_ops), &ms.height);
     ms.flags &= base ? t.members : t.value;
     ms.objects = datafree_objects_add (ms.objects, t.objects);
+    ms.storage = datafree_storage_add (ms.storage, t.storage);
     ops += 2;
   }
   return ms;
@@ -11798,10 +11976,11 @@ static struct datafree_member datafree_pl_members (struct datafree_state *st, co
    without a sequence, optional or external member in between has no finite
    values, and the zero that such a reference gives here is correct. Through
    an external member that is not optional it has no finite values either,
-   and through a union case it has values that need fewer objects. */
+   which the check of the default value catches, and through a sequence or a
+   union case it has values that need fewer objects. */
 static struct datafree_type datafree_type_compute (struct datafree_state *st, const uint32_t *ops)
 {
-  struct datafree_type t = { .ops = ops, .value = 0, .members = 0, .objects = 0, .height = 0, .done = true };
+  struct datafree_type t = { .ops = ops, .value = 0, .members = 0, .objects = 0, .storage = 0, .height = 0, .done = true, .default_state = DATAFREE_DEFAULT_UNKNOWN };
   struct datafree_member ms;
   switch (DDS_OP (*ops))
   {
@@ -11820,8 +11999,9 @@ static struct datafree_type datafree_type_compute (struct datafree_state *st, co
       break;
   }
   t.objects = ms.objects;
+  t.storage = ms.storage;
   t.height = ms.height;
-  if (t.objects > DATAFREE_EXTERNAL_OBJECT_LIMIT)
+  if (t.objects > DATAFREE_EXTERNAL_OBJECT_LIMIT || t.storage > DATAFREE_STORAGE_LIMIT)
     st->too_many_objects = true;
   if (t.height > DDS_MAX_TYPE_NESTING_DEPTH)
     st->too_deep = true;
@@ -11833,7 +12013,7 @@ static struct datafree_type datafree_type_compute (struct datafree_state *st, co
 static struct datafree_type datafree_type (struct datafree_state *st, const uint32_t *ops, bool nested, uint32_t *height)
 {
   /* Until done, a lookup gives no flags and no objects */
-  const struct datafree_type t0 = { .ops = ops, .value = 0, .members = 0, .objects = 0, .height = 0, .done = false };
+  const struct datafree_type t0 = { .ops = ops, .value = 0, .members = 0, .objects = 0, .storage = 0, .height = 0, .done = false, .default_state = DATAFREE_DEFAULT_UNKNOWN };
   /* A reference to the top-level type is a step back into it */
   if (st->too_deep || ops == st->top)
     return t0;
@@ -11867,28 +12047,329 @@ static struct datafree_type datafree_type (struct datafree_state *st, const uint
   return t;
 }
 
-/* Checks the nesting depth and the external objects of values, and if MARK
-   marks the data-free values, which needs the metadata of the descriptor */
-static dds_return_t datafree_values (struct dds_cdrstream_desc *desc, bool mark)
+static bool datafree_default_finite (struct datafree_state *st, const uint32_t *ops, uint64_t *storage);
+
+/* Whether the default value of the case of a union with instruction
+   JEQ_OP[0] is finite, and if so, the bytes that constructing it allocates
+   in *STORAGE */
+static bool datafree_default_case_finite (struct datafree_state *st, const uint32_t *jeq_op, uint64_t *storage)
+{
+  const enum dds_stream_typecode valtype = DDS_JEQ_TYPE (jeq_op[0]);
+  *storage = datafree_string_storage (valtype);
+  if (type_has_subtype_or_members (valtype) && !datafree_default_finite (st, jeq_op + DDS_OP_ADR_JSR (jeq_op[0]), storage))
+    return false;
+  if (op_type_external (jeq_op[0]))
+    *storage = datafree_storage_add (*storage, (uint64_t) get_jeq4_type_size (valtype, jeq_op) + DATAFREE_ALLOCATION_COST);
+  return true;
+}
+
+/* Whether the default value of the member with instruction OP is finite,
+   and if so, the bytes that constructing it allocates in *STORAGE */
+static bool datafree_default_adr_finite (struct datafree_state *st, const uint32_t *op, uint64_t *storage)
+{
+  const uint32_t insn = *op;
+  *storage = 0;
+  if (op_type_optional (insn))
+    return true;
+  switch (DDS_OP_TYPE (insn))
+  {
+    case DDS_SOP_VAL_STR: case DDS_SOP_VAL_WSTR:
+      *storage = datafree_string_storage (DDS_OP_TYPE (insn));
+      break;
+    case DDS_SOP_VAL_EXT:
+      if (!datafree_default_finite (st, op + DDS_OP_ADR_JSR (op[2]), storage))
+        return false;
+      break;
+    case DDS_SOP_VAL_ARR: {
+      if (op[2] == 0)
+        break;
+      uint64_t elem = datafree_string_storage (DDS_OP_SUBTYPE (insn));
+      if (type_has_subtype_or_members (DDS_OP_SUBTYPE (insn)) && !datafree_default_finite (st, op + DDS_OP_ADR_JSR (op[3]), &elem))
+        return false;
+      *storage = datafree_storage_mul (elem, op[2]);
+      break;
+    }
+    case DDS_SOP_VAL_UNI: {
+      if (op[2] == 0)
+        break;
+      const uint32_t *jeq_op = find_union_case (op, union_default_discriminant (st->mid_table, op, insn));
+      if (jeq_op != NULL && !datafree_default_case_finite (st, jeq_op, storage))
+        return false;
+      break;
+    }
+    default:
+      break;
+  }
+  if (op_type_external (insn))
+    *storage = datafree_storage_add (*storage, (uint64_t) get_adr_type_size (insn, op) + DATAFREE_ALLOCATION_COST);
+  return true;
+}
+
+static bool datafree_default_members_finite (struct datafree_state *st, const uint32_t *ops, uint64_t *storage)
+{
+  *storage = 0;
+  while (*ops != DDS_OP_RTS)
+  {
+    uint64_t m;
+    switch (DDS_OP (*ops))
+    {
+      case DDS_OP_ADR:
+        if (!datafree_default_adr_finite (st, ops, &m))
+          return false;
+        ops = dds_stream_skip_adr_insns (*ops, ops);
+        break;
+      case DDS_OP_JSR:
+        if (!datafree_default_finite (st, ops + DDS_OP_JUMP (*ops), &m))
+          return false;
+        ops++;
+        break;
+      default:
+        return true;
+    }
+    *storage = datafree_storage_add (*storage, m);
+  }
+  return true;
+}
+
+static bool datafree_default_pl_members_finite (struct datafree_state *st, const uint32_t *ops, uint64_t *storage)
+{
+  if (op_is_union_adr (*ops))
+    return datafree_default_adr_finite (st, ops, storage);
+  *storage = 0;
+  for (; DDS_OP (*ops) == DDS_OP_PLM; ops += 2)
+  {
+    uint64_t m;
+    if (!datafree_default_finite (st, ops + DDS_OP_ADR_PLM (*ops), &m))
+      return false;
+    *storage = datafree_storage_add (*storage, m);
+  }
+  return true;
+}
+
+/* Whether constructing the default value of the type with instructions OPS,
+   which the marking pass has looked at, ends, and if so, the bytes that it
+   allocates in *STORAGE. The entries it follows are
+   all different, and so a chain of them is bounded by the nesting depth of
+   the type, which counts all types in a recursion and is at most
+   DDS_MAX_TYPE_NESTING_DEPTH for a valid type. A level of the type can take
+   two entries, as the instructions of a member of a mutable type that a
+   PLM refers to are an entry of their own, besides the mutable type. That
+   gives at most twice the depth, plus the top-level type and one of its
+   members. A longer chain is taken as malformed, which also bounds the
+   recursion: anything that adds an entry for each level must raise
+   DATAFREE_DEFAULT_MAX_DEPTH. */
+#define DATAFREE_DEFAULT_MAX_DEPTH (2u * DDS_MAX_TYPE_NESTING_DEPTH + 2u)
+static bool datafree_default_finite (struct datafree_state *st, const uint32_t *ops, uint64_t *storage)
+{
+  enum datafree_default_state *state;
+  uint64_t *memo;
+  *storage = 0;
+  if (ops == st->top)
+  {
+    state = &st->top_default_state;
+    memo = &st->top_default_storage;
+  }
+  else
+  {
+    struct datafree_type *e = st->types ? ddsrt_ehh_lookup (st->types, &(struct datafree_type) { .ops = ops }) : NULL;
+    assert (e != NULL);
+    if (e == NULL)
+      return true;
+    state = &e->default_state;
+    memo = &e->default_storage;
+  }
+  switch (*state)
+  {
+    case DATAFREE_DEFAULT_FINITE: *storage = *memo; return true;
+    case DATAFREE_DEFAULT_BUSY: return false;
+    case DATAFREE_DEFAULT_UNKNOWN: break;
+  }
+  if (st->default_depth >= DATAFREE_DEFAULT_MAX_DEPTH)
+  {
+    st->too_deep = true;
+    return false;
+  }
+  *state = DATAFREE_DEFAULT_BUSY;
+  st->default_depth++;
+  bool finite;
+  switch (DDS_OP (*ops))
+  {
+    case DDS_OP_DLC: finite = datafree_default_members_finite (st, ops + 1, storage); break;
+    case DDS_OP_PLC: finite = datafree_default_pl_members_finite (st, ops + 1, storage); break;
+    default: finite = datafree_default_members_finite (st, ops, storage); break;
+  }
+  st->default_depth--;
+  /* An infinite default value ends the check, so only a finite one needs
+     to be remembered. The ehh table does not move its entries while no
+     entries are added. */
+  *state = DATAFREE_DEFAULT_FINITE;
+  *memo = *storage;
+  return finite;
+}
+
+/* Whether constructing the default value ends for every type in the
+   descriptor. Reading constructs the default value of a member that is
+   missing from the data, whatever the type that contains it, also a type in
+   a sequence element, an optional member or a union case other than the
+   default one, and so the default value of the top-level type being finite
+   is not enough. Each type is followed once. */
+static bool datafree_defaults_finite (struct datafree_state *st)
+{
+  uint64_t storage;
+  if (!datafree_default_finite (st, st->top, &storage))
+    return false;
+  if (st->types == NULL)
+    return true;
+  struct ddsrt_ehh_iter it;
+  for (const struct datafree_type *t = ddsrt_ehh_iter_first (st->types, &it); t != NULL; t = ddsrt_ehh_iter_next (&it))
+    if (!datafree_default_finite (st, t->ops, &storage))
+      return false;
+  return true;
+}
+
+/* Where the default storage of instructions is recorded, which is a table
+   indexed by instruction that it allocates on demand */
+struct datafree_record {
+  const struct dds_cdrstream_allocator *allocator;
+  struct dds_cdrstream_desc_mid_table *table;
+  uint32_t nops;
+};
+
+/* Records STORAGE as the default storage of the instruction OP (see
+   normalize_default_storage) */
+static void datafree_record_default_storage (const struct datafree_record *rec, const uint32_t *op, uint64_t storage)
+{
+  if (storage == 0)
+    return;
+  struct dds_cdrstream_desc_mid_table *table = rec->table;
+  if (table->default_storage == NULL)
+  {
+    table->default_storage = rec->allocator->malloc (rec->nops * sizeof (*table->default_storage));
+    memset (table->default_storage, 0, rec->nops * sizeof (*table->default_storage));
+  }
+  assert ((uint32_t) (op - table->op0) < rec->nops);
+  table->default_storage[op - table->op0] = (storage > UINT32_MAX) ? UINT32_MAX : (uint32_t) storage;
+}
+
+/* Records the default storage of each case of the union with instruction
+   OP */
+static void datafree_record_union_cases (struct datafree_state *st, const struct datafree_record *rec, const uint32_t *op)
+{
+  const uint32_t *jeq_op = op + DDS_OP_ADR_JSR (op[3]);
+  for (uint32_t i = 0; i < op[2]; i++)
+  {
+    uint64_t storage;
+    if (datafree_default_case_finite (st, jeq_op, &storage))
+      datafree_record_default_storage (rec, jeq_op, storage);
+    jeq_op += (DDS_OP (jeq_op[0]) == DDS_OP_JEQ) ? 3 : 4;
+  }
+}
+
+/* Records for each member of the member list OPS the default storage of it
+   and all members that follow it, and for each union member, that of each
+   of its cases */
+static void datafree_record_members (struct datafree_state *st, const struct datafree_record *rec, const uint32_t *ops)
+{
+  uint64_t rest;
+  if (!datafree_default_members_finite (st, ops, &rest))
+    return;
+  while (*ops != DDS_OP_RTS)
+  {
+    uint64_t m;
+    datafree_record_default_storage (rec, ops, rest);
+    switch (DDS_OP (*ops))
+    {
+      case DDS_OP_ADR:
+        (void) datafree_default_adr_finite (st, ops, &m);
+        if (op_is_union_adr (*ops))
+          datafree_record_union_cases (st, rec, ops);
+        ops = dds_stream_skip_adr_insns (*ops, ops);
+        break;
+      case DDS_OP_JSR:
+        (void) datafree_default_finite (st, ops + DDS_OP_JUMP (*ops), &m);
+        ops++;
+        break;
+      default:
+        return;
+    }
+    rest = (m < rest) ? rest - m : 0;
+  }
+}
+
+/* Records the default storage of the type with instructions OPS */
+static void datafree_record_type (struct datafree_state *st, const struct datafree_record *rec, const uint32_t *ops)
+{
+  switch (DDS_OP (*ops))
+  {
+    case DDS_OP_DLC:
+      datafree_record_members (st, rec, ops + 1);
+      break;
+    case DDS_OP_PLC: {
+      /* The members that PLMs refer to are types of their own */
+      uint64_t storage;
+      if (datafree_default_finite (st, ops, &storage))
+        datafree_record_default_storage (rec, ops, storage);
+      if (op_is_union_adr (ops[1]))
+        datafree_record_union_cases (st, rec, ops + 1);
+      break;
+    }
+    default:
+      datafree_record_members (st, rec, ops);
+      break;
+  }
+}
+
+/* Records the storage that constructing default values allocates, for
+   normalization to charge it, after checking that all are finite (see
+   normalize_default_storage). Most types have no default values that
+   allocate anything, and then nothing is recorded. */
+static void datafree_record_defaults (struct datafree_state *st, const struct datafree_record *rec)
+{
+  datafree_record_type (st, rec, st->top);
+  if (st->types == NULL)
+    return;
+  struct ddsrt_ehh_iter it;
+  for (const struct datafree_type *t = ddsrt_ehh_iter_first (st->types, &it); t != NULL; t = ddsrt_ehh_iter_next (&it))
+    datafree_record_type (st, rec, t->ops);
+}
+
+/* Checks the nesting depth and the storage of values, and if MARK, marks
+   the data-free values, which needs the metadata of the descriptor, checks
+   that the default value of every type in it is finite and records the
+   storage that constructing them allocates */
+static dds_return_t datafree_values (struct dds_cdrstream_desc *desc, const struct dds_cdrstream_allocator *allocator, bool mark)
 {
   struct datafree_state st = {
     .types = NULL,
     .mid_table = mark ? &desc->member_ids : NULL,
     .ops0 = desc->ops.ops,
     .top = desc->ops.ops,
+    .top_default_state = DATAFREE_DEFAULT_UNKNOWN,
+    .top_default_storage = 0,
     .mark = mark,
     .depth = 0,
     .too_many_objects = false,
-    .too_deep = false
+    .too_deep = false,
+    .default_depth = 0
   };
   /* Nothing refers to the top-level type, except perhaps itself, and it is
      not in the table */
   (void) datafree_type_compute (&st, desc->ops.ops);
+  dds_return_t ret = DDS_RETCODE_OK;
+  if (st.too_deep)
+    ret = DDS_RETCODE_BAD_PARAMETER;
+  else if (st.too_many_objects)
+    ret = DDS_RETCODE_UNSUPPORTED;
+  else if (mark && !datafree_defaults_finite (&st))
+    ret = st.too_deep ? DDS_RETCODE_BAD_PARAMETER : DDS_RETCODE_UNSUPPORTED;
+  else if (mark)
+  {
+    const struct datafree_record rec = { .allocator = allocator, .table = &desc->member_ids, .nops = desc->ops.nops };
+    datafree_record_defaults (&st, &rec);
+  }
   if (st.types)
     ddsrt_ehh_free (st.types);
-  if (st.too_deep)
-    return DDS_RETCODE_BAD_PARAMETER;
-  return st.too_many_objects ? DDS_RETCODE_UNSUPPORTED : DDS_RETCODE_OK;
+  return ret;
 }
 
 dds_return_t dds_cdrstream_desc_init_with_nops (struct dds_cdrstream_desc *desc, const struct dds_cdrstream_allocator *allocator,
@@ -11928,11 +12409,11 @@ dds_return_t dds_cdrstream_desc_init_with_nops (struct dds_cdrstream_desc *desc,
   /* The metadata are computed recursively, and so the depth is checked
      first */
   desc->member_ids = (struct dds_cdrstream_desc_mid_table) { .op0 = desc->ops.ops };
-  dds_return_t ret = datafree_values (desc, false);
+  dds_return_t ret = datafree_values (desc, allocator, false);
   if (ret == DDS_RETCODE_OK)
     ret = prepare_desc_metadata (desc, allocator, counted_ops, flagset, &ops_info);
   if (ret == DDS_RETCODE_OK)
-    ret = datafree_values (desc, true);
+    ret = datafree_values (desc, allocator, true);
   if (ret != DDS_RETCODE_OK)
   {
     dds_cdrstream_desc_fini (desc, allocator);
@@ -11977,6 +12458,8 @@ static void fini_desc_metadata (struct dds_cdrstream_desc *desc, const struct dd
     ddsrt_hh_enum (desc->member_ids.enum_value_sets, free_enum_value_set, (void *) allocator);
     ddsrt_hh_free (desc->member_ids.enum_value_sets);
   }
+  if (desc->member_ids.default_storage != NULL)
+    allocator->free (desc->member_ids.default_storage);
 }
 
 static void fini_standalone_keys (struct dds_cdrstream_desc *tmp, const struct dds_cdrstream_allocator *allocator)

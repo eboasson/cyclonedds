@@ -913,6 +913,98 @@ CU_Test (ddsc_cdrstream_datafree, external_objects, .timeout = 60)
   dds_delete (pp);
 }
 
+/* The bytes that those external objects take count as well, as do the
+   strings that constructing a value allocates, and a type that needs more
+   than it could have inline is refused: 2^11 objects of 1 MiB are
+   accepted, 2^12 are not, and 2^12 objects of 512 KiB are refused because
+   they also need 65536 strings each */
+CU_Test (ddsc_cdrstream_datafree, external_storage)
+{
+  const dds_entity_t pp = dds_create_participant (DDS_DOMAIN_DEFAULT, NULL, NULL);
+  CU_ASSERT_GT_FATAL (pp, 0);
+  const struct { const dds_topic_descriptor_t *desc; bool valid; } tests[] = {
+    { &CdrStreamDataFree_TBG11_desc, true }, { &CdrStreamDataFree_TBG12_desc, false },
+    { &CdrStreamDataFree_TSG11_desc, true }, { &CdrStreamDataFree_TSG12_desc, false }
+  };
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    tprintf ("%s\n", tests[i].desc->m_typename);
+    struct dds_cdrstream_desc desc;
+    const dds_return_t ret = dds_cdrstream_desc_from_topic_desc (&desc, tests[i].desc);
+    CU_ASSERT_EQ (ret, tests[i].valid ? DDS_RETCODE_OK : DDS_RETCODE_UNSUPPORTED);
+    if (ret == DDS_RETCODE_OK)
+      dds_cdrstream_desc_fini (&desc, alloc);
+    char name[100];
+    create_unique_topic_name ("ddsc_cdrstream_datafree", name, sizeof (name));
+    const dds_entity_t tp = dds_create_topic (pp, tests[i].desc, name, NULL, NULL);
+    CU_ASSERT_EQ (tp > 0, tests[i].valid);
+  }
+  dds_delete (pp);
+}
+
+/* Constructing the default value of a member that is missing from the data
+   follows external members and the case of a union that the default value
+   of the discriminator selects (0, or the default literal of an enum),
+   which is not the default case if a label is 0, so a type that contains
+   itself in that way is refused, while one that contains itself through an
+   optional member or another case works. A
+   type that uses one that is refused is refused as well, also through a
+   sequence, an optional member or a case that is not the default, as a
+   sample can have a value of it with a member missing. */
+CU_Test (ddsc_cdrstream_datafree, infinite_default)
+{
+  const dds_entity_t pp = dds_create_participant (DDS_DOMAIN_DEFAULT, NULL, NULL);
+  CU_ASSERT_GT_FATAL (pp, 0);
+  const struct { const dds_topic_descriptor_t *desc; bool valid; } tests[] = {
+    { &CdrStreamDataFree_RX_desc, false }, { &CdrStreamDataFree_RM_desc, false }, { &CdrStreamDataFree_RU_desc, false }, { &CdrStreamDataFree_RO_desc, true }, { &CdrStreamDataFree_RV_desc, true },
+    { &CdrStreamDataFree_RXS_desc, false }, { &CdrStreamDataFree_RXO_desc, false }, { &CdrStreamDataFree_RXU_desc, false }, { &CdrStreamDataFree_RUS_desc, false },
+    { &CdrStreamDataFree_ROS_desc, true },
+    { &CdrStreamDataFree_RD_desc, false }, { &CdrStreamDataFree_RE_desc, true }, { &CdrStreamDataFree_RW_desc, false }, { &CdrStreamDataFree_RL_desc, true }
+  };
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    tprintf ("%s\n", tests[i].desc->m_typename);
+    struct dds_cdrstream_desc desc;
+    const dds_return_t ret = dds_cdrstream_desc_from_topic_desc (&desc, tests[i].desc);
+    CU_ASSERT_EQ (ret, tests[i].valid ? DDS_RETCODE_OK : DDS_RETCODE_UNSUPPORTED);
+    char name[100];
+    create_unique_topic_name ("ddsc_cdrstream_datafree", name, sizeof (name));
+    const dds_entity_t tp = dds_create_topic (pp, tests[i].desc, name, NULL, NULL);
+    CU_ASSERT_EQ (tp > 0, tests[i].valid);
+    if (ret != DDS_RETCODE_OK)
+      continue;
+    /* all but v missing: DHEADER, v; for ROS that in a sequence element:
+       DHEADER, DHEADER, length, DHEADER, v */
+    const bool in_seq = (tests[i].desc == &CdrStreamDataFree_ROS_desc);
+    const uint32_t data_top[] = { 4, 1234 }, data_seq[] = { 16, 12, 1, 4, 1234 };
+    const uint32_t *data = in_seq ? data_seq : data_top;
+    const uint32_t size = in_seq ? (uint32_t) sizeof (data_seq) : (uint32_t) sizeof (data_top);
+    unsigned char *copy = df_copy (data, size);
+    uint32_t actsize;
+    CU_ASSERT_EQ_FATAL (dds_stream_normalize (copy, size, false, DDSI_RTPS_CDR_ENC_VERSION_2, &desc, false, &actsize), DDS_STREAM_NORMALIZE_SUCCESS);
+    dds_istream_t is;
+    dds_istream_init_well_formed (&is, size, copy, DDSI_RTPS_CDR_ENC_VERSION_2);
+    void *rd = ddsrt_calloc (1, desc.size);
+    dds_stream_read_sample (&is, rd, alloc, &desc);
+    if (in_seq)
+    {
+      const CdrStreamDataFree_ROS *ros = rd;
+      CU_ASSERT_EQ_FATAL (ros->s._length, 1);
+      CU_ASSERT_EQ (ros->s._buffer[0].v, 1234);
+      CU_ASSERT_EQ (ros->s._buffer[0].next, NULL);
+    }
+    else
+    {
+      CU_ASSERT_EQ (*(int32_t *) rd, 1234);
+    }
+    dds_stream_free_sample (rd, alloc, desc.ops.ops);
+    ddsrt_free (rd);
+    ddsrt_free (copy);
+    dds_cdrstream_desc_fini (&desc, alloc);
+  }
+  dds_delete (pp);
+}
+
 /* A sequence of structs in a key has a key holder layout for the elements,
    which leaves out their headers in the key hash: then appendable and
    mutable empty structs have no bytes in a key hash */

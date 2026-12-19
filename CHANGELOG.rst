@@ -1001,6 +1001,31 @@ Noteworthy bug fixes:
   hash is the same as with the descriptor of ``idlc``: the length in
   bytes and the UTF-16 code units in big-endian order, or the MD5 hash
   of them.
+* Descriptor initialization, and so creating a topic, refuses a type of
+  which constructing the default value does not end, as for a struct with an
+  external member of its own type that is not optional, or a union of which
+  the case that the default discriminator value selects (0, or the default
+  literal of an enum) leads back to the type, and a type that uses such a
+  type anywhere, also in a sequence, an optional member or another union
+  case. Reading a sample in which such a member is missing exhausted the
+  stack. It also refuses a type of which a value needs more than 4 GiB of
+  storage whatever the data: the bytes of its external members that are not
+  optional, and an allocation for each string and each such member, as
+  constructing the value allocates them also when they have no bytes in the
+  serialized form. A type with pairs of external members of a 1 MiB struct
+  at 15 levels of nesting was accepted, so that 8 bytes from a peer could
+  make a reader allocate 32 GiB. Validation charges what constructing the
+  default value of a member that is missing from a sample allocates to the
+  storage budget of the sample: of the members at the end of an appendable
+  struct that an older writer does not send, of the members of a mutable
+  struct that the sample does not have, and of the case of a union that it
+  does not have. A sequence of mutable structs of 4 bytes each, without
+  their external member of 32 KiB, made a reader allocate 256 MiB for a
+  sample of 32 KiB. Descriptor initialization records this storage in a
+  new member of ``struct dds_cdrstream_desc_mid_table``, which is part of
+  ``struct dds_cdrstream_desc``, breaking binary compatibility for code
+  that embeds the latter, such as the Python binding, which must be
+  rebuilt.
 * Samples may nest at most 200 deep, ``DDS_MAX_SAMPLE_NESTING_DEPTH``,
   counting every nested struct, union, collection element and base type.
   Validation counted only the steps back to a type that contains the

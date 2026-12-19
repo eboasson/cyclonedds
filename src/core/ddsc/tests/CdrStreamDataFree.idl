@@ -46,4 +46,75 @@ module CdrStreamDataFree {
   @appendable struct TPA { int32 v; A10 m; int16 w; };
   @appendable struct TPT { int32 v; L10 m; };
   @final struct TU { int32 v; U m; int16 w; };
+  // Pairs of external members of 1 MiB structs, and of structs with 65536
+  // strings, nested k levels deep: 2^k objects
+  @final struct BG0 { octet big[1048576]; };
+  @final struct SG0 { string s[65536]; };
+  @final struct BG1 { @external BG0 a; @external BG0 b; };
+  @final struct SG1 { @external SG0 a; @external SG0 b; };
+  @final struct BG2 { @external BG1 a; @external BG1 b; };
+  @final struct SG2 { @external SG1 a; @external SG1 b; };
+  @final struct BG3 { @external BG2 a; @external BG2 b; };
+  @final struct SG3 { @external SG2 a; @external SG2 b; };
+  @final struct BG4 { @external BG3 a; @external BG3 b; };
+  @final struct SG4 { @external SG3 a; @external SG3 b; };
+  @final struct BG5 { @external BG4 a; @external BG4 b; };
+  @final struct SG5 { @external SG4 a; @external SG4 b; };
+  @final struct BG6 { @external BG5 a; @external BG5 b; };
+  @final struct SG6 { @external SG5 a; @external SG5 b; };
+  @final struct BG7 { @external BG6 a; @external BG6 b; };
+  @final struct SG7 { @external SG6 a; @external SG6 b; };
+  @final struct BG8 { @external BG7 a; @external BG7 b; };
+  @final struct SG8 { @external SG7 a; @external SG7 b; };
+  @final struct BG9 { @external BG8 a; @external BG8 b; };
+  @final struct SG9 { @external SG8 a; @external SG8 b; };
+  @final struct BG10 { @external BG9 a; @external BG9 b; };
+  @final struct SG10 { @external SG9 a; @external SG9 b; };
+  @final struct BG11 { @external BG10 a; @external BG10 b; };
+  @final struct SG11 { @external SG10 a; @external SG10 b; };
+  @final struct BG12 { @external BG11 a; @external BG11 b; };
+  @final struct SG12 { @external SG11 a; @external SG11 b; };
+  @final struct TBG11 { int32 v; BG11 m; };
+  @final struct TSG11 { int32 v; SG11 m; };
+  @final struct TBG12 { int32 v; BG12 m; };
+  @final struct TSG12 { int32 v; SG12 m; };
+  // Types containing themselves: RX, RM and RU in their default values,
+  // RO and RV not
+  struct RX;
+  @appendable struct RX { int32 v; @external RX next; };
+  struct RM;
+  @mutable struct RM { int32 v; @external RM next; };
+  struct RU;
+  @final union UU switch (int32) { case 0: @external RU r; case 1: int32 i; };
+  @appendable struct RU { int32 v; UU u; };
+  struct RO;
+  @appendable struct RO { int32 v; @optional RO next; };
+  struct RV;
+  @final union UV switch (int32) { case 1: @external RV r; case 0: int32 i; };
+  @appendable struct RV { int32 v; UV u; };
+  // The default value of a union has the case that the default value of
+  // the discriminator selects, which is the default case only if no label
+  // is 0, or for an enum, the default literal: RD and RW in their default
+  // values, RE and RL not
+  struct RD;
+  @final union UD switch (int32) { default: @external RD r; case 1: int32 i; };
+  @appendable struct RD { int32 v; UD u; };
+  struct RE;
+  @final union UE switch (int32) { default: @external RE r; case 0: int32 i; };
+  @appendable struct RE { int32 v; UE u; };
+  enum EL { EL0, @default_literal EL1 };
+  struct RW;
+  @final union UW switch (EL) { case EL1: @external RW r; case EL0: int32 i; };
+  @appendable struct RW { int32 v; UW u; };
+  struct RL;
+  @final union UL switch (EL) { case EL0: @external RL r; case EL1: int32 i; };
+  @appendable struct RL { int32 v; UL u; };
+  // Types using those in a sequence, an optional member or a union case that
+  // is not the default: a sample can have such a value with a member missing
+  @appendable struct RXS { sequence<RX> s; };
+  @appendable struct RXO { int32 v; @optional RX o; };
+  @final union URX switch (int32) { case 1: RX r; case 0: int32 i; };
+  @appendable struct RXU { int32 v; URX u; };
+  @appendable struct RUS { sequence<RU> s; };
+  @appendable struct ROS { sequence<RO> s; };
 };

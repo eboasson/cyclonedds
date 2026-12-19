@@ -1720,6 +1720,18 @@ CU_Test (ddsc_cdrstream, desc_nesting_depth)
   }
 }
 
+/* A struct that contains itself without anything in between has no finite
+   value, and constructing its default value would not end */
+CU_Test (ddsc_cdrstream, desc_self_contained)
+{
+  uint32_t *ops = ddsrt_malloc (4 * sizeof (*ops));
+  ops[0] = DDS_OP_ADR | DDS_OP_TYPE_4BY;
+  ops[1] = 0;
+  ops[2] = DDS_OP_JSR | (uint16_t) -2;
+  ops[3] = DDS_OP_RTS;
+  CU_ASSERT_EQ (desc_init_nested (ops, 4, 4, 4), DDS_RETCODE_UNSUPPORTED);
+}
+
 static bool write_with_opt_size (struct dds_cdrstream_desc *desc, const void *sample, enum dds_cdr_enc_version xcdr_version)
 {
   /* Set the optimised sizes as a sertype does: the writer copies memory if

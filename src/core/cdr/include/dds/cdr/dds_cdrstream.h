@@ -192,6 +192,7 @@ struct dds_cdrstream_desc_mid_table {
   uint32_t has_keyholder_layouts : 1;    /* at least one struct needs a separate member traversal */
   uint32_t keyhash_order_unknown : 1;    /* legacy collection element lacks IDs needed to recover a peer key */
   uint32_t has_empty_key_external : 1;   /* a required external struct on a key path has no key leaves */
+  uint32_t *default_storage; /* per instruction: bytes that constructing default values allocates, or NULL if nothing does */
 };
 
 struct dds_cdrstream_desc_enum_value_set {
@@ -392,7 +393,12 @@ dds_ostream_t dds_ostream_from_buffer (void *buffer, size_t size, enum dds_cdr_e
  *
  * Reading a sample allocates the buffer of each sequence, each unbounded
  * string and each external member, which includes each optional member that
- * is present, other than a string. Normalization bounds the total storage
+ * is present, other than a string, also in the default values that it
+ * constructs for members that are missing from the data: the members at
+ * the end of an appendable struct that an older writer does not send, the
+ * members of a mutable struct that the data do not have, and the case of a
+ * union, which the data need not have if the union is appendable or
+ * mutable. Normalization bounds the total storage
  * that reading the data allocates by @ref DDS_STREAM_SAMPLE_STORAGE_BASE
  * plus @ref DDS_STREAM_SAMPLE_STORAGE_FACTOR times the size of the data in
  * the serialized form, and refuses data that would need more, so that a
@@ -402,7 +408,12 @@ dds_ostream_t dds_ostream_from_buffer (void *buffer, size_t size, enum dds_cdr_e
  * that a small sample has at most about a million of them. The same limit
  * applies to a serialized key, type information and type mappings from
  * discovery and the messages of the type lookup service. A key recovered
- * from a key hash has a budget of 64 KiB.
+ * from a key hash has a budget of 64 KiB. Type information and type
+ * mappings, which are validated without a descriptor, are not charged for
+ * the default values that reading them constructs. The types of the type
+ * system have default values of at most 128 bytes, against at least 4 bytes
+ * in the serialized form for each of their values, so that for these the
+ * bound is about 96 rather than 64 times the size of the data.
  *
  * Data in which no value takes more than 64 times as many bytes in memory
  * as in the serialized form are always within the limit. That holds for all
@@ -411,8 +422,9 @@ dds_ostream_t dds_ostream_from_buffer (void *buffer, size_t size, enum dds_cdr_e
  * base covers what memory the values take beyond that, which leaves only
  * sequences with many elements that take far more memory than bytes on the
  * wire, such as long bounded strings that are mostly empty, a union with
- * cases that differ much in size, or a mutable type with many optional
- * members that are absent.
+ * cases that differ much in size, a mutable type with many optional members
+ * that are absent, or members with large external values that an older
+ * writer does not know about.
  */
 #define DDS_STREAM_SAMPLE_STORAGE_BASE (16u * 1024u * 1024u)
 
