@@ -1320,7 +1320,17 @@ static bool xt_union_label_value (const struct xt_type *disc_type, int32_t label
    a valid enum are in increasing order of value, see xt_valid_enum_values,
    also with AllowUnsortedLiterals, which sorts those of a type object. One
    that is not is not valid, and neither is a union with it as the
-   discriminator, whatever this returns. */
+   discriminator, whatever this returns. For any order, the search ends
+   after at most log2 of the number of literals plus one steps, and reads
+   only literals of the enum.
+
+   That the validation of a union only looks at a valid enum, or at one it
+   validates itself, is no more than that: a member of a recursive type that
+   is not yet validated, as while its other members arrive, is treated as
+   valid by the types outside it, see xt_validate_summary, but an enum has
+   no dependencies and so is no member of a recursive type, nor is an alias
+   leading to one, and the literals of an enum built with the Dynamic Type
+   API are not looked at until it is complete. */
 static bool xt_union_label_in_enum (const struct xt_type *disc_type, int32_t label)
 {
   assert (ddsi_xt_has_definition (disc_type) && disc_type->_d == DDS_XTypes_TK_ENUM);
@@ -2266,7 +2276,17 @@ enum xt_validate_summary {
    a key is stricter, and a type that is resolved is valid otherwise.
 
    A resolved type contains only resolved types, so it cannot contain the
-   type being validated either if recursive types are not allowed. */
+   type being validated either if recursive types are not allowed.
+
+   The members of a recursive type are partially resolved before they are
+   validated together, when all have arrived, and to the types outside it
+   they are valid, with the depth they have. Until then, that may not be
+   true, but it does not matter. A type is resolved only by a validation
+   that runs once the types it contains outside its own recursive type are
+   resolved, and so validated. Before that, if a member's definition is
+   valid, the checks of a type containing it find what they would find
+   then, but for its depth, which can only be too small; if it is not, the
+   type containing it is not valid either, whatever they find. */
 static enum xt_validate_summary xt_validate_summary (const struct xt_type *parent, const struct xt_type *t, bool in_key, enum xt_validate_edge edge)
 {
   if (edge == XT_VALIDATE_EDGE_TOP)
