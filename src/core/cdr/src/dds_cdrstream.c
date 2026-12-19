@@ -1130,12 +1130,16 @@ static inline bool member_is_selected_key (uint32_t insn, enum cdr_member_scope 
   return (insn & DDS_OP_FLAG_KEY) || (scope == CDR_SELECTED_UNION && op_is_union_adr (insn));
 }
 
-/* The DDS_OP_PRIVATE_FLAG_DATAFREE flag that applies to the serialized form
-   of this kind and version (see dds__cdrstream.h). */
+/* The DDS_OP_PRIVATE_FLAG_DATAFREE flags of which any applies to the
+   serialized form of this kind and version (see dds__cdrstream.h). In a
+   serialized key, a value that is data-free in XCDR1 need not be key-free,
+   as it may have an array in the key. */
 static inline uint32_t datafree_flag (uint32_t xcdr_version, enum cdr_data_kind cdr_kind)
 {
   if (cdr_kind == CDR_KIND_KEYHASH)
     return DDS_OP_PRIVATE_FLAG_DATAFREE_KEYHASH;
+  else if (cdr_kind == CDR_KIND_KEY)
+    return DDS_OP_PRIVATE_FLAG_DATAFREE_KEY | ((xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_2) ? 0 : DDS_OP_PRIVATE_FLAG_DATAFREE_XCDR1);
   else if (xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_2)
     return DDS_OP_PRIVATE_FLAG_DATAFREE_XCDR2;
   else
@@ -1143,8 +1147,9 @@ static inline uint32_t datafree_flag (uint32_t xcdr_version, enum cdr_data_kind 
 }
 
 /* Whether the value of an EXT member, or each element of a collection of
-   aggregates, with instruction INSN has nothing in memory and nothing in the
-   serialized form of this kind and version, so that it can be skipped */
+   aggregates, with instruction INSN has nothing in the serialized form of
+   this kind and version, and nothing in memory, or for a key, nothing that
+   reading a key writes into memory, so that it can be skipped */
 static inline bool op_datafree (uint32_t insn, uint32_t xcdr_version, enum cdr_data_kind cdr_kind)
 {
   return (insn & datafree_flag (xcdr_version, cdr_kind)) != 0;
@@ -11912,6 +11917,11 @@ static struct datafree_member datafree_adr (struct datafree_state *st, const uin
 static struct datafree_member datafree_members (struct datafree_state *st, const uint32_t *ops)
 {
   struct datafree_member ms = { .flags = DDS_OP_PRIVATE_FLAGS_DATAFREE, .objects = 0, .storage = 0, .height = 0 };
+  /* The instructions of a union type are a single union member, while a
+     union member of a struct in an older descriptor can be one of several
+     in its member list, and then is like any other member. A struct with
+     only such a member is treated as a union, which is never wrong. */
+  const bool union_type = (ops != NULL && op_is_union_adr (*ops) && *dds_stream_skip_adr_insns (*ops, ops) == DDS_OP_RTS);
   while (ops != NULL && *ops != DDS_OP_RTS)
   {
     struct datafree_member m;
@@ -11919,6 +11929,11 @@ static struct datafree_member datafree_members (struct datafree_state *st, const
     {
       case DDS_OP_ADR:
         m = datafree_adr (st, ops);
+        /* A member not in the key does not matter for whether the key is
+           empty, but a union is in it with its discriminator when it is
+           the value itself */
+        if (!(*ops & DDS_OP_FLAG_KEY) && !union_type)
+          m.flags |= DDS_OP_PRIVATE_FLAG_DATAFREE_KEY;
         ops = dds_stream_skip_adr_insns (*ops, ops);
         break;
       case DDS_OP_JSR: {

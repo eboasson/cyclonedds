@@ -1016,6 +1016,15 @@ Noteworthy bug fixes:
   match endpoints of other types that are assignable, and
   ``dds_find_topic`` for a remote topic of such a type fails with
   ``DDS_RETCODE_UNSUPPORTED``.
+* Reading a serialized key, also to compute the key hash of a sample that
+  arrives without one, skips the members in the key that have no bytes in
+  it, also when the members outside the key do have bytes or storage. Its
+  time no longer grows exponentially with the depth of a type that nests
+  pairs of key structs whose key members are only empty structs, such as
+  ``struct K0 { @key E e; A x; }`` with ``E`` an empty final struct and
+  ``A`` an empty appendable struct: the key hash of a key nesting pairs of
+  these 22 levels deep took over two seconds, and reading a key with a
+  sequence of 1000 of them 12 levels deep three seconds.
 * Releasing the last handle to a recursive type built with the Dynamic Type
   API that was never registered frees it, such as a struct containing a
   sequence of itself. Its types referred to each other, so that they were

@@ -112,6 +112,8 @@ static void print_datafree_flags (bool *need_sep, uint32_t insn)
     print_one_flag (need_sep, "DATAFREE_XCDR2");
   if (insn & DDS_OP_PRIVATE_FLAG_DATAFREE_KEYHASH)
     print_one_flag (need_sep, "DATAFREE_KEYHASH");
+  if (insn & DDS_OP_PRIVATE_FLAG_DATAFREE_KEY)
+    print_one_flag (need_sep, "DATAFREE_KEY");
 }
 
 static void print_common_flags (uint32_t insn, bool is_union_adr, bool datafree)

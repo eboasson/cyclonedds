@@ -76,18 +76,37 @@ DDSRT_STATIC_ASSERT (((DDS_STREAM_NORMALIZE_PRIVATE_FLAG_EXACT_TYPE | DDS_STREAM
      appendable or mutable struct counts only if the key hash uses its key
      holder layout, as that leaves out the header.
    _XCDR2 implies all others, and each implies DDS_OP_PRIVATE_FLAG_DATAFREE.
+
+   One more flag is about the key alone, which is all that reading,
+   writing, validating and skipping a serialized key look at: the members
+   with the key flag (DDS_OP_FLAG_KEY), and a union with its discriminator.
+   A value is key-free (_KEY) if its type is final and each of its members
+   in the key is a key-free value of struct type that is neither external
+   nor optional, whatever its other members are. _XCDR2 implies it. Its
+   serialized key is then empty in XCDR1 and XCDR2, and reading a key
+   writes nothing into its memory, though its other members may have
+   storage. When those other members are not data-free, such as an
+   appendable empty struct or an integer, the flags for whole values do not
+   apply, and following the members in the key can take time exponential in
+   the nesting depth of the type for a key of no bytes at all.
+
    The bits have no meaning on these instructions in a topic descriptor (FP,
-   SGN and the storage size of enums and bitmasks), and descriptor
-   initialization clears them before setting the flags. Instructions that
-   did not come from dds_cdrstream_desc_init have none of the flags, which
-   is correct, only slower. */
+   SGN, the storage size of enums and bitmasks, and the unused bit above the
+   try-construct flags of the subtype), and descriptor initialization clears
+   them before setting the flags. Instructions that did not come from
+   dds_cdrstream_desc_init have none of the flags, which is correct, only
+   slower. */
 #define DDS_OP_PRIVATE_FLAG_DATAFREE         DDS_OP_FLAG_FP
 #define DDS_OP_PRIVATE_FLAG_DATAFREE_XCDR1   DDS_OP_FLAG_SGN
 #define DDS_OP_PRIVATE_FLAG_DATAFREE_KEYHASH (1u << DDS_OP_FLAG_SZ_SHIFT)
 #define DDS_OP_PRIVATE_FLAG_DATAFREE_XCDR2   (2u << DDS_OP_FLAG_SZ_SHIFT)
+#define DDS_OP_PRIVATE_FLAG_DATAFREE_KEY     (1u << 15)
 #define DDS_OP_PRIVATE_FLAGS_DATAFREE \
   (DDS_OP_PRIVATE_FLAG_DATAFREE | DDS_OP_PRIVATE_FLAG_DATAFREE_XCDR1 | \
-   DDS_OP_PRIVATE_FLAG_DATAFREE_KEYHASH | DDS_OP_PRIVATE_FLAG_DATAFREE_XCDR2)
+   DDS_OP_PRIVATE_FLAG_DATAFREE_KEYHASH | DDS_OP_PRIVATE_FLAG_DATAFREE_XCDR2 | \
+   DDS_OP_PRIVATE_FLAG_DATAFREE_KEY)
+DDSRT_STATIC_ASSERT ((DDS_OP_PRIVATE_FLAG_DATAFREE_KEY & (DDS_OP_MASK | DDS_OP_TYPE_FLAGS_MASK | DDS_OP_TYPE_MASK | DDS_OP_SUBTYPE_MASK |
+                                                          DDS_OP_FLAG_SUBTYPE_TC_DEF | DDS_OP_FLAG_SUBTYPE_TC_TRIM | DDS_OP_FLAGS_MASK)) == 0);
 
 #ifndef NDEBUG
 /* Debug builds only. Returns the number of values with try-construct

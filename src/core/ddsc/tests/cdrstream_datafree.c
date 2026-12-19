@@ -1060,6 +1060,220 @@ CU_Test (ddsc_cdrstream_datafree, keyhash, .timeout = 60)
   dds_delete (pp);
 }
 
+/* L(k) { @key L(k-1) a; @key L(k-1) b; } with L0 { @key E e; X x; }, where E
+   is an empty final struct and X an empty appendable struct, or an int32 if
+   WITH_STORAGE. The key of L(k) has no bytes, but its value has 2^k
+   DHEADERs or int32s, so that the flags for whole values do not apply. */
+static dds_dynamic_type_t df_level_keyfree (dds_entity_t pp, int depth, bool with_storage)
+{
+  char name[32];
+  dds_dynamic_type_t e = dds_dynamic_type_create (pp, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "E" });
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&e, F), DDS_RETCODE_OK);
+  dds_dynamic_type_t l = dds_dynamic_type_create (pp, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "K0" });
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&l, F), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&l, DDS_DYNAMIC_MEMBER_ID (e, "e", 1)), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_member_set_key (&l, 1, true), DDS_RETCODE_OK);
+  if (with_storage)
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&l, DDS_DYNAMIC_MEMBER_ID_PRIM (DDS_DYNAMIC_INT32, "x", 2)), DDS_RETCODE_OK);
+  else
+  {
+    dds_dynamic_type_t x = dds_dynamic_type_create (pp, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "X" });
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&x, A), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&l, DDS_DYNAMIC_MEMBER_ID (x, "x", 2)), DDS_RETCODE_OK);
+  }
+  for (int k = 1; k <= depth; k++)
+  {
+    (void) snprintf (name, sizeof (name), "K%d", k);
+    dds_dynamic_type_t n = dds_dynamic_type_create (pp, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = name });
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&n, F), DDS_RETCODE_OK);
+    for (uint32_t i = 1; i <= 2; i++)
+    {
+      CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&n, DDS_DYNAMIC_MEMBER_ID (dds_dynamic_type_ref (&l), (i == 1) ? "a" : "b", i)), DDS_RETCODE_OK);
+      CU_ASSERT_EQ_FATAL (dds_dynamic_member_set_key (&n, i, true), DDS_RETCODE_OK);
+    }
+    dds_dynamic_type_unref (&l);
+    l = n;
+  }
+  return l;
+}
+
+/* The operations on the serialized key KEY (XCDR2, native byte order) that
+   a reader does with it, checking that they agree with one another: the
+   normalized key and the key hash extracted from it go in RES */
+static void df_key_check (const struct dds_cdrstream_desc *desc, const void *key, uint32_t keysize, struct df_result *res)
+{
+  const enum dds_cdr_enc_version xv = DDSI_RTPS_CDR_ENC_VERSION_2;
+  unsigned char *native;
+  df_normalize_ok (key, keysize, false, xv, desc, true, 0, &native);
+
+  dds_istream_t is;
+  dds_istream_init_well_formed (&is, keysize, native, xv);
+  void *rd = ddsrt_calloc (1, desc->size);
+  CU_ASSERT_FATAL (dds_stream_read_key (&is, rd, alloc, desc));
+  CU_ASSERT_EQ (is.m_index, keysize);
+  dds_ostream_t os;
+  dds_ostream_init (&os, alloc, 0, xv);
+  CU_ASSERT_FATAL (dds_stream_write_key (&os, DDS_CDR_KEY_SERIALIZATION_SAMPLE, alloc, rd, desc));
+  CU_ASSERT_MEMEQ (native, keysize, os.m_buffer, os.m_index);
+  dds_ostream_fini (&os, alloc);
+  dds_ostreamBE_t oskh1;
+  dds_ostreamBE_init (&oskh1, alloc, 16, xv);
+  CU_ASSERT_FATAL (dds_stream_write_keyBE (&oskh1, DDS_CDR_KEY_SERIALIZATION_KEYHASH, alloc, rd, desc));
+  dds_stream_free_sample (rd, alloc, desc->ops.ops);
+  ddsrt_free (rd);
+
+  dds_istream_init_well_formed (&is, keysize, native, xv);
+  dds_ostream_init (&os, alloc, 0, xv);
+  CU_ASSERT_FATAL (dds_stream_extract_key_from_key (&is, &os, DDS_CDR_KEY_SERIALIZATION_SAMPLE, alloc, desc));
+  CU_ASSERT_EQ (is.m_index, keysize);
+  CU_ASSERT_MEMEQ (native, keysize, os.m_buffer, os.m_index);
+  dds_ostream_fini (&os, alloc);
+
+  dds_istream_init_well_formed (&is, keysize, native, xv);
+  dds_ostreamBE_t oskh2;
+  dds_ostreamBE_init (&oskh2, alloc, 16, xv);
+  CU_ASSERT_FATAL (dds_stream_extract_keyBE_from_key (&is, &oskh2, DDS_CDR_KEY_SERIALIZATION_KEYHASH, alloc, desc));
+  CU_ASSERT_EQ (is.m_index, keysize);
+  CU_ASSERT_MEMEQ (oskh1.x.m_buffer, oskh1.x.m_index, oskh2.x.m_buffer, oskh2.x.m_index);
+
+  res->cdr = NULL;
+  res->size = 0;
+  res->key = native;
+  res->keysize = keysize;
+  res->keyhash = df_copy (oskh2.x.m_buffer, oskh2.x.m_index);
+  res->keyhashsize = oskh2.x.m_index;
+  dds_ostreamBE_fini (&oskh1, alloc);
+  dds_ostreamBE_fini (&oskh2, alloc);
+}
+
+/* A union member of a struct that is not in the key does not matter for
+   whether the key is empty, also when the union is in the member list of
+   the struct, as in older descriptors: K1 { @key K0 a; }, K0 { @key E e; U
+   u; } with U { case 1: int32 x; } inline, and E an empty struct. A union
+   type itself is in the key with its discriminator, so K2 { @key U u; }
+   has a key with bytes. */
+CU_Test (ddsc_cdrstream_datafree, key_inline_union)
+{
+  struct lu_E { char dummy; };
+  struct lu_U { int32_t _d; union { int32_t x; } _u; };
+  struct lu_K0 { struct lu_E e; struct lu_U u; };
+  struct lu_K1 { struct lu_K0 a; };
+  const uint32_t k1_ops[] = {
+    /* K1 */
+    DDS_OP_ADR | DDS_OP_FLAG_KEY | DDS_OP_TYPE_EXT, offsetof (struct lu_K1, a), (3u << 16u) + 4u /* K0 */,
+    DDS_OP_RTS,
+    /* K0 */
+    DDS_OP_ADR | DDS_OP_FLAG_KEY | DDS_OP_TYPE_EXT, offsetof (struct lu_K0, e), (3u << 16u) + 12u /* E */,
+    DDS_OP_ADR | DDS_OP_TYPE_UNI | DDS_OP_SUBTYPE_4BY | DDS_OP_FLAG_SGN, offsetof (struct lu_K0, u) + offsetof (struct lu_U, _d), 1u, (8u << 16u) + 4u,
+    DDS_OP_JEQ4 | DDS_OP_TYPE_4BY, 1, offsetof (struct lu_K0, u) + offsetof (struct lu_U, _u.x), 0u,
+    DDS_OP_RTS,
+    /* E */
+    DDS_OP_RTS
+  };
+  struct lu_K2 { struct lu_U u; };
+  const uint32_t k2_ops[] = {
+    /* K2 */
+    DDS_OP_ADR | DDS_OP_FLAG_KEY | DDS_OP_TYPE_EXT, offsetof (struct lu_K2, u), (3u << 16u) + 4u /* U */,
+    DDS_OP_RTS,
+    /* U */
+    DDS_OP_ADR | DDS_OP_TYPE_UNI | DDS_OP_SUBTYPE_4BY | DDS_OP_FLAG_SGN, offsetof (struct lu_U, _d), 1u, (8u << 16u) + 4u,
+    DDS_OP_JEQ4 | DDS_OP_TYPE_4BY, 1, offsetof (struct lu_U, _u.x), 0u,
+    DDS_OP_RTS
+  };
+  const struct { const uint32_t *ops; uint32_t nops; uint32_t size; bool keyfree; } tests[] = {
+    { k1_ops, (uint32_t) (sizeof (k1_ops) / sizeof (k1_ops[0])), (uint32_t) sizeof (struct lu_K1), true },
+    { k2_ops, (uint32_t) (sizeof (k2_ops) / sizeof (k2_ops[0])), (uint32_t) sizeof (struct lu_K2), false }
+  };
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    struct dds_cdrstream_desc desc;
+    CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_init_with_nops (&desc, alloc, tests[i].size, 4, 0, tests[i].ops, tests[i].nops, NULL, 0), DDS_RETCODE_OK);
+    CU_ASSERT_EQ (desc.ops.ops[0] & DDS_OP_PRIVATE_FLAG_DATAFREE_KEY, tests[i].keyfree ? DDS_OP_PRIVATE_FLAG_DATAFREE_KEY : 0);
+    dds_cdrstream_desc_fini (&desc, alloc);
+  }
+}
+
+/* Keys that have no bytes while the values do, which the flags for values
+   do not cover: reading such a key, also to compute its key hash, is as
+   quick as for a key of a type that has no bytes at all. With int32s in it,
+   the value has storage, which reading a key leaves alone. A key with a
+   sequence of these has many elements in a few bytes. */
+CU_Test (ddsc_cdrstream_datafree, key_projection, .timeout = 60)
+{
+  const dds_entity_t pp = dds_create_participant (DDS_DOMAIN_DEFAULT, NULL, NULL);
+  CU_ASSERT_GT_FATAL (pp, 0);
+  const enum df_member members[] = { DFM_KEY, DFM_KEY_SEQUENCE };
+  for (int with_storage = 0; with_storage <= 1; with_storage++)
+  {
+    for (size_t i = 0; i < sizeof (members) / sizeof (members[0]); i++)
+    {
+      const bool is_seq = (members[i] == DFM_KEY_SEQUENCE);
+      struct df_result kr[2];
+      memset (kr, 0, sizeof (kr));
+      for (int k = 0; k < (with_storage ? 1 : 2); k++)
+      {
+        const int depth = k ? 30 : 4;
+        tprintf ("storage %d %s depth %d\n", with_storage, is_seq ? "sequence" : "member", depth);
+        dds_dynamic_type_t t = df_top (pp, df_level_keyfree (pp, depth, with_storage), members[i], F);
+        struct df_tb tb;
+        df_tb_init (&tb, pp, &t);
+        const uint32_t *m_op = df_find_adr (&tb.desc, DDS_OP_VAL_STU);
+        CU_ASSERT_EQ (*m_op & (DDS_OP_PRIVATE_FLAG_DATAFREE | DDS_OP_PRIVATE_FLAG_DATAFREE_XCDR1 | DDS_OP_PRIVATE_FLAG_DATAFREE_XCDR2 | DDS_OP_PRIVATE_FLAG_DATAFREE_KEY),
+                      DDS_OP_PRIVATE_FLAG_DATAFREE_KEY | (with_storage ? 0 : DDS_OP_PRIVATE_FLAG_DATAFREE));
+
+        /* v = 1234, and for a sequence three elements */
+        char *sample = ddsrt_calloc (1, tb.desc.size);
+        memcpy (sample, &(int32_t) { 1234 }, sizeof (int32_t));
+        if (is_seq)
+        {
+          dds_sequence_t *seq = (dds_sequence_t *) (sample + m_op[1]);
+          seq->_length = seq->_maximum = 3;
+          seq->_buffer = ddsrt_calloc (3, m_op[2] > 0 ? m_op[2] : 1);
+          seq->_release = true;
+        }
+        if (k == 0)
+        {
+          struct df_result r[2];
+          df_run_desc (&tb.desc, tb.td->m_ops, sample, (uint32_t[]) { with_storage ? DF_ANY : 0, DF_ANY }, true, r);
+          for (int v = 0; v < 2; v++)
+            df_result_fini (&r[v]);
+        }
+
+        /* the key of the sample is v, and the DHEADER and length of the
+           sequence; with many more elements it has the same size */
+        const uint32_t key_expected[] = { 1234, 4, 3 };
+        const uint32_t key_many[] = { 1234, 4, 1000 };
+        const uint32_t keysize = is_seq ? 12 : 4;
+        dds_ostream_t os;
+        dds_ostream_init (&os, alloc, 0, DDSI_RTPS_CDR_ENC_VERSION_2);
+        CU_ASSERT_FATAL (dds_stream_write_key (&os, DDS_CDR_KEY_SERIALIZATION_SAMPLE, alloc, sample, &tb.desc));
+        CU_ASSERT_MEMEQ (os.m_buffer, os.m_index, key_expected, keysize);
+        dds_ostream_fini (&os, alloc);
+        df_key_check (&tb.desc, key_many, keysize, &kr[k]);
+        if (k == 0)
+        {
+          uint32_t nflagged;
+          uint32_t *saved = df_unflag (&tb.desc, tb.td->m_ops, &nflagged);
+          CU_ASSERT_GT (nflagged, 0);
+          struct df_result u;
+          df_key_check (&tb.desc, key_many, keysize, &u);
+          df_result_eq (&kr[k], &u);
+          df_result_fini (&u);
+          df_reflag (&tb.desc, saved);
+        }
+        dds_stream_free_sample (sample, alloc, tb.desc.ops.ops);
+        ddsrt_free (sample);
+        df_tb_fini (&tb);
+      }
+      if (!with_storage)
+        df_result_eq (&kr[0], &kr[1]);
+      for (int k = 0; k < 2; k++)
+        df_result_fini (&kr[k]);
+    }
+  }
+  dds_delete (pp);
+}
+
 #undef F
 #undef A
 #undef M
