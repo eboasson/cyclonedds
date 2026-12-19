@@ -255,7 +255,10 @@ static struct ddsi_serdata_cdr *serdata_cdr_from_sample_cdr_common (const struct
       abort ();
       break;
     case SDK_DATA:
-      if (!dds_stream_write_sample (&os, &dds_cdrstream_default_allocator, sample, &tp->type))
+      /* This sertype is only for the type lookup service, of which the
+         messages nest deeper than samples may (see
+         serdata_cdr_from_ser_common) */
+      if (dds_stream_write_with_mid (&os, &dds_cdrstream_default_allocator, &tp->type.member_ids, sample, tp->type.ops.ops) == NULL)
         return NULL;
       ostream_add_to_serdata_cdr (&os, &d);
       break;

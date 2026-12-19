@@ -623,7 +623,8 @@ Limitations on backwards compatibility:
   which nothing takes more than 64 times as many bytes in memory as in the
   serialized form never are (see ``DDS_STREAM_SAMPLE_STORAGE_BASE``).
   Recovering a key from a key hash counts the same against 64 KiB, rather
-  than one byte for each element without bytes.
+  than one byte for each element without bytes. Writing such a sample
+  fails, see the entry on writing samples that readers would drop.
 
 Noteworthy bug fixes:
 
@@ -1126,6 +1127,46 @@ Noteworthy bug fixes:
   (128 KiB) give threads other than the main thread, so application
   threads that read or take samples of recursive types need at least as
   much as Cyclone's own threads get.
+* Writing a sample or a key that readers would drop for its nesting or its
+  storage fails with ``DDS_RETCODE_BAD_PARAMETER``, in ``dds_write``,
+  ``dds_writedispose``, ``dds_dispose``, ``dds_unregister_instance`` and
+  their variants, also for a loaned sample and through PSMX, rather than
+  sending data that remote readers drop and readers in the same process
+  get: a sample or key that nests deeper than
+  ``DDS_MAX_SAMPLE_NESTING_DEPTH``, which ``dds_register_instance`` refuses
+  as well, and a sample of which reading would allocate more storage than
+  validating received data allows (see ``DDS_STREAM_SAMPLE_STORAGE_BASE``).
+  Writing a very deep sample of a recursive type no longer exhausts the
+  stack. The serializer counts the nesting and the storage at the same
+  steps as validating received data does, but it does not check all that
+  validation checks, such as the limit of 4 GiB on the buffer of a
+  sequence in memory, so that remote readers may still drop a sample that
+  a writer accepts. For a dispose or an unregister, which readers read as
+  a key on its own, the storage is that of the key against the budget for
+  the size of the key. Readers take the key of a sample from its data, so
+  a key that only fits in the budget of its sample does not stop writing
+  the sample, registering its instance or looking it up, but disposing or
+  unregistering it fails, also by instance handle; writing and disposing
+  it with ``dds_writedispose`` works. The nesting count follows the
+  serializer instructions, in which an array of a typedef'd array is one
+  collection with legacy flat typedef arrays and two otherwise.
+  ``dds_stream_write_sample``, ``dds_stream_write_key``,
+  ``dds_stream_getsize_sample`` and ``dds_stream_getsize_key`` refuse such
+  samples too, while ``dds_stream_write``, ``dds_stream_write_with_mid`` and
+  ``dds_stream_write_with_byte_order`` still write anything, without
+  bounding the recursion or the storage. Serializing into a PSMX loan now
+  returns ``DDS_RETCODE_BAD_PARAMETER`` for a sample it cannot serialize
+  and ``DDS_RETCODE_OUT_OF_RESOURCES`` for the lack of a loan, where it
+  returned one of these for both. A serdata written with ``dds_writecdr`` or
+  ``dds_forwardcdr`` is only checked as far as whatever made it checks it:
+  for the default sertype, making one from a sample or from serialized data
+  checks the sample in the same way, but a key on its own made from a
+  sample is not checked against the budget for a key. The Python binding
+  makes a serdata from its own serialized data and so gets the same
+  refusals of samples. The C++ binding serializes and reads samples with
+  code of its own, which this does not cover. Serializing a sequence of
+  which the buffer takes more than 4 GiB in memory no longer writes the
+  wrong elements past the first 4 GiB.
 * Creating a topic for a type of which the type information is known but
   the type map is missing or cannot be read, for example because the one
   in the topic descriptor is malformed, fails where it crashed: the type

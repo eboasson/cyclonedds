@@ -83,6 +83,15 @@ static bool dds_stream_write_bitmask_valueBO (RESTRICT_OSTREAM_T *os, const stru
   return true;
 }
 
+/* Writes the LEN characters of VAL and a terminating 0 */
+ddsrt_nonnull_all
+static void dds_stream_write_string_charsBO (RESTRICT_OSTREAM_T *os, const struct dds_cdrstream_allocator *allocator, const char *val, size_t len)
+{
+  const uint32_t size = (uint32_t) len + 1;
+  dds_os_put4BO (os, allocator, size);
+  dds_os_put_bytes_base (&os->x, allocator, val, size);
+}
+
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
 static bool dds_stream_write_bstringBO (RESTRICT_OSTREAM_T *os, const struct dds_cdrstream_allocator *allocator, const char *val, uint32_t bound)
 {
@@ -90,19 +99,14 @@ static bool dds_stream_write_bstringBO (RESTRICT_OSTREAM_T *os, const struct dds
   const size_t len = strnlen (val, bound + 1);
   if (len > bound)
     return false;
-  const uint32_t size = (uint32_t) len + 1;
-  dds_os_put4BO (os, allocator, size);
-  dds_os_put_bytes_base (&os->x, allocator, val, size);
+  dds_stream_write_string_charsBO (os, allocator, val, len);
   return true;
 }
 
-ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
-static bool dds_stream_write_bwstringBO (RESTRICT_OSTREAM_T *os, const struct dds_cdrstream_allocator *allocator, const wchar_t *val, uint32_t bound)
+/* Writes the LEN UTF-16 code units of VAL */
+ddsrt_nonnull_all
+static void dds_stream_write_wstring_unitsBO (RESTRICT_OSTREAM_T *os, const struct dds_cdrstream_allocator *allocator, const wchar_t *val, size_t len)
 {
-  assert (bound < UINT32_MAX);
-  const size_t len = wstring_utf16_nlen (val, bound + 1);
-  if (len > bound)
-    return false;
   const uint32_t n = (uint32_t) len;
   dds_os_put4BO (os, allocator, 2 * n);
   dds_cdr_resize (&os->x, allocator, 2 * n);
@@ -124,33 +128,49 @@ static bool dds_stream_write_bwstringBO (RESTRICT_OSTREAM_T *os, const struct dd
     }
   }
   os->x.m_index += 2 * n;
+}
+
+ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
+static bool dds_stream_write_bwstringBO (RESTRICT_OSTREAM_T *os, const struct dds_cdrstream_allocator *allocator, const wchar_t *val, uint32_t bound)
+{
+  assert (bound < UINT32_MAX);
+  const size_t len = wstring_utf16_nlen (val, bound + 1);
+  if (len > bound)
+    return false;
+  dds_stream_write_wstring_unitsBO (os, allocator, val, len);
   return true;
 }
 
-
+/* Reading allocates an unbounded string, which writing charges as
+   normalize_string does; a null pointer is an empty string */
 ddsrt_attribute_warn_unused_result ddsrt_nonnull ((1, 2))
 static bool dds_stream_write_stringBO (RESTRICT_OSTREAM_T *os, const struct dds_cdrstream_allocator *allocator, const char *val)
 {
-  if (val)
-    return dds_stream_write_bstringBO (os, allocator, val, UINT32_MAX - 1);
-  else
-  {
-    dds_os_put4BO (os, allocator, 1);
-    dds_os_put1BO (os, allocator, 0);
-    return true;
-  }
+  if (val == NULL)
+    val = "";
+  const size_t len = strnlen (val, UINT32_MAX);
+  if (len > UINT32_MAX - 1)
+    return false;
+  if (!write_charge (&os->x, (uint64_t) len + 1 + SAMPLE_STORAGE_ALLOCATION_COST))
+    return write_error_bool ();
+  dds_stream_write_string_charsBO (os, allocator, val, len);
+  return true;
 }
 
+/* Same for an unbounded wide string, as normalize_wstring charges it */
 ddsrt_attribute_warn_unused_result ddsrt_nonnull ((1, 2))
 static bool dds_stream_write_wstringBO (RESTRICT_OSTREAM_T *os, const struct dds_cdrstream_allocator *allocator, const wchar_t *val)
 {
-  if (val)
-    return dds_stream_write_bwstringBO (os, allocator, val, UINT32_MAX - 1);
-  else
-  {
+  const size_t len = val ? wstring_utf16_nlen (val, UINT32_MAX) : 0;
+  if (len > UINT32_MAX - 1)
+    return false;
+  if (!write_charge (&os->x, ((uint64_t) len + 1) * sizeof (wchar_t) + SAMPLE_STORAGE_ALLOCATION_COST))
+    return write_error_bool ();
+  if (val == NULL)
     dds_os_put4BO (os, allocator, 0);
-    return true;
-  }
+  else
+    dds_stream_write_wstring_unitsBO (os, allocator, val, len);
+  return true;
 }
 
 ddsrt_attribute_warn_unused_result
@@ -272,6 +292,41 @@ static bool dds_stream_write_bitmask_arrBO (RESTRICT_OSTREAM_T *os, const struct
   return true;
 }
 
+/* Writes the NUM elements of ELEM_SIZE bytes at PTR of a sequence of
+   aggregates with instruction INSN, of which JSR_OPS are the instructions.
+   Reading allocates at least SAMPLE_STORAGE_ALLOCATION_COST for an element
+   without bytes, including its place in the buffer (see
+   normalize_seq_arr_body), which writing charges likewise. */
+ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
+static bool dds_stream_write_seq_elementsBO (RESTRICT_OSTREAM_T *os, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const char *ptr, const uint32_t *jsr_ops, uint32_t insn, uint32_t num, uint32_t elem_size, enum cdr_data_kind cdr_kind)
+{
+  const enum cdr_member_scope scope = key_scope_for_type (DDS_OP_SUBTYPE (insn));
+  const uint64_t empty_elem_storage = (elem_size < SAMPLE_STORAGE_ALLOCATION_COST) ? SAMPLE_STORAGE_ALLOCATION_COST - elem_size : 0;
+  /* An empty final struct has no members or wire header. */
+  if (*jsr_ops == DDS_OP_RTS || op_datafree (insn, os->x.m_xcdr_version, cdr_kind))
+    return write_charge_n (&os->x, num, empty_elem_storage) ? true : write_error_bool ();
+  if (empty_elem_storage == 0)
+  {
+    for (uint32_t i = 0; i < num; i++)
+      if (!dds_stream_write_implBO (os, allocator, mid_table, ptr + (size_t) i * elem_size, jsr_ops, scope, cdr_kind))
+        return false;
+  }
+  else
+  {
+    for (uint32_t i = 0; i < num; i++)
+    {
+      const uint32_t index0 = os->x.m_index;
+      const uint64_t storage0 = os->x.m_storage;
+      if (!dds_stream_write_implBO (os, allocator, mid_table, ptr + (size_t) i * elem_size, jsr_ops, scope, cdr_kind))
+        return false;
+      const uint64_t elem_storage = os->x.m_storage - storage0;
+      if (os->x.m_index == index0 && elem_storage < empty_elem_storage && !write_charge (&os->x, empty_elem_storage - elem_storage))
+        return write_error_bool ();
+    }
+  }
+  return true;
+}
+
 static const uint32_t *dds_stream_write_seqBO (RESTRICT_OSTREAM_T *os, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const char *addr, const uint32_t *ops, uint32_t insn, enum cdr_data_kind cdr_kind)
 {
   const dds_sequence_t * const seq = (const dds_sequence_t *) addr;
@@ -302,6 +357,9 @@ static const uint32_t *dds_stream_write_seqBO (RESTRICT_OSTREAM_T *os, const str
   }
   else
   {
+    /* Reading allocates the buffer */
+    if (!write_charge_seq (&os->x, ops, num))
+      return write_error_ops ();
     /* following length, stream is aligned to mod 4 */
     switch (subtype)
     {
@@ -354,7 +412,7 @@ static const uint32_t *dds_stream_write_seqBO (RESTRICT_OSTREAM_T *os, const str
         const char *ptr = (const char *) seq->_buffer;
         const uint32_t elem_size = ops[2 + bound_op];
         for (uint32_t i = 0; i < num; i++)
-          if (!dds_stream_write_bstringBO (os, allocator, ptr + i * elem_size, elem_size - 1))
+          if (!dds_stream_write_bstringBO (os, allocator, ptr + (size_t) i * elem_size, elem_size - 1))
             return NULL;
         ops += 3 + bound_op;
         break;
@@ -363,7 +421,7 @@ static const uint32_t *dds_stream_write_seqBO (RESTRICT_OSTREAM_T *os, const str
         const wchar_t *ptr = (const wchar_t *) seq->_buffer;
         const uint32_t elem_size = ops[2 + bound_op];
         for (uint32_t i = 0; i < num; i++)
-          if (!dds_stream_write_bwstringBO (os, allocator, ptr + i * elem_size, elem_size - 1))
+          if (!dds_stream_write_bwstringBO (os, allocator, ptr + (size_t) i * elem_size, elem_size - 1))
             return NULL;
         ops += 3 + bound_op;
         break;
@@ -381,12 +439,12 @@ static const uint32_t *dds_stream_write_seqBO (RESTRICT_OSTREAM_T *os, const str
         const uint32_t jmp = DDS_OP_ADR_JMP (ops[3 + bound_op]);
         uint32_t const * const jsr_ops = ops + DDS_OP_ADR_JSR (ops[3 + bound_op]);
         ops += (jmp ? jmp : (4 + bound_op)); /* FIXME: why would jmp be 0? */
-        if (*jsr_ops == DDS_OP_RTS || op_datafree (insn, xcdrv, cdr_kind))
-          break;
-        const char *ptr = (const char *) seq->_buffer;
-        for (uint32_t i = 0; i < num; i++)
-          if (!dds_stream_write_implBO (os, allocator, mid_table, ptr + i * elem_size, jsr_ops, key_scope_for_type (subtype), cdr_kind))
-            return NULL;
+        /* The elements are nested values, also if they are empty */
+        if (!write_enter_nested (&os->x))
+          return write_error_ops ();
+        if (!dds_stream_write_seq_elementsBO (os, allocator, mid_table, (const char *) seq->_buffer, jsr_ops, insn, num, elem_size, cdr_kind))
+          return NULL;
+        write_leave_nested (&os->x);
         break;
       }
       case DDS_SOP_VAL_EXT:
@@ -460,7 +518,7 @@ static const uint32_t *dds_stream_write_arrBO (RESTRICT_OSTREAM_T *os, const str
       const char *ptr = (const char *) addr;
       const uint32_t elem_size = ops[4];
       for (uint32_t i = 0; i < num; i++)
-        if (!dds_stream_write_bstringBO (os, allocator, ptr + i * elem_size, elem_size - 1))
+        if (!dds_stream_write_bstringBO (os, allocator, ptr + (size_t) i * elem_size, elem_size - 1))
           return NULL;
       ops += 5;
       break;
@@ -469,7 +527,7 @@ static const uint32_t *dds_stream_write_arrBO (RESTRICT_OSTREAM_T *os, const str
       const wchar_t *ptr = (const wchar_t *) addr;
       const uint32_t elem_size = ops[4];
       for (uint32_t i = 0; i < num; i++)
-        if (!dds_stream_write_bwstringBO (os, allocator, ptr + i * elem_size, elem_size - 1))
+        if (!dds_stream_write_bwstringBO (os, allocator, ptr + (size_t) i * elem_size, elem_size - 1))
           return NULL;
       ops += 5;
       break;
@@ -486,10 +544,14 @@ static const uint32_t *dds_stream_write_arrBO (RESTRICT_OSTREAM_T *os, const str
       const uint32_t * jsr_ops = ops + DDS_OP_ADR_JSR (ops[3]);
       const uint32_t jmp = DDS_OP_ADR_JMP (ops[3]);
       const uint32_t elem_size = ops[4];
+      /* The elements are nested values, also if they are empty */
+      if (!write_enter_nested (&os->x))
+        return write_error_ops ();
       if (!op_datafree (insn, xcdrv, cdr_kind))
         for (uint32_t i = 0; i < num; i++)
-          if (!dds_stream_write_implBO (os, allocator, mid_table, addr + i * elem_size, jsr_ops, key_scope_for_type (subtype), cdr_kind))
+          if (!dds_stream_write_implBO (os, allocator, mid_table, addr + (size_t) i * elem_size, jsr_ops, key_scope_for_type (subtype), cdr_kind))
             return NULL;
+      write_leave_nested (&os->x);
       ops += (jmp ? jmp : 5);
       break;
     }
@@ -583,6 +645,10 @@ static bool dds_stream_write_union_case_valueBO (RESTRICT_OSTREAM_T *os, const s
     if (valaddr == NULL)
       return false;
   }
+  /* Reading allocates an external case, as normalize_union_case_value
+     charges it */
+  if (op_type_external (jeq_op[0]) && !write_charge (&os->x, (uint64_t) get_jeq4_type_size (valtype, jeq_op) + SAMPLE_STORAGE_ALLOCATION_COST))
+    return write_error_bool ();
 
   switch (valtype)
   {
@@ -613,8 +679,11 @@ static bool dds_stream_write_union_case_valueBO (RESTRICT_OSTREAM_T *os, const s
       break;
     case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: case DDS_SOP_VAL_ARR: case DDS_SOP_VAL_UNI: case DDS_SOP_VAL_STU: case DDS_SOP_VAL_BMK:
     case DDS_SOP_VAL_BST: case DDS_SOP_VAL_BWSTR:
+      if (!write_enter_nested (&os->x))
+        return write_error_bool ();
       if (!dds_stream_write_implBO (os, allocator, mid_table, valaddr, jeq_op + DDS_OP_ADR_JSR (jeq_op[0]), key_scope_for_type (valtype), cdr_kind))
         return false;
+      write_leave_nested (&os->x);
       break;
     case DDS_SOP_VAL_EXT:
       abort (); /* op type EXT as union subtype not supported */
@@ -789,11 +858,13 @@ static const uint32_t *dds_stream_write_adrBO (uint32_t insn, RESTRICT_OSTREAM_T
 
   uint32_t param_length_offs = 0;
   bool alignment_offset_by_4 = false; // for XCDR1 alignment rules
+  uint64_t storage0 = 0; // for an XCDR1 optional member without bytes
   if (op_type_optional (insn) && scope != CDR_PL_MEMBER)
   {
     bool present = (addr != NULL);
     if (os->x.m_xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_1)
     {
+      storage0 = os->x.m_storage;
       uint32_t flags = DDS_OP_FLAGS (insn);
       // RTI can't handle "must understand" on key fields where it doesn't expect it, hence only
       // setting must_understand if FLAG_MU, rather than if (FLAG_MU | FLAG_KEY)
@@ -813,6 +884,11 @@ static const uint32_t *dds_stream_write_adrBO (uint32_t insn, RESTRICT_OSTREAM_T
       return dds_stream_skip_adr_insns (insn, ops);
   }
   assert (addr || DDS_OP_TYPE (insn) == DDS_SOP_VAL_STR || DDS_OP_TYPE (insn) == DDS_SOP_VAL_WSTR);
+
+  /* Reading allocates an external member, also a data-free one, as
+     stream_normalize_adr_impl charges it */
+  if (op_type_external (insn) && !write_charge (&os->x, (uint64_t) get_adr_type_size (insn, ops) + SAMPLE_STORAGE_ALLOCATION_COST))
+    return write_error_ops ();
 
   switch (DDS_OP_TYPE (insn))
   {
@@ -879,8 +955,11 @@ static const uint32_t *dds_stream_write_adrBO (uint32_t insn, RESTRICT_OSTREAM_T
         jsr_ops++;
 
       /* The referenced value has its own extensibility and key projection. */
+      if (!write_enter_nested (&os->x))
+        return write_error_ops ();
       if (!dds_stream_write_implBO (os, allocator, mid_table, addr, jsr_ops, key_scope_for_value (cdr_kind, jsr_ops), cdr_kind))
         return NULL;
+      write_leave_nested (&os->x);
       ops += jmp ? jmp : 3;
       break;
     }
@@ -889,7 +968,13 @@ static const uint32_t *dds_stream_write_adrBO (uint32_t insn, RESTRICT_OSTREAM_T
 
   // In case XCDR1, optional member of a non-mutable type: set the parameter length in the (extended) parameter header
   if (os->x.m_xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_1 && op_type_optional (insn) && scope != CDR_PL_MEMBER)
+  {
+    /* A reader takes a parameter of length 0 for an absent member, for
+       which reading allocates nothing */
+    if (os->x.m_index == param_length_offs)
+      os->x.m_storage = storage0;
     dds_stream_write_xcdr1_paramheader_closeBO (os, param_length_offs, os->x.m_index - param_length_offs, alignment_offset_by_4);
+  }
   return ops;
 }
 
@@ -902,6 +987,21 @@ static const uint32_t *dds_stream_write_delimitedBO (RESTRICT_OSTREAM_T *os, con
   /* add dheader, which is the serialized size of the data */
   *((uint32_t *) (os->x.m_buffer + offs - 4)) = to_BO4u (os->x.m_index - offs);
   return ops;
+}
+
+/* The value of a member of a mutable type is a nested value of its own if
+   its instructions are those of a type (see plm_ops_nested_type), as for
+   normalizing */
+static bool dds_stream_write_pl_member_valueBO (RESTRICT_OSTREAM_T *os, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc_mid_table *mid_table, const char *data, const uint32_t *ops, enum cdr_data_kind cdr_kind)
+{
+  const bool nested = plm_ops_nested_type (false, ops);
+  if (WRITE_UNLIKELY (nested) && !write_enter_nested (&os->x))
+    return write_error_bool ();
+  if (!dds_stream_write_implBO (os, allocator, mid_table, data, ops, CDR_PL_MEMBER, cdr_kind))
+    return false;
+  if (WRITE_UNLIKELY (nested))
+    write_leave_nested (&os->x);
+  return true;
 }
 
 static bool dds_stream_write_xcdr1_pl_memberBO (RESTRICT_OSTREAM_T *os, const struct dds_cdrstream_allocator *allocator, uint32_t mid, const struct dds_cdrstream_desc_mid_table *mid_table, const char *data, const uint32_t *ops, enum cdr_data_kind cdr_kind)
@@ -923,7 +1023,7 @@ static bool dds_stream_write_xcdr1_pl_memberBO (RESTRICT_OSTREAM_T *os, const st
   bool alignment_offset_by_4 = false; // for XCDR1 alignment rules
   dds_stream_write_xcdr1_paramheaderBO (os, allocator, must_understand, mid, &param_length_offs, &alignment_offset_by_4);
 
-  if (!(dds_stream_write_implBO (os, allocator, mid_table, data, ops, CDR_PL_MEMBER, cdr_kind)))
+  if (!dds_stream_write_pl_member_valueBO (os, allocator, mid_table, data, ops, cdr_kind))
     return false;
 
   /* The parameter length is the only delimiter for an appendable value in
@@ -959,7 +1059,7 @@ static bool dds_stream_write_xcdr2_pl_memberBO (RESTRICT_OSTREAM_T *os, const st
   uint32_t lc = get_length_code (ops);
   assert (lc <= LENGTH_CODE_ALSO_NEXTINT8);
   uint32_t data_offs = (lc != LENGTH_CODE_NEXTINT) ? dds_os_reserve4BO (os, allocator) : dds_os_reserve8BO (os, allocator);
-  if (!(dds_stream_write_implBO (os, allocator, mid_table, data, ops, CDR_PL_MEMBER, cdr_kind)))
+  if (!dds_stream_write_pl_member_valueBO (os, allocator, mid_table, data, ops, cdr_kind))
     return false;
 
   /* add emheader with data length code and flags and optionally the serialized size of the data */
@@ -990,8 +1090,16 @@ static const uint32_t *dds_stream_write_pl_memberlistBO (RESTRICT_OSTREAM_T *os,
         {
           assert (plm_ops[0] == DDS_OP_PLC);
           plm_ops++; /* skip PLC op to go to first PLM for the base type */
-          if (plm_base_selected (flags, cdr_kind) && !dds_stream_write_pl_memberlistBO (os, allocator, mid_table, data, plm_ops, cdr_kind))
-            return NULL;
+          if (plm_base_selected (flags, cdr_kind))
+          {
+            /* The base is a nested value, whether or not any of its members
+               is present */
+            if (!write_enter_nested (&os->x))
+              return write_error_ops ();
+            if (!dds_stream_write_pl_memberlistBO (os, allocator, mid_table, data, plm_ops, cdr_kind))
+              return NULL;
+            write_leave_nested (&os->x);
+          }
         }
         else if (is_member_present (data, plm_ops))
         {
@@ -1084,8 +1192,11 @@ static const uint32_t *dds_stream_write_implBO (RESTRICT_OSTREAM_T *os, const st
         ops = dds_stream_write_adrBO (insn, os, allocator, mid_table, data, ops, scope, cdr_kind);
         break;
       case DDS_SOP_JSR:
+        if (!write_enter_nested (&os->x))
+          return write_error_ops ();
         if (!dds_stream_write_implBO (os, allocator, mid_table, data, ops + DDS_OP_JUMP (insn), scope, cdr_kind))
           return NULL;
+        write_leave_nested (&os->x);
         ops++;
         break;
       case DDS_SOP_RTS: case DDS_SOP_JEQ: case DDS_SOP_JEQ4: case DDS_SOP_KOF: case DDS_SOP_PLM: case DDS_SOP_MID:
@@ -1111,9 +1222,30 @@ const uint32_t *dds_stream_write_with_midBO (DDS_OSTREAM_T *os, const struct dds
   RESTRICT_OSTREAM_T ros;
   memcpy (&ros, os, sizeof (*os));
   ros.x.m_align_off = 0;
+  write_init_limits (&ros.x, false);
   const uint32_t *ret = dds_stream_write_implBO (&ros, allocator, mid_table ? mid_table : &empty_mid_table, data, ops, CDR_FIELDS, CDR_KIND_DATA);
   memcpy (os, &ros, sizeof (*os));
   return ret;
+}
+
+/* Writes a sample, refusing one that readers would drop because it nests
+   too deep or because reading it allocates more storage than the budget
+   for its size */
+ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
+static inline bool dds_stream_write_sample_restrictBO (DDS_OSTREAM_T *os, const struct dds_cdrstream_allocator *allocator, const void *data, const struct dds_cdrstream_desc *desc)
+{
+  RESTRICT_OSTREAM_T ros;
+  memcpy (&ros, os, sizeof (*os));
+  ros.x.m_align_off = 0;
+  write_init_limits (&ros.x, true);
+  const uint32_t start_index = ros.x.m_index;
+  bool ok = (dds_stream_write_implBO (&ros, allocator, &desc->member_ids, data, desc->ops.ops, CDR_FIELDS, CDR_KIND_DATA) != NULL);
+  if (ok)
+  {
+    ok = write_storage_within_budget (&ros.x, start_index);
+  }
+  memcpy (os, &ros, sizeof (*os));
+  return ok;
 }
 
 const uint32_t *dds_stream_writeBO (DDS_OSTREAM_T *os, const struct dds_cdrstream_allocator *allocator, const char *data, const uint32_t *ops)

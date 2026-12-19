@@ -206,6 +206,7 @@ if(ENABLE_TYPELIB)
     "cdrstream_wide.c"
     "cdrstream_datafree.c"
     "cdrstream_storage.c"
+    "cdrstream_write_storage.c"
     "derived_keys.c"
     "dynamic_type.c"
     "typewrap.c"

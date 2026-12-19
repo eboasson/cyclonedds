@@ -135,6 +135,14 @@ struct dds_sertype_default {
 
 extern const struct ddsi_sertype_ops dds_sertype_ops_default;
 
+/* Whether readers accept the key of SAMPLE in a message that has only the
+   key, as for a dispose or an unregister: false if it is of the default
+   sertype and reading it as a key allocates more storage than the storage
+   budget of a serialized key of its size, or it cannot be serialized. Other
+   sertypes are not checked. */
+bool dds_sertype_default_key_within_budget (const struct ddsi_sertype *tpcmn, const void *sample)
+  ddsrt_nonnull_all;
+
 extern const struct ddsi_serdata_ops dds_serdata_ops_cdr;
 extern const struct ddsi_serdata_ops dds_serdata_ops_cdr_nokey;
 

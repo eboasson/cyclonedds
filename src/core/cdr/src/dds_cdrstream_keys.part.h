@@ -65,8 +65,15 @@ static bool dds_stream_write_keyBO_impl (RESTRICT_OSTREAM_T *os, const struct dd
     case DDS_SOP_VAL_EXT: {
       assert (key_offset_count > 0);
       const uint32_t *jsr_ops = ops + DDS_OP_ADR_JSR (ops[2]) + *key_offset_insn;
+      /* As for a sample, reading allocates an external member (see
+         stream_normalize_key_impl) */
+      if (op_type_external (insn) && !write_charge (&os->x, (uint64_t) get_adr_type_size (insn, ops) + SAMPLE_STORAGE_ALLOCATION_COST))
+        return write_error_bool ();
+      if (!write_enter_nested (&os->x))
+        return write_error_bool ();
       if (!dds_stream_write_keyBO_impl (os, allocator, mid_table, jsr_ops, addr, cdr_kind, --key_offset_count, ++key_offset_insn))
         return false;
+      write_leave_nested (&os->x);
       break;
     }
     case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: {
@@ -139,24 +146,40 @@ static bool dds_stream_write_keyBO_restrict (RESTRICT_OSTREAM_T *os, enum dds_cd
   }
 }
 
+/* Serializes the key of SAMPLE, refusing a key that nests deeper than
+   readers accept, like a sample, and if CHECK_STORAGE, also a serialized
+   key of which reading allocates more storage than the budget for its
+   size */
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
-bool dds_stream_write_keyBO (DDS_OSTREAM_T *os, enum dds_cdr_key_serialization_kind ser_kind, const struct dds_cdrstream_allocator *allocator, const char *sample, const struct dds_cdrstream_desc *desc)
+static bool dds_stream_write_key_limitsBO (DDS_OSTREAM_T *os, enum dds_cdr_key_serialization_kind ser_kind, const struct dds_cdrstream_allocator *allocator, const char *sample, const struct dds_cdrstream_desc *desc, bool check_storage)
 {
   if (desc->member_ids.op0 == NULL)
   {
     struct dds_cdrstream_desc tmp;
     if (!prepare_standalone_keys (&tmp, desc, allocator))
       return false;
-    const bool ret = dds_stream_write_keyBO (os, ser_kind, allocator, sample, &tmp);
+    const bool ret = dds_stream_write_key_limitsBO (os, ser_kind, allocator, sample, &tmp, check_storage);
     fini_standalone_keys (&tmp, allocator);
     return ret;
   }
   RESTRICT_OSTREAM_T ros;
   memcpy (&ros, os, sizeof (*os));
   ros.x.m_align_off = 0;
-  const bool ret = dds_stream_write_keyBO_restrict (&ros, ser_kind, allocator, sample, desc);
+  write_init_limits (&ros.x, true);
+  const uint32_t start_index = ros.x.m_index;
+  bool ret = dds_stream_write_keyBO_restrict (&ros, ser_kind, allocator, sample, desc);
+  if (ret && check_storage)
+  {
+    ret = write_storage_within_budget (&ros.x, start_index);
+  }
   memcpy (os, &ros, sizeof (*os));
   return ret;
+}
+
+bool dds_stream_write_keyBO (DDS_OSTREAM_T *os, enum dds_cdr_key_serialization_kind ser_kind, const struct dds_cdrstream_allocator *allocator, const char *sample, const struct dds_cdrstream_desc *desc)
+{
+  /* Readers validate a serialized key, not a key hash */
+  return dds_stream_write_key_limitsBO (os, ser_kind, allocator, sample, desc, ser_kind == DDS_CDR_KEY_SERIALIZATION_SAMPLE);
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
@@ -268,6 +291,7 @@ bool dds_stream_extract_keyBO_from_data (dds_istream_t *is, DDS_OSTREAM_T *os, c
   RESTRICT_OSTREAM_T ros;
   memcpy (&ros, os, sizeof (*os));
   ros.x.m_align_off = 0;
+  write_init_limits (&ros.x, false); /* the data have been normalized */
   const bool ret = dds_stream_extract_keyBO_from_data_restrict (is, &ros, allocator, desc);
   memcpy (os, &ros, sizeof (*os));
   return ret;
@@ -341,6 +365,7 @@ bool dds_stream_extract_keyBO_from_key (dds_istream_t *is, DDS_OSTREAM_T *os, en
   RESTRICT_OSTREAM_T ros;
   memcpy (&ros, os, sizeof (*os));
   ros.x.m_align_off = 0;
+  write_init_limits (&ros.x, false); /* the key has been normalized */
   const bool use_regular_key_extraction =
     (desc->flagset & DDS_TOPIC_KEY_USE_REGULAR) ||
     desc->member_ids.enum_value_sets != NULL;

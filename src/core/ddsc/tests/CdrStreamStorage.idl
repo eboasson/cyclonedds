@@ -63,4 +63,53 @@ module CdrStreamStorage {
   @topic @appendable struct NewX { sequence<EX> s; };
   @appendable struct ES { int32 v; string name; sequence<int32> q; @optional int32 o; @external int32 y; };
   @topic @appendable struct NewS { sequence<ES> s; };
+
+  // Types of which writing must refuse exactly the samples that reading
+  // refuses, with values that take much more memory than bytes in the
+  // serialized form, as bounded strings and unions with a large case do, in
+  // all kinds of members and extensibilities
+  enum WEn { WE0, WE1, WE2 };
+  bitmask WBm { WB0, WB1, WB2 };
+  @final struct WS { string<4000> t; @optional string s; };
+  @final union WU switch (int32) {
+    case 1: string<6000> b; case 2: int8 i; case 3: @external WS x;
+    case 4: sequence<int16> q; case 5: WEn e; default: wstring w;
+  };
+  @final struct WF {
+    @key int32 id; sequence<string> ss; sequence<wstring> wss; sequence<WS> es;
+    @optional WS o; @external WS x; WU u; sequence<WU> us;
+    sequence<sequence<int32> > qq; wstring<10> bw; sequence<wstring<300> > bws;
+    sequence<WEn> en; WBm bm; sequence<WBm> bms; @optional string os;
+  };
+  @final struct WFD : WF { sequence<octet> oc; WS a[3]; };
+  @appendable struct WAE { int8 v; @optional WS o; @external string e; };
+  @appendable union WUA switch (int16) { case 1: string<3000> b; case 2: int32 i; };
+  @appendable struct WA {
+    @key string id; sequence<WAE> es; sequence<WUA> us; @optional WAE o;
+    sequence<string<100> > bs; WUA u;
+  };
+  @appendable struct WAD : WA { @external WS x; };
+  @mutable struct WME { int8 v; @external WS x; @optional string s; };
+  @mutable union WUM switch (int32) { case 1: @external WS b; case 2: int32 i; };
+  @mutable struct WM {
+    @key int32 id; sequence<WME> es; @optional wstring w; sequence<WUM> us;
+    WS s; WUM u;
+  };
+  @mutable struct WMD : WM { sequence<WS> more; @optional WME m; };
+  // A key that takes much more memory than bytes in a serialized key, though
+  // not in the serialized sample
+  @final struct WKE { @key int8 a; string<758> pad; };
+  @topic @final struct WKS { @key sequence<WKE> k; int32 v; };
+  // Sequences of which the buffer can take more than 4 GiB in memory while
+  // the sample is within the budget: of bounded strings and of unions with a
+  // bounded string case, each element 256 MiB in memory and a few bytes in
+  // the serialized form, with a sequence of octets that makes the budget
+  // large enough. The types with a short bound have the same serialized
+  // form for short strings and the other case of the union.
+  @final struct WBig { sequence<octet> o; sequence<string<268435455> > s; };
+  @final struct WBigWire { sequence<octet> o; sequence<string<3> > s; };
+  @final union WBigU switch (int32) { case 1: string<268435455> b; case 2: int8 i; };
+  @final struct WBigUS { sequence<octet> o; sequence<WBigU> s; };
+  @final union WBigUWire switch (int32) { case 1: string<3> b; case 2: int8 i; };
+  @final struct WBigUSWire { sequence<octet> o; sequence<WBigUWire> s; };
 };

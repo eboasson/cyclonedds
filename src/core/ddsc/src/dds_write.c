@@ -31,6 +31,7 @@
 #include "dds__loaned_sample.h"
 #include "dds__psmx.h"
 #include "dds__guid.h"
+#include "dds__serdata_default.h"
 
 extern inline bool dds_source_timestamp_is_valid_ddsi_time (dds_time_t timestamp, ddsi_protocol_version_t protover);
 
@@ -648,25 +649,35 @@ static dds_return_t dds_write_impl_deliver_via_psmx (const struct dds_psmx_endpo
   return ret;
 }
 
+/* Serializes DATA into a new PSMX loan, which it returns in *LOAN_OUT. Fails
+   with BAD_PARAMETER if the sample cannot be serialized, as for one that
+   nests deeper than readers accept, and with OUT_OF_RESOURCES if there is
+   no loan. */
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
-static struct dds_loaned_sample *dds_write_impl_serialize_into_loan (const struct dds_writer *wr, const struct ddsi_sertype *sertype, enum ddsi_serdata_kind sdkind, const void *data, dds_time_t timestamp, uint32_t statusinfo)
+static dds_return_t dds_write_impl_serialize_into_loan (struct dds_loaned_sample **loan_out, const struct dds_writer *wr, const struct ddsi_sertype *sertype, enum ddsi_serdata_kind sdkind, const void *data, dds_time_t timestamp, uint32_t statusinfo)
 {
   size_t loan_size_unpadded;
   uint16_t enc_identifier;
+  *loan_out = NULL;
   if (ddsi_sertype_get_serialized_size (sertype, sdkind, data, &loan_size_unpadded, &enc_identifier) != 0)
-    return NULL;
+    return DDS_RETCODE_BAD_PARAMETER;
   const uint32_t pad_mask = 3u;
   const uint32_t loan_size_padded = ((uint32_t) loan_size_unpadded + pad_mask) & ~pad_mask;
   struct dds_loaned_sample * const loan = dds_writer_request_psmx_loan (wr, loan_size_padded);
   if (loan == NULL)
-    return NULL;
+    return DDS_RETCODE_OUT_OF_RESOURCES;
   struct dds_psmx_metadata * const md = loan->metadata;
   md->sample_state = (sdkind == SDK_KEY) ? DDS_LOANED_SAMPLE_STATE_SERIALIZED_KEY : DDS_LOANED_SAMPLE_STATE_SERIALIZED_DATA;
   md->cdr_identifier = enc_identifier;
   md->cdr_options = ddsrt_toBE2u ((uint16_t) (loan_size_padded - loan_size_unpadded));
-  ddsi_sertype_serialize_into (sertype, sdkind, data, loan->sample_ptr, loan_size_unpadded);
+  if (!ddsi_sertype_serialize_into (sertype, sdkind, data, loan->sample_ptr, loan_size_unpadded))
+  {
+    dds_loaned_sample_unref (loan);
+    return DDS_RETCODE_BAD_PARAMETER;
+  }
   dds_psmx_set_loan_writeinfo (loan, &wr->m_entity.m_guid, timestamp, statusinfo);
-  return loan;
+  *loan_out = loan;
+  return DDS_RETCODE_OK;
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull ((1, 2, 4))
@@ -728,14 +739,13 @@ static dds_return_t dds_write_impl_psmxloan_serdata (struct dds_writer *wr, cons
         {
           // short-circuit possible without requiring a serdata
           *serdata = NULL;
-          *psmx_loan = dds_write_impl_serialize_into_loan (wr, sertype, sdkind, data, timestamp, statusinfo);
-          if (*psmx_loan != NULL)
+          const dds_return_t rc = dds_write_impl_serialize_into_loan (psmx_loan, wr, sertype, sdkind, data, timestamp, statusinfo);
+          if (rc == DDS_RETCODE_OK)
             *loan_to_be_freed = loan;
           else
           {
-            // It is either no memory or invalid data, we've historically gambled on it being invalid data
             dds_loaned_sample_unref (loan);
-            return DDS_RETCODE_BAD_PARAMETER;
+            return rc;
           }
         }
         else if (wr->m_endpoint.psmx_endpoints.length == 0)
@@ -782,10 +792,11 @@ static dds_return_t dds_write_impl_psmxloan_serdata (struct dds_writer *wr, cons
   {
     *serdata = NULL;
     if (sertype->is_memcpy_safe)
+    {
       *psmx_loan = dds_writer_psmx_loan_raw (wr, data, sdkind, timestamp, statusinfo);
-    else
-      *psmx_loan = dds_write_impl_serialize_into_loan (wr, sertype, sdkind, data, timestamp, statusinfo);
-    return (*psmx_loan != NULL) ? DDS_RETCODE_OK : DDS_RETCODE_OUT_OF_RESOURCES;
+      return (*psmx_loan != NULL) ? DDS_RETCODE_OK : DDS_RETCODE_OUT_OF_RESOURCES;
+    }
+    return dds_write_impl_serialize_into_loan (psmx_loan, wr, sertype, sdkind, data, timestamp, statusinfo);
   }
   else
   {
@@ -827,6 +838,18 @@ dds_return_t dds_write_impl (dds_writer *wr, const void *data, dds_time_t timest
 
   if (!dds_source_timestamp_is_valid_ddsi_time (timestamp, wr->protocol_version))
     return DDS_RETCODE_BAD_PARAMETER;
+
+  /* Readers take the key from the data of a sample, but read the key of a
+     dispose or unregister on its own, and drop it if it needs more storage
+     than the budget for its size. Identifying the instance locally does not
+     involve that budget, so making the serdata does not check it. */
+  if (sdkind == SDK_KEY && !dds_sertype_default_key_within_budget (wr->m_wr->type, data))
+  {
+    struct dds_loaned_sample *loan = dds_loan_pool_find_and_remove_loan (wr->m_loans, data);
+    if (loan)
+      dds_loaned_sample_unref (loan);
+    return DDS_RETCODE_BAD_PARAMETER;
+  }
 
   if (!evaluate_topic_filter (wr, data, sdkind))
   {

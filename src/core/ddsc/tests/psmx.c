@@ -20,6 +20,7 @@
 #include "dds/ddsrt/static_assert.h"
 
 #include "dds/dds.h"
+#include "dds/cdr/dds_cdrstream.h"
 #include "dds/ddsi/ddsi_entity_index.h"
 #include "ddsi__addrset.h"
 #include "ddsi__entity.h"
@@ -1242,6 +1243,222 @@ CU_Test(ddsc_psmx, partition_xtalk)
   dds_delete_qos (qos);
   rc = dds_delete (dds_get_parent (pp));
   CU_ASSERT_EQ_FATAL (rc, 0);
+}
+
+/* A sample nested LEVELS deep, see write_nested_sample */
+static PsmxNested *make_psmx_nested (PsmxNested *top, uint32_t levels)
+{
+  PsmxNested *x = top;
+  for (uint32_t i = 0; i < levels; i++)
+  {
+    x->n._buffer = dds_alloc (sizeof (*x));
+    x->n._length = x->n._maximum = 1;
+    x->n._release = true;
+    x = x->n._buffer;
+    memset (x, 0, sizeof (*x));
+  }
+  return top;
+}
+
+/* Writing through PSMX also refuses a sample that nests deeper than readers
+   accept (DDS_MAX_SAMPLE_NESTING_DEPTH), with or without a loan. With only
+   a reader in another domain that shares the PSMX instance, the writer
+   serializes the sample into a PSMX loan without making a serdata. */
+CU_Test (ddsc_psmx, write_nested_sample)
+{
+  const dds_entity_t participant = create_participant (0);
+  const dds_entity_t participant_rd = create_participant (1);
+  char topicname[100];
+  create_unique_topic_name ("test_psmx_nested", topicname, sizeof (topicname));
+  const dds_entity_t topic = dds_create_topic (participant, &PsmxNested_desc, topicname, NULL, NULL);
+  CU_ASSERT_GT_FATAL (topic, 0);
+  const dds_entity_t topic_rd = dds_create_topic (participant_rd, &PsmxNested_desc, topicname, NULL, NULL);
+  CU_ASSERT_GT_FATAL (topic_rd, 0);
+  dds_qos_t *qos = dds_create_qos ();
+  dds_qset_reliability (qos, DDS_RELIABILITY_RELIABLE, DDS_INFINITY);
+  dds_qset_history (qos, DDS_HISTORY_KEEP_ALL, 0);
+  const dds_entity_t writer = dds_create_writer (participant, topic, qos, NULL);
+  CU_ASSERT_GT_FATAL (writer, 0);
+  CU_ASSERT_FATAL (endpoint_has_psmx_enabled (writer));
+  const dds_entity_t reader = dds_create_reader (participant_rd, topic_rd, qos, NULL);
+  CU_ASSERT_GT_FATAL (reader, 0);
+  CU_ASSERT_FATAL (endpoint_has_psmx_enabled (reader));
+  dds_delete_qos (qos);
+  sync_reader_writer (participant_rd, reader, participant, writer);
+
+  /* the PSMX instance may need a moment longer before it delivers data */
+  bool warm = false;
+  for (int i = 0; i < 100 && !warm; i++)
+  {
+    PsmxNested shallow = { .n = { 0 } };
+    CU_ASSERT_EQ_FATAL (dds_write (writer, &shallow), DDS_RETCODE_OK);
+    dds_sleepfor (DDS_MSECS (50));
+    void *ptrs[1] = { NULL };
+    dds_sample_info_t si;
+    int32_t n;
+    while ((n = dds_take (reader, ptrs, &si, 1, 1)) > 0)
+    {
+      warm = true;
+      CU_ASSERT_EQ (dds_return_loan (reader, ptrs, n), DDS_RETCODE_OK);
+    }
+  }
+  CU_ASSERT_FATAL (warm);
+
+  for (int loan = 0; loan <= 1; loan++)
+  {
+    for (uint32_t levels = DDS_MAX_SAMPLE_NESTING_DEPTH; levels <= DDS_MAX_SAMPLE_NESTING_DEPTH + 1; levels++)
+    {
+      PsmxNested *sample;
+      if (loan)
+      {
+        CU_ASSERT_EQ_FATAL (dds_request_loan (writer, (void **) &sample), DDS_RETCODE_OK);
+        memset (sample, 0, sizeof (*sample));
+      }
+      else
+      {
+        sample = dds_alloc (sizeof (*sample));
+        memset (sample, 0, sizeof (*sample));
+      }
+      make_psmx_nested (sample, levels);
+      const dds_return_t rc = dds_write (writer, sample);
+      CU_ASSERT_EQ (rc, (levels <= DDS_MAX_SAMPLE_NESTING_DEPTH) ? DDS_RETCODE_OK : DDS_RETCODE_BAD_PARAMETER);
+      /* writing takes over the loan, also if it fails */
+      if (!loan)
+        PsmxNested_free (sample, DDS_FREE_ALL);
+    }
+  }
+
+  /* the samples that were written arrive */
+  int32_t n_received = 0;
+  const dds_time_t tend = dds_time () + DDS_SECS (5);
+  while (n_received < 2 && dds_time () < tend)
+  {
+    void *ptrs[1] = { NULL };
+    dds_sample_info_t si;
+    const int32_t n = dds_take (reader, ptrs, &si, 1, 1);
+    CU_ASSERT_GEQ_FATAL (n, 0);
+    if (n == 0)
+      dds_sleepfor (DDS_MSECS (10));
+    else
+    {
+      /* late copies of the shallow samples can still arrive */
+      if (si.valid_data && ((PsmxNested *) ptrs[0])->n._length > 0)
+        n_received++;
+      CU_ASSERT_EQ (dds_return_loan (reader, ptrs, n), DDS_RETCODE_OK);
+    }
+  }
+  CU_ASSERT_EQ (n_received, 2);
+  dds_delete (dds_get_parent (participant_rd));
+  dds_delete (dds_get_parent (participant));
+}
+
+/* A sample of PsmxBStr of N strings of 3 characters, each taking 32 KiB in
+   memory and 8 bytes in the serialized form */
+static PsmxBStr *make_psmx_bstr (PsmxBStr *s, uint32_t n)
+{
+  s->s._length = s->s._maximum = n;
+  s->s._release = true;
+  s->s._buffer = dds_alloc (n * sizeof (*s->s._buffer));
+  for (uint32_t i = 0; i < n; i++)
+    memcpy (s->s._buffer[i], "abc", 4);
+  return s;
+}
+
+/* Writing through PSMX also refuses a sample of which reading would take
+   more storage than the budget for its size, with or without a loan, so
+   that PSMX readers get what other readers get. With only a reader in
+   another domain that shares the PSMX instance, the writer serializes the
+   sample into a PSMX loan without making a serdata. */
+CU_Test (ddsc_psmx, write_storage_budget)
+{
+  /* in XCDR2 a DHEADER, the length and 8 bytes per element; reading
+     allocates the buffer */
+  uint32_t flip = 0;
+  while ((uint64_t) flip * sizeof (*((PsmxBStr *) 0)->s._buffer) + 16 <= DDS_STREAM_SAMPLE_STORAGE_BASE + (uint64_t) DDS_STREAM_SAMPLE_STORAGE_FACTOR * (8 + 8 * flip))
+    flip++;
+  const dds_entity_t participant = create_participant (0);
+  const dds_entity_t participant_rd = create_participant (1);
+  char topicname[100];
+  create_unique_topic_name ("test_psmx_budget", topicname, sizeof (topicname));
+  const dds_entity_t topic = dds_create_topic (participant, &PsmxBStr_desc, topicname, NULL, NULL);
+  CU_ASSERT_GT_FATAL (topic, 0);
+  const dds_entity_t topic_rd = dds_create_topic (participant_rd, &PsmxBStr_desc, topicname, NULL, NULL);
+  CU_ASSERT_GT_FATAL (topic_rd, 0);
+  dds_qos_t *qos = dds_create_qos ();
+  dds_qset_reliability (qos, DDS_RELIABILITY_RELIABLE, DDS_INFINITY);
+  dds_qset_history (qos, DDS_HISTORY_KEEP_ALL, 0);
+  dds_qset_data_representation (qos, 1, (dds_data_representation_id_t[]) { DDS_DATA_REPRESENTATION_XCDR2 });
+  const dds_entity_t writer = dds_create_writer (participant, topic, qos, NULL);
+  CU_ASSERT_GT_FATAL (writer, 0);
+  CU_ASSERT_FATAL (endpoint_has_psmx_enabled (writer));
+  const dds_entity_t reader = dds_create_reader (participant_rd, topic_rd, qos, NULL);
+  CU_ASSERT_GT_FATAL (reader, 0);
+  CU_ASSERT_FATAL (endpoint_has_psmx_enabled (reader));
+  dds_delete_qos (qos);
+  sync_reader_writer (participant_rd, reader, participant, writer);
+
+  /* the PSMX instance may need a moment longer before it delivers data */
+  bool warm = false;
+  for (int i = 0; i < 100 && !warm; i++)
+  {
+    PsmxBStr empty = { .s = { 0 } };
+    CU_ASSERT_EQ_FATAL (dds_write (writer, &empty), DDS_RETCODE_OK);
+    dds_sleepfor (DDS_MSECS (50));
+    void *ptrs[1] = { NULL };
+    dds_sample_info_t si;
+    int32_t n;
+    while ((n = dds_take (reader, ptrs, &si, 1, 1)) > 0)
+    {
+      warm = true;
+      CU_ASSERT_EQ (dds_return_loan (reader, ptrs, n), DDS_RETCODE_OK);
+    }
+  }
+  CU_ASSERT_FATAL (warm);
+
+  for (int loan = 0; loan <= 1; loan++)
+  {
+    for (uint32_t n = flip - 1; n <= flip; n++)
+    {
+      PsmxBStr *sample;
+      if (loan)
+        CU_ASSERT_EQ_FATAL (dds_request_loan (writer, (void **) &sample), DDS_RETCODE_OK);
+      else
+        sample = dds_alloc (sizeof (*sample));
+      memset (sample, 0, sizeof (*sample));
+      make_psmx_bstr (sample, n);
+      const dds_return_t rc = dds_write (writer, sample);
+      CU_ASSERT_EQ (rc, (n < flip) ? DDS_RETCODE_OK : DDS_RETCODE_BAD_PARAMETER);
+      /* writing takes over the loan, also if it fails */
+      if (!loan)
+        PsmxBStr_free (sample, DDS_FREE_ALL);
+    }
+  }
+
+  /* the samples that were written arrive */
+  int32_t n_received = 0;
+  const dds_time_t tend = dds_time () + DDS_SECS (5);
+  while (n_received < 2 && dds_time () < tend)
+  {
+    void *ptrs[1] = { NULL };
+    dds_sample_info_t si;
+    const int32_t n = dds_take (reader, ptrs, &si, 1, 1);
+    CU_ASSERT_GEQ_FATAL (n, 0);
+    if (n == 0)
+      dds_sleepfor (DDS_MSECS (10));
+    else
+    {
+      /* late copies of the empty samples can still arrive */
+      if (si.valid_data && ((PsmxBStr *) ptrs[0])->s._length > 0)
+      {
+        CU_ASSERT_EQ (((PsmxBStr *) ptrs[0])->s._length, flip - 1);
+        n_received++;
+      }
+      CU_ASSERT_EQ (dds_return_loan (reader, ptrs, n), DDS_RETCODE_OK);
+    }
+  }
+  CU_ASSERT_EQ (n_received, 2);
+  dds_delete (dds_get_parent (participant_rd));
+  dds_delete (dds_get_parent (participant));
 }
 
 /// @brief Check that shared memory is not supported by endpoints created from a default Cyclone domain.

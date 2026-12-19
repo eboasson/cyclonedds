@@ -296,6 +296,14 @@ static bool sertype_default_serialize_into (const struct ddsi_sertype *tpcmn, en
     return dds_stream_write_sample (&os, &no_allocator, sample, &tp->type);
 }
 
+bool dds_sertype_default_key_within_budget (const struct ddsi_sertype *tpcmn, const void *sample)
+{
+  if (tpcmn->ops != &dds_sertype_ops_default)
+    return true;
+  const struct dds_sertype_default *tp = (const struct dds_sertype_default *) tpcmn;
+  return dds_stream_getsize_key (sample, &tp->type, tp->xcdr_version) != SIZE_MAX;
+}
+
 const struct ddsi_sertype_ops dds_sertype_ops_default = {
   .version = ddsi_sertype_v0,
   .arg = 0,

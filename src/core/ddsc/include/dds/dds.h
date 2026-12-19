@@ -1870,7 +1870,8 @@ dds_create_writer(
  *
  * @retval DDS_RETCODE_OK  The instance handle was stored.
  * @retval DDS_RETCODE_BAD_PARAMETER  A pointer is null, the key could not be
- *         registered, or the writer handle is invalid.
+ *         registered, for example because it nests deeper than
+ *         @ref DDS_MAX_SAMPLE_NESTING_DEPTH, or the writer handle is invalid.
  * @see @ref entity_handle_errors for errors validating the writer handle.
  */
 DDS_EXPORT dds_return_t
@@ -1893,7 +1894,10 @@ dds_register_instance(
  *
  * @retval DDS_RETCODE_OK  The writer accepted the unregister update.
  * @retval DDS_RETCODE_BAD_PARAMETER  The writer handle is invalid, @p data is
- *         null, or the sample could not be serialized.
+ *         null, or its key could not be serialized, for example because it
+ *         nests deeper than @ref DDS_MAX_SAMPLE_NESTING_DEPTH or reading the
+ *         key on its own would allocate more storage than validating a
+ *         received key allows (see @ref DDS_STREAM_SAMPLE_STORAGE_BASE).
  * @retval DDS_RETCODE_TIMEOUT  The write exceeded max_blocking_time.
  * @retval DDS_RETCODE_OUT_OF_RESOURCES  A required PSMX loan was unavailable.
  * @retval DDS_RETCODE_ERROR  Delivery failed.
@@ -1916,7 +1920,10 @@ dds_unregister_instance(dds_entity_t writer, const void *data);
  *
  * @retval DDS_RETCODE_OK  The writer accepted the update.
  * @retval DDS_RETCODE_PRECONDITION_NOT_MET  The instance handle is unknown in this domain.
- * @retval DDS_RETCODE_BAD_PARAMETER  The writer handle is invalid or the key could not be serialized.
+ * @retval DDS_RETCODE_BAD_PARAMETER  The writer handle is invalid or the key
+ *         could not be serialized, also because reading the key on its own
+ *         would allocate more storage than validating a received key allows
+ *         (see @ref DDS_STREAM_SAMPLE_STORAGE_BASE).
  * @retval DDS_RETCODE_ERROR  The key could not be reconstructed or delivery failed.
  * @retval DDS_RETCODE_TIMEOUT  The write exceeded max_blocking_time.
  * @retval DDS_RETCODE_OUT_OF_RESOURCES  A required PSMX loan was unavailable.
@@ -1978,7 +1985,10 @@ dds_unregister_instance_ih_ts(
  *
  * @retval DDS_RETCODE_OK  The writer accepted the update or its topic filter discarded it.
  * @retval DDS_RETCODE_BAD_PARAMETER  The writer handle is invalid, @p data is
- *         null, or the sample could not be serialized.
+ *         null, or the sample could not be serialized, for example because
+ *         it nests deeper than @ref DDS_MAX_SAMPLE_NESTING_DEPTH or reading
+ *         it would allocate more storage than validating received data
+ *         allows (see @ref DDS_STREAM_SAMPLE_STORAGE_BASE).
  * @retval DDS_RETCODE_TIMEOUT  The write exceeded max_blocking_time.
  * @retval DDS_RETCODE_OUT_OF_RESOURCES  A required PSMX loan was unavailable.
  * @retval DDS_RETCODE_ERROR  Delivery failed.
@@ -2020,7 +2030,10 @@ dds_writedispose_ts(
  *
  * @retval DDS_RETCODE_OK  The writer accepted the dispose update.
  * @retval DDS_RETCODE_BAD_PARAMETER  The writer handle is invalid, @p data is
- *         null, or the sample could not be serialized.
+ *         null, or its key could not be serialized, for example because it
+ *         nests deeper than @ref DDS_MAX_SAMPLE_NESTING_DEPTH or reading the
+ *         key on its own would allocate more storage than validating a
+ *         received key allows (see @ref DDS_STREAM_SAMPLE_STORAGE_BASE).
  * @retval DDS_RETCODE_TIMEOUT  The write exceeded max_blocking_time.
  * @retval DDS_RETCODE_OUT_OF_RESOURCES  A required PSMX loan was unavailable.
  * @retval DDS_RETCODE_ERROR  Delivery failed.
@@ -2062,7 +2075,10 @@ dds_dispose_ts(
  *
  * @retval DDS_RETCODE_OK  The writer accepted the update.
  * @retval DDS_RETCODE_PRECONDITION_NOT_MET  The instance handle is unknown in this domain.
- * @retval DDS_RETCODE_BAD_PARAMETER  The writer handle is invalid or the key could not be serialized.
+ * @retval DDS_RETCODE_BAD_PARAMETER  The writer handle is invalid or the key
+ *         could not be serialized, also because reading the key on its own
+ *         would allocate more storage than validating a received key allows
+ *         (see @ref DDS_STREAM_SAMPLE_STORAGE_BASE).
  * @retval DDS_RETCODE_ERROR  The key could not be reconstructed or delivery failed.
  * @retval DDS_RETCODE_TIMEOUT  The write exceeded max_blocking_time.
  * @retval DDS_RETCODE_OUT_OF_RESOURCES  A required PSMX loan was unavailable.
@@ -2096,14 +2112,29 @@ dds_dispose_ih_ts(
  * @ingroup writing
  * @component write_data
  *
- * The writer applies its topic filter before publishing the sample.
+ * The writer applies its topic filter before publishing the sample. It
+ * refuses a sample that nests deeper than @ref DDS_MAX_SAMPLE_NESTING_DEPTH,
+ * or of which reading would allocate more storage than validating received
+ * data allows (see @ref DDS_STREAM_SAMPLE_STORAGE_BASE), which remote readers
+ * would drop as invalid. These checks need not match those of readers
+ * exactly: remote readers may still drop a sample that the writer accepts,
+ * such as one with a sequence of which the buffer would take more than
+ * 4 GiB in memory, while readers in the same process, which do not
+ * validate it, receive it. A serdata written with dds_writecdr or
+ * dds_forwardcdr is checked only as far as whatever made it checked it: for
+ * the default sertype, making one from a sample or from serialized data
+ * checks a sample in the same way, but not a key on its own made from a
+ * sample against the storage budget for a key.
  *
  * @param[in] writer The writer.
  * @param[in] data The sample to write. See @ref write_sample_loan "Writer loan ownership".
  *
  * @retval DDS_RETCODE_OK  The writer accepted the sample or its topic filter discarded it.
  * @retval DDS_RETCODE_BAD_PARAMETER  The writer handle is invalid, @p data is
- *         null, or the sample could not be serialized.
+ *         null, or the sample could not be serialized, for example because
+ *         it nests deeper than @ref DDS_MAX_SAMPLE_NESTING_DEPTH or reading
+ *         it would allocate more storage than validating received data
+ *         allows (see @ref DDS_STREAM_SAMPLE_STORAGE_BASE).
  * @retval DDS_RETCODE_TIMEOUT  The write exceeded max_blocking_time.
  * @retval DDS_RETCODE_OUT_OF_RESOURCES  A required PSMX loan was unavailable.
  * @retval DDS_RETCODE_ERROR  Delivery failed.

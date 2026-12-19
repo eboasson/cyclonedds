@@ -108,6 +108,16 @@ DDSRT_STATIC_ASSERT (((DDS_STREAM_NORMALIZE_PRIVATE_FLAG_EXACT_TYPE | DDS_STREAM
 DDSRT_STATIC_ASSERT ((DDS_OP_PRIVATE_FLAG_DATAFREE_KEY & (DDS_OP_MASK | DDS_OP_TYPE_FLAGS_MASK | DDS_OP_TYPE_MASK | DDS_OP_SUBTYPE_MASK |
                                                           DDS_OP_FLAG_SUBTYPE_TC_DEF | DDS_OP_FLAG_SUBTYPE_TC_TRIM | DDS_OP_FLAGS_MASK)) == 0);
 
+/* Serializes the key of SAMPLE in native byte order like
+   dds_stream_write_key with DDS_CDR_KEY_SERIALIZATION_SAMPLE, but accepts a
+   key of which reading allocates more storage than the storage budget of a
+   serialized key of its size. That is for a key that no reader reads from a
+   serialized key: that of a sample, which readers take from the data of the
+   sample, and which the storage budget of the sample covers, and one that
+   identifies an instance locally. */
+bool dds_stream_write_key_without_budget (dds_ostream_t *os, const struct dds_cdrstream_allocator *allocator, const char *sample, const struct dds_cdrstream_desc *desc)
+  ddsrt_nonnull_all ddsrt_attribute_warn_unused_result;
+
 #ifndef NDEBUG
 /* Debug builds only. Returns the number of values with try-construct
    USE_DEFAULT that normalization on the calling thread found something in

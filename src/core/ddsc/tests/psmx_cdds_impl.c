@@ -162,6 +162,11 @@ static struct dds_psmx_topic * cdds_psmx_create_topic (struct dds_psmx * psmx,
 
     ddsrt_threadattr_t tattr;
     ddsrt_threadattr_init (&tattr);
+    /* The thread stores the samples it receives, normalizing them, as
+       Cyclone's own threads do: it needs the same minimum stack size */
+    const uint32_t min_stack_size = ddsrt_thread_min_stack_size ();
+    if (ddsrt_thread_default_stack_size () < min_stack_size)
+      tattr.stackSize = min_stack_size;
     ddsrt_thread_create (&cpsmx->on_data_tid, "psmx_cdds_ondata", &tattr, on_data_available_thread, data);
   }
 

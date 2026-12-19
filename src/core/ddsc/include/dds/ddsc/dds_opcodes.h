@@ -936,7 +936,8 @@ static inline bool dds_op_key_member_may_allocate (enum dds_stream_typecode type
  * `-f legacy-flat-typedef-arrays`), where it is a single collection.
  *
  * A reader drops a sample that nests deeper than this, which bounds the
- * recursion through the sample in everything that handles it. A sample of a
+ * recursion through the sample in everything that handles it, and writing
+ * such a sample or its key fails (see @ref dds_write). A sample of a
  * type that is not recursive never nests this deep, because the type nests
  * at most @ref DDS_MAX_TYPE_NESTING_DEPTH deep. For a recursive type, it
  * limits the depth of the recursion, to 200 levels if each level is one

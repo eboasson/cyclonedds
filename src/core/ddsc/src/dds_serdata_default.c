@@ -20,6 +20,7 @@
 #include "dds/ddsi/ddsi_freelist.h"
 #include "dds/ddsi/ddsi_tkmap.h"
 #include "dds/cdr/dds_cdrstream.h"
+#include "dds__cdrstream.h"
 #include "dds/ddsi/ddsi_radmin.h" /* sampleinfo */
 #include "dds/ddsi/ddsi_domaingv.h"
 #include "dds/ddsi/ddsi_serdata.h"
@@ -303,7 +304,9 @@ static bool gen_serdata_key (const struct dds_sertype_default *type, struct dds_
     switch (input_kind)
     {
       case GSKIK_SAMPLE:
-        if (!dds_stream_write_key (&os, DDS_CDR_KEY_SERIALIZATION_SAMPLE, &dds_cdrstream_default_allocator, input, &type->type))
+        /* Readers take the key of a sample from its data, and the storage
+           budget of the sample covers it */
+        if (!dds_stream_write_key_without_budget (&os, &dds_cdrstream_default_allocator, input, &type->type))
           return false;
         break;
       case GSKIK_CDRSAMPLE:
@@ -667,7 +670,10 @@ static struct dds_serdata_default *serdata_default_from_sample_cdr_common (const
       ostream_add_to_serdata_default (&os, &d);
       break;
     case SDK_KEY: {
-      const bool ok = dds_stream_write_key (&os, DDS_CDR_KEY_SERIALIZATION_SAMPLE, &dds_cdrstream_default_allocator, sample, &tp->type);
+      /* A key from a sample also identifies an instance locally, and
+         writing refuses one that readers would drop before sending it
+         (dds_sertype_default_key_within_budget) */
+      const bool ok = dds_stream_write_key_without_budget (&os, &dds_cdrstream_default_allocator, sample, &tp->type);
       ostream_add_to_serdata_default (&os, &d);
       if (!ok)
         goto error;

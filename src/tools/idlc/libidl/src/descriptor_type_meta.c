@@ -153,7 +153,8 @@ xcdr2_ser (
   os->x.m_index = 0;
   os->x.m_size = 0;
   os->x.m_xcdr_version = DDSI_RTPS_CDR_ENC_VERSION_2;
-  dds_return_t ret = dds_stream_write_sampleLE (os, &idlc_cdrstream_default_allocator, obj, desc) ? IDL_RETCODE_OK : IDL_RETCODE_BAD_PARAMETER;
+  // type objects nest deeper than samples may, so not dds_stream_write_sample
+  dds_return_t ret = dds_stream_write_with_midLE (os, &idlc_cdrstream_default_allocator, &desc->member_ids, obj, desc->ops.ops) ? IDL_RETCODE_OK : IDL_RETCODE_BAD_PARAMETER;
   return ret;
 }
 

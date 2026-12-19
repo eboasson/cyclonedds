@@ -33,6 +33,10 @@ typedef struct restrict_ostream_base {
   uint32_t m_index;         /* Read/write offset from start of buffer */
   enum dds_cdr_enc_version m_xcdr_version;  /* XCDR version to use for serializing data */
   uint32_t m_align_off;
+  uint32_t m_depth;         /* Nesting depth of the value being written */
+  uint32_t m_max_depth;     /* Max nesting depth, see write_enter_nested */
+  uint64_t m_storage;       /* Storage that reading the data allocates, see write_charge_n */
+  uint64_t m_max_storage;   /* Limit of m_storage */
 } restrict_ostream_base_t;
 
 // We memcpy a dds_ostream(|BE|LE)_t * to a restrict_ostream(|BE|LE)_t *, so
@@ -107,6 +111,9 @@ typedef struct restrict_ostreamLE {
 #define dds_ostreamBO_fini                                  NAME2_BYTE_ORDER(dds_ostream, _fini)
 #define dds_stream_write_bstringBO                          NAME_BYTE_ORDER(dds_stream_write_bstring)
 #define dds_stream_write_bwstringBO                         NAME_BYTE_ORDER(dds_stream_write_bwstring)
+#define dds_stream_write_string_charsBO                     NAME_BYTE_ORDER(dds_stream_write_string_chars)
+#define dds_stream_write_wstring_unitsBO                    NAME_BYTE_ORDER(dds_stream_write_wstring_units)
+#define dds_stream_write_seq_elementsBO                     NAME_BYTE_ORDER(dds_stream_write_seq_elements)
 #define dds_stream_write_stringBO                           NAME_BYTE_ORDER(dds_stream_write_string)
 #define dds_stream_write_wstringBO                          NAME_BYTE_ORDER(dds_stream_write_wstring)
 #define dds_stream_write_wcharBO                            NAME_BYTE_ORDER(dds_stream_write_wchar)
@@ -139,9 +146,12 @@ typedef struct restrict_ostreamLE {
 #define dds_stream_write_xcdr1_pl_memberBO                  NAME_BYTE_ORDER(dds_stream_write_xcdr1_pl_member)
 #define dds_stream_write_xcdr2_pl_memberBO                  NAME_BYTE_ORDER(dds_stream_write_xcdr2_pl_member)
 #define dds_stream_write_delimitedBO                        NAME_BYTE_ORDER(dds_stream_write_delimited)
+#define dds_stream_write_pl_member_valueBO                  NAME_BYTE_ORDER(dds_stream_write_pl_member_value)
+#define dds_stream_write_sample_restrictBO                  NAME_BYTE_ORDER(dds_stream_write_sample_restrict)
 #define dds_stream_write_keyBO                              NAME_BYTE_ORDER(dds_stream_write_key)
 #define dds_stream_write_keyBO_restrict                     NAME2_BYTE_ORDER(dds_stream_write_key, _restrict)
 #define dds_stream_write_keyBO_impl                         NAME2_BYTE_ORDER(dds_stream_write_key, _impl)
+#define dds_stream_write_key_limitsBO                       NAME_BYTE_ORDER(dds_stream_write_key_limits)
 #define dds_stream_to_BO_insitu                             NAME2_BYTE_ORDER(dds_stream_to_, _insitu)
 #define dds_stream_extract_keyBO_from_data_restrict         NAME2_BYTE_ORDER(dds_stream_extract_key, _from_data_restrict)
 #define dds_stream_extract_keyBO_from_data                  NAME2_BYTE_ORDER(dds_stream_extract_key, _from_data)
@@ -304,6 +314,30 @@ DDSRT_STATIC_ASSERT (NORMALIZE_MAX_DEPTH <= NORMALIZE_TYPE_DATA_MAX_DEPTH);
 static uint64_t sample_storage_budget (uint32_t size)
 {
   return DDS_STREAM_SAMPLE_STORAGE_BASE + (uint64_t) DDS_STREAM_SAMPLE_STORAGE_FACTOR * size;
+}
+
+/* The storage budget of the largest data, which no data can exceed and
+   be accepted */
+#define SAMPLE_STORAGE_MAX_BUDGET (DDS_STREAM_SAMPLE_STORAGE_BASE + (uint64_t) DDS_STREAM_SAMPLE_STORAGE_FACTOR * UINT32_MAX)
+
+/* Adds N times BYTES to *STORAGE, failing if the sum exceeds MAX, with the
+   same arithmetic as normalize_charge_n. Writing a sample and computing its
+   serialized size count the storage that reading it allocates with this. */
+ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
+static inline bool sample_storage_add_n (uint64_t *storage, const uint64_t max, const uint64_t n, const uint64_t bytes)
+{
+  assert (*storage <= max);
+  const uint64_t left = max - *storage;
+  if (((n | bytes) >> 32) != 0 ? (bytes != 0 && n > left / bytes) : n * bytes > left)
+    return false;
+  *storage += n * bytes;
+  return true;
+}
+
+/* Whether STORAGE is within the storage budget of data of SIZE bytes */
+static inline bool sample_storage_within_budget (const uint64_t storage, const size_t size)
+{
+  return size <= UINT32_MAX && storage <= sample_storage_budget ((uint32_t) size);
 }
 /* Descriptor initialization bounds each mutable type, including inherited
    members, so its required-member and duplicate-detection masks always fit. */
@@ -569,6 +603,10 @@ uint32_t dds_cdr_alignto4_clear_and_resize (dds_ostream_t *os, const struct dds_
   restrict_ostream_base_t ros;
   memcpy (&ros, os, sizeof (*os));
   ros.m_align_off = 0;
+  ros.m_depth = 0;
+  ros.m_max_depth = UINT32_MAX;
+  ros.m_storage = 0;
+  ros.m_max_storage = UINT64_MAX;
   uint32_t ret = dds_cdr_alignto_clear_and_resize_base (&ros, allocator, (align_t){4}, 0);
   memcpy (os, &ros, sizeof (*os));
   return ret;
@@ -868,7 +906,11 @@ static inline bool is_dheader_needed (enum dds_stream_typecode type, uint32_t xc
   return !is_primitive_type (type) && xcdrv == DDSI_RTPS_CDR_ENC_VERSION_2;
 }
 
-static uint32_t get_primitive_size (enum dds_stream_typecode type)
+/* Computing the serialized size of a small sample takes a fifth less time
+   with this and getsize_reserve(_many) inlined, which the compiler does
+   not always do by itself */
+ddsrt_attribute_always_inline
+static inline uint32_t get_primitive_size (enum dds_stream_typecode type)
 {
   DDSRT_STATIC_ASSERT (DDS_SOP_VAL_1BY == 1 && DDS_SOP_VAL_2BY == 2 && DDS_SOP_VAL_4BY == 3 && DDS_SOP_VAL_8BY == 4);
   assert (is_primitive_type (type));
@@ -1019,6 +1061,37 @@ static bool seq_is_bounded (enum dds_stream_typecode type)
 {
   assert (type == DDS_SOP_VAL_SEQ || type == DDS_SOP_VAL_BSQ);
   return type == DDS_SOP_VAL_BSQ;
+}
+
+/* The native size of an element of the sequence with instruction OPS[0] */
+ddsrt_nonnull_all
+static uint64_t seq_elem_native_size (const uint32_t *ops)
+{
+  const uint32_t bound_op = seq_is_bounded (DDS_OP_TYPE (*ops)) ? 1 : 0;
+  const enum dds_stream_typecode subtype = DDS_OP_SUBTYPE (*ops);
+  switch (subtype)
+  {
+    case DDS_SOP_VAL_BLN: case DDS_SOP_VAL_1BY: case DDS_SOP_VAL_2BY: case DDS_SOP_VAL_4BY: case DDS_SOP_VAL_8BY: case DDS_SOP_VAL_16BY:
+      return get_primitive_size (subtype);
+    case DDS_SOP_VAL_ENU:
+      return sizeof (uint32_t);
+    case DDS_SOP_VAL_BMK:
+      return DDS_OP_TYPE_SZ (*ops);
+    case DDS_SOP_VAL_STR:
+      return sizeof (char *);
+    case DDS_SOP_VAL_WSTR:
+      return sizeof (wchar_t *);
+    case DDS_SOP_VAL_WCHAR:
+      return sizeof (wchar_t);
+    case DDS_SOP_VAL_BWSTR:
+      return (uint64_t) ops[2 + bound_op] * sizeof (wchar_t);
+    case DDS_SOP_VAL_BST:
+    case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: case DDS_SOP_VAL_ARR: case DDS_SOP_VAL_UNI: case DDS_SOP_VAL_STU:
+      return ops[2 + bound_op];
+    case DDS_SOP_VAL_EXT:
+      break;
+  }
+  return 0;
 }
 
 static inline bool bitmask_value_valid (uint64_t val, uint64_t bits)
@@ -3158,6 +3231,96 @@ static void write_error (void) { }
 static const uint32_t *write_error_ops (void) { write_error (); return NULL; }
 static bool write_error_bool (void) { write_error (); return false; }
 
+/* For conditions that hardly ever hold in serializing a sample, such as
+   that it nests too deep: telling the compiler keeps counting the nesting
+   from slowing down serializing ordinary samples */
+#if defined __GNUC__ || defined __clang__
+#define WRITE_UNLIKELY(cond) __builtin_expect (!!(cond), 0)
+#else
+#define WRITE_UNLIKELY(cond) (cond)
+#endif
+
+/* Writing a sample counts the nesting of its values exactly as normalizing
+   does (see NORMALIZE_MAX_DEPTH), so that it refuses a sample that readers
+   would drop, rather than sending it, and so that the recursion through a
+   sample of a recursive type is bounded. M_MAX_DEPTH is UINT32_MAX for
+   writing without a limit, as for type objects, which nest deeper. Each
+   step into a nested value enters it before writing it and leaves it after
+   writing it successfully. */
+ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
+static inline bool write_enter_nested (restrict_ostream_base_t *os)
+{
+  if (WRITE_UNLIKELY (os->m_depth >= os->m_max_depth))
+    return false;
+  os->m_depth++;
+  return true;
+}
+
+ddsrt_nonnull_all
+static inline void write_leave_nested (restrict_ostream_base_t *os)
+{
+  assert (os->m_depth > 0);
+  os->m_depth--;
+}
+
+/* Writing a sample also counts the storage that reading it allocates,
+   exactly as normalizing charges it to the storage budget of the sample
+   (see SAMPLE_STORAGE_ALLOCATION_COST), so that it refuses a sample that
+   readers would drop because it exceeds the budget for its size. It does
+   not check all that normalizing checks, such as the limit of 4 GiB on the
+   buffer of a sequence, so that readers may still drop a sample that it
+   accepts. As the budget depends on the size, the comparison is at the end
+   (write_storage_within_budget), and the count only fails along the way
+   when it exceeds the budget of any sample.
+
+   The writer writes all members and refuses values that cannot be
+   constructed, so that reading what it wrote constructs no default values,
+   with one exception that makes no difference: a reader takes a member or
+   union case without bytes at the end of an appendable value for one that
+   the writer's type does not have, and charges what constructing its
+   default value allocates. A value without bytes has no sequences, strings,
+   optional members or union cases, only external members of types like
+   that, so that all its values allocate the same. */
+ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
+static inline bool write_charge_n (restrict_ostream_base_t *os, uint64_t n, uint64_t bytes)
+{
+  return !WRITE_UNLIKELY (!sample_storage_add_n (&os->m_storage, os->m_max_storage, n, bytes));
+}
+
+ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
+static inline bool write_charge (restrict_ostream_base_t *os, uint64_t bytes)
+{
+  return write_charge_n (os, 1, bytes);
+}
+
+/* Charges the buffer of a sequence of NUM elements with instruction
+   OPS[0], as normalize_seq does: nothing if it is empty */
+ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
+static inline bool write_charge_seq (restrict_ostream_base_t *os, const uint32_t *ops, uint32_t num)
+{
+  return num == 0 || (write_charge_n (os, num, seq_elem_native_size (ops)) && write_charge (os, SAMPLE_STORAGE_ALLOCATION_COST));
+}
+
+/* Whether the storage that reading the data written since START_INDEX
+   allocates is within the budget of a sample of that size */
+ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
+static inline bool write_storage_within_budget (const restrict_ostream_base_t *os, uint32_t start_index)
+{
+  return !WRITE_UNLIKELY (!sample_storage_within_budget (os->m_storage, os->m_index - start_index));
+}
+
+/* Initializes the nesting depth and the storage count of OS, with the
+   limits for a sample or a key if LIMITED, and without any limit
+   otherwise */
+ddsrt_nonnull_all
+static inline void write_init_limits (restrict_ostream_base_t *os, bool limited)
+{
+  os->m_depth = 0;
+  os->m_max_depth = limited ? NORMALIZE_MAX_DEPTH : UINT32_MAX;
+  os->m_storage = 0;
+  os->m_max_storage = limited ? SAMPLE_STORAGE_MAX_BUDGET : UINT64_MAX;
+}
+
 struct write_mutable_union_disc_arg {
   const struct dds_cdrstream_desc_mid_table *mid_table;
   const uint32_t *ops;
@@ -3191,8 +3354,10 @@ struct write_mutable_union_case_arg {
 #ifndef NDEBUG
 #define STREAM_SIZE_CHECK_INIT(str) const size_t check_start_index = (str).m_index
 #define STREAM_SIZE_CHECK(str) do { \
-    const size_t check_size = dds_stream_getsize_sample (data, desc, (str).m_xcdr_version); \
-    assert (!res || check_size == (str).m_index - check_start_index); \
+    if (res) { \
+      const size_t check_size = dds_stream_getsize_sample (data, desc, (str).m_xcdr_version); \
+      assert (check_size == (str).m_index - check_start_index); \
+    } \
   } while (0)
 #else
 #define STREAM_SIZE_CHECK_INIT(str) do {} while (0)
@@ -3218,11 +3383,12 @@ bool dds_stream_write_sampleLE (dds_ostreamLE_t *os, const struct dds_cdrstream_
     restrict_ostream_t ros;
     memcpy (&ros, os, sizeof (*os));
     ros.x.m_align_off = 0;
+    write_init_limits (&ros.x, true);
     dds_os_put_bytes_base (&ros.x, allocator, data, (uint32_t) opt_size);
     memcpy (os, &ros, sizeof (*os));
     res = true;
   } else {
-    res = dds_stream_write_with_midLE (os, allocator, &desc->member_ids, data, desc->ops.ops) != NULL;
+    res = dds_stream_write_sample_restrictLE (os, allocator, data, desc);
   }
   STREAM_SIZE_CHECK (os->x);
   return res;
@@ -3231,7 +3397,7 @@ bool dds_stream_write_sampleLE (dds_ostreamLE_t *os, const struct dds_cdrstream_
 bool dds_stream_write_sampleBE (dds_ostreamBE_t *os, const struct dds_cdrstream_allocator *allocator, const void *data, const struct dds_cdrstream_desc *desc)
 {
   STREAM_SIZE_CHECK_INIT (os->x);
-  const bool res = (dds_stream_write_with_midBE (os, allocator, &desc->member_ids, data, desc->ops.ops) != NULL);
+  const bool res = dds_stream_write_sample_restrictBE (os, allocator, data, desc);
   STREAM_SIZE_CHECK (os->x);
   return res;
 }
@@ -3249,7 +3415,7 @@ bool dds_stream_write_sample (dds_ostream_t *os, const struct dds_cdrstream_allo
 bool dds_stream_write_sampleLE (dds_ostreamLE_t *os, const struct dds_cdrstream_allocator *allocator, const void *data, const struct dds_cdrstream_desc *desc)
 {
   STREAM_SIZE_CHECK_INIT (os->x);
-  const bool res = (dds_stream_write_with_midLE (os, allocator, &desc->member_ids, data, desc->ops.ops) != NULL);
+  const bool res = dds_stream_write_sample_restrictLE (os, allocator, data, desc);
   STREAM_SIZE_CHECK (os->x);
   return res;
 }
@@ -3263,11 +3429,12 @@ bool dds_stream_write_sampleBE (dds_ostreamBE_t *os, const struct dds_cdrstream_
     restrict_ostream_t ros;
     memcpy (&ros, os, sizeof (*os));
     ros.x.m_align_off = 0;
+    write_init_limits (&ros.x, true);
     dds_os_put_bytes_base (&ros.x, allocator, data, (uint32_t) opt_size);
     memcpy (os, &ros, sizeof (*os));
     res = true;
   } else {
-    res = dds_stream_write_with_midBE (os, allocator, &desc->member_ids, data, desc->ops.ops) != NULL;
+    res = dds_stream_write_sample_restrictBE (os, allocator, data, desc);
   }
   STREAM_SIZE_CHECK (os->x);
   return res;
@@ -3294,12 +3461,48 @@ struct getsize_state {
   const size_t alignmask; // max align (= 4 or 8 depending on XCDR version) - 1 => 3 or 7
   const enum cdr_data_kind cdr_kind;
   const enum dds_cdr_enc_version xcdr_version;
+  uint32_t depth; // nesting depth of the value, counted as in writing
+  const uint32_t max_depth;
+  uint64_t storage; // storage that reading the data allocates, counted as in writing
 };
 
 ddsrt_nonnull_all
 static const uint32_t *dds_stream_getsize_impl (struct getsize_state *st, const char *data, const uint32_t *ops, enum cdr_member_scope scope);
 
+/* Computing the size of a sample counts the nesting of its values like
+   writing it does (see write_enter_nested) and fails where writing would */
+ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
+static inline bool getsize_enter_nested (struct getsize_state *st)
+{
+  if (WRITE_UNLIKELY (st->depth >= st->max_depth))
+    return false;
+  st->depth++;
+  return true;
+}
+
 ddsrt_nonnull_all
+static inline void getsize_leave_nested (struct getsize_state *st)
+{
+  assert (st->depth > 0);
+  st->depth--;
+}
+
+/* Computing the size of a sample also counts the storage that reading it
+   allocates like writing it does (see write_charge_n), and it fails where
+   writing would */
+ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
+static inline bool getsize_charge_n (struct getsize_state *st, uint64_t n, uint64_t bytes)
+{
+  return !WRITE_UNLIKELY (!sample_storage_add_n (&st->storage, SAMPLE_STORAGE_MAX_BUDGET, n, bytes));
+}
+
+ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
+static inline bool getsize_charge (struct getsize_state *st, uint64_t bytes)
+{
+  return getsize_charge_n (st, 1, bytes);
+}
+
+ddsrt_nonnull_all ddsrt_attribute_always_inline
 static inline void getsize_reserve (struct getsize_state *st, uint32_t elemsz)
 {
   // elemsz is also alignment
@@ -3310,7 +3513,7 @@ static inline void getsize_reserve (struct getsize_state *st, uint32_t elemsz)
   st->pos += pad + elemsz;
 }
 
-ddsrt_nonnull_all
+ddsrt_nonnull_all ddsrt_attribute_always_inline
 static inline void getsize_reserve_many (struct getsize_state *st, uint32_t elemsz, uint32_t n)
 {
   // elemsz is also alignment
@@ -3355,24 +3558,27 @@ static bool dds_stream_getsize_bwstring (struct getsize_state *st, const wchar_t
 ddsrt_nonnull ((1)) ddsrt_attribute_warn_unused_result
 static bool dds_stream_getsize_string (struct getsize_state *st, const char *val)
 {
-  if (val) {
-    return dds_stream_getsize_bstring (st, val, UINT32_MAX - 1);
-  } else {
-    getsize_reserve (st, 4);
-    getsize_reserve_many (st, 1, 1);
-    return true;
-  }
+  const size_t length = val ? strnlen (val, UINT32_MAX) : 0;
+  if (length > UINT32_MAX - 1)
+    return false;
+  if (!getsize_charge (st, (uint64_t) length + 1 + SAMPLE_STORAGE_ALLOCATION_COST))
+    return false;
+  getsize_reserve (st, 4);
+  getsize_reserve_many (st, 1, (uint32_t) length + 1);
+  return true;
 }
 
 ddsrt_nonnull ((1)) ddsrt_attribute_warn_unused_result
 static bool dds_stream_getsize_wstring (struct getsize_state *st, const wchar_t *val)
 {
-  if (val) {
-    return dds_stream_getsize_bwstring (st, val, UINT32_MAX - 1);
-  } else {
-    getsize_reserve (st, 4);
-    return true;
-  }
+  const size_t length = val ? wstring_utf16_nlen (val, UINT32_MAX) : 0;
+  if (length > UINT32_MAX - 1)
+    return false;
+  if (!getsize_charge (st, ((uint64_t) length + 1) * sizeof (wchar_t) + SAMPLE_STORAGE_ALLOCATION_COST))
+    return false;
+  getsize_reserve (st, 4);
+  getsize_reserve_many (st, 2, (uint32_t) length);
+  return true;
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
@@ -3404,6 +3610,9 @@ static const uint32_t *dds_stream_getsize_seq (struct getsize_state *st, const c
   }
   else
   {
+    /* Reading allocates the buffer */
+    if (!getsize_charge_n (st, num, seq_elem_native_size (ops)) || !getsize_charge (st, SAMPLE_STORAGE_ALLOCATION_COST))
+      return NULL;
     /* following length, stream is aligned to mod 4 */
     switch (subtype)
     {
@@ -3443,7 +3652,7 @@ static const uint32_t *dds_stream_getsize_seq (struct getsize_state *st, const c
         const char *ptr = (const char *) seq->_buffer;
         const uint32_t elem_size = ops[2 + bound_op];
         for (uint32_t i = 0; i < num; i++)
-          if (!dds_stream_getsize_bstring (st, ptr + i * elem_size, elem_size - 1))
+          if (!dds_stream_getsize_bstring (st, ptr + (size_t) i * elem_size, elem_size - 1))
             return NULL;
         ops += 3 + bound_op;
         break;
@@ -3452,7 +3661,7 @@ static const uint32_t *dds_stream_getsize_seq (struct getsize_state *st, const c
         const wchar_t *ptr = (const wchar_t *) seq->_buffer;
         const uint32_t elem_size = ops[2 + bound_op];
         for (uint32_t i = 0; i < num; i++)
-          if (!dds_stream_getsize_bwstring (st, ptr + i * elem_size, elem_size - 1))
+          if (!dds_stream_getsize_bwstring (st, ptr + (size_t) i * elem_size, elem_size - 1))
             return NULL;
         ops += 3 + bound_op;
         break;
@@ -3462,13 +3671,32 @@ static const uint32_t *dds_stream_getsize_seq (struct getsize_state *st, const c
         const uint32_t jmp = DDS_OP_ADR_JMP (ops[3 + bound_op]);
         uint32_t const * const jsr_ops = ops + DDS_OP_ADR_JSR (ops[3 + bound_op]);
         ops += (jmp ? jmp : (4 + bound_op)); /* FIXME: why would jmp be 0? */
+        if (!getsize_enter_nested (st))
+          return NULL;
+        /* An element without bytes counts as at least
+           SAMPLE_STORAGE_ALLOCATION_COST, as in writing it */
+        const uint64_t empty_elem_storage = (elem_size < SAMPLE_STORAGE_ALLOCATION_COST) ? SAMPLE_STORAGE_ALLOCATION_COST - elem_size : 0;
         /* An empty final struct has no members or wire header. */
         if (*jsr_ops == DDS_OP_RTS || op_datafree (insn, xcdrv, st->cdr_kind))
-          break;
-        const char *ptr = (const char *) seq->_buffer;
-        for (uint32_t i = 0; i < num; i++)
-          if (!dds_stream_getsize_impl (st, ptr + i * elem_size, jsr_ops, key_scope_for_type (subtype)))
+        {
+          if (!getsize_charge_n (st, num, empty_elem_storage))
             return NULL;
+        }
+        else
+        {
+          const char *ptr = (const char *) seq->_buffer;
+          for (uint32_t i = 0; i < num; i++)
+          {
+            const size_t pos0 = st->pos;
+            const uint64_t storage0 = st->storage;
+            if (!dds_stream_getsize_impl (st, ptr + (size_t) i * elem_size, jsr_ops, key_scope_for_type (subtype)))
+              return NULL;
+            const uint64_t elem_storage = st->storage - storage0;
+            if (st->pos == pos0 && elem_storage < empty_elem_storage && !getsize_charge (st, empty_elem_storage - elem_storage))
+              return NULL;
+          }
+        }
+        getsize_leave_nested (st);
         break;
       }
       case DDS_SOP_VAL_EXT:
@@ -3528,7 +3756,7 @@ static const uint32_t *dds_stream_getsize_arr (struct getsize_state *st, const c
       const char *ptr = (const char *) addr;
       const uint32_t elem_size = ops[4];
       for (uint32_t i = 0; i < num; i++)
-        if (!dds_stream_getsize_bstring (st, ptr + i * elem_size, elem_size - 1))
+        if (!dds_stream_getsize_bstring (st, ptr + (size_t) i * elem_size, elem_size - 1))
           return NULL;
       ops += 5;
       break;
@@ -3537,7 +3765,7 @@ static const uint32_t *dds_stream_getsize_arr (struct getsize_state *st, const c
       const wchar_t *ptr = (const wchar_t *) addr;
       const uint32_t elem_size = ops[4];
       for (uint32_t i = 0; i < num; i++)
-        if (!dds_stream_getsize_bwstring (st, ptr + i * elem_size, elem_size - 1))
+        if (!dds_stream_getsize_bwstring (st, ptr + (size_t) i * elem_size, elem_size - 1))
           return NULL;
       ops += 5;
       break;
@@ -3546,10 +3774,13 @@ static const uint32_t *dds_stream_getsize_arr (struct getsize_state *st, const c
       const uint32_t * jsr_ops = ops + DDS_OP_ADR_JSR (ops[3]);
       const uint32_t jmp = DDS_OP_ADR_JMP (ops[3]);
       const uint32_t elem_size = ops[4];
+      if (!getsize_enter_nested (st))
+        return NULL;
       if (!op_datafree (insn, xcdrv, st->cdr_kind))
         for (uint32_t i = 0; i < num; i++)
-          if (!dds_stream_getsize_impl (st, addr + i * elem_size, jsr_ops, key_scope_for_type (subtype)))
+          if (!dds_stream_getsize_impl (st, addr + (size_t) i * elem_size, jsr_ops, key_scope_for_type (subtype)))
             return NULL;
+      getsize_leave_nested (st);
       ops += (jmp ? jmp : 5);
       break;
     }
@@ -3638,6 +3869,8 @@ static bool dds_stream_getsize_union_case_value (struct getsize_state *st, const
     if (!valaddr)
       return false;
   }
+  if (op_type_external (jeq_op[0]) && !getsize_charge (st, (uint64_t) get_jeq4_type_size (valtype, jeq_op) + SAMPLE_STORAGE_ALLOCATION_COST))
+    return false;
 
   switch (valtype)
   {
@@ -3659,8 +3892,11 @@ static bool dds_stream_getsize_union_case_value (struct getsize_state *st, const
       break;
     case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: case DDS_SOP_VAL_ARR: case DDS_SOP_VAL_UNI: case DDS_SOP_VAL_STU: case DDS_SOP_VAL_BMK:
     case DDS_SOP_VAL_BST: case DDS_SOP_VAL_BWSTR:
+      if (!getsize_enter_nested (st))
+        return false;
       if (!dds_stream_getsize_impl (st, valaddr, jeq_op + DDS_OP_ADR_JSR (jeq_op[0]), key_scope_for_type (valtype)))
         return false;
+      getsize_leave_nested (st);
       break;
     case DDS_SOP_VAL_EXT:
       abort (); /* op type EXT as union subtype not supported */
@@ -3752,6 +3988,8 @@ static const uint32_t *dds_stream_getsize_adr (uint32_t insn, struct getsize_sta
   }
 
   bool alignment_offset_by_4 = false;
+  size_t xcdr1_optional_pos = SIZE_MAX; // for an XCDR1 optional member without bytes
+  uint64_t storage0 = 0;
   if (op_type_optional (insn) && scope != CDR_PL_MEMBER)
   {
     bool present = (addr != NULL);
@@ -3760,6 +3998,8 @@ static const uint32_t *dds_stream_getsize_adr (uint32_t insn, struct getsize_sta
     else
     {
       getsize_reserve_many (st, 4, 3);
+      xcdr1_optional_pos = st->pos;
+      storage0 = st->storage;
       if (present && ((st->pos - st->align_off) % 8) != 0)
       {
         st->align_off += 4;
@@ -3772,6 +4012,8 @@ static const uint32_t *dds_stream_getsize_adr (uint32_t insn, struct getsize_sta
     }
   }
   assert (addr || DDS_OP_TYPE (insn) == DDS_SOP_VAL_STR || DDS_OP_TYPE (insn) == DDS_SOP_VAL_WSTR);
+  if (op_type_external (insn) && !getsize_charge (st, (uint64_t) get_adr_type_size (insn, ops) + SAMPLE_STORAGE_ALLOCATION_COST))
+    return NULL;
 
   switch (DDS_OP_TYPE (insn))
   {
@@ -3822,14 +4064,21 @@ static const uint32_t *dds_stream_getsize_adr (uint32_t insn, struct getsize_sta
         jsr_ops++;
 
       /* The referenced value has its own extensibility and key projection. */
+      if (!getsize_enter_nested (st))
+        return NULL;
       if (!dds_stream_getsize_impl (st, addr, jsr_ops, key_scope_for_value (st->cdr_kind, jsr_ops)))
         return NULL;
+      getsize_leave_nested (st);
       ops += jmp ? jmp : 3;
       break;
     }
     case DDS_SOP_VAL_STU: abort (); break; /* op type STU only supported as subtype */
   }
 
+  /* As in writing it, an XCDR1 optional member without bytes allocates
+     nothing in reading it */
+  if (st->pos == xcdr1_optional_pos)
+    st->storage = storage0;
   if (alignment_offset_by_4)
     st->align_off -= 4;
   return ops;
@@ -3841,6 +4090,18 @@ static const uint32_t *dds_stream_getsize_delimited (struct getsize_state *st, c
   if (!(ops = dds_stream_getsize_impl (st, data, ops + 1, scope)))
     return NULL;
   return ops;
+}
+
+static bool dds_stream_getsize_pl_member_value (struct getsize_state *st, const char *data, const uint32_t *ops)
+{
+  const bool nested = plm_ops_nested_type (false, ops);
+  if (nested && !getsize_enter_nested (st))
+    return false;
+  if (!dds_stream_getsize_impl (st, data, ops, CDR_PL_MEMBER))
+    return false;
+  if (nested)
+    getsize_leave_nested (st);
+  return true;
 }
 
 static bool dds_stream_getsize_xcdr1_pl_member (struct getsize_state *st, const char *data, const uint32_t *ops)
@@ -3862,7 +4123,7 @@ static bool dds_stream_getsize_xcdr1_pl_member (struct getsize_state *st, const 
     alignment_offset_by_4 = true;
   }
 
-  if (!(dds_stream_getsize_impl (st, data, ops, CDR_PL_MEMBER)))
+  if (!dds_stream_getsize_pl_member_value (st, data, ops))
     return false;
 
   if (alignment_offset_by_4)
@@ -3886,7 +4147,7 @@ static bool dds_stream_getsize_xcdr2_pl_member (struct getsize_state *st, const 
   assert (lc <= LENGTH_CODE_ALSO_NEXTINT8);
   /* space for emheader */
   getsize_reserve (st, (lc != LENGTH_CODE_NEXTINT) ? 4 : 8);
-  if (!(dds_stream_getsize_impl (st, data, ops, CDR_PL_MEMBER)))
+  if (!dds_stream_getsize_pl_member_value (st, data, ops))
     return false;
   return true;
 }
@@ -3905,8 +4166,14 @@ static const uint32_t *dds_stream_getsize_pl_memberlist (struct getsize_state *s
         {
           assert (plm_ops[0] == DDS_OP_PLC);
           plm_ops++; /* skip PLC op to go to first PLM for the base type */
-          if (plm_base_selected (flags, st->cdr_kind) && !dds_stream_getsize_pl_memberlist (st, data, plm_ops))
-            return NULL;
+          if (plm_base_selected (flags, st->cdr_kind))
+          {
+            if (!getsize_enter_nested (st))
+              return NULL;
+            if (!dds_stream_getsize_pl_memberlist (st, data, plm_ops))
+              return NULL;
+            getsize_leave_nested (st);
+          }
         }
         else if (is_member_present (data, plm_ops))
         {
@@ -3978,8 +4245,11 @@ static const uint32_t *dds_stream_getsize_impl (struct getsize_state *st, const 
         ops = dds_stream_getsize_adr (insn, st, data, ops, scope);
         break;
       case DDS_SOP_JSR:
+        if (!getsize_enter_nested (st))
+          return NULL;
         if (!dds_stream_getsize_impl (st, data, ops + DDS_OP_JUMP (insn), scope))
           return NULL;
+        getsize_leave_nested (st);
         ops++;
         break;
       case DDS_SOP_RTS: case DDS_SOP_JEQ: case DDS_SOP_JEQ4: case DDS_SOP_KOF: case DDS_SOP_PLM: case DDS_SOP_MID:
@@ -4007,11 +4277,16 @@ static size_t dds_stream_getsize_sample_impl (const char *data, const uint32_t *
     .align_off = 0,
     .alignmask = (xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_2 ? 3 : 7),
     .cdr_kind = CDR_KIND_DATA,
-    .xcdr_version = xcdr_version
+    .xcdr_version = xcdr_version,
+    .depth = 0,
+    .max_depth = NORMALIZE_MAX_DEPTH,
+    .storage = 0
   };
   if (dds_stream_getsize_impl (&st, data, ops, CDR_FIELDS) == NULL)
     return SIZE_MAX;
   assert (st.align_off == 0);
+  if (!sample_storage_within_budget (st.storage, st.pos))
+    return SIZE_MAX;
   return st.pos;
 }
 
@@ -4086,8 +4361,13 @@ static bool dds_stream_getsize_key_impl (struct getsize_state *st, const uint32_
     case DDS_SOP_VAL_EXT: {
       assert (key_offset_count > 0);
       const uint32_t *jsr_ops = ops + DDS_OP_ADR_JSR (ops[2]) + *key_offset_insn;
+      if (op_type_external (insn) && !getsize_charge (st, (uint64_t) get_adr_type_size (insn, ops) + SAMPLE_STORAGE_ALLOCATION_COST))
+        return false;
+      if (!getsize_enter_nested (st))
+        return false;
       if (!dds_stream_getsize_key_impl (st, jsr_ops, addr, --key_offset_count, ++key_offset_insn))
         return false;
+      getsize_leave_nested (st);
       break;
     }
     case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: {
@@ -4120,7 +4400,10 @@ size_t dds_stream_getsize_key (const char *sample, const struct dds_cdrstream_de
     .align_off = 0,
     .alignmask = (xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_2 ? 3 : 7),
     .cdr_kind = CDR_KIND_KEY,
-    .xcdr_version = xcdr_version
+    .xcdr_version = xcdr_version,
+    .depth = 0,
+    .max_depth = NORMALIZE_MAX_DEPTH,
+    .storage = 0
   };
   if (desc->flagset & DDS_TOPIC_KEY_USE_REGULAR)
   {
@@ -4156,6 +4439,8 @@ size_t dds_stream_getsize_key (const char *sample, const struct dds_cdrstream_de
       }
     }
   }
+  if (!sample_storage_within_budget (st.storage, st.pos))
+    return SIZE_MAX;
   return st.pos;
 }
 
@@ -6851,37 +7136,6 @@ static enum dds_stream_normalize_result normalize_seq_arr_body (struct normalize
   if (st1->dheader && *off != st1->size)
     return normalize_error ();
   return normalize_success ();
-}
-
-/* The native size of an element of the sequence with instruction OPS[0] */
-ddsrt_nonnull_all
-static uint64_t seq_elem_native_size (const uint32_t *ops)
-{
-  const uint32_t bound_op = seq_is_bounded (DDS_OP_TYPE (*ops)) ? 1 : 0;
-  const enum dds_stream_typecode subtype = DDS_OP_SUBTYPE (*ops);
-  switch (subtype)
-  {
-    case DDS_SOP_VAL_BLN: case DDS_SOP_VAL_1BY: case DDS_SOP_VAL_2BY: case DDS_SOP_VAL_4BY: case DDS_SOP_VAL_8BY: case DDS_SOP_VAL_16BY:
-      return get_primitive_size (subtype);
-    case DDS_SOP_VAL_ENU:
-      return sizeof (uint32_t);
-    case DDS_SOP_VAL_BMK:
-      return DDS_OP_TYPE_SZ (*ops);
-    case DDS_SOP_VAL_STR:
-      return sizeof (char *);
-    case DDS_SOP_VAL_WSTR:
-      return sizeof (wchar_t *);
-    case DDS_SOP_VAL_WCHAR:
-      return sizeof (wchar_t);
-    case DDS_SOP_VAL_BWSTR:
-      return (uint64_t) ops[2 + bound_op] * sizeof (wchar_t);
-    case DDS_SOP_VAL_BST:
-    case DDS_SOP_VAL_SEQ: case DDS_SOP_VAL_BSQ: case DDS_SOP_VAL_ARR: case DDS_SOP_VAL_UNI: case DDS_SOP_VAL_STU:
-      return ops[2 + bound_op];
-    case DDS_SOP_VAL_EXT:
-      break;
-  }
-  return 0;
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
@@ -9658,6 +9912,11 @@ static bool key_sample_is_empty (const struct dds_cdrstream_desc *desc)
 #define NAME_BYTE_ORDER_EXT
 #include "dds_cdrstream_keys.part.h"
 #undef NAME_BYTE_ORDER_EXT
+
+bool dds_stream_write_key_without_budget (dds_ostream_t *os, const struct dds_cdrstream_allocator *allocator, const char *sample, const struct dds_cdrstream_desc *desc)
+{
+  return dds_stream_write_key_limits (os, DDS_CDR_KEY_SERIALIZATION_SAMPLE, allocator, sample, desc, false);
+}
 
 #if DDSRT_ENDIAN == DDSRT_LITTLE_ENDIAN
 

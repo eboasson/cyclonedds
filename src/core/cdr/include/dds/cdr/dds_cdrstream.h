@@ -414,6 +414,19 @@ dds_ostream_t dds_ostream_from_buffer (void *buffer, size_t size, enum dds_cdr_e
  * system have default values of at most 128 bytes, against at least 4 bytes
  * in the serialized form for each of their values, so that for these the
  * bound is about 96 rather than 64 times the size of the data.
+ * Independent of the budget, normalization refuses a sequence of which the
+ * buffer would take more than 4 GiB in memory.
+ *
+ * Writing a sample with @ref dds_stream_write_sample counts the storage in
+ * the same way and refuses a sample that exceeds the budget for its size.
+ * Writing a key with @ref dds_stream_write_key does the same for
+ * DDS_CDR_KEY_SERIALIZATION_SAMPLE, but not for a key hash. As a writer
+ * writes all members of a struct and the selected case of a union, it never
+ * counts default values. Computing the serialized size with
+ * @ref dds_stream_getsize_sample and @ref dds_stream_getsize_key does the
+ * same. Writing does not check everything that normalization checks, such
+ * as the 4 GiB limit on the buffer of a sequence, so that readers may still
+ * drop a sample that a writer accepted.
  *
  * Data in which no value takes more than 64 times as many bytes in memory
  * as in the serialized form are always within the limit. That holds for all
@@ -562,6 +575,10 @@ DDS_EXPORT enum dds_stream_normalize_result dds_stream_normalize_xcdr2_data_to_i
  * @brief Serialize data using native byte order.
  * @component cdr_serializer
  *
+ * There is no limit on the nesting of the values in @p data or on the
+ * storage that reading them allocates, unlike for
+ * @ref dds_stream_write_sample.
+ *
  * @param os         output stream to append to
  * @param allocator  allocator used to grow the stream
  * @param data       sample or key data to serialize
@@ -574,6 +591,10 @@ DDS_EXPORT const uint32_t *dds_stream_write (dds_ostream_t *os, const struct dds
 /**
  * @brief Serialize data using little-endian byte order.
  * @component cdr_serializer
+ *
+ * There is no limit on the nesting of the values in @p data or on the
+ * storage that reading them allocates, unlike for
+ * @ref dds_stream_write_sample.
  *
  * @param os         little-endian output stream to append to
  * @param allocator  allocator used to grow the stream
@@ -588,6 +609,10 @@ DDS_EXPORT const uint32_t *dds_stream_writeLE (dds_ostreamLE_t *os, const struct
  * @brief Serialize data using big-endian byte order.
  * @component cdr_serializer
  *
+ * There is no limit on the nesting of the values in @p data or on the
+ * storage that reading them allocates, unlike for
+ * @ref dds_stream_write_sample.
+ *
  * @param os         big-endian output stream to append to
  * @param allocator  allocator used to grow the stream
  * @param data       sample or key data to serialize
@@ -600,6 +625,10 @@ DDS_EXPORT const uint32_t *dds_stream_writeBE (dds_ostreamBE_t *os, const struct
 /**
  * @brief Serialize data using native byte order and a member-id table.
  * @component cdr_serializer
+ *
+ * There is no limit on the nesting of the values in @p data or on the
+ * storage that reading them allocates, unlike for
+ * @ref dds_stream_write_sample.
  *
  * @param os         output stream to append to
  * @param allocator  allocator used to grow the stream
@@ -615,6 +644,10 @@ DDS_EXPORT const uint32_t *dds_stream_write_with_mid (dds_ostream_t *os, const s
  * @brief Serialize data using little-endian byte order and a member-id table.
  * @component cdr_serializer
  *
+ * There is no limit on the nesting of the values in @p data or on the
+ * storage that reading them allocates, unlike for
+ * @ref dds_stream_write_sample.
+ *
  * @param os         little-endian output stream to append to
  * @param allocator  allocator used to grow the stream
  * @param mid_table  member-id table for non-mutable member headers, or NULL
@@ -628,6 +661,10 @@ DDS_EXPORT const uint32_t *dds_stream_write_with_midLE (dds_ostreamLE_t *os, con
 /**
  * @brief Serialize data using big-endian byte order and a member-id table.
  * @component cdr_serializer
+ *
+ * There is no limit on the nesting of the values in @p data or on the
+ * storage that reading them allocates, unlike for
+ * @ref dds_stream_write_sample.
  *
  * @param os         big-endian output stream to append to
  * @param allocator  allocator used to grow the stream
@@ -645,7 +682,9 @@ DDS_EXPORT const uint32_t *dds_stream_write_with_midBE (dds_ostreamBE_t *os, con
  * @component cdr_serializer
  *
  * Dispatches to the native, little-endian, or big-endian writer according to
- * @p bo.
+ * @p bo. There is no limit on the nesting of the values in @p data or on
+ * the storage that reading them allocates, unlike for
+ * @ref dds_stream_write_sample.
  *
  * @param os         output stream to append to
  * @param allocator  allocator used to grow the stream
@@ -662,6 +701,11 @@ DDS_EXPORT const uint32_t * dds_stream_write_with_byte_order (dds_ostream_t *os,
  * @brief Serialize a complete sample using native byte order.
  * @component cdr_serializer
  *
+ * Refuses a sample that nests deeper than @ref DDS_MAX_SAMPLE_NESTING_DEPTH,
+ * or of which reading allocates more storage than the budget for a sample
+ * of its serialized size (see @ref DDS_STREAM_SAMPLE_STORAGE_BASE), counting
+ * both as @ref dds_stream_normalize does, which drops such a sample.
+ *
  * @param os         output stream to append to
  * @param allocator  allocator used to grow the stream
  * @param data       sample data described by @p desc
@@ -675,6 +719,11 @@ DDS_EXPORT bool dds_stream_write_sample (dds_ostream_t *os, const struct dds_cdr
  * @brief Serialize a complete sample using little-endian byte order.
  * @component cdr_serializer
  *
+ * Refuses a sample that nests deeper than @ref DDS_MAX_SAMPLE_NESTING_DEPTH,
+ * or of which reading allocates more storage than the budget for a sample
+ * of its serialized size (see @ref DDS_STREAM_SAMPLE_STORAGE_BASE), counting
+ * both as @ref dds_stream_normalize does, which drops such a sample.
+ *
  * @param os         little-endian output stream to append to
  * @param allocator  allocator used to grow the stream
  * @param data       sample data described by @p desc
@@ -687,6 +736,11 @@ DDS_EXPORT bool dds_stream_write_sampleLE (dds_ostreamLE_t *os, const struct dds
 /**
  * @brief Serialize a complete sample using big-endian byte order.
  * @component cdr_serializer
+ *
+ * Refuses a sample that nests deeper than @ref DDS_MAX_SAMPLE_NESTING_DEPTH,
+ * or of which reading allocates more storage than the budget for a sample
+ * of its serialized size (see @ref DDS_STREAM_SAMPLE_STORAGE_BASE), counting
+ * both as @ref dds_stream_normalize does, which drops such a sample.
  *
  * @param os         big-endian output stream to append to
  * @param allocator  allocator used to grow the stream
@@ -757,6 +811,12 @@ size_t dds_stream_check_optimize (const struct dds_cdrstream_desc *desc, enum dd
 /**
  * @brief Serialize the key fields from a sample using native byte order.
  * @component cdr_serializer
+ *
+ * Refuses a key that nests deeper than @ref DDS_MAX_SAMPLE_NESTING_DEPTH,
+ * like @ref dds_stream_write_sample, and for
+ * DDS_CDR_KEY_SERIALIZATION_SAMPLE also one of which reading it as a
+ * serialized key, as readers of a dispose or an unregister do, allocates
+ * more storage than the budget for a key of its size.
  *
  * @param os         output stream to append to
  * @param ser_kind   key serialization kind to produce
@@ -940,7 +1000,10 @@ DDS_EXPORT size_t dds_stream_print_sample (dds_istream_t *is, const struct dds_c
  * @param data          sample data described by @p desc
  * @param desc          CDR stream descriptor for the sample type
  * @param xcdr_version  XCDR version to size for
- * @returns             serialized size in bytes, or SIZE_MAX on error
+ * @returns             serialized size in bytes, or SIZE_MAX on error, which
+ *                      includes a sample that @ref dds_stream_write_sample
+ *                      refuses because it nests too deep or exceeds the
+ *                      storage budget
  */
 DDS_EXPORT size_t dds_stream_getsize_sample (const char *data, const struct dds_cdrstream_desc *desc, enum dds_cdr_enc_version xcdr_version)
   ddsrt_nonnull_all ddsrt_attribute_warn_unused_result;
@@ -952,7 +1015,9 @@ DDS_EXPORT size_t dds_stream_getsize_sample (const char *data, const struct dds_
  * @param sample        sample containing key fields
  * @param desc          CDR stream descriptor for the sample type
  * @param xcdr_version  XCDR version to size for
- * @returns             serialized key size in bytes, or SIZE_MAX on error
+ * @returns             serialized key size in bytes, or SIZE_MAX on error,
+ *                      which includes a key that nests too deep or exceeds
+ *                      the storage budget, as for @ref dds_stream_write_key
  */
 DDS_EXPORT size_t dds_stream_getsize_key (const char *sample, const struct dds_cdrstream_desc *desc, enum dds_cdr_enc_version xcdr_version)
   ddsrt_nonnull_all ddsrt_attribute_warn_unused_result;

@@ -836,6 +836,244 @@ CU_Test (ddsc_type_nesting, deep_sample_stack, .init = type_nesting_init, .fini 
   dds_dynamic_type_unref (&type);
 }
 
+/* The nesting depth of a sample of the type of write_nested_sample */
+static uint32_t nested_sample_depth (const void *sample)
+{
+  uint32_t depth = 0;
+  const dds_sequence_t *seq = sample;
+  while (seq->_length > 0)
+  {
+    CU_ASSERT_EQ_FATAL (seq->_length, 1);
+    depth++;
+    seq = (const dds_sequence_t *) seq->_buffer;
+  }
+  return depth;
+}
+
+/* Writing a sample refuses one that nests deeper than readers accept, rather
+   than sending it, through every operation that writes the sample, also
+   from a loan, while the deepest that readers accept arrives. The samples
+   of K { sequence<K> n; @key uint32 id; } with N levels nest N deep. */
+CU_Test (ddsc_type_nesting, write_nested_sample, .init = type_nesting_peers_init, .fini = type_nesting_peers_fini, .timeout = 60)
+{
+  dds_dynamic_type_t type = dyn_create ((dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "K" });
+  dds_dynamic_type_t seq = dyn_sequence (dds_dynamic_type_ref (&type));
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&type, DDS_DYNAMIC_MEMBER_ID (seq, "n", 0)), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&type, DDS_DYNAMIC_MEMBER_ID_PRIM (DDS_DYNAMIC_UINT32, "id", 1)), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_member_set_key (&type, 1, true), DDS_RETCODE_OK);
+  dds_typeinfo_t *type_info;
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_register (&type, &type_info), DDS_RETCODE_OK);
+  dds_topic_descriptor_t *desc;
+  CU_ASSERT_EQ_FATAL (dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, participants[0], type_info, 0, &desc), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (desc->m_size, sizeof (dds_sequence_t) + 8);
+  char topic_name[100];
+  create_unique_topic_name ("ddsc_type_nesting_write", topic_name, sizeof (topic_name));
+  dds_qos_t *qos = dds_create_qos ();
+  dds_qset_reliability (qos, DDS_RELIABILITY_RELIABLE, DDS_INFINITY);
+  dds_qset_history (qos, DDS_HISTORY_KEEP_ALL, 0);
+  const dds_entity_t wr_topic = dds_create_topic (participants[0], desc, topic_name, NULL, NULL);
+  CU_ASSERT_GT_FATAL (wr_topic, 0);
+  const dds_entity_t wr = dds_create_writer (participants[0], wr_topic, qos, NULL);
+  CU_ASSERT_GT_FATAL (wr, 0);
+  const dds_entity_t rd_topic = dds_create_topic (participants[1], desc, topic_name, NULL, NULL);
+  CU_ASSERT_GT_FATAL (rd_topic, 0);
+  const dds_entity_t rd = dds_create_reader (participants[1], rd_topic, qos, NULL);
+  CU_ASSERT_GT_FATAL (rd, 0);
+  dds_delete_qos (qos);
+  sync_reader_writer (participants[1], rd, participants[0], wr);
+
+  enum op { OP_WRITE, OP_WRITE_TS, OP_WRITEDISPOSE, OP_WRITEDISPOSE_TS, OP_LOAN };
+  static const char *opnames[] = { "write", "write_ts", "writedispose", "writedispose_ts", "loan" };
+  const struct { enum op op; uint32_t levels; } tests[] = {
+    { OP_WRITE, MAX_SAMPLE_DEPTH - 1 }, { OP_WRITE, MAX_SAMPLE_DEPTH }, { OP_WRITE, MAX_SAMPLE_DEPTH + 1 },
+    { OP_WRITE_TS, MAX_SAMPLE_DEPTH }, { OP_WRITE_TS, MAX_SAMPLE_DEPTH + 1 },
+    { OP_WRITEDISPOSE, MAX_SAMPLE_DEPTH }, { OP_WRITEDISPOSE, MAX_SAMPLE_DEPTH + 1 },
+    { OP_WRITEDISPOSE_TS, MAX_SAMPLE_DEPTH }, { OP_WRITEDISPOSE_TS, MAX_SAMPLE_DEPTH + 1 },
+    { OP_LOAN, MAX_SAMPLE_DEPTH }, { OP_LOAN, MAX_SAMPLE_DEPTH + 1 }, { OP_WRITE, 2 * MAX_SAMPLE_DEPTH }
+  };
+  uint32_t n_sent = 0;
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    const uint32_t levels = tests[i].levels;
+    const bool valid = levels <= MAX_SAMPLE_DEPTH;
+    tprintf ("%s %"PRIu32" levels\n", opnames[tests[i].op], levels);
+    void *sample;
+    if (tests[i].op == OP_LOAN)
+      CU_ASSERT_EQ_FATAL (dds_request_loan (wr, &sample), DDS_RETCODE_OK);
+    else
+      sample = ddsrt_calloc (1, desc->m_size);
+    uint32_t left = levels;
+    CU_ASSERT_EQ_FATAL (fill_nesting (sample, desc->m_ops, &left), levels);
+    CU_ASSERT_EQ_FATAL (left, 0);
+    uint32_t * const id = (uint32_t *) ((char *) sample + sizeof (dds_sequence_t));
+    *id = (uint32_t) i;
+    dds_return_t ret = DDS_RETCODE_ERROR;
+    switch (tests[i].op)
+    {
+      case OP_WRITE: ret = dds_write (wr, sample); break;
+      case OP_WRITE_TS: ret = dds_write_ts (wr, sample, dds_time ()); break;
+      case OP_WRITEDISPOSE: ret = dds_writedispose (wr, sample); break;
+      case OP_WRITEDISPOSE_TS: ret = dds_writedispose_ts (wr, sample, dds_time ()); break;
+      case OP_LOAN: ret = dds_write (wr, sample); break;
+    }
+    CU_ASSERT_EQ (ret, valid ? DDS_RETCODE_OK : DDS_RETCODE_BAD_PARAMETER);
+    if (valid)
+      n_sent++;
+    /* writing takes over the loan also if it fails */
+    if (tests[i].op != OP_LOAN)
+      dds_sample_free (sample, desc, DDS_FREE_ALL);
+  }
+
+  /* the samples that were written arrive, as deep as they were */
+  uint32_t n_received = 0;
+  const dds_time_t tend = dds_time () + DDS_SECS (10);
+  while (n_received < n_sent && dds_time () < tend)
+  {
+    void *ptrs[1] = { NULL };
+    dds_sample_info_t si;
+    const int32_t n = dds_take (rd, ptrs, &si, 1, 1);
+    CU_ASSERT_GEQ_FATAL (n, 0);
+    if (n == 0)
+    {
+      dds_sleepfor (DDS_MSECS (10));
+      continue;
+    }
+    if (si.valid_data)
+    {
+      const uint32_t i = *(const uint32_t *) ((const char *) ptrs[0] + sizeof (dds_sequence_t));
+      CU_ASSERT_LT_FATAL (i, sizeof (tests) / sizeof (tests[0]));
+      CU_ASSERT_LEQ (tests[i].levels, MAX_SAMPLE_DEPTH);
+      CU_ASSERT_EQ (nested_sample_depth (ptrs[0]), tests[i].levels);
+      n_received++;
+    }
+    CU_ASSERT_EQ (dds_return_loan (rd, ptrs, 1), DDS_RETCODE_OK);
+  }
+  CU_ASSERT_EQ (n_received, n_sent);
+
+  dds_delete_topic_descriptor (desc);
+  dds_free_typeinfo (type_info);
+  dds_dynamic_type_unref (&type);
+}
+
+/* A sample of the type of write_nested_key of which the key nests
+   2 LEVELS + 1 deep: S { @key U u; }, U { case 1: @external S s; case 2:
+   uint32 y; }, counting the member u and the case s of each level, and the
+   member u of the innermost S */
+struct nested_key { int32_t d; struct nested_key *s; };
+
+static struct nested_key *make_nested_key (uint32_t levels)
+{
+  struct nested_key *top = ddsrt_calloc (1, sizeof (*top)), *k = top;
+  for (uint32_t i = 0; i < levels; i++)
+  {
+    k->d = 1;
+    k->s = ddsrt_calloc (1, sizeof (*k->s));
+    k = k->s;
+  }
+  k->d = 2;
+  return top;
+}
+
+static uint32_t nested_key_levels (const struct nested_key *k)
+{
+  uint32_t levels = 0;
+  for (; k->d == 1; k = k->s)
+    levels++;
+  CU_ASSERT_EQ (k->d, 2);
+  return levels;
+}
+
+/* Writing a key also refuses one that nests deeper than readers accept: a
+   union in the key may lead back to the type with the key. With 99 levels
+   the key nests 199 deep, with 100 levels 201. */
+CU_Test (ddsc_type_nesting, write_nested_key, .init = type_nesting_peers_init, .fini = type_nesting_peers_fini, .timeout = 60)
+{
+  dds_dynamic_type_t s = dyn_create ((dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "S" });
+  dds_dynamic_type_t u = dyn_create ((dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_UNION, .name = "U", .discriminator_type = DDS_DYNAMIC_TYPE_SPEC_PRIM (DDS_DYNAMIC_INT32) });
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&u, DDS_DYNAMIC_UNION_MEMBER_ID (dds_dynamic_type_ref (&s), "s", 1, 1, ((int32_t[]) { 1 }))), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_member_set_external (&u, 1, true), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&u, DDS_DYNAMIC_UNION_MEMBER_ID_PRIM (DDS_DYNAMIC_UINT32, "y", 2, 1, ((int32_t[]) { 2 }))), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&s, DDS_DYNAMIC_MEMBER_ID (u, "u", 0)), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_member_set_key (&s, 0, true), DDS_RETCODE_OK);
+  dds_typeinfo_t *type_info;
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_register (&s, &type_info), DDS_RETCODE_OK);
+  dds_topic_descriptor_t *desc;
+  CU_ASSERT_EQ_FATAL (dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, participants[0], type_info, 0, &desc), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (desc->m_size, sizeof (struct nested_key));
+  char topic_name[100];
+  create_unique_topic_name ("ddsc_type_nesting_write_key", topic_name, sizeof (topic_name));
+  dds_qos_t *qos = dds_create_qos ();
+  dds_qset_reliability (qos, DDS_RELIABILITY_RELIABLE, DDS_INFINITY);
+  dds_qset_history (qos, DDS_HISTORY_KEEP_ALL, 0);
+  dds_qset_writer_data_lifecycle (qos, false);
+  const dds_entity_t wr_topic = dds_create_topic (participants[0], desc, topic_name, NULL, NULL);
+  CU_ASSERT_GT_FATAL (wr_topic, 0);
+  const dds_entity_t wr = dds_create_writer (participants[0], wr_topic, qos, NULL);
+  CU_ASSERT_GT_FATAL (wr, 0);
+  const dds_entity_t rd_topic = dds_create_topic (participants[1], desc, topic_name, NULL, NULL);
+  CU_ASSERT_GT_FATAL (rd_topic, 0);
+  const dds_entity_t rd = dds_create_reader (participants[1], rd_topic, qos, NULL);
+  CU_ASSERT_GT_FATAL (rd, 0);
+  dds_delete_qos (qos);
+  sync_reader_writer (participants[1], rd, participants[0], wr);
+
+  enum op { OP_REGISTER, OP_WRITE, OP_DISPOSE, OP_DISPOSE_TS, OP_UNREGISTER, OP_UNREGISTER_TS };
+  static const char *opnames[] = { "register_instance", "write", "dispose", "dispose_ts", "unregister_instance", "unregister_instance_ts" };
+  const uint32_t max_levels = (MAX_SAMPLE_DEPTH - 1) / 2;
+  for (int op = OP_REGISTER; op <= OP_UNREGISTER_TS; op++)
+  {
+    for (uint32_t levels = max_levels; levels <= max_levels + 1; levels++)
+    {
+      tprintf ("%s %"PRIu32" levels\n", opnames[op], levels);
+      struct nested_key *k = make_nested_key (levels);
+      dds_return_t ret = DDS_RETCODE_ERROR;
+      dds_instance_handle_t ih = 0;
+      switch ((enum op) op)
+      {
+        case OP_REGISTER: ret = dds_register_instance (wr, &ih, k); break;
+        case OP_WRITE: ret = dds_write (wr, k); break;
+        case OP_DISPOSE: ret = dds_dispose (wr, k); break;
+        case OP_DISPOSE_TS: ret = dds_dispose_ts (wr, k, dds_time ()); break;
+        case OP_UNREGISTER: ret = dds_unregister_instance (wr, k); break;
+        case OP_UNREGISTER_TS: ret = dds_unregister_instance_ts (wr, k, dds_time ()); break;
+      }
+      CU_ASSERT_EQ (ret, (levels <= max_levels) ? DDS_RETCODE_OK : DDS_RETCODE_BAD_PARAMETER);
+      dds_sample_free (k, desc, DDS_FREE_ALL);
+    }
+  }
+
+  /* the sample that was written arrives with its key, and so does the
+     dispose that followed it */
+  bool data_seen = false, disposed = false;
+  const dds_time_t tend = dds_time () + DDS_SECS (10);
+  while (!(data_seen && disposed) && dds_time () < tend)
+  {
+    void *ptrs[1] = { NULL };
+    dds_sample_info_t si;
+    const int32_t n = dds_take (rd, ptrs, &si, 1, 1);
+    CU_ASSERT_GEQ_FATAL (n, 0);
+    if (n == 0)
+    {
+      dds_sleepfor (DDS_MSECS (10));
+      continue;
+    }
+    if (si.valid_data)
+    {
+      CU_ASSERT_EQ (nested_key_levels (ptrs[0]), max_levels);
+      data_seen = true;
+    }
+    if (si.instance_state == DDS_IST_NOT_ALIVE_DISPOSED)
+      disposed = true;
+    CU_ASSERT_EQ (dds_return_loan (rd, ptrs, 1), DDS_RETCODE_OK);
+  }
+  CU_ASSERT (data_seen);
+  CU_ASSERT (disposed);
+
+  dds_delete_topic_descriptor (desc);
+  dds_free_typeinfo (type_info);
+  dds_dynamic_type_unref (&s);
+}
+
 /* The samples of a type that is not recursive stay far within the limit on
    the nesting of samples, also the deepest one of a type as deep as types
    may nest, of each kind of nesting: they nest at most as deep as the type,
@@ -900,8 +1138,11 @@ CU_Theory ((enum nesting_kind kind), ddsc_type_nesting, deepest_sample, .init = 
 
 /* Whether a sample of the type of DESC and CDRDESC that nests LEVELS
    collection elements or optional members deep, with every member filled
-   in at each level, passes normalization. Sets *DEPTH to the nesting depth
-   of the sample. */
+   in at each level, passes normalization, in XCDR1 and XCDR2. Sets *DEPTH
+   to the nesting depth of the sample. Writing the sample and computing its
+   size count the nesting the same way: they refuse exactly the samples that
+   normalization refuses, so the CDR for normalizing is written without a
+   limit. */
 static bool normalize_nested_sample (const dds_topic_descriptor_t *desc, const struct dds_cdrstream_desc *cdrdesc, uint32_t levels, uint32_t *depth)
 {
   void *sample = ddsrt_calloc (1, desc->m_size);
@@ -909,15 +1150,30 @@ static bool normalize_nested_sample (const dds_topic_descriptor_t *desc, const s
   *depth = fill_nesting (sample, desc->m_ops, &left);
   CU_ASSERT_EQ_FATAL (left, 0);
   tprintf ("%"PRIu32" levels nest %"PRIu32" deep\n", levels, *depth);
-  dds_ostreamLE_t os;
-  dds_ostreamLE_init (&os, &dds_cdrstream_default_allocator, 0, DDSI_RTPS_CDR_ENC_VERSION_2);
-  CU_ASSERT_FATAL (dds_stream_write_sampleLE (&os, &dds_cdrstream_default_allocator, sample, cdrdesc));
-  uint32_t actual_size;
-  const enum dds_stream_normalize_result res =
-    dds_stream_normalize (os.x.m_buffer, os.x.m_index, DDSRT_ENDIAN != DDSRT_LITTLE_ENDIAN, DDSI_RTPS_CDR_ENC_VERSION_2, cdrdesc, false, &actual_size);
-  dds_ostreamLE_fini (&os, &dds_cdrstream_default_allocator);
+  bool valid[2];
+  for (int v = 0; v < 2; v++)
+  {
+    const enum dds_cdr_enc_version xcdrv = v ? DDSI_RTPS_CDR_ENC_VERSION_2 : DDSI_RTPS_CDR_ENC_VERSION_1;
+    dds_ostreamLE_t os;
+    dds_ostreamLE_init (&os, &dds_cdrstream_default_allocator, 0, xcdrv);
+    CU_ASSERT_NEQ_FATAL (dds_stream_write_with_midLE (&os, &dds_cdrstream_default_allocator, &cdrdesc->member_ids, sample, cdrdesc->ops.ops), NULL);
+    uint32_t actual_size;
+    valid[v] = (dds_stream_normalize (os.x.m_buffer, os.x.m_index, DDSRT_ENDIAN != DDSRT_LITTLE_ENDIAN, xcdrv, cdrdesc, false, &actual_size) == DDS_STREAM_NORMALIZE_SUCCESS);
+    const size_t size = os.x.m_index;
+    dds_ostreamLE_fini (&os, &dds_cdrstream_default_allocator);
+
+    dds_ostreamLE_init (&os, &dds_cdrstream_default_allocator, 0, xcdrv);
+    CU_ASSERT_EQ (dds_stream_write_sampleLE (&os, &dds_cdrstream_default_allocator, sample, cdrdesc), valid[v]);
+    dds_ostreamLE_fini (&os, &dds_cdrstream_default_allocator);
+    dds_ostreamBE_t osbe;
+    dds_ostreamBE_init (&osbe, &dds_cdrstream_default_allocator, 0, xcdrv);
+    CU_ASSERT_EQ (dds_stream_write_sampleBE (&osbe, &dds_cdrstream_default_allocator, sample, cdrdesc), valid[v]);
+    dds_ostreamBE_fini (&osbe, &dds_cdrstream_default_allocator);
+    CU_ASSERT_EQ (dds_stream_getsize_sample (sample, cdrdesc, xcdrv), valid[v] ? size : SIZE_MAX);
+  }
+  CU_ASSERT_EQ (valid[0], valid[1]);
   dds_sample_free (sample, desc, DDS_FREE_ALL);
-  return res == DDS_STREAM_NORMALIZE_SUCCESS;
+  return valid[1];
 }
 
 /* Registers TYPE and checks that samples of it that nest MAX_LEVELS
@@ -989,6 +1245,32 @@ CU_Test (ddsc_type_nesting, recursive_sample_two_steps, .init = type_nesting_ini
   dyn_add_member (&s, u, "u", 0, true, false);
   check_recursive_sample_levels (&s, 2, 0);
   dds_dynamic_type_unref (&s);
+}
+
+/* Other shapes of recursion: R { sequence<R[1]> n; } nests two values per
+   level, the element of the sequence and that of the array, and R {
+   @optional @external R r; } one, also when R is mutable, where the member
+   is a nested value by itself */
+CU_Test (ddsc_type_nesting, recursive_sample_more_shapes, .init = type_nesting_init, .fini = type_nesting_fini)
+{
+  tprintf ("R { sequence<R[1]> n; }\n");
+  dds_dynamic_type_t r = dyn_create ((dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "R" });
+  dds_dynamic_type_t arr = dyn_create ((dds_dynamic_type_descriptor_t) {
+    .kind = DDS_DYNAMIC_ARRAY, .name = "A", .element_type = DDS_DYNAMIC_TYPE_SPEC (dds_dynamic_type_ref (&r)), .num_bounds = 1, .bounds = (uint32_t[]) { 1 } });
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&r, DDS_DYNAMIC_MEMBER_ID (dyn_sequence (arr), "n", 0)), DDS_RETCODE_OK);
+  check_recursive_sample_levels (&r, 2, 0);
+  dds_dynamic_type_unref (&r);
+
+  const enum dds_dynamic_type_extensibility exts[] = { DDS_DYNAMIC_TYPE_EXT_FINAL, DDS_DYNAMIC_TYPE_EXT_APPENDABLE, DDS_DYNAMIC_TYPE_EXT_MUTABLE };
+  for (size_t i = 0; i < sizeof (exts) / sizeof (exts[0]); i++)
+  {
+    tprintf ("R { @optional @external R r; }, extensibility %d\n", (int) exts[i]);
+    r = dyn_create ((dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "R" });
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&r, exts[i]), DDS_RETCODE_OK);
+    dyn_add_member (&r, dds_dynamic_type_ref (&r), "r", 0, true, true);
+    check_recursive_sample_levels (&r, 1, 0);
+    dds_dynamic_type_unref (&r);
+  }
 }
 
 /* The base of a mutable type is a nested value even if none of its members

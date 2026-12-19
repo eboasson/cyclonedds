@@ -60,3 +60,13 @@ struct PsmxLoanTest2 {
 struct PsmxLoanTest3 {
   @key long x[128];
 };
+
+struct PsmxNested;
+struct PsmxNested {
+  sequence<PsmxNested> n;
+};
+
+// Elements that take 32 KiB in memory for a few bytes in the serialized form
+@final struct PsmxBStr {
+  sequence<string<32767> > s;
+};

@@ -128,6 +128,12 @@
 # define ddsrt_attribute_noinline
 #endif
 
+#if ddsrt_has_attribute(always_inline)
+# define ddsrt_attribute_always_inline __attribute__ ((__always_inline__))
+#else
+# define ddsrt_attribute_always_inline
+#endif
+
 #if ddsrt_has_attribute(packed)
 # define ddsrt_attribute_packed __attribute__ ((__packed__))
 #else

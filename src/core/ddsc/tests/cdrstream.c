@@ -2029,16 +2029,24 @@ CU_Test (ddsc_cdrstream, recursion_through_derived_type_depth)
         dds_ostreamLE_t osle;
         dds_ostreamBE_t osbe;
         dds_ostream_t *os;
+        /* Writing the sample refuses it if normalizing does, so the data
+           for normalizing are written without that limit */
         if (be)
         {
           dds_ostreamBE_init (&osbe, &dds_cdrstream_default_allocator, 0, xcdrv);
-          CU_ASSERT_FATAL (dds_stream_write_sampleBE (&osbe, &dds_cdrstream_default_allocator, &sample, &desc));
+          CU_ASSERT_EQ (dds_stream_write_sampleBE (&osbe, &dds_cdrstream_default_allocator, &sample, &desc), tests[i].valid);
+          dds_ostreamBE_fini (&osbe, &dds_cdrstream_default_allocator);
+          dds_ostreamBE_init (&osbe, &dds_cdrstream_default_allocator, 0, xcdrv);
+          CU_ASSERT_NEQ_FATAL (dds_stream_write_with_midBE (&osbe, &dds_cdrstream_default_allocator, &desc.member_ids, (const char *) &sample, desc.ops.ops), NULL);
           os = &osbe.x;
         }
         else
         {
           dds_ostreamLE_init (&osle, &dds_cdrstream_default_allocator, 0, xcdrv);
-          CU_ASSERT_FATAL (dds_stream_write_sampleLE (&osle, &dds_cdrstream_default_allocator, &sample, &desc));
+          CU_ASSERT_EQ (dds_stream_write_sampleLE (&osle, &dds_cdrstream_default_allocator, &sample, &desc), tests[i].valid);
+          dds_ostreamLE_fini (&osle, &dds_cdrstream_default_allocator);
+          dds_ostreamLE_init (&osle, &dds_cdrstream_default_allocator, 0, xcdrv);
+          CU_ASSERT_NEQ_FATAL (dds_stream_write_with_midLE (&osle, &dds_cdrstream_default_allocator, &desc.member_ids, (const char *) &sample, desc.ops.ops), NULL);
           os = &osle.x;
         }
         const bool bswap = be ? (DDSRT_ENDIAN == DDSRT_LITTLE_ENDIAN) : (DDSRT_ENDIAN == DDSRT_BIG_ENDIAN);
