@@ -142,6 +142,8 @@ static bool typename_valid (const char *name)
 
 static bool membername_valid (const char *name)
 {
+  if (name == NULL)
+    return false;
   size_t len = strlen (name);
   return len > 0 && len < (sizeof (DDS_XTypes_MemberName) - 1);
 }
@@ -297,11 +299,24 @@ dds_return_t dds_dynamic_type_add_bitmask_field (dds_dynamic_type_t *type, const
   return type->ret;
 }
 
+/* Releases the type in TYPE_SPEC, if any, for a function that takes
+   ownership of it but does not use it */
+static void unref_typespec (dds_dynamic_type_spec_t type_spec)
+{
+  if (type_spec.kind == DDS_DYNAMIC_TYPE_KIND_DEFINITION)
+    (void) dds_dynamic_type_unref (&type_spec.type.type);
+}
+
 dds_return_t dds_dynamic_type_add_member (dds_dynamic_type_t *type, dds_dynamic_member_descriptor_t member_descriptor)
 {
+  /* This takes ownership of the member type also if it fails: until it is
+     handed on, it must be released on returning */
   dds_return_t ret;
   if ((ret = check_type_param (type, false)) != DDS_RETCODE_OK)
+  {
+    unref_typespec (member_descriptor.type);
     return ret;
+  }
 
   if (!membername_valid (member_descriptor.name))
   {
@@ -312,9 +327,11 @@ dds_return_t dds_dynamic_type_add_member (dds_dynamic_type_t *type, dds_dynamic_
   switch (xtkind_to_typekind (ddsi_type_get_kind (get_dtype_complete (type))))
   {
     case DDS_DYNAMIC_ENUMERATION:
+      unref_typespec (member_descriptor.type);
       type->ret = dds_dynamic_type_add_enum_literal (type, member_descriptor.name, DDS_DYNAMIC_ENUM_LITERAL_VALUE_AUTO, member_descriptor.default_label);
       break;
     case DDS_DYNAMIC_BITMASK:
+      unref_typespec (member_descriptor.type);
       type->ret = dds_dynamic_type_add_bitmask_field (type, member_descriptor.name, DDS_DYNAMIC_BITMASK_POSITION_AUTO);
       break;
     case DDS_DYNAMIC_UNION: {
@@ -359,10 +376,12 @@ dds_return_t dds_dynamic_type_add_member (dds_dynamic_type_t *type, dds_dynamic_
     }
     default:
       type->ret = DDS_RETCODE_BAD_PARAMETER;
-      break;
+      goto err;
   }
+  return type->ret;
 
 err:
+  unref_typespec (member_descriptor.type);
   return type->ret;
 }
 

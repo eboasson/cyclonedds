@@ -485,6 +485,8 @@ DDS_EXPORT dds_return_t dds_dynamic_type_set_autoid (dds_dynamic_type_t *type, e
  * This function is used to add a member to a Dynamic Type. The parent type can be a structure,
  * union, enumeration or bitmask type. The parent type the member is added to takes over the
  * ownership of the member type and dereferences the member type when it is deleted.
+ * It does so also if adding the member fails, and then releases the member type at once,
+ * as it does for a member of an enumeration or bitmask type, which has no type.
  * (@see dds_dynamic_type_ref for re-using a type)
  *
  * @param[in,out] type The Dynamic type to add the member to.

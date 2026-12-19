@@ -1900,6 +1900,63 @@ static uint32_t unref_graph_refc (const dds_typeinfo_t *type_info)
   return refc;
 }
 
+/* Adding a member takes ownership of the member type also when it fails,
+   whatever the reason */
+CU_Test (ddsc_dynamic_type, add_member_failure_releases_member, .init = dynamic_type_init, .fini = dynamic_type_fini)
+{
+  dds_typeinfo_t *type_info;
+  dds_dynamic_type_t e = unref_graph_existing (&type_info);
+  const uint32_t refc0 = unref_graph_refc (type_info);
+  CU_ASSERT_NEQ_FATAL (refc0, 0);
+
+  /* the type is registered */
+  dds_typeinfo_t *type_info2;
+  dds_dynamic_type_t r = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "AddMemberRegistered" });
+  CU_ASSERT_EQ_FATAL (r.ret, DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&r, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_UINT32, "v")), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_register (&r, &type_info2), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (dds_dynamic_type_add_member (&r, DDS_DYNAMIC_MEMBER (dds_dynamic_type_ref (&e), "e")), DDS_RETCODE_PRECONDITION_NOT_MET);
+  CU_ASSERT_EQ (unref_graph_refc (type_info), refc0);
+  CU_ASSERT_EQ (dds_dynamic_type_unref (&r), DDS_RETCODE_OK);
+  dds_free_typeinfo (type_info2);
+
+  /* the handle is in an error state, or holds no type */
+  dds_dynamic_type_t t = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "AddMemberError" });
+  CU_ASSERT_EQ_FATAL (t.ret, DDS_RETCODE_OK);
+  CU_ASSERT_EQ (dds_dynamic_type_add_member (&t, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_UINT32, "")), DDS_RETCODE_BAD_PARAMETER);
+  CU_ASSERT_EQ (dds_dynamic_type_add_member (&t, DDS_DYNAMIC_MEMBER (dds_dynamic_type_ref (&e), "e")), DDS_RETCODE_BAD_PARAMETER);
+  CU_ASSERT_EQ (unref_graph_refc (type_info), refc0);
+  CU_ASSERT_EQ (dds_dynamic_type_unref (&t), DDS_RETCODE_OK);
+  dds_dynamic_type_t empty = { 0 };
+  CU_ASSERT_EQ (dds_dynamic_type_add_member (&empty, DDS_DYNAMIC_MEMBER (dds_dynamic_type_ref (&e), "e")), DDS_RETCODE_BAD_PARAMETER);
+  CU_ASSERT_EQ (dds_dynamic_type_add_member (NULL, DDS_DYNAMIC_MEMBER (dds_dynamic_type_ref (&e), "e")), DDS_RETCODE_BAD_PARAMETER);
+  CU_ASSERT_EQ (unref_graph_refc (type_info), refc0);
+
+  /* the member name is invalid, or the member is a union member without
+     labels */
+  t = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "AddMemberName" });
+  CU_ASSERT_EQ_FATAL (t.ret, DDS_RETCODE_OK);
+  CU_ASSERT_EQ (dds_dynamic_type_add_member (&t, DDS_DYNAMIC_MEMBER (dds_dynamic_type_ref (&e), "")), DDS_RETCODE_BAD_PARAMETER);
+  CU_ASSERT_EQ (dds_dynamic_type_add_member (&t, DDS_DYNAMIC_MEMBER (dds_dynamic_type_ref (&e), NULL)), DDS_RETCODE_BAD_PARAMETER);
+  CU_ASSERT_EQ (unref_graph_refc (type_info), refc0);
+  CU_ASSERT_EQ (dds_dynamic_type_unref (&t), DDS_RETCODE_OK);
+  t = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_UNION, .name = "AddMemberUnion", .discriminator_type = DDS_DYNAMIC_TYPE_SPEC_PRIM (DDS_DYNAMIC_INT32) });
+  CU_ASSERT_EQ_FATAL (t.ret, DDS_RETCODE_OK);
+  CU_ASSERT_EQ (dds_dynamic_type_add_member (&t, DDS_DYNAMIC_UNION_MEMBER (dds_dynamic_type_ref (&e), "e", 0, NULL)), DDS_RETCODE_BAD_PARAMETER);
+  CU_ASSERT_EQ (unref_graph_refc (type_info), refc0);
+  CU_ASSERT_EQ (dds_dynamic_type_unref (&t), DDS_RETCODE_OK);
+
+  /* an enum literal has no type */
+  t = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_ENUMERATION, .name = "AddMemberEnum" });
+  CU_ASSERT_EQ_FATAL (t.ret, DDS_RETCODE_OK);
+  CU_ASSERT_EQ (dds_dynamic_type_add_member (&t, DDS_DYNAMIC_MEMBER (dds_dynamic_type_ref (&e), "e")), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (unref_graph_refc (type_info), refc0);
+  CU_ASSERT_EQ (dds_dynamic_type_unref (&t), DDS_RETCODE_OK);
+
+  CU_ASSERT_EQ (dds_dynamic_type_unref (&e), DDS_RETCODE_OK);
+  dds_free_typeinfo (type_info);
+}
+
 /* Releasing the last handle to a recursive type that was never registered
    frees it, though its types refer to each other */
 CU_Test (ddsc_dynamic_type, unref_unregistered_cycle, .init = dynamic_type_init, .fini = dynamic_type_fini)

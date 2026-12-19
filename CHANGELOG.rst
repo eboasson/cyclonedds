@@ -1047,6 +1047,14 @@ Noteworthy bug fixes:
   ``dds_dynamic_type_ref`` or ``dds_dynamic_type_dup``, and does nothing,
   where it dereferenced a null pointer. The other operations refuse a
   zero-initialized handle with ``DDS_RETCODE_BAD_PARAMETER``.
+* ``dds_dynamic_type_add_member`` releases the member type when it fails
+  before handing it on, as when the type is registered or the handle is in
+  an error state, and for a literal of an enumeration or a field of a
+  bitmask. As documented, it takes ownership of the member type, and it
+  did release it when the type library refused the member, but otherwise
+  the member type and the registered types it referred to were leaked,
+  and deleting the domain failed an assertion in a debug build. It also
+  refuses a null member name instead of dereferencing it.
 * Descriptor initialization, and so creating a topic, refuses a type of
   which constructing the default value does not end, as for a struct with an
   external member of its own type that is not optional, or a union of which
