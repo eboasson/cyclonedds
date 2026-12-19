@@ -2025,6 +2025,45 @@ CU_Test (ddsc_typewrap, scc_identifier_not_a_member, .init = typewrap_init, .fin
   ddsrt_mutex_unlock (&gv->typelib_lock);
 }
 
+/* The members of a component share it whichever of them exist, and the
+   component is gone once none do */
+CU_Test (ddsc_typewrap, scc_members_share_component, .init = typewrap_init, .fini = typewrap_fini)
+{
+  struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+  ddsi_typeid_t ids[3];
+  struct ddsi_type *types[3] = { NULL, NULL, NULL };
+  for (int32_t n = 0; n < 3; n++)
+    init_scc_typeid (&ids[n], 3, n + 1);
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  /* the last one first, then the first: found through the last one */
+  CU_ASSERT_EQ_FATAL (ddsi_type_ref_id_locked (gv, &types[2], &ids[2]), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (ddsi_type_ref_id_locked (gv, &types[0], &ids[0]), DDS_RETCODE_OK);
+  CU_ASSERT_NEQ_FATAL (types[2]->scc, NULL);
+  CU_ASSERT_EQ (types[0]->scc, types[2]->scc);
+  /* without the last one, the middle one is found through the first */
+  ddsi_type_unref_locked (gv, types[2]);
+  types[2] = NULL;
+  CU_ASSERT_EQ_FATAL (ddsi_type_ref_id_locked (gv, &types[1], &ids[1]), DDS_RETCODE_OK);
+  CU_ASSERT_NEQ_FATAL (types[0]->scc, NULL);
+  CU_ASSERT_EQ (types[1]->scc, types[0]->scc);
+  struct ddsi_type_scc * const scc = types[0]->scc;
+  CU_ASSERT_EQ (scc->types[0], types[0]);
+  CU_ASSERT_EQ (scc->types[1], types[1]);
+  CU_ASSERT_EQ (scc->types[2], NULL);
+  ddsi_type_unref_locked (gv, types[0]);
+  CU_ASSERT_EQ (scc->types[0], NULL);
+  CU_ASSERT_EQ (types[1]->scc, scc);
+  /* and once none exist, a new one gets a new component */
+  ddsi_type_unref_locked (gv, types[1]);
+  CU_ASSERT (ddsrt_avl_is_empty (&gv->typelib));
+  CU_ASSERT_EQ_FATAL (ddsi_type_ref_id_locked (gv, &types[1], &ids[1]), DDS_RETCODE_OK);
+  CU_ASSERT_NEQ (types[1]->scc, NULL);
+  CU_ASSERT_EQ (types[1]->scc->types[1], types[1]);
+  ddsi_type_unref_locked (gv, types[1]);
+  CU_ASSERT (ddsrt_avl_is_empty (&gv->typelib));
+  ddsrt_mutex_unlock (&gv->typelib_lock);
+}
+
 /* Replaces the hash of component ID in references to its own members by
    zeros, as the TypeObjects are when their hash is computed */
 static void zero_own_scc_hash (struct DDS_XTypes_TypeIdentifier *ti, const struct DDS_XTypes_StronglyConnectedComponentId *id)

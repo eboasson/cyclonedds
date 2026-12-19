@@ -797,13 +797,17 @@ static dds_return_t type_scc_verify_component_pairs (
   return ret;
 }
 
+/* An SCC that exists has a member in the type library: its suffix types lead
+   to one, holding a reference to it while it is not active, and all its types
+   go together once it is. So it suffices to look up its members. */
 static struct ddsi_type_scc *ddsi_type_scc_lookup_locked (struct ddsi_domaingv *gv, const struct DDS_XTypes_StronglyConnectedComponentId *id)
 {
-  ddsrt_avl_iter_t it;
-  for (struct ddsi_type *type = ddsrt_avl_iter_first (&ddsi_typelib_treedef, &gv->typelib, &it);
-       type != NULL; type = ddsrt_avl_iter_next (&it))
+  struct DDS_XTypes_TypeIdentifier type_id = { ._d = DDS_XTypes_TI_STRONGLY_CONNECTED_COMPONENT, ._u.sc_component_id = *id };
+  for (int32_t index = 1; index <= id->scc_length; index++)
   {
-    struct ddsi_type_scc *scc = type->scc;
+    type_id._u.sc_component_id.scc_index = index;
+    const struct ddsi_type *type = ddsi_type_lookup_locked_impl (gv, &type_id);
+    struct ddsi_type_scc *scc = (type != NULL) ? type->scc : NULL;
     if (scc != NULL && scc->n_wire_types == (uint32_t) id->scc_length && ddsi_typeobject_hashid_equal_impl (&scc->sc_component_id, &id->sc_component_id))
       return scc;
   }
@@ -849,8 +853,11 @@ dds_return_t ddsi_type_scc_attach_locked (struct ddsi_domaingv *gv, struct ddsi_
   const uint32_t index = (uint32_t) id->scc_index - 1;
   if (scc->types[index] != NULL && scc->types[index] != type)
     return DDS_RETCODE_BAD_PARAMETER;
+  if (scc->types[index] == NULL)
+    scc->n_present++;
   scc->types[index] = type;
   type->scc = scc;
+  type->scc_pos = index;
   return DDS_RETCODE_OK;
 }
 
@@ -904,7 +911,9 @@ static dds_return_t ddsi_type_scc_append_suffix_type (struct ddsi_type_scc *scc,
     scc->types = types;
     scc->types_size = size;
   }
+  type->scc_pos = scc->n_types;
   scc->types[scc->n_types++] = type;
+  scc->n_present++;
   type->scc = scc;
   return DDS_RETCODE_OK;
 }
@@ -922,8 +931,12 @@ static void ddsi_type_scc_rollback_suffix_types (struct ddsi_type_scc *scc, uint
   while (scc->n_types > n_types)
   {
     struct ddsi_type *type = scc->types[--scc->n_types];
-    if (type != NULL && type->scc == scc)
-      type->scc = NULL;
+    if (type != NULL)
+    {
+      scc->n_present--;
+      if (type->scc == scc)
+        type->scc = NULL;
+    }
     scc->types[scc->n_types] = NULL;
   }
 }
@@ -1250,16 +1263,6 @@ static dds_return_t ddsi_type_scc_update_for_dep_locked (struct ddsi_domaingv *g
 }
 
 
-static bool ddsi_type_scc_is_empty (const struct ddsi_type_scc *scc)
-{
-  for (uint32_t n = 0; n < scc->n_types; n++)
-  {
-    if (scc->types[n] != NULL)
-      return false;
-  }
-  return true;
-}
-
 static bool ddsi_type_scc_wire_complete (const struct ddsi_type_scc *scc)
 {
   for (uint32_t n = 0; n < scc->n_wire_types; n++)
@@ -1306,13 +1309,16 @@ static void ddsi_type_scc_detach (struct ddsi_type *type)
   if (scc == NULL)
     return;
 
-  for (uint32_t n = 0; n < scc->n_types; n++)
+  /* A type is in it once, at the position it was given, so that freeing a
+     large one does not take quadratic time */
+  assert (type->scc_pos < scc->n_types && scc->types[type->scc_pos] == type);
+  if (type->scc_pos < scc->n_types && scc->types[type->scc_pos] == type)
   {
-    if (scc->types[n] == type)
-      scc->types[n] = NULL;
+    scc->types[type->scc_pos] = NULL;
+    scc->n_present--;
   }
   type->scc = NULL;
-  if (!scc->active && ddsi_type_scc_is_empty (scc))
+  if (!scc->active && scc->n_present == 0)
   {
     ddsrt_free (scc->types);
     ddsrt_free (scc);

@@ -303,6 +303,7 @@ struct ddsi_type_scc {
   uint32_t n_wire_types;        // number of XTypes SCC entries, stored as the prefix of types
   uint32_t n_types;             // total number of runtime-owned types, including suffix-only helper types
   uint32_t types_size;          // allocated length of types
+  uint32_t n_present;           // number of non-null entries in types
   struct ddsi_type **types;
   uint64_t suffix_gen;          // gv->typelib_suffix_gen when the suffix types were last found from all types
   uint64_t suffix_dead;         // marks the types found not to lead back to it since then (ddsi_type::suffix_dead)
@@ -325,6 +326,7 @@ struct ddsi_type {
   struct ddsi_domaingv *gv;
   ddsrt_avl_node_t avl_node;
   struct ddsi_type_scc *scc;
+  uint32_t scc_pos;                           /* its index in scc->types */
   enum ddsi_type_state state;
   bool retry_validation;                      /* validation ran out of resources; definition is retained */
   bool deps_resolved;                         /* all dependencies outside its component were found resolved */

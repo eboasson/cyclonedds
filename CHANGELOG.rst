@@ -1098,6 +1098,12 @@ Noteworthy bug fixes:
   itself through 500 different sequences, which is not a valid type,
   from 28 s to less than 0.01 s, and 100 structs each referring to all
   others through external optional members from 14 s to 0.06 s.
+* Adding a member of a recursive type to the type library no longer
+  takes time proportional to the number of types in it, and removing a
+  type from a recursive type no longer takes time proportional to the
+  size of the recursive type. A peer sending many recursive types could
+  make the first take time quadratic in their number, and one sending a
+  type with many collections on cycles through it the second.
 * A topic descriptor of which the serializer instructions nest deeper
   than ``DDS_MAX_TYPE_NESTING_DEPTH`` is refused, as no valid type nests
   that deep, in whatever order the instructions of the nested types are.
