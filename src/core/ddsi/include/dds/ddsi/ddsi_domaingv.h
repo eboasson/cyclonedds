@@ -327,6 +327,12 @@ struct ddsi_domaingv {
   struct ddsi_type *typelib_free_types;
   struct ddsi_type_scc *typelib_free_sccs;
   bool typelib_freeing;
+  /* For finding the collections and aliases that are on cycles through the
+     members of a recursive type (ddsi_typelib.c): the generation, which
+     changes whenever types that were examined may have come to be on such
+     a cycle, and the source of unique marks */
+  uint64_t typelib_suffix_gen;
+  uint64_t typelib_suffix_stamp;
 #endif
 #ifdef DDS_HAS_TOPIC_DISCOVERY
   ddsrt_mutex_t topic_defs_lock;

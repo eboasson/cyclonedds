@@ -2376,6 +2376,270 @@ CU_Test (ddsc_typewrap, scc_import_rolls_back_suffix_cycle_on_realloc_failure, .
   ddsrt_mutex_unlock (&gv->typelib_lock);
 }
 
+/* A recursive type of a single struct S, of which the members refer to S
+   through plain collections and possibly through an alias A outside its
+   component (the type identifier of which then does not match its type
+   object) */
+struct scc_suffix_case {
+  struct DDS_XTypes_TypeIdentifier self, int32;
+  struct DDS_XTypes_TypeIdentifier seq_s, map_seq_s, seq_seq_s, seq_int32, arr_s, seq_a;
+  ddsi_typeid_t alias_id;
+  struct DDS_XTypes_TypeObject alias_obj;
+  struct DDS_XTypes_CompleteStructMember members[4];
+  struct DDS_XTypes_TypeObject obj;
+  DDS_XTypes_TypeIdentifierTypeObjectPair pair;
+  dds_sequence_DDS_XTypes_TypeIdentifierTypeObjectPair pairseq;
+};
+
+static struct DDS_XTypes_TypeIdentifier plain_seq (const struct DDS_XTypes_TypeIdentifier *element)
+{
+  return (struct DDS_XTypes_TypeIdentifier) {
+    ._d = DDS_XTypes_TI_PLAIN_SEQUENCE_SMALL,
+    ._u.seq_sdefn = {
+      .header = { .equiv_kind = DDS_XTypes_EK_COMPLETE, .element_flags = DDS_XTypes_TRY_CONSTRUCT1 },
+      .bound = 0,
+      .element_identifier = (struct DDS_XTypes_TypeIdentifier *) element
+    }
+  };
+}
+
+static void init_scc_suffix_case (struct scc_suffix_case *c, bool with_alias)
+{
+  static DDS_XTypes_SBound arr_bound = 2;
+  memset (c, 0, sizeof (*c));
+  c->self._d = DDS_XTypes_TI_STRONGLY_CONNECTED_COMPONENT;
+  c->self._u.sc_component_id.sc_component_id._d = DDS_XTypes_EK_COMPLETE;
+  c->self._u.sc_component_id.scc_length = 1;
+  c->self._u.sc_component_id.scc_index = 1;
+  c->int32._d = DDS_XTypes_TK_INT32;
+  c->seq_s = plain_seq (&c->self);
+  c->seq_seq_s = plain_seq (&c->seq_s);
+  c->seq_int32 = plain_seq (&c->int32);
+  c->seq_int32._u.seq_sdefn.header.equiv_kind = DDS_XTypes_EK_BOTH;
+  c->map_seq_s = (struct DDS_XTypes_TypeIdentifier) {
+    ._d = DDS_XTypes_TI_PLAIN_MAP_SMALL,
+    ._u.map_sdefn = {
+      .header = { .equiv_kind = DDS_XTypes_EK_COMPLETE, .element_flags = DDS_XTypes_TRY_CONSTRUCT1 },
+      .bound = 0,
+      .element_identifier = &c->seq_s,
+      .key_flags = DDS_XTypes_TRY_CONSTRUCT1,
+      .key_identifier = &c->int32
+    }
+  };
+  c->arr_s = (struct DDS_XTypes_TypeIdentifier) {
+    ._d = DDS_XTypes_TI_PLAIN_ARRAY_SMALL,
+    ._u.array_sdefn = {
+      .header = { .equiv_kind = DDS_XTypes_EK_COMPLETE, .element_flags = DDS_XTypes_TRY_CONSTRUCT1 },
+      .array_bound_seq = { ._maximum = 1, ._length = 1, ._buffer = &arr_bound, ._release = false },
+      .element_identifier = &c->self
+    }
+  };
+
+  uint32_t n = 0;
+  if (with_alias)
+  {
+    init_test_hash_id (&c->alias_id, 7);
+    c->seq_a = plain_seq (&c->alias_id.x);
+    c->alias_obj._d = DDS_XTypes_EK_COMPLETE;
+    c->alias_obj._u.complete._d = DDS_XTypes_TK_ALIAS;
+    ddsrt_strlcpy (c->alias_obj._u.complete._u.alias_type.header.detail.type_name, "A",
+        sizeof (c->alias_obj._u.complete._u.alias_type.header.detail.type_name));
+    c->members[n++].common.member_type_id = c->seq_a;
+    /* it must refer to itself without A, too, for A need not be known */
+    c->members[n++].common.member_type_id = c->seq_s;
+  }
+  else
+  {
+    c->members[n++].common.member_type_id = c->map_seq_s;
+    c->members[n++].common.member_type_id = c->seq_seq_s;
+    c->members[n++].common.member_type_id = c->seq_int32;
+  }
+  for (uint32_t i = 0; i < n; i++)
+  {
+    c->members[i].common.member_id = i;
+    c->members[i].common.member_flags = DDS_XTypes_TRY_CONSTRUCT1;
+    (void) snprintf (c->members[i].detail.name, sizeof (c->members[i].detail.name), "m%"PRIu32, i);
+  }
+  c->obj._d = DDS_XTypes_EK_COMPLETE;
+  c->obj._u.complete._d = DDS_XTypes_TK_STRUCTURE;
+  c->obj._u.complete._u.struct_type.struct_flags = DDS_XTypes_IS_FINAL;
+  c->obj._u.complete._u.struct_type.member_seq = (DDS_XTypes_CompleteStructMemberSeq) { ._maximum = n, ._length = n, ._buffer = c->members, ._release = false };
+  ddsrt_strlcpy (c->obj._u.complete._u.struct_type.header.detail.type_name, "S",
+      sizeof (c->obj._u.complete._u.struct_type.header.detail.type_name));
+
+  /* The hash is over the type objects with the references to the component
+     itself without a hash, and those refer to c->self */
+  CU_ASSERT_EQ_FATAL (ddsi_typeobj_get_scc_hash (c->self._u.sc_component_id.sc_component_id._u.hash, &c->obj, 1), DDS_RETCODE_OK);
+  c->pair.type_identifier = c->self;
+  if (with_alias)
+    c->alias_obj._u.complete._u.alias_type.body.common.related_type = c->self;
+  c->pair.type_object = c->obj;
+  c->pairseq = (dds_sequence_DDS_XTypes_TypeIdentifierTypeObjectPair) { ._maximum = 1, ._length = 1, ._buffer = &c->pair, ._release = false };
+}
+
+static struct ddsi_type *lookup_tid (struct ddsi_domaingv *gv, const struct DDS_XTypes_TypeIdentifier *tid)
+{
+  ddsi_typeid_t id = { .x = *tid };
+  return ddsi_type_lookup_locked (gv, &id);
+}
+
+static void check_typelib_empty (struct ddsi_domaingv *gv)
+{
+  CU_ASSERT (ddsrt_avl_is_empty (&gv->typelib));
+  CU_ASSERT (ddsrt_avl_is_empty (&gv->typedeps));
+  CU_ASSERT (ddsrt_avl_is_empty (&gv->typedeps_reverse));
+}
+
+/* The collections on cycles through S are in its component, also through a
+   map and nested collections, and others are not */
+static void check_scc_suffix_types (struct ddsi_domaingv *gv, const struct scc_suffix_case *c, const struct ddsi_type *type)
+{
+  CU_ASSERT_EQ_FATAL (type->state, DDSI_TYPE_RESOLVED);
+  CU_ASSERT_NEQ_FATAL (type->scc, NULL);
+  CU_ASSERT (type->scc->active);
+  CU_ASSERT_EQ (type->scc->n_types, 4u);
+  const struct DDS_XTypes_TypeIdentifier *in[] = { &c->seq_s, &c->map_seq_s, &c->seq_seq_s };
+  for (size_t i = 0; i < sizeof (in) / sizeof (in[0]); i++)
+  {
+    const struct ddsi_type *t = lookup_tid (gv, in[i]);
+    CU_ASSERT_NEQ_FATAL (t, NULL);
+    CU_ASSERT_EQ (t->scc, type->scc);
+    CU_ASSERT_EQ (t->state, DDSI_TYPE_RESOLVED);
+  }
+  const struct ddsi_type *t = lookup_tid (gv, &c->seq_int32);
+  CU_ASSERT_NEQ_FATAL (t, NULL);
+  CU_ASSERT_EQ (t->scc, NULL);
+}
+
+CU_Test (ddsc_typewrap, scc_suffix_types_through_maps, .init = typewrap_init, .fini = typewrap_fini)
+{
+  struct scc_suffix_case c;
+  init_scc_suffix_case (&c, false);
+  struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+  struct ddsi_type *type = NULL;
+  bool complete = false;
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  CU_ASSERT_EQ_FATAL (ddsi_type_ref_id_locked (gv, &type, &(ddsi_typeid_t) { .x = c.self }), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (ddsi_type_add_scc_typeobjs_locked (gv, &c.pairseq, &c.self, true, &complete), DDS_RETCODE_OK);
+  CU_ASSERT (complete);
+  check_scc_suffix_types (gv, &c, type);
+  ddsi_type_unref_locked (gv, type);
+  check_typelib_empty (gv);
+  ddsrt_mutex_unlock (&gv->typelib_lock);
+}
+
+CU_Test (ddsc_typewrap, scc_suffix_types_search_out_of_resources, .init = typewrap_init, .fini = typewrap_fini)
+{
+  struct scc_suffix_case c;
+  init_scc_suffix_case (&c, false);
+  struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+  struct ddsi_type *type = NULL;
+  bool complete = false;
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  CU_ASSERT_EQ_FATAL (ddsi_type_ref_id_locked (gv, &type, &(ddsi_typeid_t) { .x = c.self }), DDS_RETCODE_OK);
+  /* the first allocation of the list of types visited in looking for the
+     suffix types */
+  install_realloc_failure (16 * sizeof (struct ddsi_type *));
+  dds_return_t ret = ddsi_type_add_scc_typeobjs_locked (gv, &c.pairseq, &c.self, true, &complete);
+  restore_allocator ();
+  CU_ASSERT_EQ (ret, DDS_RETCODE_OUT_OF_RESOURCES);
+  CU_ASSERT_EQ (type->state, DDSI_TYPE_UNRESOLVED);
+  CU_ASSERT_NEQ_FATAL (type->scc, NULL);
+  CU_ASSERT_EQ (type->scc->n_types, 1u);
+  CU_ASSERT_EQ (lookup_tid (gv, &c.seq_s), NULL);
+  CU_ASSERT_EQ (lookup_tid (gv, &c.map_seq_s), NULL);
+  /* and it can be retried */
+  CU_ASSERT_EQ (ddsi_type_add_scc_typeobjs_locked (gv, &c.pairseq, &c.self, true, &complete), DDS_RETCODE_OK);
+  check_scc_suffix_types (gv, &c, type);
+  ddsi_type_unref_locked (gv, type);
+  check_typelib_empty (gv);
+  ddsrt_mutex_unlock (&gv->typelib_lock);
+}
+
+/* An active component can no longer get suffix types */
+CU_Test (ddsc_typewrap, scc_active_rejects_suffix_types, .init = typewrap_init, .fini = typewrap_fini)
+{
+  struct scc_suffix_case c;
+  init_scc_suffix_case (&c, false);
+  struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+  struct ddsi_type *type = NULL, *arr = NULL, *seq_int32 = NULL;
+  bool complete = false;
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  CU_ASSERT_EQ_FATAL (ddsi_type_ref_id_locked (gv, &type, &(ddsi_typeid_t) { .x = c.self }), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (ddsi_type_add_scc_typeobjs_locked (gv, &c.pairseq, &c.self, true, &complete), DDS_RETCODE_OK);
+  check_scc_suffix_types (gv, &c, type);
+  /* a new array of S would be on a cycle through S */
+  CU_ASSERT_EQ (ddsi_type_register_dep (gv, &type->xt.id, &arr, &c.arr_s), DDS_RETCODE_BAD_PARAMETER);
+  CU_ASSERT_EQ (arr, NULL);
+  CU_ASSERT_EQ (lookup_tid (gv, &c.arr_s), NULL);
+  /* that of a type that does not lead back is fine */
+  CU_ASSERT_EQ (ddsi_type_register_dep (gv, &type->xt.id, &seq_int32, &c.seq_int32), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (type->scc->n_types, 4u);
+  CU_ASSERT (type->scc->active);
+  ddsi_type_unref_locked (gv, seq_int32);
+  ddsi_type_unref_locked (gv, type);
+  check_typelib_empty (gv);
+  ddsrt_mutex_unlock (&gv->typelib_lock);
+}
+
+CU_TheoryDataPoints (ddsc_typewrap, scc_suffix_alias_definition) = {
+  CU_DataPoints (bool, false, true)
+};
+
+/* An alias outside the component on a cycle through it becomes part of it
+   if it is defined before the component, and so do the collections on that
+   cycle. The component is complete once it has been imported, so an alias
+   defined later can no longer become part of it, and then neither type is
+   valid. */
+CU_Theory ((bool alias_first), ddsc_typewrap, scc_suffix_alias_definition, .init = typewrap_init, .fini = typewrap_fini)
+{
+  struct scc_suffix_case c;
+  init_scc_suffix_case (&c, true);
+  struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+  struct ddsi_type *type = NULL, *alias = NULL;
+  bool complete = false;
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  const bool saved = gv->config.allow_mismatching_typeid;
+  gv->config.allow_mismatching_typeid = true;
+  CU_ASSERT_EQ_FATAL (ddsi_type_ref_id_locked (gv, &type, &(ddsi_typeid_t) { .x = c.self }), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (ddsi_type_ref_id_locked (gv, &alias, &c.alias_id), DDS_RETCODE_OK);
+  if (alias_first)
+  {
+    CU_ASSERT_EQ (ddsi_type_add_typeobj (gv, alias, &c.alias_obj), DDS_RETCODE_OK);
+    CU_ASSERT_EQ (alias->scc, NULL);
+    CU_ASSERT_EQ (ddsi_type_add_scc_typeobjs_locked (gv, &c.pairseq, &c.self, true, &complete), DDS_RETCODE_OK);
+  }
+  else
+  {
+    CU_ASSERT_EQ (ddsi_type_add_scc_typeobjs_locked (gv, &c.pairseq, &c.self, true, &complete), DDS_RETCODE_OK);
+    CU_ASSERT_EQ (type->state, DDSI_TYPE_PARTIAL_RESOLVED);
+    CU_ASSERT_NEQ_FATAL (type->scc, NULL);
+    CU_ASSERT (type->scc->active);
+    CU_ASSERT_EQ (type->scc->n_types, 2u);
+    CU_ASSERT_EQ (ddsi_type_add_typeobj (gv, alias, &c.alias_obj), DDS_RETCODE_BAD_PARAMETER);
+    CU_ASSERT_EQ (alias->scc, NULL);
+    CU_ASSERT_EQ (type->scc->n_types, 2u);
+    CU_ASSERT_EQ (type->state, DDSI_TYPE_INVALID);
+    CU_ASSERT_EQ (alias->state, DDSI_TYPE_INVALID);
+    goto done;
+  }
+  CU_ASSERT_EQ (type->state, DDSI_TYPE_RESOLVED);
+  CU_ASSERT_EQ (alias->state, DDSI_TYPE_RESOLVED);
+  CU_ASSERT_NEQ_FATAL (type->scc, NULL);
+  CU_ASSERT (type->scc->active);
+  CU_ASSERT_EQ (type->scc->n_types, 4u);
+  CU_ASSERT_EQ (alias->scc, type->scc);
+  const struct ddsi_type *seq_a = lookup_tid (gv, &c.seq_a);
+  CU_ASSERT_NEQ_FATAL (seq_a, NULL);
+  CU_ASSERT_EQ (seq_a->scc, type->scc);
+done:
+  ddsi_type_unref_locked (gv, alias);
+  ddsi_type_unref_locked (gv, type);
+  check_typelib_empty (gv);
+  gv->config.allow_mismatching_typeid = saved;
+  ddsrt_mutex_unlock (&gv->typelib_lock);
+}
+
 CU_TheoryDataPoints (ddsc_typewrap, ref_id_owns_reference) = {
   CU_DataPoints (bool, false, true)
 };

@@ -302,7 +302,10 @@ struct ddsi_type_scc {
   uint32_t refc;
   uint32_t n_wire_types;        // number of XTypes SCC entries, stored as the prefix of types
   uint32_t n_types;             // total number of runtime-owned types, including suffix-only helper types
+  uint32_t types_size;          // allocated length of types
   struct ddsi_type **types;
+  uint64_t suffix_gen;          // gv->typelib_suffix_gen when the suffix types were last found from all types
+  uint64_t suffix_dead;         // marks the types found not to lead back to it since then (ddsi_type::suffix_dead)
   struct ddsi_type *generated_minimal_ref; // representative ref keeping the generated minimal SCC cache alive
   bool active;                  // true once refs/unrefs are managed by the SCC
   bool freeing;                 // set while finalizing all types owned by the SCC
@@ -335,6 +338,8 @@ struct ddsi_type {
   ddsi_seqno_t request_seqno;                        /* sequence number of the last type lookup request message */
   struct ddsi_type_proxy_guid_list proxy_guids; /* administration for proxy endpoints (not proxy topics) that are using this type */
   uint32_t refc;                                /* refcount for this record */
+  uint64_t suffix_mark;                         /* scratch for finding the suffix types of a component */
+  uint64_t suffix_dead;                         /* ddsi_type_scc::suffix_dead of a component it does not lead back to */
 };
 
 /* The xt_type member must be at offset 0 so that the type identifier field

@@ -1087,6 +1087,17 @@ Noteworthy bug fixes:
   against each base type, using the members of it kept in order. For
   8000 structs derived from one with 8000 members, this went from 14 s
   to 0.03 s.
+* Recursive types from a peer no longer take time quadratic in the
+  number of types they refer to, or worse, to add to the type library.
+  The collections and aliases on cycles through the members of a
+  recursive type belong to it, and every dependency of a member that
+  arrived made the type library look for them again from all members,
+  following every path. It now looks only at what the new dependency can
+  have changed, and at each type once. A recursive type with 8000 other
+  types it refers to went from 97 s to 0.05 s, one struct referring to
+  itself through 500 different sequences, which is not a valid type,
+  from 28 s to less than 0.01 s, and 100 structs each referring to all
+  others through external optional members from 14 s to 0.06 s.
 * A topic descriptor of which the serializer instructions nest deeper
   than ``DDS_MAX_TYPE_NESTING_DEPTH`` is refused, as no valid type nests
   that deep, in whatever order the instructions of the nested types are.

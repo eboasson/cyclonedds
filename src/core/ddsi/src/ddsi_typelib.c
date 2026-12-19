@@ -828,6 +828,10 @@ static dds_return_t ddsi_type_scc_find_or_create_locked (struct ddsi_domaingv *g
   (*scc)->sc_component_id = id->sc_component_id;
   (*scc)->n_wire_types = (uint32_t) id->scc_length;
   (*scc)->n_types = (*scc)->n_wire_types;
+  (*scc)->types_size = (*scc)->n_wire_types;
+  /* Its types have no dependencies yet */
+  (*scc)->suffix_gen = gv->typelib_suffix_gen;
+  (*scc)->suffix_dead = ++gv->typelib_suffix_stamp;
   return DDS_RETCODE_OK;
 }
 
@@ -890,10 +894,16 @@ static dds_return_t ddsi_type_scc_append_suffix_type (struct ddsi_type_scc *scc,
   if (scc->n_types == UINT32_MAX)
     return DDS_RETCODE_OUT_OF_RESOURCES;
 
-  struct ddsi_type **types = ddsrt_realloc_s (scc->types, ((size_t) scc->n_types + 1) * sizeof (*scc->types));
-  if (types == NULL)
-    return DDS_RETCODE_OUT_OF_RESOURCES;
-  scc->types = types;
+  if (scc->n_types == scc->types_size)
+  {
+    /* Growing it geometrically, as a component can get many */
+    const uint32_t size = (scc->types_size > UINT32_MAX / 3 * 2) ? UINT32_MAX : scc->types_size + (scc->types_size < 2 ? 1 : scc->types_size / 2);
+    struct ddsi_type **types = ddsrt_realloc_s (scc->types, (size_t) size * sizeof (*scc->types));
+    if (types == NULL)
+      return DDS_RETCODE_OUT_OF_RESOURCES;
+    scc->types = types;
+    scc->types_size = size;
+  }
   scc->types[scc->n_types++] = type;
   type->scc = scc;
   return DDS_RETCODE_OK;
@@ -905,6 +915,10 @@ static void ddsi_type_scc_rollback_suffix_types (struct ddsi_type_scc *scc, uint
   assert (n_types >= scc->n_wire_types);
   assert (n_types <= scc->n_types);
 
+  /* The types removed can be on cycles through the members of components
+     that have found theirs, this one included */
+  if (scc->n_types > n_types)
+    scc->gv->typelib_suffix_gen++;
   while (scc->n_types > n_types)
   {
     struct ddsi_type *type = scc->types[--scc->n_types];
@@ -914,152 +928,327 @@ static void ddsi_type_scc_rollback_suffix_types (struct ddsi_type_scc *scc, uint
   }
 }
 
-static bool ddsi_type_scc_maybe_append_suffix_type (struct ddsi_type_scc *scc, struct ddsi_type *type, dds_return_t *ret)
-{
-  assert (*ret == DDS_RETCODE_OK);
-  if (type->scc == scc)
-    return true;
-  if (type->scc != NULL || !ddsi_type_scc_can_include_suffix_type (type))
-    return false;
+/* The suffix types of an SCC are the collections and aliases that are on a
+   cycle through its members, for example the sequence in a struct that has
+   a member that is a sequence of itself. The type identifiers of the SCC do
+   not include them, but they are as much a part of the recursive type as
+   its members: their references to each other form cycles that the SCC owns
+   once it is active, and they are validated together.
 
-  *ret = ddsi_type_scc_append_suffix_type (scc, type);
-  return *ret == DDS_RETCODE_OK;
+   They are the types that can be included (no SCC, a plain collection or an
+   alias, "free" below) that are reachable from a member through such types
+   and lead back to a member through such types. While the SCC is not yet
+   active, any change to a dependency of a type in it or to it gets them
+   all, and so does any later change in types reachable from it.
+
+   Looking for them from all types in the SCC each time takes time quadratic
+   in the number of dependencies of the members. Instead, in between, only
+   what can have changed is examined:
+
+   - a new dependency of a type in the SCC: from there;
+   - a new dependency on a type in the SCC of a free type: the types that
+     lead to it, which are only those of which it is being defined, as a
+     free type with a new dependency that is not a plain collection being
+     created changes the generation below;
+   - the types found to be in it: their dependencies are followed when they
+     are found.
+
+   The free types found not to lead back to it remain so until a free type
+   gets a new dependency (other than as it is created, then nothing can yet
+   lead to it), or a type becomes free, as an alias does when it gets its
+   definition, and a suffix type does when an SCC gives it up. Those
+   change gv->typelib_suffix_gen, after which the next change looks for
+   them from all its types again, as before. That marks the free types it
+   finds do not lead back with a value unique to this SCC, so that they are
+   not followed again until the generation changes. */
+
+static bool ddsi_type_scc_free_type (const struct ddsi_type *type)
+{
+  return type->scc == NULL && ddsi_type_scc_can_include_suffix_type (type);
 }
 
-/* The types between members of an SCC that can join it, the collections and
-   aliases on a cycle, are found by following dependencies before validation.
-   Only such types can be on the path, and a path longer than the nesting
-   depth limit cannot be part of a valid type, so that bounds the recursion. */
-#define TYPE_SCC_MAX_PATH (DDS_MAX_TYPE_NESTING_DEPTH + 1u)
+struct type_vec {
+  struct ddsi_type **xs;
+  uint32_t n, size;
+};
 
-static bool ddsi_type_scc_attach_path_to_scc_locked (struct ddsi_domaingv *gv, struct ddsi_type_scc *scc, struct ddsi_type *type, struct ddsrt_hh *visited, uint32_t level, dds_return_t *ret)
+static dds_return_t type_vec_push (struct type_vec *v, struct ddsi_type *type)
 {
-  assert (*ret == DDS_RETCODE_OK);
-  if (type->scc == scc)
-    return true;
-  if (type->scc != NULL || !ddsi_type_scc_can_include_suffix_type (type) || level > TYPE_SCC_MAX_PATH || ddsi_type_visit_seen (visited, type))
-    return false;
-
-  struct ddsi_type_dep tmpl, *dep = &tmpl;
-  memset (&tmpl, 0, sizeof (tmpl));
-  ddsi_typeid_copy (&tmpl.src_type_id, &type->xt.id);
-  while ((dep = ddsrt_avl_lookup_succ (&ddsi_typedeps_treedef, &gv->typedeps, dep)) != NULL && !ddsi_typeid_compare (&type->xt.id, &dep->src_type_id))
+  if (v->n == v->size)
   {
-    if (!dep->from_definition)
-      continue;
-    struct ddsi_type *dep_type = ddsi_type_lookup_locked (gv, &dep->dep_type_id);
-    if (dep_type != NULL && ddsi_type_scc_attach_path_to_scc_locked (gv, scc, dep_type, visited, level + 1, ret))
-    {
-      ddsi_typeid_fini (&tmpl.src_type_id);
-      return ddsi_type_scc_maybe_append_suffix_type (scc, type, ret);
-    }
-    if (*ret != DDS_RETCODE_OK)
-      break;
+    if (v->size == UINT32_MAX)
+      return DDS_RETCODE_OUT_OF_RESOURCES;
+    const uint32_t size = (v->size == 0) ? 16 : ((v->size > UINT32_MAX / 2) ? UINT32_MAX : 2 * v->size);
+    struct ddsi_type **xs = ddsrt_realloc_s (v->xs, (size_t) size * sizeof (*xs));
+    if (xs == NULL)
+      return DDS_RETCODE_OUT_OF_RESOURCES;
+    v->xs = xs;
+    v->size = size;
   }
-  ddsi_typeid_fini (&tmpl.src_type_id);
-  return false;
+  v->xs[v->n++] = type;
+  return DDS_RETCODE_OK;
 }
 
-static bool ddsi_type_scc_attach_path_to_type_locked (struct ddsi_domaingv *gv, struct ddsi_type_scc *scc, struct ddsi_type *type, struct ddsi_type *target, struct ddsrt_hh *visited, uint32_t level, dds_return_t *ret)
+static void type_vec_fini (struct type_vec *v)
 {
-  assert (*ret == DDS_RETCODE_OK);
-  if (type == target)
-    return ddsi_type_scc_maybe_append_suffix_type (scc, type, ret);
-  if (type->scc != NULL && type->scc != scc)
-    return false;
-  if (type->scc == NULL && !ddsi_type_scc_can_include_suffix_type (type))
-    return false;
-  if (level > TYPE_SCC_MAX_PATH || ddsrt_avl_is_empty (&gv->typedeps) || ddsi_type_visit_seen (visited, type))
-    return false;
-
-  struct ddsi_type_dep tmpl, *dep = &tmpl;
-  memset (&tmpl, 0, sizeof (tmpl));
-  ddsi_typeid_copy (&tmpl.src_type_id, &type->xt.id);
-  while ((dep = ddsrt_avl_lookup_succ (&ddsi_typedeps_treedef, &gv->typedeps, dep)) != NULL && !ddsi_typeid_compare (&type->xt.id, &dep->src_type_id))
-  {
-    if (!dep->from_definition)
-      continue;
-    struct ddsi_type *dep_type = ddsi_type_lookup_locked (gv, &dep->dep_type_id);
-    if (dep_type != NULL && ddsi_type_scc_attach_path_to_type_locked (gv, scc, dep_type, target, visited, level + 1, ret))
-    {
-      ddsi_typeid_fini (&tmpl.src_type_id);
-      return type->scc == scc || ddsi_type_scc_maybe_append_suffix_type (scc, type, ret);
-    }
-    if (*ret != DDS_RETCODE_OK)
-      break;
-  }
-  ddsi_typeid_fini (&tmpl.src_type_id);
-  return false;
+  ddsrt_free (v->xs);
 }
 
-static dds_return_t ddsi_type_scc_attach_reachable_suffixes_locked (struct ddsi_domaingv *gv, struct ddsi_type_scc *scc)
+struct scc_suffix_search {
+  struct ddsi_domaingv *gv;
+  struct ddsi_type_scc *scc;
+  uint64_t visited, leads_back, ancestor;  /* values of ddsi_type::suffix_mark */
+  uint64_t dead;                           /* ddsi_type::suffix_dead value to skip, or 0 */
+  struct type_vec found;                   /* the free types visited, in order */
+  struct type_vec back;                    /* found types leading back, to look at what leads to them */
+};
+
+static void scc_suffix_search_init (struct scc_suffix_search *st, struct ddsi_domaingv *gv, struct ddsi_type_scc *scc, uint64_t dead)
 {
-  if (scc == NULL || scc->active)
+  memset (st, 0, sizeof (*st));
+  st->gv = gv;
+  st->scc = scc;
+  st->visited = ++gv->typelib_suffix_stamp;
+  st->leads_back = ++gv->typelib_suffix_stamp;
+  st->ancestor = ++gv->typelib_suffix_stamp;
+  st->dead = dead;
+}
+
+static void scc_suffix_search_fini (struct scc_suffix_search *st)
+{
+  type_vec_fini (&st->found);
+  type_vec_fini (&st->back);
+}
+
+static struct ddsi_type_dep *type_dep_first (struct ddsi_domaingv *gv, const struct ddsi_type *type)
+{
+  const struct ddsi_type_dep key = { .src_type_id = type->xt.id };
+  struct ddsi_type_dep *dep = ddsrt_avl_lookup_succ_eq (&ddsi_typedeps_treedef, &gv->typedeps, &key);
+  return (dep != NULL && !ddsi_typeid_compare (&dep->src_type_id, &type->xt.id)) ? dep : NULL;
+}
+
+static struct ddsi_type_dep *type_dep_next (struct ddsi_domaingv *gv, const struct ddsi_type *type, struct ddsi_type_dep *dep)
+{
+  dep = ddsrt_avl_find_succ (&ddsi_typedeps_treedef, &gv->typedeps, dep);
+  return (dep != NULL && !ddsi_typeid_compare (&dep->src_type_id, &type->xt.id)) ? dep : NULL;
+}
+
+/* Visits TYPE if it is free, not visited yet and not known not to lead back,
+   unless it leads to the type of which the search started from the types
+   leading to it */
+static dds_return_t scc_suffix_visit (struct scc_suffix_search *st, struct ddsi_type *type)
+{
+  if (!ddsi_type_scc_free_type (type) || type->suffix_mark == st->visited || type->suffix_mark == st->leads_back)
     return DDS_RETCODE_OK;
+  if (st->dead != 0 && type->suffix_dead == st->dead && type->suffix_mark != st->ancestor)
+    return DDS_RETCODE_OK;
+  type->suffix_mark = st->visited;
+  return type_vec_push (&st->found, type);
+}
 
+static dds_return_t scc_suffix_visit_deps (struct scc_suffix_search *st, const struct ddsi_type *type)
+{
   dds_return_t ret = DDS_RETCODE_OK;
-  for (uint32_t n = 0; ret == DDS_RETCODE_OK && n < scc->n_types; n++)
+  for (struct ddsi_type_dep *dep = type_dep_first (st->gv, type); dep != NULL && ret == DDS_RETCODE_OK; dep = type_dep_next (st->gv, type, dep))
   {
-    struct ddsi_type *type = scc->types[n];
-    if (type == NULL)
-      continue;
-
-    struct ddsi_type_dep tmpl, *dep = &tmpl;
-    memset (&tmpl, 0, sizeof (tmpl));
-    ddsi_typeid_copy (&tmpl.src_type_id, &type->xt.id);
-    while ((dep = ddsrt_avl_lookup_succ (&ddsi_typedeps_treedef, &gv->typedeps, dep)) != NULL && !ddsi_typeid_compare (&type->xt.id, &dep->src_type_id))
-    {
-      if (!dep->from_definition)
-        continue;
-      struct ddsi_type *dep_type = ddsi_type_lookup_locked (gv, &dep->dep_type_id);
-      if (dep_type != NULL && dep_type->scc == NULL)
-      {
-        struct ddsrt_hh *visited = ddsi_type_visit_new ();
-        (void) ddsi_type_scc_attach_path_to_scc_locked (gv, scc, dep_type, visited, 0, &ret);
-        ddsi_type_visit_free (visited);
-        if (ret != DDS_RETCODE_OK)
-          break;
-      }
-    }
-    ddsi_typeid_fini (&tmpl.src_type_id);
+    struct ddsi_type *dep_type;
+    if (dep->from_definition && (dep_type = ddsi_type_lookup_locked (st->gv, &dep->dep_type_id)) != NULL)
+      ret = scc_suffix_visit (st, dep_type);
   }
   return ret;
 }
 
-static dds_return_t ddsi_type_scc_update_for_dep_locked (struct ddsi_domaingv *gv, struct ddsi_type *src_type, struct ddsi_type *dep_type)
+/* Visits the free types that lead to TYPE (itself included) to which a type
+   in the SCC refers, and marks all free types leading to it as ancestors.
+   Sets *found to whether there is one. */
+static dds_return_t scc_suffix_visit_entries_to (struct scc_suffix_search *st, struct ddsi_type *type, bool *found)
+{
+  struct type_vec anc = { 0 }, entries = { 0 };
+  dds_return_t ret = DDS_RETCODE_OK;
+  *found = false;
+  if (!ddsi_type_scc_free_type (type))
+    return ret;
+  type->suffix_mark = st->ancestor;
+  ret = type_vec_push (&anc, type);
+  for (uint32_t i = 0; ret == DDS_RETCODE_OK && i < anc.n; i++)
+  {
+    struct ddsi_type * const a = anc.xs[i];
+    const struct ddsi_type_dep key = { .dep_type_id = a->xt.id };
+    ddsrt_avl_iter_t it;
+    bool entry = false;
+    for (struct ddsi_type_dep *dep = ddsrt_avl_iter_succ_eq (&ddsi_typedeps_reverse_treedef, &st->gv->typedeps_reverse, &it, &key);
+         dep && !ddsi_typeid_compare (&dep->dep_type_id, &a->xt.id) && ret == DDS_RETCODE_OK;
+         dep = ddsrt_avl_iter_next (&it))
+    {
+      struct ddsi_type *src;
+      if (!dep->from_definition || (src = ddsi_type_lookup_locked (st->gv, &dep->src_type_id)) == NULL)
+        continue;
+      if (src->scc == st->scc)
+        entry = true;
+      else if (ddsi_type_scc_free_type (src) && src->suffix_mark != st->ancestor)
+      {
+        src->suffix_mark = st->ancestor;
+        ret = type_vec_push (&anc, src);
+      }
+    }
+    if (entry && ret == DDS_RETCODE_OK)
+      ret = type_vec_push (&entries, a);
+  }
+  /* Visiting them changes the marks, so only after finding all ancestors */
+  for (uint32_t i = 0; ret == DDS_RETCODE_OK && i < entries.n; i++)
+    ret = scc_suffix_visit (st, entries.xs[i]);
+  *found = (entries.n > 0);
+  type_vec_fini (&entries);
+  type_vec_fini (&anc);
+  return ret;
+}
+
+/* Follows the free types visited to all free types reachable from them, and
+   marks those that lead back to the SCC */
+static dds_return_t scc_suffix_explore (struct scc_suffix_search *st)
+{
+  dds_return_t ret = DDS_RETCODE_OK;
+  for (uint32_t i = 0; ret == DDS_RETCODE_OK && i < st->found.n; i++)
+  {
+    struct ddsi_type * const type = st->found.xs[i];
+    for (struct ddsi_type_dep *dep = type_dep_first (st->gv, type); dep != NULL && ret == DDS_RETCODE_OK; dep = type_dep_next (st->gv, type, dep))
+    {
+      struct ddsi_type *dep_type;
+      if (!dep->from_definition || (dep_type = ddsi_type_lookup_locked (st->gv, &dep->dep_type_id)) == NULL)
+        continue;
+      if (dep_type->scc != st->scc)
+        ret = scc_suffix_visit (st, dep_type);
+      else if (type->suffix_mark != st->leads_back)
+      {
+        type->suffix_mark = st->leads_back;
+        ret = type_vec_push (&st->back, type);
+      }
+    }
+  }
+  while (ret == DDS_RETCODE_OK && st->back.n > 0)
+  {
+    struct ddsi_type * const type = st->back.xs[--st->back.n];
+    const struct ddsi_type_dep key = { .dep_type_id = type->xt.id };
+    ddsrt_avl_iter_t it;
+    for (struct ddsi_type_dep *dep = ddsrt_avl_iter_succ_eq (&ddsi_typedeps_reverse_treedef, &st->gv->typedeps_reverse, &it, &key);
+         dep && !ddsi_typeid_compare (&dep->dep_type_id, &type->xt.id) && ret == DDS_RETCODE_OK;
+         dep = ddsrt_avl_iter_next (&it))
+    {
+      struct ddsi_type *src;
+      if (dep->from_definition && (src = ddsi_type_lookup_locked (st->gv, &dep->src_type_id)) != NULL && src->suffix_mark == st->visited)
+      {
+        src->suffix_mark = st->leads_back;
+        ret = type_vec_push (&st->back, src);
+      }
+    }
+  }
+  return ret;
+}
+
+/* Includes the types found to lead back in the SCC, and marks the others,
+   if the search was for that */
+static dds_return_t scc_suffix_include (struct scc_suffix_search *st)
+{
+  dds_return_t ret = DDS_RETCODE_OK;
+  for (uint32_t i = 0; ret == DDS_RETCODE_OK && i < st->found.n; i++)
+  {
+    struct ddsi_type * const type = st->found.xs[i];
+    if (type->suffix_mark == st->leads_back)
+      ret = ddsi_type_scc_append_suffix_type (st->scc, type);
+    else if (st->dead != 0)
+      type->suffix_dead = st->dead;
+  }
+  return ret;
+}
+
+/* Adds the suffix types to inactive SCC after a change in the dependencies
+   of the types reachable from it, with ROOT the type of a new dependency of
+   a type in it, and FROM the type with a new dependency on a type in it */
+static dds_return_t ddsi_type_scc_find_suffix_types_locked (struct ddsi_domaingv *gv, struct ddsi_type_scc *scc, struct ddsi_type *root, struct ddsi_type *from)
+{
+  assert (!scc->active);
+  const bool from_all = (scc->suffix_gen != gv->typelib_suffix_gen);
+  if (from_all)
+    scc->suffix_dead = ++gv->typelib_suffix_stamp;
+  struct scc_suffix_search st;
+  scc_suffix_search_init (&st, gv, scc, scc->suffix_dead);
+  dds_return_t ret = DDS_RETCODE_OK;
+  if (from_all)
+  {
+    for (uint32_t n = 0; ret == DDS_RETCODE_OK && n < scc->n_types; n++)
+    {
+      if (scc->types[n] != NULL)
+        ret = scc_suffix_visit_deps (&st, scc->types[n]);
+    }
+  }
+  else if (from != NULL)
+  {
+    bool found;
+    ret = scc_suffix_visit_entries_to (&st, from, &found);
+  }
+  if (ret == DDS_RETCODE_OK && root != NULL)
+    ret = scc_suffix_visit (&st, root);
+  if (ret == DDS_RETCODE_OK)
+    ret = scc_suffix_explore (&st);
+  if (ret == DDS_RETCODE_OK)
+    ret = scc_suffix_include (&st);
+  scc_suffix_search_fini (&st);
+  /* After a failure, the next one must start over */
+  scc->suffix_gen = (ret == DDS_RETCODE_OK) ? gv->typelib_suffix_gen : 0;
+  return ret;
+}
+
+/* Whether a new dependency between SRC and DEP would make free types part of
+   the active SCC of one of them, which it can't be anymore */
+static bool ddsi_type_scc_active_would_grow_locked (struct ddsi_domaingv *gv, struct ddsi_type *src, struct ddsi_type *dep, dds_return_t *ret)
+{
+  struct ddsi_type_scc *scc = (src->scc != NULL) ? src->scc : dep->scc;
+  assert (scc != NULL && scc->active);
+  struct scc_suffix_search st;
+  bool grow = false;
+  scc_suffix_search_init (&st, gv, scc, 0);
+  if (src->scc != NULL && dep->scc == NULL)
+  {
+    /* A new dependency of a type in it */
+    if ((*ret = scc_suffix_visit (&st, dep)) == DDS_RETCODE_OK && (*ret = scc_suffix_explore (&st)) == DDS_RETCODE_OK)
+      grow = (dep->suffix_mark == st.leads_back);
+  }
+  else if (dep->scc != NULL && src->scc == NULL)
+  {
+    /* A new dependency on a type in it */
+    *ret = scc_suffix_visit_entries_to (&st, src, &grow);
+  }
+  scc_suffix_search_fini (&st);
+  return grow;
+}
+
+/* Keeps the suffix types of the SCC of SRC or DEP complete after adding or
+   confirming the dependency of SRC on DEP, NEW_DEP if it was added */
+static dds_return_t ddsi_type_scc_update_for_dep_locked (struct ddsi_domaingv *gv, struct ddsi_type *src_type, struct ddsi_type *dep_type, bool new_dep)
 {
   dds_return_t ret = DDS_RETCODE_OK;
   if (src_type == NULL || dep_type == NULL || src_type == dep_type)
     return ret;
 
   struct ddsi_type_scc *scc = src_type->scc != NULL ? src_type->scc : dep_type->scc;
-  const uint32_t n_types = scc != NULL ? scc->n_types : 0;
-  if (src_type->scc != NULL && dep_type->scc == NULL)
+  if (scc == NULL)
+    return ret;
+  if (scc->active)
   {
-    struct ddsrt_hh *visited = ddsi_type_visit_new ();
-    (void) ddsi_type_scc_attach_path_to_scc_locked (gv, src_type->scc, dep_type, visited, 0, &ret);
-    ddsi_type_visit_free (visited);
+    if (ddsi_type_scc_active_would_grow_locked (gv, src_type, dep_type, &ret))
+      ret = DDS_RETCODE_BAD_PARAMETER;
+    return ret;
   }
-  else if (dep_type->scc != NULL && src_type->scc == NULL)
-  {
-    for (uint32_t n = 0; ret == DDS_RETCODE_OK && n < dep_type->scc->n_types && src_type->scc == NULL; n++)
-    {
-      if (dep_type->scc->types[n] == NULL)
-        continue;
-      struct ddsrt_hh *visited = ddsi_type_visit_new ();
-      (void) ddsi_type_scc_attach_path_to_type_locked (gv, dep_type->scc, dep_type->scc->types[n], src_type, visited, 0, &ret);
-      ddsi_type_visit_free (visited);
-    }
-  }
-  if (ret == DDS_RETCODE_OK)
-  {
-    scc = src_type->scc != NULL ? src_type->scc : dep_type->scc;
-    ret = ddsi_type_scc_attach_reachable_suffixes_locked (gv, scc);
-  }
-  if (ret != DDS_RETCODE_OK && scc != NULL && !scc->active)
+
+  const uint32_t n_types = scc->n_types;
+  ret = ddsi_type_scc_find_suffix_types_locked (gv, scc,
+    (new_dep && src_type->scc == scc) ? dep_type : NULL,
+    (new_dep && src_type->scc == NULL) ? src_type : NULL);
+  if (ret != DDS_RETCODE_OK)
     ddsi_type_scc_rollback_suffix_types (scc, n_types);
   return ret;
 }
+
 
 static bool ddsi_type_scc_is_empty (const struct ddsi_type_scc *scc)
 {
@@ -2272,7 +2461,7 @@ static dds_return_t ddsi_type_register_dep_impl (struct ddsi_domaingv *gv, const
     if ((*dst_dep_type)->state == DDSI_TYPE_INVALID)
       ret = DDS_RETCODE_BAD_PARAMETER;
     else if (!from_type_info)
-      ret = ddsi_type_scc_update_for_dep_locked (gv, src_type, *dst_dep_type);
+      ret = ddsi_type_scc_update_for_dep_locked (gv, src_type, *dst_dep_type, new_edge || !was_from_definition);
 
     if (ret == DDS_RETCODE_OK)
     {
@@ -2306,9 +2495,36 @@ static dds_return_t ddsi_type_register_dep_impl (struct ddsi_domaingv *gv, const
   return ret;
 }
 
+/* Whether the definition of TYPE can make types that were examined for the
+   suffix types of a component lead back to it (see ddsi_type_scc_free_type):
+   that of a type that can be a suffix type, except for a plain collection,
+   which gets its definition when it is created, when only the types being
+   defined that contain it can lead to it. */
+static bool type_definition_can_extend_suffixes (const struct ddsi_type *type)
+{
+  if (type == NULL)
+    return true;
+  switch (type->xt.kind)
+  {
+    case DDSI_TYPEID_KIND_PLAIN_COLLECTION_MINIMAL:
+    case DDSI_TYPEID_KIND_PLAIN_COLLECTION_COMPLETE:
+      return false;
+    default:
+      return ddsi_type_scc_free_type (type);
+  }
+}
+
 dds_return_t ddsi_type_register_dep (struct ddsi_domaingv *gv, const ddsi_typeid_t *src_type_id, struct ddsi_type **dst_dep_type, const struct DDS_XTypes_TypeIdentifier *dep_tid)
 {
-  return ddsi_type_register_dep_impl (gv, src_type_id, dst_dep_type, dep_tid, false);
+  /* Before, for the components found to include it while the type it
+     depends on is created, and after, for those that may now lead to it */
+  const bool extends = type_definition_can_extend_suffixes (ddsi_type_lookup_locked (gv, src_type_id));
+  if (extends)
+    gv->typelib_suffix_gen++;
+  dds_return_t ret = ddsi_type_register_dep_impl (gv, src_type_id, dst_dep_type, dep_tid, false);
+  if (extends)
+    gv->typelib_suffix_gen++;
+  return ret;
 }
 
 static void type_unref_many_locked (struct ddsi_domaingv *gv, struct ddsi_type **types, uint32_t ntypes)
