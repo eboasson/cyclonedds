@@ -3495,3 +3495,185 @@ CU_Test (ddsc_dynamic_type, struct_member_key, .init = dynamic_type_init, .fini 
     dds_dynamic_type_unref (&dtype);
   }
 }
+
+/* The number of allocations still to succeed before one fails, or -1 */
+static ddsrt_thread_local int create_allocs_left = -1;
+
+static bool create_alloc_fails (void)
+{
+  if (create_allocs_left < 0)
+    return false;
+  return create_allocs_left-- == 0;
+}
+
+static void *create_failure_malloc (size_t size)
+{
+  return create_alloc_fails () ? NULL : malloc (size);
+}
+
+static void *create_failure_calloc (size_t count, size_t size)
+{
+  return create_alloc_fails () ? NULL : calloc (count, size);
+}
+
+static void *create_failure_realloc (void *ptr, size_t size)
+{
+  return create_alloc_fails () ? NULL : realloc (ptr, size);
+}
+
+static void create_failure_init (void)
+{
+  ddsrt_set_allocator ((ddsrt_allocation_ops_t) { .malloc = create_failure_malloc, .calloc = create_failure_calloc, .realloc = create_failure_realloc });
+  dynamic_type_init ();
+}
+
+static void create_failure_fini (void)
+{
+  create_allocs_left = -1;
+  dynamic_type_fini ();
+  ddsrt_set_allocator ((ddsrt_allocation_ops_t) { 0 });
+}
+
+enum create_dep { CREATE_DEP_REGISTERED, CREATE_DEP_CONSTRUCTING, CREATE_DEP_PRIMITIVE };
+
+/* A descriptor of KIND that takes DEP as its base, element or
+   discriminator type */
+static dds_dynamic_type_descriptor_t create_failure_descriptor (dds_dynamic_type_kind_t kind, dds_dynamic_type_spec_t dep)
+{
+  static const uint32_t bounds[] = { 2, 3 };
+  dds_dynamic_type_descriptor_t desc = { .kind = kind, .name = "CreateFailure" };
+  switch (kind)
+  {
+    case DDS_DYNAMIC_STRUCTURE: desc.base_type = dep; break;
+    case DDS_DYNAMIC_ALIAS: desc.base_type = dep; break;
+    case DDS_DYNAMIC_UNION: desc.discriminator_type = dep; break;
+    case DDS_DYNAMIC_SEQUENCE: desc.element_type = dep; break;
+    case DDS_DYNAMIC_ARRAY: desc.element_type = dep; desc.num_bounds = 2; desc.bounds = bounds; break;
+    default: CU_FAIL_FATAL ("unexpected kind");
+  }
+  return desc;
+}
+
+CU_TheoryDataPoints (ddsc_dynamic_type, create_failure_releases_dep) = {
+  CU_DataPoints (dds_dynamic_type_kind_t, DDS_DYNAMIC_STRUCTURE, DDS_DYNAMIC_STRUCTURE, DDS_DYNAMIC_ALIAS, DDS_DYNAMIC_ALIAS, DDS_DYNAMIC_ALIAS, DDS_DYNAMIC_UNION, DDS_DYNAMIC_UNION,
+                 DDS_DYNAMIC_SEQUENCE, DDS_DYNAMIC_SEQUENCE, DDS_DYNAMIC_SEQUENCE, DDS_DYNAMIC_ARRAY, DDS_DYNAMIC_ARRAY, DDS_DYNAMIC_ARRAY),
+  CU_DataPoints (enum create_dep, CREATE_DEP_REGISTERED, CREATE_DEP_CONSTRUCTING, CREATE_DEP_REGISTERED, CREATE_DEP_CONSTRUCTING, CREATE_DEP_PRIMITIVE, CREATE_DEP_CONSTRUCTING, CREATE_DEP_PRIMITIVE,
+                 CREATE_DEP_REGISTERED, CREATE_DEP_CONSTRUCTING, CREATE_DEP_PRIMITIVE, CREATE_DEP_REGISTERED, CREATE_DEP_CONSTRUCTING, CREATE_DEP_PRIMITIVE)
+};
+
+/* Creating a type takes ownership of its base, element or discriminator
+   type also when it runs out of memory, at whichever allocation that
+   happens. A primitive type that it creates for it is freed, which the
+   leak checker and the type library's check at deleting the domain see. */
+CU_Theory ((dds_dynamic_type_kind_t kind, enum create_dep dep_kind), ddsc_dynamic_type, create_failure_releases_dep, .init = create_failure_init, .fini = create_failure_fini)
+{
+  dds_typeinfo_t *type_info = NULL;
+  dds_dynamic_type_t dep = { 0 };
+  switch (dep_kind)
+  {
+    case CREATE_DEP_REGISTERED:
+      dep = unref_graph_existing (&type_info);
+      break;
+    case CREATE_DEP_CONSTRUCTING:
+      if (kind == DDS_DYNAMIC_UNION)
+      {
+        dep = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_ENUMERATION, .name = "CreateFailureEnum" });
+        CU_ASSERT_EQ_FATAL (dep.ret, DDS_RETCODE_OK);
+        CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_enum_literal (&dep, "A", DDS_DYNAMIC_ENUM_LITERAL_VALUE_AUTO, false), DDS_RETCODE_OK);
+      }
+      else
+      {
+        dep = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "CreateFailureDep" });
+        CU_ASSERT_EQ_FATAL (dep.ret, DDS_RETCODE_OK);
+        CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&dep, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_UINT32, "v")), DDS_RETCODE_OK);
+      }
+      break;
+    case CREATE_DEP_PRIMITIVE:
+      break;
+  }
+  const struct ddsi_type *dep_complete = dep.x[0], *dep_minimal = dep.x[1];
+  const uint32_t refc_complete = dep_complete ? dep_complete->refc : 0;
+  const uint32_t refc_minimal = dep_minimal ? dep_minimal->refc : 0;
+
+  bool created = false;
+  int failures = 0;
+  for (int n = 0; !created; n++)
+  {
+    const dds_dynamic_type_spec_t spec = (dep_kind == CREATE_DEP_PRIMITIVE) ? DDS_DYNAMIC_TYPE_SPEC_PRIM (kind == DDS_DYNAMIC_UNION ? DDS_DYNAMIC_INT32 : DDS_DYNAMIC_UINT32) : DDS_DYNAMIC_TYPE_SPEC (dds_dynamic_type_ref (&dep));
+    create_allocs_left = n;
+    dds_dynamic_type_t t = dds_dynamic_type_create (participant, create_failure_descriptor (kind, spec));
+    create_allocs_left = -1;
+    if (t.ret == DDS_RETCODE_OK)
+    {
+      created = true;
+      CU_ASSERT_EQ (dds_dynamic_type_unref (&t), DDS_RETCODE_OK);
+    }
+    else
+    {
+      CU_ASSERT_EQ (t.ret, DDS_RETCODE_OUT_OF_RESOURCES);
+      CU_ASSERT_EQ (t.x[0], NULL);
+      failures++;
+    }
+    if (dep_complete)
+      CU_ASSERT_EQ (dep_complete->refc, refc_complete);
+    if (dep_minimal)
+      CU_ASSERT_EQ (dep_minimal->refc, refc_minimal);
+    CU_ASSERT_FATAL (n < 100);
+  }
+  /* the new type and the bounds of an array, and the primitive type */
+  CU_ASSERT_EQ (failures, 1 + (kind == DDS_DYNAMIC_ARRAY) + (dep_kind == CREATE_DEP_PRIMITIVE));
+
+  if (dep_kind != CREATE_DEP_PRIMITIVE)
+    CU_ASSERT_EQ (dds_dynamic_type_unref (&dep), DDS_RETCODE_OK);
+  if (type_info)
+  {
+    CU_ASSERT_EQ (unref_graph_refc (type_info), 0);
+    dds_free_typeinfo (type_info);
+  }
+}
+
+/* Creating a type takes ownership of the types in the descriptor also when
+   it refuses the descriptor, or does not use them */
+CU_Test (ddsc_dynamic_type, create_refusal_releases_types, .init = dynamic_type_init, .fini = dynamic_type_fini)
+{
+  dds_typeinfo_t *type_info;
+  dds_dynamic_type_t e = unref_graph_existing (&type_info);
+  const uint32_t refc0 = unref_graph_refc (type_info);
+  CU_ASSERT_NEQ_FATAL (refc0, 0);
+  static const uint32_t zero_bound = 0;
+  const struct {
+    dds_entity_t entity;
+    dds_dynamic_type_descriptor_t desc;
+    dds_return_t ret;
+  } tests[] = {
+    /* not an entity */
+    { 0, { .kind = DDS_DYNAMIC_SEQUENCE, .name = "S", .element_type = DDS_DYNAMIC_TYPE_SPEC (dds_dynamic_type_ref (&e)) }, DDS_RETCODE_BAD_PARAMETER },
+    /* invalid names and bounds */
+    { participant, { .kind = DDS_DYNAMIC_SEQUENCE, .name = "", .element_type = DDS_DYNAMIC_TYPE_SPEC (dds_dynamic_type_ref (&e)) }, DDS_RETCODE_BAD_PARAMETER },
+    { participant, { .kind = DDS_DYNAMIC_ALIAS, .name = NULL, .base_type = DDS_DYNAMIC_TYPE_SPEC (dds_dynamic_type_ref (&e)) }, DDS_RETCODE_BAD_PARAMETER },
+    { participant, { .kind = DDS_DYNAMIC_STRUCTURE, .name = "", .base_type = DDS_DYNAMIC_TYPE_SPEC (dds_dynamic_type_ref (&e)) }, DDS_RETCODE_BAD_PARAMETER },
+    { participant, { .kind = DDS_DYNAMIC_ARRAY, .name = "A", .element_type = DDS_DYNAMIC_TYPE_SPEC (dds_dynamic_type_ref (&e)), .num_bounds = 1, .bounds = &zero_bound }, DDS_RETCODE_BAD_PARAMETER },
+    /* a struct is no discriminator */
+    { participant, { .kind = DDS_DYNAMIC_UNION, .name = "U", .discriminator_type = DDS_DYNAMIC_TYPE_SPEC (dds_dynamic_type_ref (&e)) }, DDS_RETCODE_BAD_PARAMETER },
+    /* types in members of the descriptor that the kind does not use */
+    { participant, { .kind = DDS_DYNAMIC_SEQUENCE, .name = "S", .element_type = DDS_DYNAMIC_TYPE_SPEC_PRIM (DDS_DYNAMIC_INT32), .base_type = DDS_DYNAMIC_TYPE_SPEC (dds_dynamic_type_ref (&e)), .key_element_type = DDS_DYNAMIC_TYPE_SPEC (dds_dynamic_type_ref (&e)) }, DDS_RETCODE_OK },
+    { participant, { .kind = DDS_DYNAMIC_ENUMERATION, .name = "E", .element_type = DDS_DYNAMIC_TYPE_SPEC (dds_dynamic_type_ref (&e)) }, DDS_RETCODE_OK },
+    { participant, { .kind = DDS_DYNAMIC_STRUCTURE, .name = "T", .discriminator_type = DDS_DYNAMIC_TYPE_SPEC (dds_dynamic_type_ref (&e)) }, DDS_RETCODE_OK },
+    /* unsupported kinds */
+    { participant, { .kind = DDS_DYNAMIC_MAP, .name = "M", .element_type = DDS_DYNAMIC_TYPE_SPEC (dds_dynamic_type_ref (&e)), .key_element_type = DDS_DYNAMIC_TYPE_SPEC (dds_dynamic_type_ref (&e)) }, DDS_RETCODE_UNSUPPORTED },
+    { participant, { .kind = DDS_DYNAMIC_BITSET, .name = "B", .base_type = DDS_DYNAMIC_TYPE_SPEC (dds_dynamic_type_ref (&e)) }, DDS_RETCODE_UNSUPPORTED }
+  };
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    dds_dynamic_type_t t = dds_dynamic_type_create (tests[i].entity, tests[i].desc);
+    CU_ASSERT_EQ (t.ret, tests[i].ret);
+    if (t.ret == DDS_RETCODE_OK)
+      CU_ASSERT_EQ (dds_dynamic_type_unref (&t), DDS_RETCODE_OK);
+    else
+      CU_ASSERT_EQ (t.x[0], NULL);
+  }
+  CU_ASSERT_EQ (unref_graph_refc (type_info), refc0);
+  CU_ASSERT_EQ (dds_dynamic_type_unref (&e), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (unref_graph_refc (type_info), 0);
+  dds_free_typeinfo (type_info);
+}

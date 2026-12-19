@@ -1055,6 +1055,14 @@ Noteworthy bug fixes:
   the member type and the registered types it referred to were leaked,
   and deleting the domain failed an assertion in a debug build. It also
   refuses a null member name instead of dereferencing it.
+* ``dds_dynamic_type_create`` releases the types in the descriptor that it
+  does not hand on to the new type, also when it fails: when it runs out of
+  memory, which it now reports as ``DDS_RETCODE_OUT_OF_RESOURCES`` instead
+  of aborting, when it refuses the descriptor or the entity, for a kind it
+  does not support, and for types in members of the descriptor that the
+  kind does not use. As documented, it takes ownership of them, but these
+  were leaked together with the registered types they referred to. It also
+  refuses a null type name instead of dereferencing it.
 * Type validation refuses every recursive type of which a value contains
   itself, and every recursive type that is not a struct or union, also if
   the cycle is not on the path by which it first reaches the types on it.

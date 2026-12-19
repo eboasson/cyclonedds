@@ -1251,7 +1251,7 @@ bool ddsi_dynamic_type_is_constructing (const struct ddsi_type *type)
 dds_return_t ddsi_dynamic_type_create_struct (struct ddsi_domaingv *gv, struct ddsi_type **type, const char *type_name, struct ddsi_type **base_type)
 {
   dds_return_t ret = DDS_RETCODE_OK;
-  if ((*type = ddsrt_calloc (1, sizeof (**type))) == NULL)
+  if ((*type = ddsrt_calloc_s (1, sizeof (**type))) == NULL)
   {
     ret = DDS_RETCODE_OUT_OF_RESOURCES;
     goto err;
@@ -1273,7 +1273,7 @@ err:
 
 dds_return_t ddsi_dynamic_type_create_union (struct ddsi_domaingv *gv, struct ddsi_type **type, const char *type_name, struct ddsi_type **discriminant_type)
 {
-  if ((*type = ddsrt_calloc (1, sizeof (**type))) == NULL)
+  if ((*type = ddsrt_calloc_s (1, sizeof (**type))) == NULL)
     return DDS_RETCODE_OUT_OF_RESOURCES;
   dynamic_type_init (gv, *type, DDS_XTypes_TK_UNION, DDSI_TYPEID_KIND_COMPLETE);
   (*type)->xt._u.union_type.flags = DDS_XTypes_IS_FINAL;
@@ -1285,7 +1285,7 @@ dds_return_t ddsi_dynamic_type_create_union (struct ddsi_domaingv *gv, struct dd
 
 dds_return_t ddsi_dynamic_type_create_sequence (struct ddsi_domaingv *gv, struct ddsi_type **type, const char *type_name, struct ddsi_type **element_type, uint32_t bound)
 {
-  if ((*type = ddsrt_calloc (1, sizeof (**type))) == NULL)
+  if ((*type = ddsrt_calloc_s (1, sizeof (**type))) == NULL)
     return DDS_RETCODE_OUT_OF_RESOURCES;
   dynamic_type_init (gv, *type, DDS_XTypes_TK_SEQUENCE, DDSI_TYPEID_KIND_PLAIN_COLLECTION_COMPLETE);
   (*type)->xt._u.seq.bound = bound;
@@ -1297,11 +1297,11 @@ dds_return_t ddsi_dynamic_type_create_sequence (struct ddsi_domaingv *gv, struct
 
 dds_return_t ddsi_dynamic_type_create_array (struct ddsi_domaingv *gv, struct ddsi_type **type, const char *type_name, struct ddsi_type **element_type, uint32_t num_bounds, const uint32_t *bounds)
 {
-  if ((*type = ddsrt_calloc (1, sizeof (**type))) == NULL)
+  if ((*type = ddsrt_calloc_s (1, sizeof (**type))) == NULL)
     return DDS_RETCODE_OUT_OF_RESOURCES;
   dynamic_type_init (gv, *type, DDS_XTypes_TK_ARRAY, DDSI_TYPEID_KIND_PLAIN_COLLECTION_COMPLETE);
   (*type)->xt._u.array.bounds._maximum = (*type)->xt._u.array.bounds._length = num_bounds;
-  if (((*type)->xt._u.array.bounds._buffer = ddsrt_malloc (num_bounds * sizeof (*(*type)->xt._u.array.bounds._buffer))) == NULL)
+  if (((*type)->xt._u.array.bounds._buffer = ddsrt_malloc_s (num_bounds * sizeof (*(*type)->xt._u.array.bounds._buffer))) == NULL)
   {
     ddsrt_free (*type);
     *type = NULL;
@@ -1316,7 +1316,7 @@ dds_return_t ddsi_dynamic_type_create_array (struct ddsi_domaingv *gv, struct dd
 
 dds_return_t ddsi_dynamic_type_create_enum (struct ddsi_domaingv *gv, struct ddsi_type **type, const char *type_name)
 {
-  if ((*type = ddsrt_calloc (1, sizeof (**type))) == NULL)
+  if ((*type = ddsrt_calloc_s (1, sizeof (**type))) == NULL)
     return DDS_RETCODE_OUT_OF_RESOURCES;
   dynamic_type_init (gv, *type, DDS_XTypes_TK_ENUM, DDSI_TYPEID_KIND_COMPLETE);
   (*type)->xt._u.enum_type.flags = DDS_XTypes_IS_FINAL;
@@ -1327,7 +1327,7 @@ dds_return_t ddsi_dynamic_type_create_enum (struct ddsi_domaingv *gv, struct dds
 
 dds_return_t ddsi_dynamic_type_create_bitmask (struct ddsi_domaingv *gv, struct ddsi_type **type, const char *type_name)
 {
-  if ((*type = ddsrt_calloc (1, sizeof (**type))) == NULL)
+  if ((*type = ddsrt_calloc_s (1, sizeof (**type))) == NULL)
     return DDS_RETCODE_OUT_OF_RESOURCES;
   dynamic_type_init (gv, *type, DDS_XTypes_TK_BITMASK, DDSI_TYPEID_KIND_COMPLETE);
   (*type)->xt._u.bitmask.flags = DDS_XTypes_IS_FINAL;
@@ -1338,7 +1338,7 @@ dds_return_t ddsi_dynamic_type_create_bitmask (struct ddsi_domaingv *gv, struct 
 
 dds_return_t ddsi_dynamic_type_create_alias (struct ddsi_domaingv *gv, struct ddsi_type **type, const char *type_name, struct ddsi_type **aliased_type)
 {
-  if ((*type = ddsrt_calloc (1, sizeof (**type))) == NULL)
+  if ((*type = ddsrt_calloc_s (1, sizeof (**type))) == NULL)
     return DDS_RETCODE_OUT_OF_RESOURCES;
   dynamic_type_init (gv, *type, DDS_XTypes_TK_ALIAS, DDSI_TYPEID_KIND_COMPLETE);
   (*type)->xt._u.alias.related_type = *aliased_type;
@@ -1348,7 +1348,7 @@ dds_return_t ddsi_dynamic_type_create_alias (struct ddsi_domaingv *gv, struct dd
 
 dds_return_t ddsi_dynamic_type_create_string8 (struct ddsi_domaingv *gv, struct ddsi_type **type, uint32_t bound)
 {
-  if ((*type = ddsrt_calloc (1, sizeof (**type))) == NULL)
+  if ((*type = ddsrt_calloc_s (1, sizeof (**type))) == NULL)
     return DDS_RETCODE_OUT_OF_RESOURCES;
   dynamic_type_init (gv, *type, DDS_XTypes_TK_STRING8, DDSI_TYPEID_KIND_FULLY_DESCRIPTIVE);
   (*type)->xt._u.str8.bound = bound;
@@ -1357,7 +1357,7 @@ dds_return_t ddsi_dynamic_type_create_string8 (struct ddsi_domaingv *gv, struct 
 
 dds_return_t ddsi_dynamic_type_create_string16 (struct ddsi_domaingv *gv, struct ddsi_type **type, uint32_t bound)
 {
-  if ((*type = ddsrt_calloc (1, sizeof (**type))) == NULL)
+  if ((*type = ddsrt_calloc_s (1, sizeof (**type))) == NULL)
     return DDS_RETCODE_OUT_OF_RESOURCES;
   dynamic_type_init (gv, *type, DDS_XTypes_TK_STRING16, DDSI_TYPEID_KIND_FULLY_DESCRIPTIVE);
   (*type)->xt._u.str16.bound = bound;
@@ -1388,7 +1388,7 @@ dds_return_t ddsi_dynamic_type_create_primitive (struct ddsi_domaingv *gv, struc
       return DDS_RETCODE_BAD_PARAMETER;
   }
 
-  if ((*type = ddsrt_calloc (1, sizeof (**type))) == NULL)
+  if ((*type = ddsrt_calloc_s (1, sizeof (**type))) == NULL)
     return DDS_RETCODE_OUT_OF_RESOURCES;
   dynamic_type_init (gv, *type, data_type, DDSI_TYPEID_KIND_FULLY_DESCRIPTIVE);
   return DDS_RETCODE_OK;
