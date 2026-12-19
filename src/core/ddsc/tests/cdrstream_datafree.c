@@ -802,17 +802,25 @@ static dds_dynamic_type_t df_level_external (dds_entity_t pp, int depth, bool op
 
 /* Whether descriptor initialization accepts type T, which is consumed; if
    it does and DATA is not null, check that the sample in DATA (XCDR2,
-   native byte order) reads, writes and frees */
+   native byte order) reads, writes and frees. The type library accepts T
+   regardless, but the type builder refuses what descriptor initialization
+   refuses, with the same error. */
 static bool df_accepts (dds_entity_t pp, dds_dynamic_type_t *t, const void *data, uint32_t size)
 {
   dds_typeinfo_t *ti;
   CU_ASSERT_EQ_FATAL (dds_dynamic_type_register (t, &ti), DDS_RETCODE_OK);
   dds_topic_descriptor_t *td;
-  CU_ASSERT_EQ_FATAL (dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, pp, ti, 0, &td), DDS_RETCODE_OK);
+  const dds_return_t build_ret = dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, pp, ti, 0, &td);
   dds_dynamic_type_unref (t);
+  CU_ASSERT_FATAL (build_ret == DDS_RETCODE_OK || build_ret == DDS_RETCODE_UNSUPPORTED);
+  if (build_ret != DDS_RETCODE_OK)
+  {
+    dds_free_typeinfo (ti);
+    return false;
+  }
   struct dds_cdrstream_desc desc;
   const dds_return_t ret = dds_cdrstream_desc_from_topic_desc (&desc, td);
-  CU_ASSERT (ret == DDS_RETCODE_OK || ret == DDS_RETCODE_UNSUPPORTED);
+  CU_ASSERT_EQ (ret, DDS_RETCODE_OK);
   /* creating a topic does the same */
   char name[100];
   create_unique_topic_name ("ddsc_cdrstream_datafree", name, sizeof (name));

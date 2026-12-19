@@ -78,8 +78,31 @@ module CdrStreamDataFree {
   @final struct TSG11 { int32 v; SG11 m; };
   @final struct TBG12 { int32 v; BG12 m; };
   @final struct TSG12 { int32 v; SG12 m; };
-  // Types containing themselves: RX, RM and RU in their default values,
+  // Pairs of external members of empty structs nested k levels deep:
+  // 2^(k+1) - 2 objects, of which 2^17 - 2 are too many
+  @final struct XP0 { };
+  @final struct XP1 { @external XP0 a; @external XP0 b; };
+  @final struct XP2 { @external XP1 a; @external XP1 b; };
+  @final struct XP3 { @external XP2 a; @external XP2 b; };
+  @final struct XP4 { @external XP3 a; @external XP3 b; };
+  @final struct XP5 { @external XP4 a; @external XP4 b; };
+  @final struct XP6 { @external XP5 a; @external XP5 b; };
+  @final struct XP7 { @external XP6 a; @external XP6 b; };
+  @final struct XP8 { @external XP7 a; @external XP7 b; };
+  @final struct XP9 { @external XP8 a; @external XP8 b; };
+  @final struct XP10 { @external XP9 a; @external XP9 b; };
+  @final struct XP11 { @external XP10 a; @external XP10 b; };
+  @final struct XP12 { @external XP11 a; @external XP11 b; };
+  @final struct XP13 { @external XP12 a; @external XP12 b; };
+  @final struct XP14 { @external XP13 a; @external XP13 b; };
+  @final struct XP15 { @external XP14 a; @external XP14 b; };
+  @final struct XP16 { @external XP15 a; @external XP15 b; };
+  @final struct TXP15 { int32 v; XP15 m; };
+  @final struct TXP16 { int32 v; XP16 m; };
+  // Types containing themselves: RF, RX, RM and RU in their default values,
   // RO and RV not
+  struct RF;
+  @final struct RF { int32 v; @external RF next; };
   struct RX;
   @appendable struct RX { int32 v; @external RX next; };
   struct RM;

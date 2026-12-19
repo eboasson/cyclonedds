@@ -2969,11 +2969,24 @@ static dds_return_t get_topic_descriptor (dds_topic_descriptor_t *desc, struct t
     .type_mapping.sz = typemap_sz,
     .restrict_data_representation = 0
   };
+
+  /* A descriptor is only of use if creating a topic accepts it, and that
+     initializes it for the serializer, which refuses types of which it
+     cannot handle the values, such as a type with an infinite default
+     value or one of which a value needs too much storage. Doing the same
+     here refuses exactly those types, with the same error. */
+  struct dds_cdrstream_desc cdrdesc;
+  memset (&cdrdesc, 0, sizeof (cdrdesc));
+  if ((ret = dds_cdrstream_desc_init_with_nops (&cdrdesc, &dds_cdrstream_default_allocator, d.m_size, d.m_align, d.m_flagset, d.m_ops, d.m_nops, d.m_keys, d.m_nkeys)) != DDS_RETCODE_OK)
+    goto err;
+  dds_cdrstream_desc_fini (&cdrdesc, &dds_cdrstream_default_allocator);
+
   // coverity[store_writes_const_field]
   memcpy (desc, &d, sizeof (*desc));
   return DDS_RETCODE_OK;
 
 err:
+  ddsrt_free (type_name);
   if (key_desc != NULL)
   {
     for (uint32_t n = 0; n < tbd->n_keys; n++)

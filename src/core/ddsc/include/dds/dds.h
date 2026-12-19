@@ -1151,6 +1151,8 @@ dds_create_topic_sertype (
  * @retval DDS_RETCODE_PRECONDITION_NOT_MET The selected remote definition has
  *         no complete type ID, its type is no longer known, or a type lookup
  *         request could not be sent.
+ * @retval DDS_RETCODE_UNSUPPORTED No topic can be created for the type of the
+ *         selected remote definition, as for @ref dds_create_topic_descriptor.
  * @see @ref entity_handle_errors, @ref dds_create_topic, @ref dds_create_topic_descriptor
  */
 DDS_EXPORT dds_entity_t
@@ -1199,8 +1201,12 @@ dds_find_topic_scoped (dds_find_scope_t scope, dds_entity_t participant, const c
  *         identifier is unknown in the domain, or a type request could not be issued.
  * @retval DDS_RETCODE_TIMEOUT The known type or a dependency is still unresolved.
  * @retval DDS_RETCODE_OUT_OF_RESOURCES Descriptor allocation failed.
- * @retval DDS_RETCODE_UNSUPPORTED The build lacks DDS_HAS_TYPELIB or the type
- *         uses a feature unsupported by the descriptor builder.
+ * @retval DDS_RETCODE_UNSUPPORTED The build lacks DDS_HAS_TYPELIB, the type
+ *         uses a feature unsupported by the descriptor builder, or it is a type
+ *         that @ref dds_create_topic refuses for any descriptor: one without a
+ *         finite default value, or of which a value needs too many external
+ *         objects or too much storage. The type remains in the type library,
+ *         where it can still match endpoints of other types.
  */
 DDS_EXPORT dds_return_t
 dds_create_topic_descriptor (dds_find_scope_t scope, dds_entity_t participant, const dds_typeinfo_t *type_info, dds_duration_t timeout, dds_topic_descriptor_t **descriptor);
@@ -1254,8 +1260,12 @@ dds_create_topic_descriptor (dds_find_scope_t scope, dds_entity_t participant, c
  *         identifier is unknown in the domain, or a type request could not be issued.
  * @retval DDS_RETCODE_TIMEOUT The known type or a dependency is still unresolved.
  * @retval DDS_RETCODE_OUT_OF_RESOURCES Descriptor allocation failed.
- * @retval DDS_RETCODE_UNSUPPORTED The build lacks DDS_HAS_TYPELIB or the type
- *         uses a feature unsupported by the descriptor builder.
+ * @retval DDS_RETCODE_UNSUPPORTED The build lacks DDS_HAS_TYPELIB, the type
+ *         uses a feature unsupported by the descriptor builder, or it is a type
+ *         that @ref dds_create_topic refuses for any descriptor: one without a
+ *         finite default value, or of which a value needs too many external
+ *         objects or too much storage. The type remains in the type library,
+ *         where it can still match endpoints of other types.
  */
 DDS_EXPORT dds_return_t
 dds_create_topic_descriptor_with_flags (dds_find_scope_t scope, dds_entity_t participant, const dds_typeinfo_t *type_info, dds_duration_t timeout, uint32_t flags, dds_topic_descriptor_t **descriptor);

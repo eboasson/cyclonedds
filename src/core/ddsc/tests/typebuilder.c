@@ -33,6 +33,7 @@
 #include "TypeBuilderTypesLegacy.h"
 #include "TypeBuilderLegacyArrays.h"
 #include "CdrStreamNestedArrays.h"
+#include "CdrStreamDataFree.h"
 #include "SerdataData.h"
 #include "CUnit/Test.h"
 #include "test_common.h"
@@ -2819,4 +2820,80 @@ CU_Test (ddsc_typebuilder, array_tc_nested)
   }
   dds_cdrstream_desc_fini (&wdesc, a);
   dds_cdrstream_desc_fini (&rdesc, a);
+}
+
+/* The type library accepts any valid type, also one for which no topic can
+   be created because descriptor initialization refuses the descriptor of it,
+   such as a type without a finite default value or one of which a value
+   needs too many external objects or too much storage. The type builder
+   refuses exactly those types, with the same error as creating a topic for
+   the descriptor that idlc generates. */
+CU_Test (ddsc_typebuilder, refuses_what_topic_refuses, .init = typebuilder_init, .fini = typebuilder_fini, .timeout = 60)
+{
+  static const struct { const dds_topic_descriptor_t *desc; dds_return_t ret; } tests[] = {
+    { &CdrStreamDataFree_RF_desc, DDS_RETCODE_UNSUPPORTED },
+    { &CdrStreamDataFree_RX_desc, DDS_RETCODE_UNSUPPORTED },
+    { &CdrStreamDataFree_RM_desc, DDS_RETCODE_UNSUPPORTED },
+    { &CdrStreamDataFree_RU_desc, DDS_RETCODE_UNSUPPORTED },
+    { &CdrStreamDataFree_RO_desc, DDS_RETCODE_OK },
+    { &CdrStreamDataFree_RV_desc, DDS_RETCODE_OK },
+    { &CdrStreamDataFree_TXP15_desc, DDS_RETCODE_OK },
+    { &CdrStreamDataFree_TXP16_desc, DDS_RETCODE_UNSUPPORTED },
+    { &CdrStreamDataFree_TBG11_desc, DDS_RETCODE_OK },
+    { &CdrStreamDataFree_TBG12_desc, DDS_RETCODE_UNSUPPORTED },
+    { &CdrStreamDataFree_TSG11_desc, DDS_RETCODE_OK },
+    { &CdrStreamDataFree_TSG12_desc, DDS_RETCODE_UNSUPPORTED }
+  };
+  struct ddsi_domaingv *gv = get_domaingv (g_participant);
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    const dds_topic_descriptor_t *idlc_desc = tests[i].desc;
+    tprintf ("%s\n", idlc_desc->m_typename);
+
+    /* descriptor initialization of what idlc generates */
+    struct dds_cdrstream_desc cdrdesc;
+    CU_ASSERT_EQ (dds_cdrstream_desc_from_topic_desc (&cdrdesc, idlc_desc), tests[i].ret);
+    if (tests[i].ret == DDS_RETCODE_OK)
+      dds_cdrstream_desc_fini (&cdrdesc, &dds_cdrstream_default_allocator);
+    char topic_name[100];
+    create_unique_topic_name ("ddsc_typebuilder_refuses", topic_name, sizeof (topic_name));
+    const dds_entity_t idlc_topic = dds_create_topic (g_participant, idlc_desc, topic_name, NULL, NULL);
+    if (tests[i].ret == DDS_RETCODE_OK)
+      CU_ASSERT_GT (idlc_topic, 0);
+    else
+      CU_ASSERT_EQ (idlc_topic, tests[i].ret);
+
+    /* the type library has the type, also if the topic was refused */
+    ddsi_typeinfo_t *type_info = ddsi_typeinfo_deser (idlc_desc->type_information.data, idlc_desc->type_information.sz);
+    ddsi_typemap_t *type_map = ddsi_typemap_deser (idlc_desc->type_mapping.data, idlc_desc->type_mapping.sz);
+    CU_ASSERT_NEQ_FATAL (type_info, NULL);
+    CU_ASSERT_NEQ_FATAL (type_map, NULL);
+    struct ddsi_type *type_m = NULL, *type_c = NULL;
+    CU_ASSERT_EQ_FATAL (ddsi_type_add (gv, &type_m, &type_c, type_info, type_map), DDS_RETCODE_OK);
+    CU_ASSERT_EQ (type_c->state, DDSI_TYPE_RESOLVED);
+
+    /* the type builder, with and without flags */
+    for (uint32_t flags = 0; flags <= DDS_TOPIC_DESCRIPTOR_LEGACY_FLAT_TYPEDEF_ARRAYS; flags += DDS_TOPIC_DESCRIPTOR_LEGACY_FLAT_TYPEDEF_ARRAYS)
+    {
+      dds_topic_descriptor_t *desc = NULL;
+      CU_ASSERT_EQ (dds_create_topic_descriptor_with_flags (DDS_FIND_SCOPE_LOCAL_DOMAIN, g_participant, (dds_typeinfo_t *) type_info, 0, flags, &desc), tests[i].ret);
+      CU_ASSERT_EQ (desc == NULL, tests[i].ret != DDS_RETCODE_OK);
+      if (desc == NULL)
+        continue;
+      create_unique_topic_name ("ddsc_typebuilder_refuses", topic_name, sizeof (topic_name));
+      const dds_entity_t topic = dds_create_topic (g_participant, desc, topic_name, NULL, NULL);
+      CU_ASSERT_GT (topic, 0);
+      dds_delete_topic_descriptor (desc);
+    }
+    dds_topic_descriptor_t direct = { 0 };
+    CU_ASSERT_EQ (ddsi_topic_descriptor_from_type (gv, &direct, type_c), tests[i].ret);
+    if (tests[i].ret == DDS_RETCODE_OK)
+      ddsi_topic_descriptor_fini (&direct);
+
+    ddsi_type_unref (gv, type_m);
+    ddsi_type_unref (gv, type_c);
+    ddsi_typemap_fini (type_map);
+    ddsrt_free (type_map);
+    ddsi_typeinfo_free (type_info);
+  }
 }

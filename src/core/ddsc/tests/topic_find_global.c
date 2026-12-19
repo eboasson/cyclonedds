@@ -12,6 +12,7 @@
 #include <limits.h>
 
 #include "dds/dds.h"
+#include "dds/ddsc/dds_public_dynamic_type.h"
 #include "dds/ddsrt/process.h"
 #include "dds/ddsrt/threads.h"
 #include "dds/ddsrt/environ.h"
@@ -400,4 +401,152 @@ CU_Test (ddsc_topic_find_global, same_name, .init = topic_find_global_init, .fin
 
   dds_free_typeinfo (typeinfo1);
   dds_free_typeinfo (typeinfo2);
+}
+
+/* Appendable struct "R" { int32 v; } in participant PP, followed by a member
+   that is a final struct with external pairs of the previous level nested
+   DEPTH levels deep, starting from an empty struct, if DEPTH > 0 */
+static dds_dynamic_type_t unsupported_type_r (dds_entity_t pp, int depth)
+{
+  dds_dynamic_type_t r = dds_dynamic_type_create (pp, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "R" });
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&r, DDS_DYNAMIC_TYPE_EXT_APPENDABLE), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&r, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_INT32, "v")), DDS_RETCODE_OK);
+  if (depth == 0)
+    return r;
+  dds_dynamic_type_t l = dds_dynamic_type_create (pp, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "X0" });
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&l, DDS_DYNAMIC_TYPE_EXT_FINAL), DDS_RETCODE_OK);
+  for (int k = 1; k <= depth; k++)
+  {
+    char name[20];
+    (void) snprintf (name, sizeof (name), "X%d", k);
+    dds_dynamic_type_t n = dds_dynamic_type_create (pp, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = name });
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&n, DDS_DYNAMIC_TYPE_EXT_FINAL), DDS_RETCODE_OK);
+    for (int i = 0; i < 2; i++)
+    {
+      CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&n, DDS_DYNAMIC_MEMBER (dds_dynamic_type_ref (&l), i ? "b" : "a")), DDS_RETCODE_OK);
+      CU_ASSERT_EQ_FATAL (dds_dynamic_member_set_external (&n, DDS_DYNAMIC_MEMBER_ID_AUTO, true), DDS_RETCODE_OK);
+    }
+    dds_dynamic_type_unref (&l);
+    l = n;
+  }
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&r, DDS_DYNAMIC_MEMBER (l, "m")), DDS_RETCODE_OK);
+  return r;
+}
+
+static void wait_for_matched (dds_entity_t entity, uint32_t status)
+{
+  CU_ASSERT_EQ_FATAL (dds_set_status_mask (entity, status), DDS_RETCODE_OK);
+  const dds_entity_t ws = dds_create_waitset (DDS_CYCLONEDDS_HANDLE);
+  CU_ASSERT_GT_FATAL (ws, 0);
+  CU_ASSERT_EQ_FATAL (dds_waitset_attach (ws, entity, 0), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_waitset_wait (ws, NULL, 0, DDS_SECS (10)), 1);
+  CU_ASSERT_EQ (dds_delete (ws), DDS_RETCODE_OK);
+}
+
+/* A remote type for which no topic can be created locally, because a value
+   needs too many external objects, is still a type: the type library
+   resolves it and it matches local endpoints of a type that can read it,
+   but finding the topic fails cleanly, as creating a descriptor for it does.
+   In the remote domain, which has the same limits, the writer has the
+   instructions of the type that it is assignable to, but the type
+   information of the large one, as a peer of another implementation could.
+   Its empty structs have nothing in the serialized form, and both types
+   have the same serialized form. */
+CU_Test (ddsc_topic_find_global, unsupported_type, .init = topic_find_global_init, .fini = topic_find_global_fini, .timeout = 60)
+{
+  const dds_entity_t participant_remote = dds_create_participant (DDS_DOMAINID2, NULL, NULL);
+  CU_ASSERT_GT_FATAL (participant_remote, 0);
+  struct ddsi_domaingv *gv_remote = get_domaingv (participant_remote);
+  struct ddsi_domaingv *gv = get_domaingv (g_participant1);
+
+  /* the large type, refused by the type builder */
+  dds_dynamic_type_t large = unsupported_type_r (participant_remote, 16);
+  dds_typeinfo_t *large_ti;
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_register (&large, &large_ti), DDS_RETCODE_OK);
+  const ddsi_typeid_t *large_id = ddsi_typeinfo_complete_typeid (large_ti);
+  dds_topic_descriptor_t *desc;
+  CU_ASSERT_EQ (dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, participant_remote, large_ti, 0, &desc), DDS_RETCODE_UNSUPPORTED);
+  unsigned char *large_tinfo, *large_tmap;
+  uint32_t large_tinfo_sz, large_tmap_sz;
+  {
+    struct ddsi_type *t = ddsi_type_lookup (gv_remote, large_id);
+    CU_ASSERT_NEQ_FATAL (t, NULL);
+    CU_ASSERT_EQ_FATAL (ddsi_type_get_typeinfo_ser (gv_remote, t, &large_tinfo, &large_tinfo_sz), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (ddsi_type_get_typemap_ser (gv_remote, t, &large_tmap, &large_tmap_sz), DDS_RETCODE_OK);
+  }
+
+  /* the small type, of which the descriptor has the instructions for the
+     writer */
+  dds_dynamic_type_t small_remote = unsupported_type_r (participant_remote, 0);
+  dds_typeinfo_t *small_ti;
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_register (&small_remote, &small_ti), DDS_RETCODE_OK);
+  dds_topic_descriptor_t *small_desc;
+  CU_ASSERT_EQ_FATAL (dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, participant_remote, small_ti, 0, &small_desc), DDS_RETCODE_OK);
+  const dds_topic_descriptor_t writer_desc = {
+    .m_size = small_desc->m_size, .m_align = small_desc->m_align, .m_flagset = small_desc->m_flagset,
+    .m_nkeys = small_desc->m_nkeys, .m_typename = small_desc->m_typename, .m_keys = small_desc->m_keys,
+    .m_nops = small_desc->m_nops, .m_ops = small_desc->m_ops, .m_meta = small_desc->m_meta,
+    .type_information = { .data = large_tinfo, .sz = large_tinfo_sz },
+    .type_mapping = { .data = large_tmap, .sz = large_tmap_sz },
+    .restrict_data_representation = small_desc->restrict_data_representation
+  };
+  char topic_name[MAX_NAME_SIZE];
+  create_unique_topic_name ("ddsc_topic_find_global_unsupported", topic_name, sizeof (topic_name));
+  const dds_entity_t topic_remote = dds_create_topic (participant_remote, &writer_desc, topic_name, NULL, NULL);
+  CU_ASSERT_GT_FATAL (topic_remote, 0);
+  {
+    dds_typeinfo_t *ti;
+    CU_ASSERT_EQ_FATAL (dds_get_typeinfo (topic_remote, &ti), DDS_RETCODE_OK);
+    CU_ASSERT (ddsi_typeid_compare (ddsi_typeinfo_complete_typeid (ti), large_id) == 0);
+    dds_free_typeinfo (ti);
+  }
+  dds_qos_t *qos = dds_create_qos ();
+  dds_qset_reliability (qos, DDS_RELIABILITY_RELIABLE, DDS_SECS (1));
+  const dds_entity_t writer = dds_create_writer (participant_remote, topic_remote, qos, NULL);
+  CU_ASSERT_GT_FATAL (writer, 0);
+  wait_for_remote_topic (topic_name);
+
+  /* finding the topic resolves the type, which the type builder refuses */
+  CU_ASSERT_EQ (dds_find_topic (DDS_FIND_SCOPE_GLOBAL, g_participant1, topic_name, NULL, DDS_SECS (10)), DDS_RETCODE_UNSUPPORTED);
+  CU_ASSERT_EQ (dds_find_topic (DDS_FIND_SCOPE_GLOBAL, g_participant1, topic_name, large_ti, DDS_SECS (10)), DDS_RETCODE_UNSUPPORTED);
+  {
+    struct ddsi_type *t = ddsi_type_lookup (gv, large_id);
+    CU_ASSERT_NEQ_FATAL (t, NULL);
+    CU_ASSERT (ddsi_type_resolved (gv, t, DDSI_TYPE_INCLUDE_DEPS));
+  }
+  CU_ASSERT_EQ (dds_create_topic_descriptor (DDS_FIND_SCOPE_GLOBAL, g_participant1, large_ti, DDS_SECS (10), &desc), DDS_RETCODE_UNSUPPORTED);
+
+  /* a reader of the small type matches the writer and reads its data */
+  dds_dynamic_type_t small = unsupported_type_r (g_participant1, 0);
+  dds_typeinfo_t *ti;
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_register (&small, &ti), DDS_RETCODE_OK);
+  dds_topic_descriptor_t *reader_desc;
+  CU_ASSERT_EQ_FATAL (dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, g_participant1, ti, 0, &reader_desc), DDS_RETCODE_OK);
+  const dds_entity_t topic = dds_create_topic (g_participant1, reader_desc, topic_name, NULL, NULL);
+  CU_ASSERT_GT_FATAL (topic, 0);
+  const dds_entity_t reader = dds_create_reader (g_participant1, topic, qos, NULL);
+  CU_ASSERT_GT_FATAL (reader, 0);
+  wait_for_matched (reader, DDS_SUBSCRIPTION_MATCHED_STATUS);
+  wait_for_matched (writer, DDS_PUBLICATION_MATCHED_STATUS);
+  const int32_t sample = 1234;
+  CU_ASSERT_EQ_FATAL (dds_write (writer, &sample), DDS_RETCODE_OK);
+  wait_for_matched (reader, DDS_DATA_AVAILABLE_STATUS);
+  void *raw = NULL;
+  dds_sample_info_t si;
+  CU_ASSERT_EQ_FATAL (dds_take (reader, &raw, &si, 1, 1), 1);
+  CU_ASSERT (si.valid_data);
+  CU_ASSERT_EQ (*(const int32_t *) raw, 1234);
+  CU_ASSERT_EQ (dds_return_loan (reader, &raw, 1), DDS_RETCODE_OK);
+
+  dds_delete_qos (qos);
+  dds_delete_topic_descriptor (reader_desc);
+  dds_free_typeinfo (ti);
+  dds_dynamic_type_unref (&small);
+  dds_delete_topic_descriptor (small_desc);
+  dds_free_typeinfo (small_ti);
+  dds_dynamic_type_unref (&small_remote);
+  ddsrt_free (large_tinfo);
+  ddsrt_free (large_tmap);
+  dds_free_typeinfo (large_ti);
+  dds_dynamic_type_unref (&large);
 }

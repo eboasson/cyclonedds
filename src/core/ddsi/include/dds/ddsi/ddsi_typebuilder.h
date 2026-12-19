@@ -40,6 +40,9 @@ DDS_EXPORT dds_return_t ddsi_topic_descriptor_from_type (struct ddsi_domaingv *g
  * @retval DDS_RETCODE_OK the descriptor is initialized
  * @retval DDS_RETCODE_BAD_PARAMETER unknown flags, or the type is not a resolved complete type
  * @retval DDS_RETCODE_UNSUPPORTED the type uses a feature the descriptor builder does not support
+ * @retval other the error with which @ref dds_cdrstream_desc_init refuses the descriptor,
+ *         as for a type without a finite default value or one of which a value needs
+ *         too much storage, so that creating a topic accepts every descriptor this builds
  * @retval DDS_RETCODE_OUT_OF_RESOURCES allocation failed
  */
 DDS_EXPORT dds_return_t ddsi_topic_descriptor_from_type_with_flags (struct ddsi_domaingv *gv, dds_topic_descriptor_t *desc, const struct ddsi_type *type, uint32_t flags);

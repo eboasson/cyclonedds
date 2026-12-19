@@ -1001,6 +1001,16 @@ Noteworthy bug fixes:
   hash is the same as with the descriptor of ``idlc``: the length in
   bytes and the UTF-16 code units in big-endian order, or the MD5 hash
   of them.
+* The type builder, and so ``dds_create_topic_descriptor``, refuses the
+  types that creating a topic refuses for any descriptor, with the same
+  error: types without a finite default value and types of which a value
+  needs too many external objects or too much storage. It made
+  descriptors that ``dds_create_topic`` then refused. The type library
+  still accepts such types, from a peer or from the Dynamic Type API, as
+  they are valid and other language bindings may support them: they can
+  match endpoints of other types that are assignable, and
+  ``dds_find_topic`` for a remote topic of such a type fails with
+  ``DDS_RETCODE_UNSUPPORTED``.
 * Descriptor initialization, and so creating a topic, refuses a type of
   which constructing the default value does not end, as for a struct with an
   external member of its own type that is not optional, or a union of which
