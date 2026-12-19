@@ -1302,12 +1302,26 @@ static bool xt_union_label_value (const struct xt_type *disc_type, int32_t label
   return label >= min && label <= max;
 }
 
+/* Whether LABEL is the value of a literal of enum DISC_TYPE. The literals of
+   a valid enum are in increasing order of value, see xt_valid_enum_values,
+   also with AllowUnsortedLiterals, which sorts those of a type object. One
+   that is not is not valid, and neither is a union with it as the
+   discriminator, whatever this returns. */
 static bool xt_union_label_in_enum (const struct xt_type *disc_type, int32_t label)
 {
   assert (ddsi_xt_has_definition (disc_type) && disc_type->_d == DDS_XTypes_TK_ENUM);
-  for (uint32_t n = 0; n < disc_type->_u.enum_type.literals.length; n++)
-    if (label == disc_type->_u.enum_type.literals.seq[n].value)
+  const struct xt_enum_literal *seq = disc_type->_u.enum_type.literals.seq;
+  uint32_t lo = 0, hi = disc_type->_u.enum_type.literals.length;
+  while (lo < hi)
+  {
+    const uint32_t mid = lo + (hi - lo) / 2;
+    if (seq[mid].value < label)
+      lo = mid + 1;
+    else if (seq[mid].value > label)
+      hi = mid;
+    else
       return true;
+  }
   return false;
 }
 
