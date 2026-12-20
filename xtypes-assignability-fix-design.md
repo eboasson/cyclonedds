@@ -882,6 +882,60 @@ Later: RES-9 (WP-R 9, after 8), TCE-2 (on WP-R's S6), REQUIRE_FULL_CONSUMPTION (
 - Results: core 3177/3177, check_generated_sources clean, cxx 620/620, cdds-py unchanged, 919 reproducers pass, idlc output identical for all 134 IDL files in cdds, cxx and cdds-py apart from the one test file using `L''`.
 - Not fixed, older than this work: deep member nesting still recurses in type validation (bounded at 100) and type-identifier generation (unbounded; both now bounded by `DDS_MAX_TYPE_NESTING_DEPTH`); validating nested types that arrive outer type first is quadratic in depth under the type library lock (since made linear: only what a new definition affects is revalidated).
 
+**Data-free values, nesting and storage limits (asked by the user 2026-12-18, decided 2026-12-19 and 2026-12-20, done 2026-12-20).** The user asked:
+- to skip data-free structs in the serializer;
+- for one generous depth limit across the type library;
+- to remove the quadratic validation of nested types.
+
+Then the user decided:
+- a flat limit of 200 on sample nesting;
+- a per-sample storage budget;
+- that writers refuse samples readers would drop;
+- that refusing received data in a representation the type does not allow stays;
+- that writers need not use exactly the readers' limits, as long as nothing runs out of memory or stack.
+
+Landed as `6fb4d3641..b2b396420` (29 commits) and cxx `f27f766..33039e9` on `xtypes-update` (9 commits):
+- The serializer skips data-free values, using flags computed once at descriptor initialization. Reading and writing a type that reuses an empty nested struct is no longer exponential.
+- One nesting limit for the type library, `DDS_MAX_TYPE_NESTING_DEPTH` = 100, covers inheritance, members and type-identifier generation; `DDS_MAX_INHERITANCE_DEPTH` is gone.
+  - Samples of recursive types nest at most `DDS_MAX_SAMPLE_NESTING_DEPTH` = 200 values, both on reading and on `dds_write` (BAD_PARAMETER).
+  - The deepest sample of a non-recursive type stays within 100.
+- Reading a sample may allocate at most 16 MiB + 64 × its serialized size.
+  - Default values, external objects (at most 65536) and the storage needed to construct a value (at most 4 GiB) are all counted.
+  - C writes refuse over-budget samples. Writers may accept what readers drop: the 4 GiB buffer limit and keys passed to writecdr. This is documented.
+  - `struct dds_cdrstream_desc_mid_table` grew, so cdds-py must be rebuilt against the new library.
+- Validating nested types that arrive outer type first is linear (n = 8000: 9.28 s → 0.05 s).
+  - Recursive types are found and left in constant time, and idlc decides XCDR2 for all types in one pass.
+  - Union labels are looked up by binary search (16 unions × 16000 cases: 2.7 s → 0.19 s).
+- Cyclone's threads get at least 1 MiB of stack, or 8 MiB with sanitizers.
+  - Reading at depth 200 needs about 650 KiB in Debug and 400 KiB in Release. That is more than the default stack of non-main threads on macOS and musl; documented.
+- Side fixes:
+  - a heap overflow on XCDR1 reserved parameter ids (older than this work);
+  - leaks in error paths of dynamic types and topic creation;
+  - idlc refusing arrays of the type that contains them;
+  - the type builder refusing what creating a topic refuses.
+- C++:
+  - Data nesting deeper than 200 is refused instead of asserting.
+  - Every member and case is streamed in a function of its own, so the stack per level no longer grows with width.
+  - Union cases and optional members are read in place.
+  - Allocations driven by lengths in the data are bounded. On the same input the old library reached 10 GiB; the new one stays under 90 MiB.
+  - Exceptions no longer escape the C callbacks.
+  - Samples nesting deeper than 16 are read again from their serialized form instead of copied.
+  - `dds::sub::Sample` and `dds::core::Value` really move (the user accepted this 2026-12-20).
+  - Left as documented (user 2026-12-20, the types are the application's own): destroying deep samples through a union takes about 1 KiB + 8 B per case per level without optimization.
+  - Also left: C++ accepts XCDR1 data for an XCDR2-only type, until the encoding checks move into the core (user 2026-12-20).
+- Cost, Release microbenchmarks on a loaded machine: write_sample +4–10%, getsize +9–16%, normalize about +3–5%; `dds_write` end to end shows no difference above the noise.
+- Results:
+  - core 3269/3269, check_generated_sources clean, every commit builds with WERROR;
+  - fuzz_type_graph 31 min and the RTPS fuzzer 10 min clean, all corpora and earlier reproducers replay clean;
+  - cxx 641/641;
+  - cdds-py 282 passed, 1 skipped, 1 xfailed, as before.
+- Not fixed, older than this work:
+  - In XCDR1, normalize and read take a nested appendable value as running to the end of the data, so later members get default values. This is unreachable through Cyclone's own writers and readers, which use XCDR2 for such types. It dates from `0e5019350` on this branch.
+  - idlc's C for a sequence of an empty struct does not compile.
+  - C++ writes XCDR2 appendable and mutable unions without the DHEADER or EMHEADER that C writes.
+  - C++ truncates the parameter header of an XCDR1 mutable member over 64 KiB.
+  - libidl and idlc are exponential on nested anonymous sequences.
+
 Every step carries its own tests and keeps the tree buildable. The intentionally inert commits are WP-C's plumbing commits 4 and 6 (idempotence and debug-assert tests), WP-EQ 1 (tested through a hook), WP-EQ 2 (the mode is plumbed through, but erases nothing yet) and WP-U 2 (its bits take effect in WP-EQ 3).
 
 ### 4. Consolidated compatibility table
