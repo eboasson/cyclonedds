@@ -907,6 +907,16 @@ static void peers_init (struct peers *p, const dds_topic_descriptor_t *td, dds_d
   CU_ASSERT_GT_FATAL (p->rd_remote, 0);
   dds_delete_qos (qos);
   sync_reader_writer (p->pp_sub, p->rd_remote, p->pp_pub, p->wr);
+  /* the writer matching the local reader satisfies sync_reader_writer, and
+     the writer does not send samples written before it matches the remote
+     reader to that reader */
+  dds_publication_matched_status_t pm;
+  const dds_time_t tend = dds_time () + DDS_SECS (10);
+  dds_return_t rc;
+  while ((rc = dds_get_publication_matched_status (p->wr, &pm)) == DDS_RETCODE_OK && pm.current_count < 2 && dds_time () < tend)
+    dds_sleepfor (DDS_MSECS (10));
+  CU_ASSERT_EQ_FATAL (rc, DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (pm.current_count, 2);
 }
 
 static void peers_fini (struct peers *p)
