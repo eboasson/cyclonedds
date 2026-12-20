@@ -192,6 +192,14 @@ struct dds_cdrstream_desc_mid_table {
   uint32_t has_keyholder_layouts : 1;    /* at least one struct needs a separate member traversal */
   uint32_t keyhash_order_unknown : 1;    /* legacy collection element lacks IDs needed to recover a peer key */
   uint32_t has_empty_key_external : 1;   /* a required external struct on a key path has no key leaves */
+  /* The serializer cannot encode the type in XCDR1 (see
+     dds_stream_supported_data_representations), e.g., because nothing
+     delimits an appendable struct in it: validating, writing and computing
+     the size of a sample or key in XCDR1 then fail. Like the other fields,
+     it is only set if op0 is, and for a descriptor that is not initialized,
+     such as one that idlc -f cdrstream-desc generates, the instructions are
+     looked at each time instead. */
+  uint32_t xcdr1_unsupported : 1;
   uint32_t *default_storage; /* per instruction: bytes that constructing default values allocates, or NULL if nothing does */
 };
 
@@ -462,7 +470,8 @@ dds_ostream_t dds_ostream_from_buffer (void *buffer, size_t size, enum dds_cdr_e
  * validated, which is an invalid discriminator with try-construct DISCARD,
  * therefore discards the sample, also inside such a value. Data of which
  * reading would allocate more storage than @ref DDS_STREAM_SAMPLE_STORAGE_BASE
- * allows are invalid.
+ * allows are invalid, and so are XCDR1 data for a type that the serializer
+ * cannot encode in XCDR1 (see @ref dds_stream_supported_data_representations).
  *
  * @param data          serialized sample or key CDR buffer, normalized in place
  * @param size          size of @p data in bytes
@@ -704,7 +713,9 @@ DDS_EXPORT const uint32_t * dds_stream_write_with_byte_order (dds_ostream_t *os,
  * Refuses a sample that nests deeper than @ref DDS_MAX_SAMPLE_NESTING_DEPTH,
  * or of which reading allocates more storage than the budget for a sample
  * of its serialized size (see @ref DDS_STREAM_SAMPLE_STORAGE_BASE), counting
- * both as @ref dds_stream_normalize does, which drops such a sample.
+ * both as @ref dds_stream_normalize does, which drops such a sample. Also
+ * refuses to write XCDR1 for a type that the serializer cannot encode in
+ * XCDR1 (see @ref dds_stream_supported_data_representations).
  *
  * @param os         output stream to append to
  * @param allocator  allocator used to grow the stream
@@ -722,7 +733,9 @@ DDS_EXPORT bool dds_stream_write_sample (dds_ostream_t *os, const struct dds_cdr
  * Refuses a sample that nests deeper than @ref DDS_MAX_SAMPLE_NESTING_DEPTH,
  * or of which reading allocates more storage than the budget for a sample
  * of its serialized size (see @ref DDS_STREAM_SAMPLE_STORAGE_BASE), counting
- * both as @ref dds_stream_normalize does, which drops such a sample.
+ * both as @ref dds_stream_normalize does, which drops such a sample. Also
+ * refuses to write XCDR1 for a type that the serializer cannot encode in
+ * XCDR1 (see @ref dds_stream_supported_data_representations).
  *
  * @param os         little-endian output stream to append to
  * @param allocator  allocator used to grow the stream
@@ -740,7 +753,9 @@ DDS_EXPORT bool dds_stream_write_sampleLE (dds_ostreamLE_t *os, const struct dds
  * Refuses a sample that nests deeper than @ref DDS_MAX_SAMPLE_NESTING_DEPTH,
  * or of which reading allocates more storage than the budget for a sample
  * of its serialized size (see @ref DDS_STREAM_SAMPLE_STORAGE_BASE), counting
- * both as @ref dds_stream_normalize does, which drops such a sample.
+ * both as @ref dds_stream_normalize does, which drops such a sample. Also
+ * refuses to write XCDR1 for a type that the serializer cannot encode in
+ * XCDR1 (see @ref dds_stream_supported_data_representations).
  *
  * @param os         big-endian output stream to append to
  * @param allocator  allocator used to grow the stream
@@ -816,7 +831,8 @@ size_t dds_stream_check_optimize (const struct dds_cdrstream_desc *desc, enum dd
  * like @ref dds_stream_write_sample, and for
  * DDS_CDR_KEY_SERIALIZATION_SAMPLE also one of which reading it as a
  * serialized key, as readers of a dispose or an unregister do, allocates
- * more storage than the budget for a key of its size.
+ * more storage than the budget for a key of its size, and in XCDR1 one of
+ * a type that the serializer cannot encode in XCDR1.
  *
  * @param os         output stream to append to
  * @param ser_kind   key serialization kind to produce
@@ -1002,8 +1018,9 @@ DDS_EXPORT size_t dds_stream_print_sample (dds_istream_t *is, const struct dds_c
  * @param xcdr_version  XCDR version to size for
  * @returns             serialized size in bytes, or SIZE_MAX on error, which
  *                      includes a sample that @ref dds_stream_write_sample
- *                      refuses because it nests too deep or exceeds the
- *                      storage budget
+ *                      refuses because it nests too deep, exceeds the
+ *                      storage budget or is of a type that cannot be in
+ *                      XCDR version @p xcdr_version
  */
 DDS_EXPORT size_t dds_stream_getsize_sample (const char *data, const struct dds_cdrstream_desc *desc, enum dds_cdr_enc_version xcdr_version)
   ddsrt_nonnull_all ddsrt_attribute_warn_unused_result;
@@ -1016,8 +1033,10 @@ DDS_EXPORT size_t dds_stream_getsize_sample (const char *data, const struct dds_
  * @param desc          CDR stream descriptor for the sample type
  * @param xcdr_version  XCDR version to size for
  * @returns             serialized key size in bytes, or SIZE_MAX on error,
- *                      which includes a key that nests too deep or exceeds
- *                      the storage budget, as for @ref dds_stream_write_key
+ *                      which includes a key that nests too deep, exceeds
+ *                      the storage budget or is of a type that cannot be in
+ *                      XCDR version @p xcdr_version, as for
+ *                      @ref dds_stream_write_key
  */
 DDS_EXPORT size_t dds_stream_getsize_key (const char *sample, const struct dds_cdrstream_desc *desc, enum dds_cdr_enc_version xcdr_version)
   ddsrt_nonnull_all ddsrt_attribute_warn_unused_result;

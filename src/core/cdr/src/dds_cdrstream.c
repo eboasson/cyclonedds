@@ -2444,6 +2444,32 @@ static void dds_stream_get_ops_info (const uint32_t *ops, struct dds_cdrstream_o
     ddsrt_ehh_free (info->visited);
 }
 
+/* Whether the serializer can encode the type of DESC in XCDR version
+   XCDR_VERSION. XCDR1 has no header that delimits an appendable type, so
+   that it cannot encode one where nothing else does, and in data that are
+   not in XCDR2 such a value runs to wherever the next bound is, which may
+   be the end of the data. Initializing a descriptor records it, so this
+   costs a comparison in XCDR2 and a couple of loads and branches in XCDR1,
+   except for a descriptor that is not initialized and so has no metadata. */
+ddsrt_nonnull_all ddsrt_attribute_noinline
+static bool ops_support_xcdr1 (const uint32_t *ops)
+{
+  struct dds_cdrstream_ops_info info;
+  dds_stream_get_ops_info (ops, &info);
+  return (info.supported_data_representations & XCDR1_REP) != 0;
+}
+
+ddsrt_nonnull_all
+static inline bool desc_supports_xcdr_version (const struct dds_cdrstream_desc *desc, enum dds_cdr_enc_version xcdr_version)
+{
+  if (xcdr_version != DDSI_RTPS_CDR_ENC_VERSION_1)
+    return true;
+  else if (desc->member_ids.op0 != NULL)
+    return !desc->member_ids.xcdr1_unsupported;
+  else
+    return ops_support_xcdr1 (desc->ops.ops);
+}
+
 #ifndef NDEBUG
 static bool dds_stream_mutable_member_counts_within_limit (const uint32_t *ops)
 {
@@ -3377,6 +3403,8 @@ bool dds_stream_write_sample (dds_ostream_t *os, const struct dds_cdrstream_allo
 bool dds_stream_write_sampleLE (dds_ostreamLE_t *os, const struct dds_cdrstream_allocator *allocator, const void *data, const struct dds_cdrstream_desc *desc)
 {
   STREAM_SIZE_CHECK_INIT (os->x);
+  if (!desc_supports_xcdr_version (desc, os->x.m_xcdr_version))
+    return false;
   const size_t opt_size = os->x.m_xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_1 ? desc->opt_size_xcdr1 : desc->opt_size_xcdr2;
   bool res;
   if (opt_size && desc->align && (os->x.m_index % desc->align) == 0) {
@@ -3397,6 +3425,8 @@ bool dds_stream_write_sampleLE (dds_ostreamLE_t *os, const struct dds_cdrstream_
 bool dds_stream_write_sampleBE (dds_ostreamBE_t *os, const struct dds_cdrstream_allocator *allocator, const void *data, const struct dds_cdrstream_desc *desc)
 {
   STREAM_SIZE_CHECK_INIT (os->x);
+  if (!desc_supports_xcdr_version (desc, os->x.m_xcdr_version))
+    return false;
   const bool res = dds_stream_write_sample_restrictBE (os, allocator, data, desc);
   STREAM_SIZE_CHECK (os->x);
   return res;
@@ -3415,6 +3445,8 @@ bool dds_stream_write_sample (dds_ostream_t *os, const struct dds_cdrstream_allo
 bool dds_stream_write_sampleLE (dds_ostreamLE_t *os, const struct dds_cdrstream_allocator *allocator, const void *data, const struct dds_cdrstream_desc *desc)
 {
   STREAM_SIZE_CHECK_INIT (os->x);
+  if (!desc_supports_xcdr_version (desc, os->x.m_xcdr_version))
+    return false;
   const bool res = dds_stream_write_sample_restrictLE (os, allocator, data, desc);
   STREAM_SIZE_CHECK (os->x);
   return res;
@@ -3423,6 +3455,8 @@ bool dds_stream_write_sampleLE (dds_ostreamLE_t *os, const struct dds_cdrstream_
 bool dds_stream_write_sampleBE (dds_ostreamBE_t *os, const struct dds_cdrstream_allocator *allocator, const void *data, const struct dds_cdrstream_desc *desc)
 {
   STREAM_SIZE_CHECK_INIT (os->x);
+  if (!desc_supports_xcdr_version (desc, os->x.m_xcdr_version))
+    return false;
   const size_t opt_size = os->x.m_xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_1 ? desc->opt_size_xcdr1 : desc->opt_size_xcdr2;
   bool res;
   if (opt_size && desc->align && (os->x.m_index % desc->align) == 0) {
@@ -4292,6 +4326,8 @@ static size_t dds_stream_getsize_sample_impl (const char *data, const uint32_t *
 
 size_t dds_stream_getsize_sample (const char *data, const struct dds_cdrstream_desc *desc, enum dds_cdr_enc_version xcdr_version)
 {
+  if (!desc_supports_xcdr_version (desc, xcdr_version))
+    return SIZE_MAX;
   return dds_stream_getsize_sample_impl (data, desc->ops.ops, xcdr_version);
 }
 
@@ -4395,6 +4431,8 @@ size_t dds_stream_getsize_key (const char *sample, const struct dds_cdrstream_de
     fini_standalone_keys (&tmp, &dds_cdrstream_default_allocator);
     return ret;
   }
+  if (!desc_supports_xcdr_version (desc, xcdr_version))
+    return SIZE_MAX;
   struct getsize_state st = {
     .pos = 0,
     .align_off = 0,
@@ -8776,6 +8814,11 @@ enum dds_stream_normalize_result dds_stream_normalize_with_flags (void *data, ui
   }
   if (size > CDR_SIZE_MAX)
     return normalize_error ();
+  /* Validating such data would take an appendable value that nothing
+     delimits as running to the next bound, and then default the members
+     that follow it */
+  if (!desc_supports_xcdr_version (desc, xcdr_version))
+    return normalize_error ();
 
   const enum cdr_data_kind cdr_kind = just_key ? CDR_KIND_KEY : CDR_KIND_DATA;
   const struct construct_ctx ctx = construct_ctx_initial (cdr_kind, desc->ops.ops);
@@ -9643,6 +9686,8 @@ static void dds_stream_skip_data (dds_istream_t *is, const uint32_t *ops, enum c
 
 void dds_stream_read_sample (dds_istream_t *is, void *data, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc *desc)
 {
+  /* Validating refuses data in a version that the type cannot be in */
+  assert (desc_supports_xcdr_version (desc, is->m_xcdr_version));
   size_t opt_size = is->m_xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_1 ? desc->opt_size_xcdr1 : desc->opt_size_xcdr2;
   if (opt_size)
   {
@@ -9762,6 +9807,7 @@ bool dds_stream_read_key (dds_istream_t *is, char *sample, const struct dds_cdrs
     fini_standalone_keys (&tmp, allocator);
     return ret;
   }
+  assert (desc_supports_xcdr_version (desc, is->m_xcdr_version));
   if ((desc->flagset & DDS_TOPIC_KEY_USE_REGULAR) || desc->member_ids.has_empty_key_external)
   {
     /* For key fields that need key-mode traversal, use the regular read
@@ -11962,6 +12008,7 @@ static dds_return_t prepare_desc_metadata (struct dds_cdrstream_desc *desc, cons
     }
   }
 
+  desc->member_ids.xcdr1_unsupported = !(ops_info->supported_data_representations & XCDR1_REP);
   struct keyholder_builder builder = { .table = &desc->member_ids, .allocator = allocator, .ret = DDS_RETCODE_OK };
   desc->flagset = dds_stream_descriptor_flags_impl (desc, flagset, NULL, NULL, ops_info, &builder);
   return builder.ret;

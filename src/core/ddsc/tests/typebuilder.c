@@ -771,6 +771,10 @@ CU_Test(ddsc_typebuilder, derived_keys_flattened, .init = typebuilder_derived_ke
     const uint32_t versions[] = { DDSI_RTPS_CDR_ENC_VERSION_1, DDSI_RTPS_CDR_ENC_VERSION_2 };
     for (size_t v = 0; v < sizeof (versions) / sizeof (versions[0]); v++)
     {
+      /* XCDR1 cannot encode a type with an appendable struct that is a
+         member of another struct, and so there are no XCDR1 data for it */
+      if (!(dds_stream_supported_data_representations (tests[i].flat->m_ops) & (versions[v] == DDSI_RTPS_CDR_ENC_VERSION_1 ? DDS_DATA_REPRESENTATION_FLAG_XCDR1 : DDS_DATA_REPRESENTATION_FLAG_XCDR2)))
+        continue;
       struct dds_cdrstream_desc flat_desc;
       CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&flat_desc, tests[i].flat), DDS_RETCODE_OK);
       dds_ostream_t data;

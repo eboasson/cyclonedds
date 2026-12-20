@@ -44,6 +44,7 @@
 #include "CdrStreamParamHeader.h"
 #include "CdrStreamSerDes.h"
 #include "CdrStreamXcdr1Opt.h"
+#include "CdrStreamXcdr1Delimit.h"
 #include "CdrStreamTryconstruct.h"
 #include "CdrStreamSignedUnion.h"
 #include "CdrStreamUnionCase.h"
@@ -2180,7 +2181,9 @@ CU_Test (ddsc_cdrstream, skip_default)
     { D(t2_pub), D(t2_sub), init_sub2, check_t2, "appendable top-level, mutable member", true },
     { D(t3_pub), D(t3_sub), init_sub3, check_t3, "mutable top-level, nested mutable member", true },
     { D(t4_pub), D(t4_sub), init_sub4, check_t4, "mutable top-level, nested appendable member", false },
-    { D(t5_pub), D(t5_sub), init_sub5, check_t5, "top-level equal, mutable member different", true }
+    /* t5_sub has an appendable struct in a member of an appendable struct,
+       which XCDR1 does not delimit */
+    { D(t5_pub), D(t5_sub), init_sub5, check_t5, "top-level equal, mutable member different", false }
   };
 
   for (uint32_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
@@ -2444,6 +2447,10 @@ CU_Test(ddsc_cdrstream, derived_key_size)
 
     const uint32_t versions[] = { XCDR1, XCDR2 };
     for (size_t v = 0; v < sizeof (versions) / sizeof (versions[0]); v++) {
+      /* XCDR1 does not delimit an appendable struct that is a member of a
+         final one, as in dk_t5 and dk_f5 */
+      if (!(dds_stream_supported_data_representations (desc[1].ops.ops) & (versions[v] == XCDR1 ? DDS_DATA_REPRESENTATION_FLAG_XCDR1 : DDS_DATA_REPRESENTATION_FLAG_XCDR2)))
+        continue;
       dds_ostream_t data, key[2], reser;
       dds_ostreamBE_t hash[2];
       dds_istream_t is;
@@ -7101,8 +7108,8 @@ static void check_appendable_inherited_key_tail (const dds_topic_descriptor_t *t
   for (enum dds_cdr_enc_version version = XCDR1; version <= XCDR2; version++)
   {
     /* A final wrapper with an id and one trailing appendable value. Its base
-       members and derived member share a single delimiter in XCDR2. In
-       XCDR1 the end of the wrapper bounds that entire value. */
+       members and derived member share a single delimiter in XCDR2. XCDR1
+       does not delimit it, and so XCDR1 data are invalid. */
     for (uint32_t count = 0; count <= 4; count++)
     {
       uint32_t data[6] = { 73 };
@@ -7112,7 +7119,7 @@ static void check_appendable_inherited_key_tail (const dds_topic_descriptor_t *t
       for (uint32_t i = 1; i <= count; i++)
         data[pos++] = i;
       const uint32_t size = pos * sizeof (uint32_t);
-      const bool valid = count >= (selected ? 3u : 1u);
+      const bool valid = version == XCDR2 && count >= (selected ? 3u : 1u);
       uint32_t actual;
       tprintf ("appendable %s XCDR%d count=%"PRIu32"\n", td->m_typename, version == XCDR1 ? 1 : 2, count);
       CU_ASSERT_EQ_FATAL (dds_stream_normalize (data, size, false, version, &desc, false, &actual),
@@ -7151,7 +7158,7 @@ static void check_appendable_inherited_key_tail (const dds_topic_descriptor_t *t
       }
       CU_ASSERT_EQ_FATAL (dds_stream_normalize_with_flags (data, size, false, version, &desc, false,
         DDS_STREAM_NORMALIZE_FLAG_PREVENT_TYPE_WIDENING, &actual),
-        count == 4 ? DDS_STREAM_NORMALIZE_SUCCESS : DDS_STREAM_NORMALIZE_ERROR);
+        (version == XCDR2 && count == 4) ? DDS_STREAM_NORMALIZE_SUCCESS : DDS_STREAM_NORMALIZE_ERROR);
     }
   }
   dds_cdrstream_desc_fini (&desc, alloc);
@@ -7315,6 +7322,8 @@ CU_Test (ddsc_cdrstream, check_appendable_prevent_type_widening_normalize)
   // rejects a missing optional member, because a writer of that type would
   // have sent it, if only as absent. A must-understand member is not required
   // by itself: it concerns members of the writer that the reader lacks.
+  // XCDR1 does not delimit the appendable member of ordinary_mu and
+  // ordinary_optional_mu, and so XCDR1 data for them are invalid.
   const struct {
     const char *name;
     const dds_topic_descriptor_t *desc;
@@ -7333,13 +7342,13 @@ CU_Test (ddsc_cdrstream, check_appendable_prevent_type_widening_normalize)
     { "xcdr2-wide-complete", D(wide), XCDR2, true, true, true, CDR(DHDR(32,1, 32,2)) },
     { "xcdr2-optional-missing", D(a2), XCDR2, true, true, false, CDR(DHDR(32,1)) },
     { "xcdr2-optional-absent", D(a2), XCDR2, true, true, true, CDR(DHDR(32,1, 8,0)) },
-    { "nested-mu-missing", D(ordinary_mu), XCDR1, true, false, false, CDR(32,7, 32,1) },
+    { "nested-mu-missing", D(ordinary_mu), XCDR1, false, false, false, CDR(32,7, 32,1) },
     { "nested-mu-missing", D(ordinary_mu), XCDR2, true, false, false, CDR(32,7, DHDR(32,1)) },
-    { "nested-mu-present", D(ordinary_mu), XCDR1, true, true, true, CDR(32,7, 32,1, 32,2) },
+    { "nested-mu-present", D(ordinary_mu), XCDR1, false, false, false, CDR(32,7, 32,1, 32,2) },
     { "nested-mu-present", D(ordinary_mu), XCDR2, true, true, true, CDR(32,7, DHDR(32,1, 32,2)) },
-    { "nested-optional-mu-missing", D(ordinary_optional_mu), XCDR1, true, true, false, CDR(32,7, 32,1) },
+    { "nested-optional-mu-missing", D(ordinary_optional_mu), XCDR1, false, false, false, CDR(32,7, 32,1) },
     { "nested-optional-mu-missing", D(ordinary_optional_mu), XCDR2, true, true, false, CDR(32,7, DHDR(32,1)) },
-    { "nested-optional-mu-absent", D(ordinary_optional_mu), XCDR1, true, true, true, CDR(32,7, 32,1, PHDR(1,0)) },
+    { "nested-optional-mu-absent", D(ordinary_optional_mu), XCDR1, false, false, false, CDR(32,7, 32,1, PHDR(1,0)) },
     { "nested-optional-mu-absent", D(ordinary_optional_mu), XCDR2, true, true, true, CDR(32,7, DHDR(32,1, 8,0)) }
   };
 
@@ -8142,6 +8151,11 @@ static void keyleaf_run (const dds_topic_descriptor_t *wtd, const dds_topic_desc
   static const enum dds_cdr_enc_version versions[] = { XCDR1, XCDR2 };
   for (size_t v = 0; v < sizeof (versions) / sizeof (versions[0]); v++)
   {
+    /* Skip XCDR1 for a type that XCDR1 cannot encode, such as one with an
+       appendable struct that is a member of a final struct */
+    const uint32_t flag = (versions[v] == XCDR1) ? DDS_DATA_REPRESENTATION_FLAG_XCDR1 : DDS_DATA_REPRESENTATION_FLAG_XCDR2;
+    if (!(dds_stream_supported_data_representations (wtd->m_ops) & dds_stream_supported_data_representations (rtd->m_ops) & flag))
+      continue;
     for (int big_endian = 0; big_endian <= 1; big_endian++)
     {
       tprintf ("%s case %d xcdr%d big_endian %d\n", rtd->m_typename, bad, versions[v] == XCDR1 ? 1 : 2, big_endian);
@@ -10334,11 +10348,10 @@ CU_Test (ddsc_cdrstream, appendable_union_omitted_case_normalize)
     // but not with a partial case
     { D(RdKey), XCDR2, false, CDR(DHDR(DHDR(8,3, 8,0))) },
     { D(RdKey), XCDR2, false, CDR(DHDR(DHDR(8,3, PAD3, 16,0))) },
-    // RdKey supports XCDR2 only. Without a DHEADER, a nested appendable value
-    // in XCDR1 data extends to the end of the data, and that end bounds the
-    // omitted case as well.
-    { D(RdKey), XCDR1, true, CDR(8,3) },
-    { D(RdKey), XCDR1, true, CDR(8,3, PAD3, 32,7) },
+    // RdKey supports XCDR2 only, as XCDR1 has no DHEADER that delimits the
+    // nested appendable union, and so XCDR1 data for it are invalid
+    { D(RdKey), XCDR1, false, CDR(8,3) },
+    { D(RdKey), XCDR1, false, CDR(8,3, PAD3, 32,7) },
     // A final union never omits a selected case, also not at the end of a
     // DHEADER of an appendable struct
     { D(FinalTop), XCDR2, false, CDR(8,3) },
@@ -11726,3 +11739,218 @@ CU_Test (ddsc_cdrstream, sequence_of_typedef_array_of_sequences)
   }
   dds_cdrstream_desc_fini (&desc, a);
 }
+
+/* Writes SAMPLE of the type of DESC in XCDR version VERSION, validates the
+   result, reads it into OUT and checks that writing that gives the same
+   bytes; also for the key if the type has one */
+static void xcdr1_delimit_roundtrip (const struct dds_cdrstream_desc *desc, enum dds_cdr_enc_version version, const void *sample, void *out)
+{
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  dds_ostream_t os, os1;
+  dds_ostream_init (&os, a, 0, version);
+  CU_ASSERT_FATAL (dds_stream_write_sample (&os, a, sample, desc));
+  CU_ASSERT_EQ (dds_stream_getsize_sample (sample, desc, version), os.m_index);
+  uint32_t actual;
+  CU_ASSERT_EQ_FATAL (dds_stream_normalize (os.m_buffer, os.m_index, false, version, desc, false, &actual), DDS_STREAM_NORMALIZE_SUCCESS);
+  CU_ASSERT_EQ (actual, os.m_index);
+  dds_istream_t is;
+  dds_istream_init_well_formed (&is, os.m_index, os.m_buffer, version);
+  dds_stream_read_sample (&is, out, a, desc);
+  CU_ASSERT_EQ (is.m_index, os.m_index);
+  dds_ostream_init (&os1, a, 0, version);
+  CU_ASSERT_FATAL (dds_stream_write_sample (&os1, a, out, desc));
+  CU_ASSERT_MEMEQ (os1.m_buffer, os1.m_index, os.m_buffer, os.m_index);
+  dds_ostream_fini (&os1, a);
+  dds_ostream_fini (&os, a);
+  if (desc->keys.nkeys > 0)
+  {
+    dds_ostream_init (&os, a, 0, version);
+    CU_ASSERT_FATAL (dds_stream_write_key (&os, DDS_CDR_KEY_SERIALIZATION_SAMPLE, a, sample, desc));
+    CU_ASSERT_EQ (dds_stream_getsize_key (sample, desc, version), os.m_index);
+    CU_ASSERT_EQ (dds_stream_normalize (os.m_buffer, os.m_index, false, version, desc, true, &actual), DDS_STREAM_NORMALIZE_SUCCESS);
+    dds_ostream_fini (&os, a);
+  }
+}
+
+/* Writes SAMPLE of the type of DESC, which the serializer cannot encode in
+   XCDR1, and checks that writing it and its key in XCDR1, and computing
+   their sizes, fail, and that validating XCDR1 data for it fails, using the
+   XCDR1 that a writer that does not check gives. If FINAL_KEY, the key is
+   only the int32 k of a final struct, and validating a key of it in XCDR1
+   fails as well. */
+static void xcdr1_delimit_refused (const struct dds_cdrstream_desc *desc, const void *sample, bool final_key)
+{
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  dds_ostream_t os;
+  dds_ostream_init (&os, a, 0, XCDR1);
+  CU_ASSERT (!dds_stream_write_sample (&os, a, sample, desc));
+  dds_ostream_fini (&os, a);
+  CU_ASSERT_EQ (dds_stream_getsize_sample (sample, desc, XCDR1), SIZE_MAX);
+  dds_ostream_init (&os, a, 0, XCDR1);
+  CU_ASSERT_FATAL (dds_stream_write_with_byte_order (&os, a, &desc->member_ids, sample, desc->ops.ops, DDSRT_BOSEL_NATIVE) != NULL);
+  uint32_t actual;
+  CU_ASSERT_EQ (dds_stream_normalize (os.m_buffer, os.m_index, false, XCDR1, desc, false, &actual), DDS_STREAM_NORMALIZE_ERROR);
+  dds_ostream_fini (&os, a);
+  if (desc->keys.nkeys > 0)
+  {
+    dds_ostream_init (&os, a, 0, XCDR1);
+    CU_ASSERT (!dds_stream_write_key (&os, DDS_CDR_KEY_SERIALIZATION_SAMPLE, a, sample, desc));
+    dds_ostream_fini (&os, a);
+    CU_ASSERT_EQ (dds_stream_getsize_key (sample, desc, XCDR1), SIZE_MAX);
+    /* the key hash is the same in either representation */
+    dds_ostreamBE_t osbe;
+    dds_ostreamBE_init (&osbe, a, 0, XCDR1);
+    CU_ASSERT (dds_stream_write_keyBE (&osbe, DDS_CDR_KEY_SERIALIZATION_KEYHASH, a, sample, desc));
+    dds_ostreamBE_fini (&osbe, a);
+  }
+  if (final_key)
+  {
+    int32_t key = *(const int32_t *) sample;
+    CU_ASSERT_EQ (dds_stream_normalize (&key, sizeof (key), false, XCDR1, desc, true, &actual), DDS_STREAM_NORMALIZE_ERROR);
+  }
+}
+
+/* A descriptor without metadata, as idlc -f cdrstream-desc generates, has
+   no record of whether the type can be in XCDR1, and then its instructions
+   decide */
+static void xcdr1_delimit_refused_without_metadata (const struct dds_cdrstream_desc *desc, const void *sample)
+{
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  struct dds_cdrstream_desc bare = *desc;
+  bare.member_ids = (struct dds_cdrstream_desc_mid_table) { .op0 = NULL };
+  dds_ostream_t os;
+  dds_ostream_init (&os, a, 0, XCDR1);
+  CU_ASSERT (!dds_stream_write_sample (&os, a, sample, &bare));
+  dds_ostream_fini (&os, a);
+  CU_ASSERT_EQ (dds_stream_getsize_sample (sample, &bare, XCDR1), SIZE_MAX);
+  dds_ostream_init (&os, a, 0, XCDR1);
+  CU_ASSERT_FATAL (dds_stream_write_with_byte_order (&os, a, &desc->member_ids, sample, desc->ops.ops, DDSRT_BOSEL_NATIVE) != NULL);
+  uint32_t actual;
+  CU_ASSERT_EQ (dds_stream_normalize (os.m_buffer, os.m_index, false, XCDR1, &bare, false, &actual), DDS_STREAM_NORMALIZE_ERROR);
+  dds_ostream_fini (&os, a);
+}
+
+/* XCDR1 has no header that delimits an appendable struct or union, and so
+   the serializer cannot encode a type in XCDR1 if nothing else delimits
+   each appendable value in it (see dds_stream_supported_data_representations).
+   Validating XCDR1 data for such a type took an appendable value as running
+   to the next bound, which can be the end of the data, so that the members
+   after it got their default values. That data cannot come from a writer
+   that follows the type, and now validating refuses it, as writing a sample
+   or a key and computing its size in XCDR1 do. Types in which something
+   delimits every appendable value are unaffected, in XCDR1 and in XCDR2. */
+#define D(n) (&CdrStreamXcdr1Delimit_ ## n ## _desc)
+CU_Test (ddsc_cdrstream, xcdr1_undelimited_appendable)
+{
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  static const struct {
+    const dds_topic_descriptor_t *td;
+    bool xcdr1; /* whether the serializer can encode it in XCDR1 */
+    bool final_key; /* see xcdr1_delimit_refused */
+  } tests[] = {
+    { D(Member), false, true },
+    { D(Tail), false, true },
+    { D(Seq), false, true },
+    { D(Arr), false, true },
+    { D(InCase), false, true },
+    { D(InUnion), false, true },
+    { D(InAppendable), false, false },
+    { D(MutableSeq), false, false },
+    { D(OptionalSeq), false, true },
+    { D(Top), true, false },
+    { D(InMutable), true, false },
+    { D(Optional), true, false },
+    { D(Derived), true, false },
+    { D(MutableUnion), true, false }
+  };
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    tprintf ("%s\n", tests[i].td->m_typename);
+    const uint32_t supported = dds_stream_supported_data_representations (tests[i].td->m_ops);
+    CU_ASSERT_EQ ((supported & DDS_DATA_REPRESENTATION_FLAG_XCDR1) != 0, tests[i].xcdr1);
+    CU_ASSERT_NEQ (supported & DDS_DATA_REPRESENTATION_FLAG_XCDR2, 0);
+    struct dds_cdrstream_desc desc;
+    CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, tests[i].td), DDS_RETCODE_OK);
+    CU_ASSERT_EQ ((bool) desc.member_ids.xcdr1_unsupported, !tests[i].xcdr1);
+    /* the default value suffices for all these types */
+    void *sample = ddsrt_calloc (1, desc.size);
+    void *out = ddsrt_calloc (1, desc.size);
+    xcdr1_delimit_roundtrip (&desc, XCDR2, sample, out);
+    dds_stream_free_sample (out, a, desc.ops.ops);
+    memset (out, 0, desc.size);
+    if (tests[i].xcdr1)
+    {
+      xcdr1_delimit_roundtrip (&desc, XCDR1, sample, out);
+      dds_stream_free_sample (out, a, desc.ops.ops);
+    }
+    else
+    {
+      xcdr1_delimit_refused (&desc, sample, tests[i].final_key);
+      xcdr1_delimit_refused_without_metadata (&desc, sample);
+    }
+    ddsrt_free (out);
+    ddsrt_free (sample);
+    dds_cdrstream_desc_fini (&desc, a);
+  }
+
+  /* A member after an appendable member, which XCDR1 does not delimit in
+     Member, got its default value; XCDR1 delimits it in InMutable, Optional
+     and Derived */
+  {
+    const CdrStreamXcdr1Delimit_Member s = { .k = 1, .a = { .a1 = 2, .a2 = 3 }, .after = 4 };
+    struct dds_cdrstream_desc desc;
+    CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, D(Member)), DDS_RETCODE_OK);
+    CdrStreamXcdr1Delimit_Member r;
+    memset (&r, 0, sizeof (r));
+    xcdr1_delimit_roundtrip (&desc, XCDR2, &s, &r);
+    CU_ASSERT_EQ (r.after, 4);
+    xcdr1_delimit_refused (&desc, &s, true);
+    dds_cdrstream_desc_fini (&desc, a);
+  }
+  {
+    const CdrStreamXcdr1Delimit_InMutable s = { .k = 1, .a = { .a1 = 2, .a2 = 3 }, .after = 4 };
+    struct dds_cdrstream_desc desc;
+    CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, D(InMutable)), DDS_RETCODE_OK);
+    for (enum dds_cdr_enc_version v = XCDR1; v <= XCDR2; v++)
+    {
+      CdrStreamXcdr1Delimit_InMutable r;
+      memset (&r, 0, sizeof (r));
+      xcdr1_delimit_roundtrip (&desc, v, &s, &r);
+      CU_ASSERT_EQ (r.a.a2, 3);
+      CU_ASSERT_EQ (r.after, 4);
+    }
+    dds_cdrstream_desc_fini (&desc, a);
+  }
+  {
+    CdrStreamXcdr1Delimit_A av = { .a1 = 2, .a2 = 3 };
+    const CdrStreamXcdr1Delimit_Optional s = { .k = 1, .a = &av, .after = 4 };
+    struct dds_cdrstream_desc desc;
+    CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, D(Optional)), DDS_RETCODE_OK);
+    for (enum dds_cdr_enc_version v = XCDR1; v <= XCDR2; v++)
+    {
+      CdrStreamXcdr1Delimit_Optional r;
+      memset (&r, 0, sizeof (r));
+      xcdr1_delimit_roundtrip (&desc, v, &s, &r);
+      CU_ASSERT_FATAL (r.a != NULL);
+      CU_ASSERT_EQ (r.a->a2, 3);
+      CU_ASSERT_EQ (r.after, 4);
+      dds_stream_free_sample (&r, a, desc.ops.ops);
+    }
+    dds_cdrstream_desc_fini (&desc, a);
+  }
+  {
+    const CdrStreamXcdr1Delimit_Derived s = { .parent = { .a1 = 2, .a2 = 3 }, .after = 4 };
+    struct dds_cdrstream_desc desc;
+    CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, D(Derived)), DDS_RETCODE_OK);
+    for (enum dds_cdr_enc_version v = XCDR1; v <= XCDR2; v++)
+    {
+      CdrStreamXcdr1Delimit_Derived r;
+      memset (&r, 0, sizeof (r));
+      xcdr1_delimit_roundtrip (&desc, v, &s, &r);
+      CU_ASSERT_EQ (r.parent.a2, 3);
+      CU_ASSERT_EQ (r.after, 4);
+    }
+    dds_cdrstream_desc_fini (&desc, a);
+  }
+}
+#undef D

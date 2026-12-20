@@ -1161,4 +1161,104 @@ CU_Test (ddsc_data_representation, undelimited_appendable_xcdr1, .init = data_re
     dds_dynamic_type_unref (&t);
   }
 }
+
+/* Waits for the incompatible QoS status STATUS of ENTITY and checks that
+   the data representation caused it */
+static void wait_incompatible_data_representation (dds_entity_t pp, dds_entity_t entity, uint32_t status)
+{
+  CU_ASSERT_EQ_FATAL (dds_set_status_mask (entity, status), DDS_RETCODE_OK);
+  const dds_entity_t ws = dds_create_waitset (pp);
+  CU_ASSERT_GT_FATAL (ws, 0);
+  CU_ASSERT_EQ_FATAL (dds_waitset_attach (ws, entity, entity), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_waitset_wait (ws, NULL, 0, DDS_SECS (10)), 1);
+  dds_qos_policy_id_t policy;
+  if (status == DDS_REQUESTED_INCOMPATIBLE_QOS_STATUS)
+  {
+    dds_requested_incompatible_qos_status_t st;
+    CU_ASSERT_EQ_FATAL (dds_get_requested_incompatible_qos_status (entity, &st), DDS_RETCODE_OK);
+    policy = st.last_policy_id;
+  }
+  else
+  {
+    dds_offered_incompatible_qos_status_t st;
+    CU_ASSERT_EQ_FATAL (dds_get_offered_incompatible_qos_status (entity, &st), DDS_RETCODE_OK);
+    policy = st.last_policy_id;
+  }
+  CU_ASSERT_EQ (policy, DDS_DATA_REPRESENTATION_QOS_POLICY_ID);
+  dds_delete (ws);
+}
+
+/* A remote reader or writer that requests or offers only XCDR1 for a type
+   that does not allow XCDR1, as Member, does not match, and one that also
+   requests XCDR2 matches and gets XCDR2. The remote side uses a sertype that
+   claims to allow XCDR1 to make such endpoints; writing XCDR1 with it fails,
+   as the serializer cannot encode the type in XCDR1. */
+CU_Test (ddsc_data_representation, undelimited_appendable_xcdr1_matching, .init = data_representation_init, .fini = data_representation_fini)
+{
+  char topicname[100];
+  create_unique_topic_name ("ddsc_data_representation", topicname, sizeof topicname);
+  const dds_entity_t tp1 = dds_create_topic (dp1, &XD (Member), topicname, NULL, NULL);
+  CU_ASSERT_GT_FATAL (tp1, 0);
+
+  struct dds_entity *pp;
+  CU_ASSERT_EQ_FATAL (dds_entity_pin (dp2, &pp), DDS_RETCODE_OK);
+  struct dds_sertype_default *st = ddsrt_malloc (sizeof (*st));
+  CU_ASSERT_EQ_FATAL (dds_sertype_default_init (pp->m_domain, st, &XD (Member), DDS_DATA_REPRESENTATION_XCDR2), DDS_RETCODE_OK);
+  dds_entity_unpin (pp);
+  CU_ASSERT_EQ_FATAL (st->c.allowed_data_representation & DDS_DATA_REPRESENTATION_FLAG_XCDR1, 0);
+  st->c.allowed_data_representation |= DDS_DATA_REPRESENTATION_FLAG_XCDR1;
+  struct ddsi_sertype *sertype = &st->c;
+  const dds_entity_t tp2 = dds_create_topic_sertype (dp2, topicname, &sertype, NULL, NULL, NULL);
+  CU_ASSERT_GT_FATAL (tp2, 0);
+
+  dds_qos_t *qos = dds_create_qos ();
+  dds_qset_reliability (qos, DDS_RELIABILITY_RELIABLE, DDS_INFINITY);
+  dds_qos_t *qos_x1 = dds_create_qos ();
+  CU_ASSERT_EQ_FATAL (dds_copy_qos (qos_x1, qos), DDS_RETCODE_OK);
+  dds_qset_data_representation (qos_x1, 1, (dds_data_representation_id_t[]) { XCDR1 });
+  dds_qos_t *qos_x12 = dds_create_qos ();
+  CU_ASSERT_EQ_FATAL (dds_copy_qos (qos_x12, qos), DDS_RETCODE_OK);
+  dds_qset_data_representation (qos_x12, 2, (dds_data_representation_id_t[]) { XCDR1, XCDR2 });
+
+  /* a remote writer that offers XCDR1 */
+  const dds_entity_t rd1 = dds_create_reader (dp1, tp1, qos, NULL);
+  CU_ASSERT_GT_FATAL (rd1, 0);
+  const dds_entity_t wr2 = dds_create_writer (dp2, tp2, qos_x1, NULL);
+  CU_ASSERT_GT_FATAL (wr2, 0);
+  wait_incompatible_data_representation (dp1, rd1, DDS_REQUESTED_INCOMPATIBLE_QOS_STATUS);
+  const CdrStreamXcdr1Delimit_Member sample = { .k = 1, .a = { .a1 = 2, .a2 = 3 }, .after = 4 };
+  CU_ASSERT_LT (dds_write (wr2, &sample), 0);
+  dds_delete (rd1);
+  dds_delete (wr2);
+
+  /* a remote reader that requests only XCDR1, and one that also requests
+     XCDR2 */
+  const dds_entity_t wr1 = dds_create_writer (dp1, tp1, qos, NULL);
+  CU_ASSERT_GT_FATAL (wr1, 0);
+  const dds_entity_t rd2 = dds_create_reader (dp2, tp2, qos_x1, NULL);
+  CU_ASSERT_GT_FATAL (rd2, 0);
+  wait_incompatible_data_representation (dp1, wr1, DDS_OFFERED_INCOMPATIBLE_QOS_STATUS);
+  const dds_entity_t rd3 = dds_create_reader (dp2, tp2, qos_x12, NULL);
+  CU_ASSERT_GT_FATAL (rd3, 0);
+  sync_reader_writer (dp2, rd3, dp1, wr1);
+  CU_ASSERT_EQ_FATAL (dds_set_status_mask (rd3, DDS_DATA_AVAILABLE_STATUS), DDS_RETCODE_OK);
+  const dds_entity_t ws = dds_create_waitset (dp2);
+  CU_ASSERT_GT_FATAL (ws, 0);
+  CU_ASSERT_EQ_FATAL (dds_waitset_attach (ws, rd3, rd3), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_write (wr1, &sample), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_waitset_wait (ws, NULL, 0, DDS_SECS (10)), 1);
+  void *raw[1] = { NULL };
+  dds_sample_info_t si;
+  CU_ASSERT_EQ_FATAL (dds_take (rd3, raw, &si, 1, 1), 1);
+  CU_ASSERT_FATAL (si.valid_data);
+  const CdrStreamXcdr1Delimit_Member *r = raw[0];
+  CU_ASSERT_EQ (r->a.a2, 3);
+  CU_ASSERT_EQ (r->after, 4);
+  CU_ASSERT_EQ (dds_return_loan (rd3, raw, 1), DDS_RETCODE_OK);
+  dds_delete (ws);
+
+  dds_delete_qos (qos_x12);
+  dds_delete_qos (qos_x1);
+  dds_delete_qos (qos);
+}
 #undef XD

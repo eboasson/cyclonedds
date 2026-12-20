@@ -1277,6 +1277,15 @@ Noteworthy bug fixes:
   parameter of 8 bytes. A member with such an id has an extended parameter
   header, as Cyclone writes it. Validation also charges the default value
   of the case to the storage budget of the sample.
+* Validating, writing and computing the size of a sample or key in XCDR1
+  fail for a type that XCDR1 cannot encode, as XCDR1 has no header that
+  delimits an appendable struct or union where nothing else does, as in a
+  final struct, a sequence, an array or a union case. Validation accepted
+  XCDR1 data for such a type and read the appendable value up to the next
+  bound, which could be the end of the sample. Readers and writers with
+  XCDR1 for such a type were already refused, but a sertype that allows
+  XCDR1 for it, as that of the Python binding did, could write and read
+  it; such a writer now fails to write and readers drop such data.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

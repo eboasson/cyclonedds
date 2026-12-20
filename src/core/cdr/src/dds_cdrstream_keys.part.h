@@ -164,6 +164,9 @@ static bool dds_stream_write_key_limitsBO (DDS_OSTREAM_T *os, enum dds_cdr_key_s
   }
   RESTRICT_OSTREAM_T ros;
   memcpy (&ros, os, sizeof (*os));
+  /* The key hash has the same form for every XCDR version */
+  if (ser_kind == DDS_CDR_KEY_SERIALIZATION_SAMPLE && !desc_supports_xcdr_version (desc, ros.x.m_xcdr_version))
+    return false;
   ros.x.m_align_off = 0;
   write_init_limits (&ros.x, true);
   const uint32_t start_index = ros.x.m_index;

@@ -1171,7 +1171,10 @@ static bool normalize_nested_sample (const dds_topic_descriptor_t *desc, const s
     dds_ostreamBE_fini (&osbe, &dds_cdrstream_default_allocator);
     CU_ASSERT_EQ (dds_stream_getsize_sample (sample, cdrdesc, xcdrv), valid[v] ? size : SIZE_MAX);
   }
-  CU_ASSERT_EQ (valid[0], valid[1]);
+  /* XCDR1 data are invalid for a type that XCDR1 cannot encode, such as one
+     with an appendable struct in a sequence */
+  const bool xcdr1 = (dds_stream_supported_data_representations (cdrdesc->ops.ops) & DDS_DATA_REPRESENTATION_FLAG_XCDR1) != 0;
+  CU_ASSERT_EQ (valid[0], xcdr1 && valid[1]);
   dds_sample_free (sample, desc, DDS_FREE_ALL);
   return valid[1];
 }
