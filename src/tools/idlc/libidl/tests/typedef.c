@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdbool.h>
+#include <string.h>
 
 #include "idl/processor.h"
 
@@ -337,4 +338,45 @@ CU_Test(idl_typedef, scoped_name)
     CU_ASSERT_EQ_FATAL (ret, tests[i].retcode);
     idl_delete_pstate(pstate);
   }
+}
+
+/* An array of an empty struct, also one declared in a typedef, has no
+   storage in C either, nor has a struct of which all members are such */
+CU_Test(idl_typedef, empty_array)
+{
+  static const struct {
+    const char *name;
+    bool empty;
+  } tests[] = {
+    { "e", true }, { "ea", true }, { "eaa", true }, { "w", true },
+    { "s", false }, { "x", false }, { "o", false }, { "q", false }
+  };
+  const char str[] =
+    "struct e { }; typedef e ea[3]; typedef ea eaa[2];"
+    "struct w { e a[2]; ea b; eaa c; };"
+    "typedef sequence<e> s;"
+    "struct x { ea a; long b; };"
+    "struct o { @optional ea a; };"
+    "struct q { @external e a[2]; };";
+  idl_pstate_t *pstate = NULL;
+  idl_retcode_t ret = idl_create_pstate(IDL_FLAG_ANNOTATIONS, NULL, &pstate);
+  CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
+  ret = idl_parse_string(pstate, str);
+  CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++) {
+    const void *node = NULL;
+    for (const idl_node_t *n = pstate->root; n && !node; n = idl_next(n)) {
+      if (idl_is_typedef(n)) {
+        const idl_declarator_t *d = ((const idl_typedef_t *)n)->declarators;
+        if (strcmp(idl_identifier(d), tests[i].name) == 0)
+          node = d;
+      } else if (strcmp(idl_identifier(n), tests[i].name) == 0) {
+        node = n;
+      }
+    }
+    CU_ASSERT_NEQ_FATAL (node, NULL);
+    printf("%s: %d\n", tests[i].name, idl_is_empty(node));
+    CU_ASSERT_EQ (idl_is_empty(node), tests[i].empty);
+  }
+  idl_delete_pstate(pstate);
 }

@@ -1524,15 +1524,47 @@ module TypeBuilderWide {
   @topic @final struct kwcoll { @key sequence<wstring> a; @key wstring<3> b[2]; long v; };
 };
 
-// An empty struct has no storage in C, so that idlc leaves an inline member
-// or union case of such a type out of the C struct. The type builder lays it
-// out as an object of size 0 and alignment 1.
+// An empty struct has no storage in C, so that idlc leaves an inline member,
+// base or union case of such a type out of the C struct, as well as an array
+// of them. The type builder lays it out as an object of size 0 and alignment
+// 1, and the elements of a collection of them have size 0.
 module TypeBuilderEmptyStructs {
   @nested @final struct e { };
+  @nested @appendable struct ea { };
   @nested @mutable struct em { };
+  typedef e e_alias;
+  typedef e e_arr[3];
+  typedef e_arr e_arr2[2];
   @nested @final struct w { e a; e b; };
+  @nested @final struct wa { e a; e b[2]; e_arr c; };
   @topic @final struct members { octet o; e a; double d; w b; e c; };
   @topic @mutable struct members_mut { long x; e a; em b; long y; };
   @nested @final union u_case switch (long) { case 1: e a; case 2: double d; default: w b; };
   @topic @final struct cases { octet o; u_case u; };
+  @topic @final struct seqs {
+    sequence<e> a; sequence<e, 3> b; sequence<sequence<e> > c; sequence<e_arr> d;
+    sequence<e_arr2> f; sequence<wa> g; sequence<e_alias> h; long x;
+  };
+  @topic @appendable struct seqs_app { sequence<ea> a; sequence<sequence<ea> > b; long x; };
+  @topic @mutable struct seqs_mut { sequence<em> a; e b; e_arr c; long x; };
+  @topic @final struct arrs { e a[2]; e_arr b; e_arr2 c; wa d[2]; long x; };
+  @topic @final struct ext {
+    @external e a[2]; @optional e_arr b; @external e_arr2 c; @optional ea d[2];
+    @external sequence<e> f; long x;
+  };
+  @topic @final struct derived : e { long x; };
+  @topic @appendable struct derived_app : ea { long x; };
+  @topic @mutable struct derived_mut : em { long x; };
+  @nested @final union u_empty switch (long) { case 1: e a; case 2: wa b; default: e_arr c; };
+  @nested @final union u_mixed switch (long) {
+    case 1: e a[2]; case 2: sequence<e> b; case 3: @external e_arr c; default: long d;
+  };
+  @topic @final struct unions { u_empty a; u_mixed b; long x; };
+  @topic @final struct keys { @key e a; @key e_arr b; @key sequence<e> c; @key long d; long x; };
+  @topic @final struct key_empty { @key e a; long x; };
+  @topic @final struct empty_topic { };
+  @topic @appendable struct empty_topic_app { };
+  @topic @mutable struct empty_topic_mut { };
+  @topic @final struct empty_members { e a; e_arr b; wa c; };
+  @topic @final struct empty_derived : e { };
 };

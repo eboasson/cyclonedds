@@ -863,6 +863,18 @@ Noteworthy bug fixes:
   try-construct setting on a sequence or array of arrays, which has no
   meaning there, are rejected too. Neither ``idlc`` nor the topic
   descriptor builder generates these.
+* The C code that ``idlc`` generates for IDL with an empty struct compiles,
+  also for a sequence or an array of it, a typedef of such an array, a
+  struct derived from it, a union of which no case has storage, and a key
+  of such types. The elements of a collection of empty structs have size 0,
+  the struct leaves out such an array as it does an empty struct, and an
+  external or optional array of them is a pointer to the empty struct. The
+  ``allocbuf`` macro of a sequence of them allocates 1 byte, as reading one
+  does. A topic of an empty struct, or of a struct of only empty structs, has
+  a topic descriptor, with samples of 1 byte; this includes empty structs
+  that are topics only by default, which had none. This is how the topic
+  descriptor builder lays out these types, and the topic descriptors from
+  both are the same.
 * The topic descriptors that ``idlc`` generates give an inline member or
   union case of an empty struct the offset that the topic descriptor builder
   gives it, rather than 0: the end of the member before it, or the offset of

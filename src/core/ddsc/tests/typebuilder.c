@@ -188,7 +188,15 @@ CU_TheoryDataPoints (ddsc_typebuilder, topic_desc) = {
                  &TypeBuilderWide_tcr_desc, &TypeBuilderWide_kw_desc, &TypeBuilderWide_kbw_desc,
                  &TypeBuilderWide_kwc_desc, &TypeBuilderWide_kwcoll_desc,
                  &TypeBuilderEmptyStructs_members_desc, &TypeBuilderEmptyStructs_members_mut_desc,
-                 &TypeBuilderEmptyStructs_cases_desc ),
+                 &TypeBuilderEmptyStructs_cases_desc, &TypeBuilderEmptyStructs_seqs_desc,
+                 &TypeBuilderEmptyStructs_seqs_app_desc, &TypeBuilderEmptyStructs_seqs_mut_desc,
+                 &TypeBuilderEmptyStructs_arrs_desc, &TypeBuilderEmptyStructs_ext_desc,
+                 &TypeBuilderEmptyStructs_derived_desc, &TypeBuilderEmptyStructs_derived_app_desc,
+                 &TypeBuilderEmptyStructs_derived_mut_desc, &TypeBuilderEmptyStructs_unions_desc,
+                 &TypeBuilderEmptyStructs_keys_desc, &TypeBuilderEmptyStructs_key_empty_desc,
+                 &TypeBuilderEmptyStructs_empty_topic_desc, &TypeBuilderEmptyStructs_empty_topic_app_desc,
+                 &TypeBuilderEmptyStructs_empty_topic_mut_desc, &TypeBuilderEmptyStructs_empty_members_desc,
+                 &TypeBuilderEmptyStructs_empty_derived_desc ),
 };
 #undef D
 
@@ -656,7 +664,16 @@ CU_TheoryDataPoints (ddsc_typebuilder, legacy_flat_topic_desc) = {
                  &TypeBuilderWideLegacy_tcr_desc, &TypeBuilderWideLegacy_kw_desc, &TypeBuilderWideLegacy_kbw_desc,
                  &TypeBuilderWideLegacy_kwc_desc, &TypeBuilderWideLegacy_kwcoll_desc,
                  &TypeBuilderEmptyStructsLegacy_members_desc, &TypeBuilderEmptyStructsLegacy_members_mut_desc,
-                 &TypeBuilderEmptyStructsLegacy_cases_desc ),
+                 &TypeBuilderEmptyStructsLegacy_cases_desc, &TypeBuilderEmptyStructsLegacy_seqs_desc,
+                 &TypeBuilderEmptyStructsLegacy_seqs_app_desc, &TypeBuilderEmptyStructsLegacy_seqs_mut_desc,
+                 &TypeBuilderEmptyStructsLegacy_arrs_desc, &TypeBuilderEmptyStructsLegacy_ext_desc,
+                 &TypeBuilderEmptyStructsLegacy_derived_desc, &TypeBuilderEmptyStructsLegacy_derived_app_desc,
+                 &TypeBuilderEmptyStructsLegacy_derived_mut_desc, &TypeBuilderEmptyStructsLegacy_unions_desc,
+                 &TypeBuilderEmptyStructsLegacy_keys_desc, &TypeBuilderEmptyStructsLegacy_key_empty_desc,
+                 &TypeBuilderEmptyStructsLegacy_empty_topic_desc, &TypeBuilderEmptyStructsLegacy_empty_topic_app_desc,
+                 &TypeBuilderEmptyStructsLegacy_empty_topic_mut_desc,
+                 &TypeBuilderEmptyStructsLegacy_empty_members_desc,
+                 &TypeBuilderEmptyStructsLegacy_empty_derived_desc ),
 };
 #undef D
 
@@ -856,6 +873,110 @@ CU_Test (ddsc_typebuilder, empty_external)
   CU_ASSERT_EQ (key.marker, NULL);
   CU_ASSERT_EQ (key.nested.value, NULL);
   dds_cdrstream_desc_fini (&desc, a);
+}
+
+/* Writes SAMPLE and takes it on a topic of type DESC with data
+   representation XCDRV, in TAKEN, which must hold one sample */
+static void empty_struct_write_take (const dds_topic_descriptor_t *desc, dds_data_representation_id_t xcdrv, const void *sample, void *taken)
+{
+  char topic_name[100];
+  create_unique_topic_name ("ddsc_typebuilder_empty", topic_name, sizeof (topic_name));
+  dds_qos_t *qos = dds_create_qos ();
+  dds_qset_reliability (qos, DDS_RELIABILITY_RELIABLE, DDS_INFINITY);
+  dds_qset_history (qos, DDS_HISTORY_KEEP_ALL, 0);
+  dds_qset_data_representation (qos, 1, &xcdrv);
+  const dds_entity_t topic = dds_create_topic (g_participant, desc, topic_name, qos, NULL);
+  CU_ASSERT_GT_FATAL (topic, 0);
+  const dds_entity_t reader = dds_create_reader (g_participant, topic, qos, NULL);
+  CU_ASSERT_GT_FATAL (reader, 0);
+  const dds_entity_t writer = dds_create_writer (g_participant, topic, qos, NULL);
+  CU_ASSERT_GT_FATAL (writer, 0);
+  dds_delete_qos (qos);
+  CU_ASSERT_EQ_FATAL (dds_write (writer, sample), 0);
+  void *ptrs[1] = { taken };
+  dds_sample_info_t si;
+  CU_ASSERT_EQ_FATAL (dds_take (reader, ptrs, &si, 1, 1), 1);
+  CU_ASSERT_FATAL (si.valid_data);
+  dds_delete (topic);
+}
+
+/* The C types that idlc generates for empty structs, and collections of them,
+   work for topics in both data representations */
+CU_Test (ddsc_typebuilder, empty_struct_topics, .init = typebuilder_init, .fini = typebuilder_fini)
+{
+  static const dds_data_representation_id_t xcdrvs[] = { DDS_DATA_REPRESENTATION_XCDR1, DDS_DATA_REPRESENTATION_XCDR2 };
+  for (size_t i = 0; i < sizeof (xcdrvs) / sizeof (xcdrvs[0]); i++)
+  {
+    /* sequences of empty structs, only their lengths are data; reading
+       allocates a buffer for a non-empty one, as a writer must, and as the
+       generated allocbuf macro does */
+    TypeBuilderEmptyStructs_seqs seqs = {
+      .a = { ._length = 5, ._maximum = 5, ._release = true, ._buffer = dds_sequence_TypeBuilderEmptyStructs_e_allocbuf (5) },
+      .b = { ._length = 3, ._maximum = 3, ._release = true, ._buffer = dds_sequence_TypeBuilderEmptyStructs_e_allocbuf (3) },
+      .g = { ._length = 2, ._maximum = 2, ._release = true, ._buffer = dds_sequence_TypeBuilderEmptyStructs_wa_allocbuf (2) },
+      .x = 7
+    }, seqs_rd = { 0 };
+    empty_struct_write_take (&TypeBuilderEmptyStructs_seqs_desc, xcdrvs[i], &seqs, &seqs_rd);
+    CU_ASSERT_EQ (seqs_rd.a._length, 5);
+    CU_ASSERT_EQ (seqs_rd.b._length, 3);
+    CU_ASSERT_EQ (seqs_rd.c._length, 0);
+    CU_ASSERT_EQ (seqs_rd.g._length, 2);
+    CU_ASSERT_EQ (seqs_rd.x, 7);
+    dds_sample_free (&seqs, &TypeBuilderEmptyStructs_seqs_desc, DDS_FREE_CONTENTS);
+    dds_sample_free (&seqs_rd, &TypeBuilderEmptyStructs_seqs_desc, DDS_FREE_CONTENTS);
+
+    /* a key that is partly without data */
+    TypeBuilderEmptyStructs_keys keys = {
+      .c = { ._length = 2, ._maximum = 2, ._release = true, ._buffer = dds_sequence_TypeBuilderEmptyStructs_e_allocbuf (2) },
+      .d = 3, .x = 4
+    }, keys_rd = { 0 };
+    empty_struct_write_take (&TypeBuilderEmptyStructs_keys_desc, xcdrvs[i], &keys, &keys_rd);
+    CU_ASSERT_EQ (keys_rd.c._length, 2);
+    CU_ASSERT_EQ (keys_rd.d, 3);
+    CU_ASSERT_EQ (keys_rd.x, 4);
+    dds_sample_free (&keys, &TypeBuilderEmptyStructs_keys_desc, DDS_FREE_CONTENTS);
+    dds_sample_free (&keys_rd, &TypeBuilderEmptyStructs_keys_desc, DDS_FREE_CONTENTS);
+
+    /* a union of which no case has storage, and one with cases without it */
+    TypeBuilderEmptyStructs_unions unions = { .a = { ._d = 1 }, .b = { ._d = 1 }, .x = 9 }, unions_rd = { 0 };
+    empty_struct_write_take (&TypeBuilderEmptyStructs_unions_desc, xcdrvs[i], &unions, &unions_rd);
+    CU_ASSERT_EQ (unions_rd.a._d, 1);
+    CU_ASSERT_EQ (unions_rd.b._d, 1);
+    CU_ASSERT_EQ (unions_rd.x, 9);
+    dds_sample_free (&unions_rd, &TypeBuilderEmptyStructs_unions_desc, DDS_FREE_CONTENTS);
+
+    /* a topic of an empty struct, of which a sample is one byte */
+    TypeBuilderEmptyStructs_empty_topic *empty = TypeBuilderEmptyStructs_empty_topic__alloc ();
+    TypeBuilderEmptyStructs_empty_topic *empty_rd = TypeBuilderEmptyStructs_empty_topic__alloc ();
+    empty_struct_write_take (&TypeBuilderEmptyStructs_empty_topic_desc, xcdrvs[i], empty, empty_rd);
+    TypeBuilderEmptyStructs_empty_topic_free (empty, DDS_FREE_ALL);
+    TypeBuilderEmptyStructs_empty_topic_free (empty_rd, DDS_FREE_ALL);
+  }
+
+  /* present optional and external members without data stay present in
+     XCDR2; XCDR1 cannot tell such an optional member from an absent one,
+     and does not support this type anyway because of the appendable one */
+  TypeBuilderEmptyStructs_ext ext = {
+    .a = TypeBuilderEmptyStructs_e__alloc (),
+    .b = TypeBuilderEmptyStructs_e_arr__alloc (),
+    .c = TypeBuilderEmptyStructs_e_arr2__alloc (),
+    .d = TypeBuilderEmptyStructs_ea__alloc (),
+    .f = dds_alloc (sizeof (dds_sequence_TypeBuilderEmptyStructs_e)),
+    .x = 5
+  }, ext_rd = { 0 };
+  *ext.f = (dds_sequence_TypeBuilderEmptyStructs_e) {
+    ._length = 4, ._maximum = 4, ._release = true, ._buffer = dds_sequence_TypeBuilderEmptyStructs_e_allocbuf (4)
+  };
+  empty_struct_write_take (&TypeBuilderEmptyStructs_ext_desc, DDS_DATA_REPRESENTATION_XCDR2, &ext, &ext_rd);
+  CU_ASSERT_NEQ (ext_rd.a, NULL);
+  CU_ASSERT_NEQ (ext_rd.b, NULL);
+  CU_ASSERT_NEQ (ext_rd.c, NULL);
+  CU_ASSERT_NEQ (ext_rd.d, NULL);
+  CU_ASSERT_NEQ_FATAL (ext_rd.f, NULL);
+  CU_ASSERT_EQ (ext_rd.f->_length, 4);
+  CU_ASSERT_EQ (ext_rd.x, 5);
+  dds_sample_free (&ext, &TypeBuilderEmptyStructs_ext_desc, DDS_FREE_CONTENTS);
+  dds_sample_free (&ext_rd, &TypeBuilderEmptyStructs_ext_desc, DDS_FREE_CONTENTS);
 }
 
 CU_Test(ddsc_typebuilder, invalid_toplevel, .init = typebuilder_init, .fini = typebuilder_fini)

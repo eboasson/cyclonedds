@@ -2162,9 +2162,12 @@ err_node:
   return ret;
 }
 
+/* Whether the type has no storage in C: a struct without members, or with
+   only members of such types held inline. An array of a type without
+   storage, also one declared in a typedef, has none either. */
 bool idl_is_empty(const void *node)
 {
-  node = idl_strip(node, IDL_STRIP_ALIASES | IDL_STRIP_FORWARD);
+  node = idl_strip(node, IDL_STRIP_ALIASES | IDL_STRIP_ALIASES_ARRAY | IDL_STRIP_FORWARD);
   if (!idl_is_struct(node))
     return false;
   const idl_struct_t *s = (const idl_struct_t *)node;

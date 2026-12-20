@@ -99,7 +99,7 @@ int main(int argc, char **argv)
     return 1;
   }
 
-  for (uint32_t xcdrv = DDSI_RTPS_CDR_ENC_VERSION_1; xcdrv <= DDSI_RTPS_CDR_ENC_VERSION_2; xcdrv++)
+  for (uint32_t xcdrv = DDSI_RTPS_CDR_ENC_VERSION_1; res == 0 && xcdrv <= DDSI_RTPS_CDR_ENC_VERSION_2; xcdrv++)
   {
     const uint32_t representation_flag = (xcdrv == DDSI_RTPS_CDR_ENC_VERSION_1) ? DDS_DATA_REPRESENTATION_FLAG_XCDR1 : DDS_DATA_REPRESENTATION_FLAG_XCDR2;
     if (!(supported_representations & representation_flag))

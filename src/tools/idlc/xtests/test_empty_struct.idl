@@ -1,0 +1,130 @@
+// Copyright(c) 2026 ZettaScale Technology and others
+//
+// This program and the accompanying materials are made available under the
+// terms of the Eclipse Public License v. 2.0 which is available at
+// http://www.eclipse.org/legal/epl-2.0, or the Eclipse Distribution License
+// v. 1.0 which is available at
+// http://www.eclipse.org/org/documents/edl-v10.php.
+//
+// SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
+
+#if defined(__IDLC__)
+
+// An empty struct has no storage in C, and neither has an array of them
+@nested @final struct e { };
+typedef e e_arr[3];
+typedef e_arr e_arr2[2];
+@nested @final struct w { e a; e b[2]; e_arr c; };
+@nested @final union u_empty switch (short) { case 1: e a; default: w b; };
+@nested @final union u_mixed switch (short) {
+  case 1: e a[2];
+  case 2: sequence<e> b;
+  case 3: @external e_arr c;
+  default: long d;
+};
+@nested @final struct derived : e { long d1; e d2; };
+
+@topic @mutable
+struct test_empty_struct {
+  @key e k1;
+  @key e_arr k2;
+  @key sequence<e> k3;
+  @key long k4;
+  e m1;
+  sequence<e> m2;
+  sequence<e, 4> m3;
+  sequence<sequence<e> > m4;
+  sequence<e_arr2> m5;
+  sequence<w> m6;
+  w m7[2];
+  @external e m8[2];
+  @optional e_arr m9;
+  @optional e m10;
+  u_empty m11;
+  u_mixed m12;
+  u_mixed m13;
+  derived m14;
+  long m15;
+};
+
+#else
+
+#include "dds/dds.h"
+#include "test_empty_struct.h"
+#include "common.h"
+
+const dds_topic_descriptor_t *desc = &test_empty_struct_desc;
+
+/* The elements have no storage, but a sequence of them still has a buffer
+   if it is not empty, as after reading it, which the generated allocbuf
+   macro allocates */
+#define SEQ_EMPTY(s,t,l) \
+{ \
+  (s)._length = (s)._maximum = l; \
+  (s)._release = true; \
+  (s)._buffer = t##_allocbuf (l); \
+}
+
+void init_sample (void *s)
+{
+  test_empty_struct *s1 = (test_empty_struct *) s;
+  memset (s1, 0, sizeof (*s1));
+  SEQ_EMPTY (s1->k3, dds_sequence_e, 2);
+  s1->k4 = 31;
+  SEQ_EMPTY (s1->m2, dds_sequence_e, 5);
+  SEQ_EMPTY (s1->m3, dds_sequence_e, 4);
+  SEQA (s1->m4, 3);
+  for (uint32_t n = 0; n < 3; n++)
+    SEQ_EMPTY (s1->m4._buffer[n], dds_sequence_e, n + 1);
+  SEQ_EMPTY (s1->m5, dds_sequence_e_arr2, 2);
+  SEQ_EMPTY (s1->m6, dds_sequence_w, 7);
+  s1->m8 = e__alloc ();
+  /* XCDR1 cannot tell a present optional member without data from an
+     absent one, test_empty_struct_optional covers it in XCDR2 */
+  s1->m9 = NULL;
+  s1->m10 = NULL;
+  s1->m11._d = 1;
+  s1->m12._d = 2;
+  SEQ_EMPTY (s1->m12._u.b, dds_sequence_e, 6);
+  s1->m13._d = 3;
+  s1->m13._u.c = e_arr__alloc ();
+  s1->m14.d1 = 41;
+  s1->m15 = 59;
+}
+
+int cmp_sample (const void *sa, const void *sb)
+{
+  test_empty_struct *a = (test_empty_struct *) sa;
+  test_empty_struct *b = (test_empty_struct *) sb;
+  CMP (a, b, k3._length, 2);
+  CMP (a, b, k4, 31);
+  CMP (a, b, m2._length, 5);
+  CMP (a, b, m3._length, 4);
+  CMP (a, b, m4._length, 3);
+  for (uint32_t n = 0; n < 3; n++)
+    CMP (a, b, m4._buffer[n]._length, n + 1);
+  CMP (a, b, m5._length, 2);
+  CMP (a, b, m6._length, 7);
+  if (b->m8 == NULL || b->m9 != NULL || b->m10 != NULL)
+    return 2;
+  CMP (a, b, m11._d, 1);
+  CMP (a, b, m12._d, 2);
+  CMP (a, b, m12._u.b._length, 6);
+  CMP (a, b, m13._d, 3);
+  if (b->m13._u.c == NULL)
+    return 2;
+  CMP (a, b, m14.d1, 41);
+  CMP (a, b, m15, 59);
+  return 0;
+}
+
+int cmp_key (const void *sa, const void *sb)
+{
+  test_empty_struct *a = (test_empty_struct *) sa;
+  test_empty_struct *b = (test_empty_struct *) sb;
+  CMP (a, b, k3._length, 2);
+  CMP (a, b, k4, 31);
+  return 0;
+}
+
+#endif

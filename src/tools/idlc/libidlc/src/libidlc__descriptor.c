@@ -393,9 +393,10 @@ stash_member_size(
     type_spec = idl_type_spec(node);
 
     /* An external empty struct is opaque in C, but its pointer must refer to
-       an allocated object when the member is present. */
-    if (ext && idl_is_empty(type_spec))
-      return stash_single(pstate, instructions, index, 1);
+       an allocated object when the member is present. The elements of a
+       sequence of them have no storage. */
+    if (idl_is_empty(type_spec))
+      return stash_single(pstate, instructions, index, ext ? 1 : 0);
 
     if (idl_is_bounded_string(type_spec)) {
       /* the C type has room for the terminating 0 */
@@ -447,6 +448,10 @@ stash_member_size(
         arr_of_seq = true;
       }
     }
+
+    /* elements without storage, as empty structs, have no size in C */
+    if (idl_is_empty(type_spec))
+      return stash_single(pstate, instructions, index, 0);
 
     if (idl_is_bounded_string(type_spec)) {
       /* the C type has room for the terminating 0 */
@@ -536,6 +541,8 @@ stash_array_element_size(
 
   if (flatten || !array_element_is_array(node, &element))
     return stash_member_size(pstate, instructions, index, node, false);
+  if (idl_is_empty(element))
+    return stash_single(pstate, instructions, index, 0);
   if (IDL_PRINT(&inst.data.size.type, print_type, element) < 0)
     return IDL_RETCODE_NO_MEMORY;
   if (stash_instruction(pstate, instructions, index, &inst)) {
@@ -1886,11 +1893,12 @@ emit_inherit_spec(
       if ((ret = stash_opcode(pstate, &ctype->instructions, nop, opcode, key_order_base)))
         return ret;
 
-      /* generate 'parent' field offset (which should always be 0) */
+      /* generate 'parent' field offset (which should always be 0), an
+         empty base is omitted from the C struct */
       struct field *field = NULL;
       if ((ret = push_field(descriptor, node, &field)))
         return ret;
-      if ((ret = stash_offset(pstate, &ctype->instructions, nop, field, false)))
+      if ((ret = stash_offset(pstate, &ctype->instructions, nop, field, idl_is_empty(inherit_spec->base))))
         return ret;
       pop_field(descriptor);
 
@@ -2302,8 +2310,9 @@ emit_array(
     /* generate data field opcode */
     if ((ret = stash_opcode(pstate, &ctype->instructions, nop, opcode, order)))
       return ret;
-    /* generate data field offset */
-    if ((ret = stash_offset(pstate, &ctype->instructions, nop, field, false)))
+    /* generate data field offset, an inline array of empty structs is
+       omitted from the C struct */
+    if ((ret = stash_offset(pstate, &ctype->instructions, nop, field, idl_is_empty(type_spec) && !(opcode & DDS_OP_FLAG_EXT))))
       return ret;
     /* generate data field alen */
     if ((ret = stash_single(pstate, &ctype->instructions, nop, dims)))
@@ -3036,8 +3045,9 @@ static idl_retcode_t get_ctype_keys_adr(const idl_pstate_t *pstate, struct descr
   if (dds_op_key_member_may_allocate (DDS_OP_TYPE(opcode), (DDS_OP_TYPE_FLAGS(opcode) & DDS_OP_FLAG_EXT) != 0))
     descriptor->flags &= ~DDS_TOPIC_KEY_NO_ALLOC;
 
-  /* Empty structs contribute no bytes or leaf offsets to the key. */
-  if (collect_offsets && inst_offs->data.offset.empty)
+  /* Empty structs contribute no bytes or leaf offsets to the key, but an
+     array of them is a key field, as it is in the type builder. */
+  if (collect_offsets && inst_offs->data.offset.empty && DDS_OP_TYPE(opcode) == DDS_OP_VAL_EXT)
     return IDL_RETCODE_OK;
   if (collect_offsets && type == NULL)
   {
@@ -3685,10 +3695,18 @@ static int print_descriptor(FILE *fp, struct descriptor *descriptor, bool type_i
     return -1;
   if (IDL_PRINTA(&type, print_type, descriptor->topic) < 0)
     return -1;
-  fmt = "const dds_topic_descriptor_t %1$s_desc =\n{\n"
-        "  .m_size = sizeof (%1$s),\n" /* size of type */
-        "  .m_align = dds_alignof (%1$s),\n" /* alignment */
-        "  .m_flagset = ";
+  /* An empty struct is an incomplete type in C, a sample of it is one
+     allocated byte, as in the type builder */
+  if (idl_is_empty(descriptor->topic))
+    fmt = "const dds_topic_descriptor_t %1$s_desc =\n{\n"
+          "  .m_size = 1u,\n"
+          "  .m_align = 1u,\n"
+          "  .m_flagset = ";
+  else
+    fmt = "const dds_topic_descriptor_t %1$s_desc =\n{\n"
+          "  .m_size = sizeof (%1$s),\n" /* size of type */
+          "  .m_align = dds_alignof (%1$s),\n" /* alignment */
+          "  .m_flagset = ";
   if (idl_fprintf(fp, fmt, type) < 0)
     return -1;
   if (print_flags(fp, descriptor, type_info) < 0)
@@ -3759,10 +3777,16 @@ static int print_cdrstream_descriptor(FILE *fp, struct descriptor *descriptor, u
     return -1;
   if (IDL_PRINTA(&type, print_type, descriptor->topic) < 0)
     return -1;
-  fmt = "const struct dds_cdrstream_desc %1$s_cdrstream_desc =\n{\n"
-        "  .size = sizeof (%1$s),\n" /* size of type */
-        "  .align = dds_alignof (%1$s),\n" /* alignment */
-        "  .flagset = ";
+  if (idl_is_empty(descriptor->topic))
+    fmt = "const struct dds_cdrstream_desc %1$s_cdrstream_desc =\n{\n"
+          "  .size = 1u,\n"
+          "  .align = 1u,\n"
+          "  .flagset = ";
+  else
+    fmt = "const struct dds_cdrstream_desc %1$s_cdrstream_desc =\n{\n"
+          "  .size = sizeof (%1$s),\n" /* size of type */
+          "  .align = dds_alignof (%1$s),\n" /* alignment */
+          "  .flagset = ";
   if (idl_fprintf(fp, fmt, type) < 0)
     return -1;
   if (print_flags(fp, descriptor, false) < 0)
