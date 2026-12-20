@@ -1364,6 +1364,32 @@ static PsmxBStr *make_psmx_bstr (PsmxBStr *s, uint32_t n)
   return s;
 }
 
+/* Takes samples from RD until one with LENGTH elements arrives, for at most
+   5s, returning 1 if it did; late copies of empty samples are skipped */
+static int32_t wait_for_psmx_bstr (dds_entity_t rd, uint32_t length)
+{
+  const dds_time_t tend = dds_time () + DDS_SECS (5);
+  while (dds_time () < tend)
+  {
+    void *ptrs[1] = { NULL };
+    dds_sample_info_t si;
+    const int32_t n = dds_take (rd, ptrs, &si, 1, 1);
+    CU_ASSERT_GEQ_FATAL (n, 0);
+    if (n == 0)
+    {
+      dds_sleepfor (DDS_MSECS (10));
+      continue;
+    }
+    const bool match = si.valid_data && ((PsmxBStr *) ptrs[0])->s._length > 0;
+    if (match)
+      CU_ASSERT_EQ (((PsmxBStr *) ptrs[0])->s._length, length);
+    CU_ASSERT_EQ (dds_return_loan (rd, ptrs, n), DDS_RETCODE_OK);
+    if (match)
+      return 1;
+  }
+  return 0;
+}
+
 /* Writing through PSMX also refuses a sample of which reading would take
    more storage than the budget for its size, with or without a loan, so
    that PSMX readers get what other readers get. With only a reader in
@@ -1415,6 +1441,7 @@ CU_Test (ddsc_psmx, write_storage_budget)
   }
   CU_ASSERT_FATAL (warm);
 
+  int32_t n_received = 0;
   for (int loan = 0; loan <= 1; loan++)
   {
     for (uint32_t n = flip - 1; n <= flip; n++)
@@ -1431,29 +1458,11 @@ CU_Test (ddsc_psmx, write_storage_budget)
       /* writing takes over the loan, also if it fails */
       if (!loan)
         PsmxBStr_free (sample, DDS_FREE_ALL);
-    }
-  }
-
-  /* the samples that were written arrive */
-  int32_t n_received = 0;
-  const dds_time_t tend = dds_time () + DDS_SECS (5);
-  while (n_received < 2 && dds_time () < tend)
-  {
-    void *ptrs[1] = { NULL };
-    dds_sample_info_t si;
-    const int32_t n = dds_take (reader, ptrs, &si, 1, 1);
-    CU_ASSERT_GEQ_FATAL (n, 0);
-    if (n == 0)
-      dds_sleepfor (DDS_MSECS (10));
-    else
-    {
-      /* late copies of the empty samples can still arrive */
-      if (si.valid_data && ((PsmxBStr *) ptrs[0])->s._length > 0)
-      {
-        CU_ASSERT_EQ (((PsmxBStr *) ptrs[0])->s._length, flip - 1);
-        n_received++;
-      }
-      CU_ASSERT_EQ (dds_return_loan (reader, ptrs, n), DDS_RETCODE_OK);
+      /* a sample that was written arrives; the PSMX instance keeps only the
+         latest sample until it hands it to the reader, so wait for it before
+         writing the next */
+      if (rc == DDS_RETCODE_OK)
+        n_received += wait_for_psmx_bstr (reader, flip - 1);
     }
   }
   CU_ASSERT_EQ (n_received, 2);
