@@ -936,6 +936,41 @@ Landed as `6fb4d3641..b2b396420` (29 commits) and cxx `f27f766..33039e9` on `xty
   - C++ truncates the parameter header of an XCDR1 mutable member over 64 KiB.
   - libidl and idlc are exponential on nested anonymous sequences.
 
+**XCDR1 delimiting, idlc empty structs and C++ union serialization (asked and decided by the user 2026-12-20, done 2026-12-20).** The user decided on the items left open above:
+- An appendable value that nothing delimits is not supposed to work in XCDR1, so the checks must refuse such readers and writers, and normalize may refuse such data. How such data are read if they get through, compared with master, does not matter.
+- idlc generating valid C for a sequence of an empty struct is nice, but not worth a big change.
+- C++ unions must be serialized as C serializes them; only the length encoding in the member headers of mutable types may differ.
+- C++ must not silently corrupt XCDR1 mutable members over 64 KiB.
+- idlc being exponential on nested anonymous sequences is to be fixed only if the fix is small.
+- Later the same day: a present `@optional` member without data (an empty struct) that XCDR1 reads back as absent stays as it is and is documented. In final and appendable structs XCDR1 cannot tell it from an absent member; in mutable structs the reader skips zero-length parameters on purpose (`158970568e`).
+
+Landed, not pushed:
+- core `31ac8fe1f..e41d1aac0` on `various-xtypes-fixes`:
+  - `5508c5963`, `8b703abe1`: normalize, write and getsize refuse XCDR1 for types with an appendable value that nothing delimits (a final struct member, a sequence or array element, a union case), through a bit in the member ID table so the descriptor keeps its size. Creating topics, readers and writers already refused XCDR1 for such types.
+  - `8ed256bbc`: working out the supported representations looks at a type in full in each context it is used in. A final union with a `USE_DEFAULT` discriminator of an appendable enum, used both where something delimits it and where nothing does, was accepted; such types now have no representation, as types that only use it where nothing delimits it already had.
+  - `1dd24c014`, `131b0191c`: two flaky tests from the storage budget work. The write storage tests did not wait for the writer to match the remote reader (the local reader satisfied the wait), and the PSMX budget test wrote two large samples back to back through a PSMX instance that keeps only the latest sample.
+  - `02dfd59c1`, `00e3e2681`: idlc generates valid C for empty structs in sequences, arrays, unions, bases and as topics, with the type builder's layout (the offset of a member without storage is the end of the previous member, also in the checked-in XTypes descriptors). Type information and key hashes are unchanged.
+  - `e41d1aac0`: libidl prints the names of nested anonymous sequences once per level; depth 22 went from 15.6 s to 0.05 s, with byte-identical output.
+- cxx `33039e9..1b981e1` on `xtypes-update`:
+  - unions are serialized as C does: DHEADER and EMHEADERs for mutable unions in XCDR2, PL headers in XCDR1, wherever a union appears; forward-declared unions take their extensibility from the definition; XCDR1 lengths of appendable members of mutable structs are no longer padded;
+  - XCDR1 members over 64 KiB get the extended parameter header;
+  - optional members of a named type are not taken as of constant serialized size (later samples were sent with stale bytes, or failed);
+  - the stream realigns after XCDR1 parameter headers of optional members, as C does.
+  - Older C++ cannot interoperate for mutable unions, forward-declared appendable or mutable unions, and appendable members of mutable structs in XCDR1: new C++ refuses the old data, but old C++ readers silently misread new data. The C++ release notes must say to upgrade all C++ applications that use such types together.
+- cdds-py `44788f5` on `xtypes-update`: the sertype allows XCDR1 only where the core does, so Python readers and writers that ask for XCDR1 for such types are refused as in C.
+
+Results:
+- core: suite 3273/3273 (XCDR1 work) and 3300/3300 (idlc work), check_generated_sources clean, every commit builds with WERROR; fuzz_type_graph 15 min and the RTPS fuzzer 5 min clean, corpora replay clean; normalize within noise (+0.4–1.5%).
+- idlc output is unchanged for all 144 tracked IDL files in cdds, cxx and cdds-py except the intended empty-struct cases.
+- cxx 659/659; a probe of 4534 checks shows identical bytes to C, apart from the permitted header length encoding, and data exchanged both ways in XCDR1 and XCDR2.
+- cdds-py 285 passed, 1 skipped, 1 xfailed.
+
+Not done, small follow-ups:
+- cxx and Python have no rule for the `USE_DEFAULT` union case of `8ed256bbc` (older than this branch).
+- idlpy could warn at compile time about an XCDR1-only type that XCDR1 cannot encode; Python refuses the topic at run time.
+- idlcxx generates code that triggers `-Wswitch-bool` for boolean discriminators (older).
+- XCDR1 normalize fails for types with an optional member when the member ID table is zeroed (descriptors that are not initialized; older, not reachable in-tree with XCDR1).
+
 Every step carries its own tests and keeps the tree buildable. The intentionally inert commits are WP-C's plumbing commits 4 and 6 (idempotence and debug-assert tests), WP-EQ 1 (tested through a hook), WP-EQ 2 (the mode is plumbed through, but erases nothing yet) and WP-U 2 (its bits take effect in WP-EQ 3).
 
 ### 4. Consolidated compatibility table
