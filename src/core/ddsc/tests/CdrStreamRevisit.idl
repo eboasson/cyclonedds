@@ -1,0 +1,36 @@
+// Copyright(c) 2026 ZettaScale Technology and others
+//
+// This program and the accompanying materials are made available under the
+// terms of the Eclipse Public License v. 2.0 which is available at
+// http://www.eclipse.org/legal/epl-2.0, or the Eclipse Distribution License
+// v. 1.0 which is available at
+// http://www.eclipse.org/org/documents/edl-v10.php.
+//
+// SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
+
+// A final union with a USE_DEFAULT discriminator of an appendable enum cannot
+// skip a case it does not know, and so the serializer supports a type with
+// one only in the representations in which something delimits each value of
+// the union. Whether something does depends on where the union is, and in
+// these types PU is used both where something does and where nothing does.
+module CdrStreamRevisit {
+  @appendable enum EU { EU1, EU2 };
+  @final @nested union UF switch (@try_construct(USE_DEFAULT) EU) { case EU1: int32 a; case EU2: int32 b; };
+  @final @nested struct PU { UF u; };
+  @final @nested struct QU { PU p; int32 after; };
+  @final @nested struct R { sequence<R> s; UF u; };
+  @appendable @nested struct RA { sequence<RA> s; int32 x; };
+
+  // The parameter header delimits the union
+  @mutable struct InMutable { @key int32 k; PU p; };
+  // Nothing delimits the union in q
+  @mutable struct NotDelimited { @key int32 k; QU q; };
+  // Something delimits it in p, but nothing does in q, which comes after
+  // p and so refers back to PU
+  @mutable struct DelimitedFirst { @key int32 k; PU p; QU q; };
+  @final struct OptionalFirst { @key int32 k; @optional PU o; QU q; };
+  // Something delimits it in r, but nothing does in the elements of r.s
+  @mutable struct Recursive { @key int32 k; R r; };
+  // Nothing delimits the elements of r.s in XCDR1
+  @mutable struct RecursiveAppendable { @key int32 k; RA r; };
+};

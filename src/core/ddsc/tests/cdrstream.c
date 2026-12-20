@@ -45,6 +45,7 @@
 #include "CdrStreamSerDes.h"
 #include "CdrStreamXcdr1Opt.h"
 #include "CdrStreamXcdr1Delimit.h"
+#include "CdrStreamRevisit.h"
 #include "CdrStreamTryconstruct.h"
 #include "CdrStreamSignedUnion.h"
 #include "CdrStreamUnionCase.h"
@@ -4606,6 +4607,53 @@ CU_Test (ddsc_cdrstream, union_discriminator_use_default_data_representations)
   CU_ASSERT_EQ_FATAL (dds_stream_supported_data_representations (CdrStreamEnumUnionAppendableDefaultMeta_ops), xcdr12);
   CU_ASSERT_EQ_FATAL (dds_stream_supported_data_representations (CdrStreamAppendableStructUnionLastDiscUseDefaultMeta_ops), xcdr12);
   CU_ASSERT_EQ_FATAL (dds_stream_supported_data_representations (CdrStreamAppendableStructUnionThenMemberDiscUseDefaultMeta_ops), 0u);
+}
+
+/* Whether something delimits a value depends on where it is, and so the
+   serializer looks at a type again for each place in which it is used. It
+   looked at a type it reached again by referring back to it only in part,
+   and that missed the union in PU in DelimitedFirst.q and OptionalFirst.q,
+   and in R in the elements of Recursive.r.s, after looking at it where
+   something delimits it. The serializer then accepted the types in XCDR1
+   and XCDR2, and in XCDR1 data with a case it did not know, it read the
+   members after the union from the bytes of that case. */
+CU_Test (ddsc_cdrstream, union_discriminator_use_default_revisited)
+{
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  const uint32_t xcdr12 = DDS_DATA_REPRESENTATION_FLAG_XCDR1 | DDS_DATA_REPRESENTATION_FLAG_XCDR2;
+  static const struct {
+    const dds_topic_descriptor_t *td;
+    uint32_t supported;
+  } tests[] = {
+    { &CdrStreamRevisit_InMutable_desc, xcdr12 },
+    { &CdrStreamRevisit_NotDelimited_desc, 0 },
+    { &CdrStreamRevisit_DelimitedFirst_desc, 0 },
+    { &CdrStreamRevisit_OptionalFirst_desc, 0 },
+    { &CdrStreamRevisit_Recursive_desc, 0 },
+    { &CdrStreamRevisit_RecursiveAppendable_desc, DDS_DATA_REPRESENTATION_FLAG_XCDR2 }
+  };
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    tprintf ("%s\n", tests[i].td->m_typename);
+    CU_ASSERT_EQ (dds_stream_supported_data_representations (tests[i].td->m_ops), tests[i].supported);
+  }
+
+  /* XCDR1 data of DelimitedFirst, in which the union in q.p takes the
+     values of q.after, are refused */
+  struct dds_cdrstream_desc desc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, &CdrStreamRevisit_DelimitedFirst_desc), DDS_RETCODE_OK);
+  const CdrStreamRevisit_DelimitedFirst s = {
+    .k = 1,
+    .p = { .u = { ._d = CdrStreamRevisit_EU2, ._u.b = 2 } },
+    .q = { .p = { .u = { ._d = CdrStreamRevisit_EU2, ._u.b = 3 } }, .after = 4 }
+  };
+  dds_ostream_t os;
+  dds_ostream_init (&os, a, 0, XCDR1);
+  CU_ASSERT_FATAL (dds_stream_write_with_byte_order (&os, a, &desc.member_ids, (const char *) &s, desc.ops.ops, DDSRT_BOSEL_NATIVE) != NULL);
+  uint32_t actual;
+  CU_ASSERT_EQ (dds_stream_normalize (os.m_buffer, os.m_index, false, XCDR1, &desc, false, &actual), DDS_STREAM_NORMALIZE_ERROR);
+  dds_ostream_fini (&os, a);
+  dds_cdrstream_desc_fini (&desc, a);
 }
 
 CU_Test (ddsc_cdrstream, normalize_read_union_discriminator_use_default)

@@ -232,8 +232,16 @@ struct dds_cdrstream_ops_info_plc_frame {
   const struct dds_cdrstream_ops_info_plc_frame *up;
 };
 
+/* The nested types that dds_stream_get_ops_info is in, for recognizing
+   recursion */
+struct dds_cdrstream_ops_info_type_frame {
+  const uint32_t *ops;
+  const struct dds_cdrstream_ops_info_type_frame *up;
+};
+
 struct dds_cdrstream_ops_info {
   const struct dds_cdrstream_ops_info_plc_frame *plc_frames;
+  const struct dds_cdrstream_ops_info_type_frame *type_frames;
   const uint32_t *toplevel_op;
   const uint32_t *ops_end;
   dds_data_type_properties_t data_types;
@@ -243,6 +251,7 @@ struct dds_cdrstream_ops_info {
   bool ops_valid; /* false if an instruction is malformed or not allowed in its position */
   struct ddsrt_ehh *visited; /* see dds_stream_get_ops_info_nested */
   uint32_t nesting; /* number of nested types being looked at, see dds_stream_get_ops_info_enter */
+  uint32_t revisits; /* number of those that are being looked at already, see dds_stream_get_ops_info_nested */
 };
 
 enum tryconstruct {
@@ -1866,7 +1875,7 @@ static struct ddsrt_ehh *union_arm_cache (struct ddsrt_ehh **cache, uint32_t nla
 }
 
 ddsrt_nonnull_all
-static void dds_stream_get_ops_info1 (const uint32_t *ops, bool top_level_key_scope, struct dds_cdrstream_ops_info *info, bool in_xcdr1_delimited_scope, uint32_t value_bound_xcdrv, uint32_t tail_bound_xcdrv, bool in_recursive);
+static void dds_stream_get_ops_info1 (const uint32_t *ops, bool top_level_key_scope, struct dds_cdrstream_ops_info *info, bool in_xcdr1_delimited_scope, uint32_t value_bound_xcdrv, uint32_t tail_bound_xcdrv);
 
 /* Looking at the ops of a nested type adds the same to the info every time
    it is done in the same context, so it is done once for each context. Doing
@@ -1892,13 +1901,13 @@ static bool ops_info_visit_equal (const void *va, const void *vb)
 
 /* Each nested type in the ops is at least one level of nesting in the type
    (DDS_MAX_TYPE_NESTING_DEPTH), so ops of a type that can be valid never nest
-   deeper than that, except for the last step of a recursion, which ends
-   there. Refusing deeper nesting bounds the recursion here, and that of
-   (de)serializing samples of types that are not recursive. */
+   deeper than that, except where a type is reached again from inside itself,
+   which is not counted. Refusing deeper nesting bounds the recursion here,
+   and that of (de)serializing samples of types that are not recursive. */
 ddsrt_nonnull_all
-static bool dds_stream_get_ops_info_enter (struct dds_cdrstream_ops_info *info, bool recursive)
+static bool dds_stream_get_ops_info_enter (struct dds_cdrstream_ops_info *info, bool uncounted)
 {
-  if (recursive)
+  if (uncounted)
     return true;
   if (info->nesting >= DDS_MAX_TYPE_NESTING_DEPTH)
   {
@@ -1910,29 +1919,55 @@ static bool dds_stream_get_ops_info_enter (struct dds_cdrstream_ops_info *info, 
 }
 
 ddsrt_nonnull_all
-static void dds_stream_get_ops_info_leave (struct dds_cdrstream_ops_info *info, bool recursive)
+static void dds_stream_get_ops_info_leave (struct dds_cdrstream_ops_info *info, bool uncounted)
 {
-  if (!recursive)
+  if (!uncounted)
     info->nesting--;
 }
 
+/* A type is looked at in full in each context in which it is used, also
+   when it is reached again from inside itself, because whether something
+   delimits a value in it can differ from the first time. Recursion through
+   a type ends where it is reached in a context it has been looked at in
+   already, and there are only a few contexts. Recursion is not nesting
+   beyond DDS_MAX_TYPE_NESTING_DEPTH, but it is limited in the same way to
+   bound the recursion here; a valid type gets back to a context it has been
+   in after a few steps. Recursion cannot be recognized by a jump backwards:
+   the ops of a type used more than once are reached through a jump
+   backwards from all but one of the places that use it. */
 ddsrt_nonnull_all
-static void dds_stream_get_ops_info_nested (const uint32_t *ops, bool top_level_key_scope, struct dds_cdrstream_ops_info *info, bool in_xcdr1_delimited_scope, uint32_t value_bound_xcdrv, uint32_t tail_bound_xcdrv, bool in_recursive, bool nested_type)
+static void dds_stream_get_ops_info_nested (const uint32_t *ops, bool top_level_key_scope, struct dds_cdrstream_ops_info *info, bool in_xcdr1_delimited_scope, uint32_t value_bound_xcdrv, uint32_t tail_bound_xcdrv, bool nested_type)
 {
-  /* The members of a mutable type are part of it, not a nested type */
-  const bool uncounted = in_recursive || !nested_type;
   DDSRT_STATIC_ASSERT ((XCDR12_REP & ~(uint32_t) 0xff) == 0);
   const struct ops_info_visit visit = {
     .ops = ops,
-    .context = ((uint32_t) top_level_key_scope << 18) | ((uint32_t) in_xcdr1_delimited_scope << 17) | ((uint32_t) in_recursive << 16) | (value_bound_xcdrv << 8) | tail_bound_xcdrv
+    .context = ((uint32_t) top_level_key_scope << 17) | ((uint32_t) in_xcdr1_delimited_scope << 16) | (value_bound_xcdrv << 8) | tail_bound_xcdrv
   };
   if (info->visited == NULL)
     info->visited = ddsrt_ehh_new (sizeof (struct ops_info_visit), 8, ops_info_visit_hash, ops_info_visit_equal);
-  if (ddsrt_ehh_add (info->visited, &visit) && dds_stream_get_ops_info_enter (info, uncounted))
+  if (!ddsrt_ehh_add (info->visited, &visit))
+    return;
+  bool recursive = false;
+  for (const struct dds_cdrstream_ops_info_type_frame *f = info->type_frames; f != NULL && !recursive; f = f->up)
+    recursive = (f->ops == ops);
+  if (recursive && info->revisits >= DDS_MAX_TYPE_NESTING_DEPTH)
   {
-    dds_stream_get_ops_info1 (ops, top_level_key_scope, info, in_xcdr1_delimited_scope, value_bound_xcdrv, tail_bound_xcdrv, in_recursive);
-    dds_stream_get_ops_info_leave (info, uncounted);
+    info->ops_valid = false;
+    return;
   }
+  /* The members of a mutable type are part of it, not a nested type */
+  const bool uncounted = recursive || !nested_type;
+  if (!dds_stream_get_ops_info_enter (info, uncounted))
+    return;
+  const struct dds_cdrstream_ops_info_type_frame frame = { .ops = ops, .up = info->type_frames };
+  info->type_frames = &frame;
+  if (recursive)
+    info->revisits++;
+  dds_stream_get_ops_info1 (ops, top_level_key_scope, info, in_xcdr1_delimited_scope, value_bound_xcdrv, tail_bound_xcdrv);
+  if (recursive)
+    info->revisits--;
+  info->type_frames = frame.up;
+  dds_stream_get_ops_info_leave (info, uncounted);
 }
 
 /* TRIM only applies to failures caused by a length (XTypes 1.3 Table 11).
@@ -1968,7 +2003,7 @@ static bool aggregate_elements_tryconstruct_valid (uint32_t insn)
 }
 
 ddsrt_nonnull_all
-static const uint32_t *dds_stream_get_ops_info_seq (const uint32_t *ops, uint32_t insn, bool top_level_key_scope, struct dds_cdrstream_ops_info *info, bool in_recursive)
+static const uint32_t *dds_stream_get_ops_info_seq (const uint32_t *ops, uint32_t insn, bool top_level_key_scope, struct dds_cdrstream_ops_info *info)
 {
   uint32_t bound_op = seq_is_bounded (DDS_OP_TYPE (insn)) ? 1 : 0;
   const enum dds_stream_typecode subtype = DDS_OP_SUBTYPE (insn);
@@ -2010,9 +2045,7 @@ static const uint32_t *dds_stream_get_ops_info_seq (const uint32_t *ops, uint32_
       uint32_t const * const jsr_ops = ops + DDS_OP_ADR_JSR (ops[3 + bound_op]);
       if (ops + 4 + bound_op > info->ops_end)
         info->ops_end = ops + 4 + bound_op;
-      bool recursive = DDS_OP_ADR_JSR (ops[3 + bound_op]) <= 0;
-      if (!in_recursive)
-        dds_stream_get_ops_info_nested (jsr_ops, top_level_key_scope && !(subtype == DDS_SOP_VAL_UNI || subtype == DDS_SOP_VAL_STU), info, false, 0, 0, recursive, true);
+      dds_stream_get_ops_info_nested (jsr_ops, top_level_key_scope && !(subtype == DDS_SOP_VAL_UNI || subtype == DDS_SOP_VAL_STU), info, false, 0, 0, true);
       ops += (jmp ? jmp : (4 + bound_op)); /* FIXME: why would jmp be 0? */
       break;
     }
@@ -2027,7 +2060,7 @@ static const uint32_t *dds_stream_get_ops_info_seq (const uint32_t *ops, uint32_
 }
 
 ddsrt_nonnull_all
-static const uint32_t *dds_stream_get_ops_info_arr (const uint32_t *ops, uint32_t insn, bool top_level_key_scope, struct dds_cdrstream_ops_info *info, bool in_recursive)
+static const uint32_t *dds_stream_get_ops_info_arr (const uint32_t *ops, uint32_t insn, bool top_level_key_scope, struct dds_cdrstream_ops_info *info)
 {
   const enum dds_stream_typecode subtype = DDS_OP_SUBTYPE (insn);
   switch (subtype)
@@ -2074,9 +2107,7 @@ static const uint32_t *dds_stream_get_ops_info_arr (const uint32_t *ops, uint32_
       }
       if (ops + 5 > info->ops_end)
         info->ops_end = ops + 5;
-      bool recursive = DDS_OP_ADR_JSR (ops[3]) <= 0;
-      if (!in_recursive)
-        dds_stream_get_ops_info_nested (jsr_ops, top_level_key_scope && !(subtype == DDS_SOP_VAL_UNI || subtype == DDS_SOP_VAL_STU), info, false, 0, 0, recursive, true);
+      dds_stream_get_ops_info_nested (jsr_ops, top_level_key_scope && !(subtype == DDS_SOP_VAL_UNI || subtype == DDS_SOP_VAL_STU), info, false, 0, 0, true);
       ops += (jmp ? jmp : 5);
       break;
     }
@@ -2091,7 +2122,7 @@ static const uint32_t *dds_stream_get_ops_info_arr (const uint32_t *ops, uint32_
 }
 
 ddsrt_nonnull_all
-static const uint32_t *dds_stream_get_ops_info_uni (const uint32_t *ops, bool top_level_key_scope, struct dds_cdrstream_ops_info *info, uint32_t value_bound_xcdrv, uint32_t tail_bound_xcdrv, bool at_tail, bool in_recursive, bool mutable_union)
+static const uint32_t *dds_stream_get_ops_info_uni (const uint32_t *ops, bool top_level_key_scope, struct dds_cdrstream_ops_info *info, uint32_t value_bound_xcdrv, uint32_t tail_bound_xcdrv, bool at_tail, bool mutable_union)
 {
   /* A mutable union bounds itself and its case wherever it is: a DHEADER and
      member headers in XCDR2, a parameter list in XCDR1. Other unions depend
@@ -2162,13 +2193,9 @@ static const uint32_t *dds_stream_get_ops_info_uni (const uint32_t *ops, bool to
           info->ops_valid = false;
           break;
         }
-        if (!in_recursive)
-        {
-          const uint32_t *target = jeq_op + DDS_OP_ADR_JSR (jeq_op[0]);
-          const bool recursive = DDS_OP_ADR_JSR (jeq_op[0]) <= 0;
-          const bool key_scope = top_level_key_scope && !(valtype == DDS_SOP_VAL_UNI || valtype == DDS_SOP_VAL_STU);
-          dds_stream_get_ops_info_nested (target, key_scope, info, false, 0, union_bound_xcdrv, recursive, true);
-        }
+        const uint32_t *target = jeq_op + DDS_OP_ADR_JSR (jeq_op[0]);
+        const bool key_scope = top_level_key_scope && !(valtype == DDS_SOP_VAL_UNI || valtype == DDS_SOP_VAL_STU);
+        dds_stream_get_ops_info_nested (target, key_scope, info, false, 0, union_bound_xcdrv, true);
         break;
       }
       case DDS_SOP_VAL_EXT:
@@ -2194,14 +2221,13 @@ static void dds_stream_get_ops_info_count_mutable_member (struct dds_cdrstream_o
 }
 
 ddsrt_nonnull_all
-static const uint32_t *dds_stream_get_ops_info_plc_members (const uint32_t *ops, bool top_level_key_scope, struct dds_cdrstream_ops_info *info, bool in_recursive, bool base, uint32_t *mutable_member_count)
+static const uint32_t *dds_stream_get_ops_info_plc_members (const uint32_t *ops, bool top_level_key_scope, struct dds_cdrstream_ops_info *info, bool base, uint32_t *mutable_member_count)
 {
-  /* Recursion is recognized by a jump backwards, but the ops of members and
-     bases of mutable types can be anywhere, so that a type can be reached
-     from inside itself through forward jumps only, e.g., in a mutable "T1 {
-     sequence<T2> s; }" with "T2 : T1". Such a cycle always passes through a
-     nested type, which dds_stream_get_ops_info_nested looks at once in each
-     context, and that ends it. */
+  /* A type can be reached from inside itself through the members and bases
+     of mutable types, e.g., in a mutable "T1 { sequence<T2> s; }" with "T2 :
+     T1". Such a cycle always passes through a nested type, which
+     dds_stream_get_ops_info_nested looks at once in each context, and that
+     ends it. */
   const struct dds_cdrstream_ops_info_plc_frame frame = { .members = ops, .base = base, .up = info->plc_frames };
   info->plc_frames = &frame;
 
@@ -2227,15 +2253,14 @@ static const uint32_t *dds_stream_get_ops_info_plc_members (const uint32_t *ops,
           /* Inherited members share the derived type's normalization masks. */
           if (!dds_stream_get_ops_info_enter (info, false))
             break;
-          (void) dds_stream_get_ops_info_plc_members (plm_ops + 1, top_level_key_scope, info, in_recursive, true, mutable_member_count);
+          (void) dds_stream_get_ops_info_plc_members (plm_ops + 1, top_level_key_scope, info, true, mutable_member_count);
           dds_stream_get_ops_info_leave (info, false);
         }
         else
         {
           dds_stream_get_ops_info_count_mutable_member (info, mutable_member_count);
           /* A parameter header bounds this member in both representations. */
-          if (!in_recursive)
-            dds_stream_get_ops_info_nested (plm_ops, top_level_key_scope, info, true, XCDR12_REP, 0, in_recursive, plm_ops_nested_type (false, plm_ops));
+          dds_stream_get_ops_info_nested (plm_ops, top_level_key_scope, info, true, XCDR12_REP, 0, plm_ops_nested_type (false, plm_ops));
         }
         ops += 2;
         break;
@@ -2255,7 +2280,7 @@ static const uint32_t *dds_stream_get_ops_info_plc_members (const uint32_t *ops,
 }
 
 ddsrt_nonnull_all
-static const uint32_t *dds_stream_get_ops_info_plc (const uint32_t *ops, bool top_level_key_scope, struct dds_cdrstream_ops_info *info, uint32_t value_bound_xcdrv, uint32_t tail_bound_xcdrv, bool in_recursive)
+static const uint32_t *dds_stream_get_ops_info_plc (const uint32_t *ops, bool top_level_key_scope, struct dds_cdrstream_ops_info *info, uint32_t value_bound_xcdrv, uint32_t tail_bound_xcdrv)
 {
   info->data_types |= DDS_DATA_TYPE_DEFAULTS_TO_XCDR2;
   if (op_is_union_adr (*ops))
@@ -2266,15 +2291,15 @@ static const uint32_t *dds_stream_get_ops_info_plc (const uint32_t *ops, bool to
       info->data_types |= DDS_DATA_TYPE_CONTAINS_KEY;
     const uint32_t jmp = DDS_OP_ADR_JMP (ops[3]);
     const bool at_tail = *(ops + (jmp ? jmp : 4)) == DDS_OP_RTS;
-    return dds_stream_get_ops_info_uni (ops, top_level_key_scope, info, value_bound_xcdrv, tail_bound_xcdrv, at_tail, in_recursive, true);
+    return dds_stream_get_ops_info_uni (ops, top_level_key_scope, info, value_bound_xcdrv, tail_bound_xcdrv, at_tail, true);
   }
 
   uint32_t mutable_member_count = 0;
-  return dds_stream_get_ops_info_plc_members (ops, top_level_key_scope, info, in_recursive, false, &mutable_member_count);
+  return dds_stream_get_ops_info_plc_members (ops, top_level_key_scope, info, false, &mutable_member_count);
 }
 
 ddsrt_nonnull_all
-static void dds_stream_get_ops_info1 (const uint32_t *ops, bool top_level_key_scope, struct dds_cdrstream_ops_info *info, bool in_xcdr1_delimited_scope, uint32_t value_bound_xcdrv, uint32_t tail_bound_xcdrv, bool in_recursive)
+static void dds_stream_get_ops_info1 (const uint32_t *ops, bool top_level_key_scope, struct dds_cdrstream_ops_info *info, bool in_xcdr1_delimited_scope, uint32_t value_bound_xcdrv, uint32_t tail_bound_xcdrv)
 {
   uint32_t insn;
   while (info->ops_valid && (insn = *ops) != DDS_OP_RTS)
@@ -2329,7 +2354,7 @@ static void dds_stream_get_ops_info1 (const uint32_t *ops, bool top_level_key_sc
             }
             info->descriptor_flags &= ~DDS_TOPIC_FIXED_SIZE;
             info->data_types &= ~DDS_DATA_TYPE_IS_MEMCPY_SAFE;
-            ops = dds_stream_get_ops_info_seq (ops, insn, top_level_key_scope, info, in_recursive);
+            ops = dds_stream_get_ops_info_seq (ops, insn, top_level_key_scope, info);
             break;
           case DDS_SOP_VAL_ARR:
             if (!aggregate_tryconstruct_valid (insn, false))
@@ -2337,12 +2362,12 @@ static void dds_stream_get_ops_info1 (const uint32_t *ops, bool top_level_key_sc
               info->ops_valid = false;
               break;
             }
-            ops = dds_stream_get_ops_info_arr (ops, insn, top_level_key_scope, info, in_recursive);
+            ops = dds_stream_get_ops_info_arr (ops, insn, top_level_key_scope, info);
             break;
           case DDS_SOP_VAL_UNI: {
             const uint32_t jmp = DDS_OP_ADR_JMP (ops[3]);
             const bool at_tail = *(ops + (jmp ? jmp : 4)) == DDS_OP_RTS;
-            ops = dds_stream_get_ops_info_uni (ops, top_level_key_scope, info, adr_value_bound_xcdrv, tail_bound_xcdrv, at_tail, in_recursive, false);
+            ops = dds_stream_get_ops_info_uni (ops, top_level_key_scope, info, adr_value_bound_xcdrv, tail_bound_xcdrv, at_tail, false);
             break;
           }
           case DDS_SOP_VAL_EXT: {
@@ -2359,9 +2384,7 @@ static void dds_stream_get_ops_info1 (const uint32_t *ops, bool top_level_key_sc
             const uint32_t *next_ops = ops + (jmp ? jmp : 3);
             const bool at_tail = *next_ops == DDS_OP_RTS;
             const uint32_t ext_tail_bound_xcdrv = adr_value_bound_xcdrv | (at_tail ? tail_bound_xcdrv : 0u);
-            bool recursive = DDS_OP_ADR_JSR (ops[2]) <= 0;
-            if (!in_recursive)
-              dds_stream_get_ops_info_nested (jsr_ops, false, info, xcdr1_delimited, 0, ext_tail_bound_xcdrv, recursive, true);
+            dds_stream_get_ops_info_nested (jsr_ops, false, info, xcdr1_delimited, 0, ext_tail_bound_xcdrv, true);
             ops = next_ops;
             break;
           }
@@ -2373,11 +2396,9 @@ static void dds_stream_get_ops_info1 (const uint32_t *ops, bool top_level_key_sc
         break;
       }
       case DDS_SOP_JSR: {
-        bool recursive = DDS_OP_JUMP (insn) <= 0;
         const bool at_tail = ops[1] == DDS_OP_RTS;
         const uint32_t jsr_tail_bound_xcdrv = at_tail ? (value_bound_xcdrv | tail_bound_xcdrv) : 0u;
-        if (!in_recursive)
-          dds_stream_get_ops_info_nested (ops + DDS_OP_JUMP (insn), top_level_key_scope, info, in_xcdr1_delimited_scope, 0, jsr_tail_bound_xcdrv, recursive, true);
+        dds_stream_get_ops_info_nested (ops + DDS_OP_JUMP (insn), top_level_key_scope, info, in_xcdr1_delimited_scope, 0, jsr_tail_bound_xcdrv, true);
         ops++;
         break;
       }
@@ -2395,7 +2416,7 @@ static void dds_stream_get_ops_info1 (const uint32_t *ops, bool top_level_key_sc
         break;
       }
       case DDS_SOP_PLC: {
-        ops = dds_stream_get_ops_info_plc (ops + 1, top_level_key_scope, info, value_bound_xcdrv, tail_bound_xcdrv, in_recursive);
+        ops = dds_stream_get_ops_info_plc (ops + 1, top_level_key_scope, info, value_bound_xcdrv, tail_bound_xcdrv);
         break;
       }
     }
@@ -2430,6 +2451,7 @@ ddsrt_nonnull_all
 static void dds_stream_get_ops_info (const uint32_t *ops, struct dds_cdrstream_ops_info *info)
 {
   info->plc_frames = NULL;
+  info->type_frames = NULL;
   info->toplevel_op = NULL;
   info->ops_end = ops;
   info->data_types = DDS_DATA_TYPE_IS_MEMCPY_SAFE;
@@ -2439,7 +2461,11 @@ static void dds_stream_get_ops_info (const uint32_t *ops, struct dds_cdrstream_o
   info->ops_valid = true;
   info->visited = NULL;
   info->nesting = 0;
-  dds_stream_get_ops_info1 (ops, true, info, true, 0, XCDR12_REP, false);
+  info->revisits = 0;
+  const struct dds_cdrstream_ops_info_type_frame frame = { .ops = ops, .up = NULL };
+  info->type_frames = &frame;
+  dds_stream_get_ops_info1 (ops, true, info, true, 0, XCDR12_REP);
+  info->type_frames = NULL;
   if (info->visited)
     ddsrt_ehh_free (info->visited);
 }

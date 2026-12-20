@@ -1286,6 +1286,15 @@ Noteworthy bug fixes:
   XCDR1 for such a type were already refused, but a sertype that allows
   XCDR1 for it, as that of the Python binding did, could write and read
   it; such a writer now fails to write and readers drop such data.
+* The serializer looks at a type in full in each place where it is used,
+  also when it gets to the type again from inside it or from a type that
+  uses it after it. It looked at such a type only in part, and so it could
+  miss that nothing delimits a final union with a ``USE_DEFAULT``
+  discriminator of an appendable enum in it, which it cannot then encode.
+  It accepted such types and read the members after such a union from the
+  bytes of a case it did not know in XCDR1. Creating a topic of such a type
+  now fails, as it already did for a type that uses the union only where
+  nothing delimits it.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------
