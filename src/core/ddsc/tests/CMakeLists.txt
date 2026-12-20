@@ -36,6 +36,7 @@ if(ENABLE_TYPELIB)
 endif()
 idlc_generate(TARGET CdrStreamSerDes FILES CdrStreamSerDes.idl ${cdrstream_serdes_options} WARNINGS no-enum-consecutive)
 idlc_generate(TARGET CdrStreamXcdr1Opt FILES CdrStreamXcdr1Opt.idl)
+idlc_generate(TARGET CdrStreamXcdr1Delimit FILES CdrStreamXcdr1Delimit.idl)
 # CdrStreamTryconstructKeyLeaf::disc has members of a final union with a
 # USE_DEFAULT discriminator that nothing delimits, which the C binding cannot
 # encode in any data representation; the test uses it with the serializer
@@ -317,6 +318,7 @@ target_link_libraries(cunit_ddsc PRIVATE
   CdrStreamParamHeader
   CdrStreamSerDes
   CdrStreamXcdr1Opt
+  CdrStreamXcdr1Delimit
   CdrStreamTryconstruct
   CdrStreamSignedUnion
   CdrStreamUnionCase

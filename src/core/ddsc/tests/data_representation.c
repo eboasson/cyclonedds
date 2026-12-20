@@ -21,6 +21,7 @@
 #include "dds__entity.h"
 #include "dds__serdata_default.h"
 #include "DataRepresentationTypes.h"
+#include "CdrStreamXcdr1Delimit.h"
 #include "data_representation_cases.h"
 #include "data_representation_cases_expected.h"
 
@@ -1003,3 +1004,161 @@ CU_Test (ddsc_data_representation, receive_restriction, .init = data_representat
     dds_delete (tp);
   }
 }
+
+/* Checks that a topic, a reader and a writer of a type with descriptor DESC
+   in participant PP allow XCDR1 if and only if XCDR1, also if XCDR1 comes
+   after XCDR2 in their QoS, and that they default to XCDR2 */
+static void check_xcdr1_allowed (dds_entity_t pp, const dds_topic_descriptor_t *desc, bool xcdr1)
+{
+#define X_ { { -1 }, 0 }
+#define X1 { { XCDR1 }, 1 }
+#define X1_2 { { XCDR1, XCDR2 }, 2 }
+#define X2 { { XCDR2 }, 1 }
+#define X2_1 { { XCDR2, XCDR1 }, 2 }
+  static const datarep_qos_exp_t tp_set[] = {
+    { X_, true, X2_1 }, { X1, true, X1 }, { X1_2, true, X1_2 }, { X2_1, true, X2_1 }, { X2, true, X2 }
+  };
+  static const datarep_qos_exp_t rd_set[] = {
+    { X_, true, X2_1 }, { X1, true, X1 }, { X1_2, true, X1_2 }, { X2_1, true, X2_1 }, { X2, true, X2 }
+  };
+  static const datarep_qos_exp_t wr_set[] = {
+    { X_, true, X2 }, { X1, true, X1 }, { X1_2, true, X1 }, { X2_1, true, X2 }, { X2, true, X2 }
+  };
+  /* without XCDR1, the topic default narrows */
+  static const datarep_qos_exp_t tp_default_x2 = { X_, true, X2 };
+#undef X_
+#undef X1
+#undef X1_2
+#undef X2
+#undef X2_1
+  tprintf ("%s: XCDR1 %s\n", desc->m_typename, xcdr1 ? "allowed" : "refused");
+  char topicname[100];
+  for (size_t q = 0; q < sizeof (tp_set) / sizeof (tp_set[0]); q++)
+  {
+    const bool has_xcdr1 = tp_set[q].set.n > 0 && (tp_set[q].set.d[0] == XCDR1 || (tp_set[q].set.n > 1 && tp_set[q].set.d[1] == XCDR1));
+    create_unique_topic_name ("ddsc_data_representation", topicname, sizeof topicname);
+    dds_qos_t *qos = get_qos (&tp_set[q]);
+    const dds_entity_t tp = dds_create_topic (pp, desc, topicname, qos, NULL);
+    dds_delete_qos (qos);
+    if (has_xcdr1 && !xcdr1)
+      CU_ASSERT_EQ (tp, DDS_RETCODE_BAD_PARAMETER);
+    else
+    {
+      CU_ASSERT_GT_FATAL (tp, 0);
+      exp_qos (tp, (q == 0 && !xcdr1) ? &tp_default_x2 : &tp_set[q]);
+      dds_delete (tp);
+    }
+  }
+
+  create_unique_topic_name ("ddsc_data_representation", topicname, sizeof topicname);
+  const dds_entity_t tp = dds_create_topic (pp, desc, topicname, NULL, NULL);
+  CU_ASSERT_GT_FATAL (tp, 0);
+  const struct ddsi_sertype *st;
+  CU_ASSERT_EQ_FATAL (dds_get_entity_sertype (tp, &st), DDS_RETCODE_OK);
+  CU_ASSERT_EQ ((st->allowed_data_representation & DDS_DATA_REPRESENTATION_FLAG_XCDR1) != 0, xcdr1);
+  CU_ASSERT_NEQ (st->allowed_data_representation & DDS_DATA_REPRESENTATION_FLAG_XCDR2, 0);
+  for (size_t q = 1; q < sizeof (rd_set) / sizeof (rd_set[0]); q++)
+  {
+    const bool has_xcdr1 = rd_set[q].set.d[0] == XCDR1 || (rd_set[q].set.n > 1 && rd_set[q].set.d[1] == XCDR1);
+    dds_qos_t *qos = get_qos (&rd_set[q]);
+    const dds_entity_t rd = dds_create_reader (pp, tp, qos, NULL);
+    dds_delete_qos (qos);
+    qos = get_qos (&wr_set[q]);
+    const dds_entity_t wr = dds_create_writer (pp, tp, qos, NULL);
+    dds_delete_qos (qos);
+    if (has_xcdr1 && !xcdr1)
+    {
+      CU_ASSERT_EQ (rd, DDS_RETCODE_BAD_PARAMETER);
+      CU_ASSERT_EQ (wr, DDS_RETCODE_BAD_PARAMETER);
+    }
+    else
+    {
+      CU_ASSERT_GT_FATAL (rd, 0);
+      CU_ASSERT_GT_FATAL (wr, 0);
+      exp_qos (rd, &rd_set[q]);
+      exp_qos (wr, &wr_set[q]);
+      dds_delete (rd);
+      dds_delete (wr);
+    }
+  }
+  dds_delete (tp);
+}
+
+/* A dynamic type: a struct of extensibility EXT with a key, an appendable
+   struct and an int32 */
+static dds_dynamic_type_t xcdr1_dynamic_type (dds_entity_t pp, enum dds_dynamic_type_extensibility ext, const char *name)
+{
+  dds_dynamic_type_t a = dds_dynamic_type_create (pp, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = "xcdr1_dynamic_A" });
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&a, DDS_DYNAMIC_TYPE_EXT_APPENDABLE), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&a, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_INT32, "x")), DDS_RETCODE_OK);
+  dds_dynamic_type_t t = dds_dynamic_type_create (pp, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = name });
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&t, ext), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&t, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_INT32, "k")), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_member_set_key (&t, 0, true), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&t, DDS_DYNAMIC_MEMBER (a, "a")), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&t, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_INT32, "after")), DDS_RETCODE_OK);
+  return t;
+}
+
+/* XCDR1 has no header that delimits an appendable struct, and so a type in
+   which nothing else delimits one does not allow XCDR1: a topic, a reader or
+   a writer of it with XCDR1 in its data representation QoS cannot be made,
+   for types from idlc, from the Dynamic Type API and from type information
+   through the type builder. Types in which something does delimit each
+   appendable value, such as the end of the sample, the parameter header of a
+   member of a mutable type or an optional member, allow XCDR1. */
+#define XD(n) CdrStreamXcdr1Delimit_ ## n ## _desc
+CU_Test (ddsc_data_representation, undelimited_appendable_xcdr1, .init = data_representation_init, .fini = data_representation_fini)
+{
+  static const struct {
+    const dds_topic_descriptor_t *desc;
+    bool xcdr1;
+  } idlc_types[] = {
+    { &XD (Member), false }, { &XD (Tail), false }, { &XD (Seq), false }, { &XD (Arr), false },
+    { &XD (InCase), false }, { &XD (InUnion), false }, { &XD (InAppendable), false },
+    { &XD (MutableSeq), false }, { &XD (OptionalSeq), false },
+    { &XD (Top), true }, { &XD (InMutable), true }, { &XD (Optional), true },
+    { &XD (Derived), true }, { &XD (MutableUnion), true }
+  };
+  for (size_t i = 0; i < sizeof (idlc_types) / sizeof (idlc_types[0]); i++)
+  {
+    check_xcdr1_allowed (dp1, idlc_types[i].desc, idlc_types[i].xcdr1);
+
+    /* the same type through its type information and the type builder */
+    char topicname[100];
+    create_unique_topic_name ("ddsc_data_representation", topicname, sizeof topicname);
+    const dds_entity_t tp = dds_create_topic (dp1, idlc_types[i].desc, topicname, NULL, NULL);
+    CU_ASSERT_GT_FATAL (tp, 0);
+    dds_typeinfo_t *ti;
+    CU_ASSERT_EQ_FATAL (dds_get_typeinfo (tp, &ti), DDS_RETCODE_OK);
+    dds_topic_descriptor_t *td;
+    CU_ASSERT_EQ_FATAL (dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, dp1, ti, 0, &td), DDS_RETCODE_OK);
+    check_xcdr1_allowed (dp1, td, idlc_types[i].xcdr1);
+    dds_delete_topic_descriptor (td);
+    dds_free_typeinfo (ti);
+    dds_delete (tp);
+  }
+
+  static const struct {
+    enum dds_dynamic_type_extensibility ext;
+    const char *name;
+    bool xcdr1;
+  } dynamic_types[] = {
+    { DDS_DYNAMIC_TYPE_EXT_FINAL, "xcdr1_dynamic_final", false },
+    { DDS_DYNAMIC_TYPE_EXT_APPENDABLE, "xcdr1_dynamic_appendable", false },
+    { DDS_DYNAMIC_TYPE_EXT_MUTABLE, "xcdr1_dynamic_mutable", true }
+  };
+  for (size_t i = 0; i < sizeof (dynamic_types) / sizeof (dynamic_types[0]); i++)
+  {
+    dds_dynamic_type_t t = xcdr1_dynamic_type (dp1, dynamic_types[i].ext, dynamic_types[i].name);
+    dds_typeinfo_t *ti;
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_register (&t, &ti), DDS_RETCODE_OK);
+    dds_topic_descriptor_t *td;
+    CU_ASSERT_EQ_FATAL (dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, dp1, ti, 0, &td), DDS_RETCODE_OK);
+    check_xcdr1_allowed (dp1, td, dynamic_types[i].xcdr1);
+    dds_delete_topic_descriptor (td);
+    dds_free_typeinfo (ti);
+    dds_dynamic_type_unref (&t);
+  }
+}
+#undef XD

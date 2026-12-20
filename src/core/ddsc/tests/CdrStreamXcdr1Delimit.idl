@@ -1,0 +1,38 @@
+// Copyright(c) 2026 ZettaScale Technology and others
+//
+// This program and the accompanying materials are made available under the
+// terms of the Eclipse Public License v. 2.0 which is available at
+// http://www.eclipse.org/legal/epl-2.0, or the Eclipse Distribution License
+// v. 1.0 which is available at
+// http://www.eclipse.org/org/documents/edl-v10.php.
+//
+// SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
+
+// XCDR1 has no header that delimits an appendable struct or union, and so the
+// serializer encodes a type in XCDR1 only if something else delimits each
+// appendable value in it: the end of the sample for the topic type, the
+// parameter header of a member of a mutable type or of an optional member,
+// and the enclosing value for an appendable base.
+module CdrStreamXcdr1Delimit {
+  @appendable @nested struct A { int32 a1; int32 a2; };
+  @appendable @nested union AU switch (int32) { case 1: int32 x; case 2: int32 y; };
+  @final @nested union UCase switch (int32) { case 1: A a; case 2: int32 z; };
+
+  // Nothing delimits A or AU in these in XCDR1
+  @final struct Member { @key int32 k; A a; int32 after; };
+  @final struct Tail { @key int32 k; A a; };
+  @final struct Seq { @key int32 k; sequence<A> s; int32 after; };
+  @final struct Arr { @key int32 k; A a[2]; int32 after; };
+  @final struct InCase { @key int32 k; UCase u; int32 after; };
+  @final struct InUnion { @key int32 k; AU u; int32 after; };
+  @appendable struct InAppendable { @key int32 k; A a; int32 after; };
+  @mutable struct MutableSeq { @key int32 k; sequence<A> s; int32 after; };
+  @final struct OptionalSeq { @key int32 k; @optional sequence<A> s; int32 after; };
+
+  // Something does in these
+  @appendable struct Top { @key int32 k; int32 a1; int32 a2; };
+  @mutable struct InMutable { @key int32 k; A a; int32 after; };
+  @final struct Optional { @key int32 k; @optional A a; int32 after; };
+  @appendable struct Derived : A { int32 after; };
+  @mutable struct MutableUnion { @key int32 k; AU u; int32 after; };
+};
