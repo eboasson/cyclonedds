@@ -863,6 +863,9 @@ Noteworthy bug fixes:
   try-construct setting on a sequence or array of arrays, which has no
   meaning there, are rejected too. Neither ``idlc`` nor the topic
   descriptor builder generates these.
+* ``idlc`` no longer takes time exponential in the depth of nested anonymous
+  sequences to print their names, but time proportional to the length of the
+  names: a sequence nested 25 deep took half a minute.
 * The C code that ``idlc`` generates for IDL with an empty struct compiles,
   also for a sequence or an array of it, a typedef of such an array, a
   struct derived from it, a union of which no case has storage, and a key

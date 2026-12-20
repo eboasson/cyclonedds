@@ -219,66 +219,71 @@ static size_t copy_sequence(const void *node, const char *seg, char *str, size_t
   return len - slen;
 }
 
-static int print_templ_type(
-  char *str, size_t size, const void *node, void *user_data, bool include_sequence_bounds)
+static int print_templ_name(char **strp, const void *node);
+
+/* The name of the element type of sequence NODE in *TYPE and the bound of a
+   bounded string in DIMS, with in *NAME what *TYPE points to if it is not a
+   string literal. Returns -1 if it fails. */
+static int templ_element_type(const void *node, const char **type, char dims[32], char **name)
 {
-  const idl_type_spec_t *type_spec;
-  char dims[32], *name = NULL;
-  const char *type;
-
-  (void)user_data;
-  if (idl_type(node) == IDL_STRING)
-    return idl_snprintf(str, size, "char");
-  if (idl_type(node) == IDL_WSTRING)
-    return idl_snprintf(str, size, "wchar_t");
-  /* sequences require a little magic */
-  assert(idl_type(node) == IDL_SEQUENCE);
-
+  const idl_type_spec_t *type_spec = idl_type_spec(node);
   dims[0] = '\0';
-  type_spec = idl_type_spec(node);
-
+  *name = NULL;
   if (idl_is_base_type(type_spec) || idl_is_xstring(type_spec)) {
     switch (idl_type(type_spec)) {
-      case IDL_BOOL:     type = "bool";                break;
-      case IDL_CHAR:     type = "char";                break;
-      case IDL_WCHAR:    type = "wchar_t";             break;
-      case IDL_INT8:     type = "int8";                break;
-      case IDL_OCTET:    type = "octet";               break;
-      case IDL_UINT8:    type = "uint8";               break;
-      case IDL_SHORT:    type = "short";               break;
-      case IDL_INT16:    type = "int16";               break;
-      case IDL_USHORT:   type = "unsigned_short";      break;
-      case IDL_UINT16:   type = "uint16";              break;
-      case IDL_LONG:     type = "long";                break;
-      case IDL_INT32:    type = "int32";               break;
-      case IDL_ULONG:    type = "unsigned_long";       break;
-      case IDL_UINT32:   type = "uint32";              break;
-      case IDL_LLONG:    type = "long_long";           break;
-      case IDL_INT64:    type = "int64";               break;
-      case IDL_ULLONG:   type = "unsigned_long_long";  break;
-      case IDL_UINT64:   type = "uint64";              break;
-      case IDL_FLOAT:    type = "float";               break;
-      case IDL_DOUBLE:   type = "double";              break;
-      case IDL_LDOUBLE:  type = "long_double";         break;
+      case IDL_BOOL:     *type = "bool";                break;
+      case IDL_CHAR:     *type = "char";                break;
+      case IDL_WCHAR:    *type = "wchar_t";             break;
+      case IDL_INT8:     *type = "int8";                break;
+      case IDL_OCTET:    *type = "octet";               break;
+      case IDL_UINT8:    *type = "uint8";               break;
+      case IDL_SHORT:    *type = "short";               break;
+      case IDL_INT16:    *type = "int16";               break;
+      case IDL_USHORT:   *type = "unsigned_short";      break;
+      case IDL_UINT16:   *type = "uint16";              break;
+      case IDL_LONG:     *type = "long";                break;
+      case IDL_INT32:    *type = "int32";               break;
+      case IDL_ULONG:    *type = "unsigned_long";       break;
+      case IDL_UINT32:   *type = "uint32";              break;
+      case IDL_LLONG:    *type = "long_long";           break;
+      case IDL_INT64:    *type = "int64";               break;
+      case IDL_ULLONG:   *type = "unsigned_long_long";  break;
+      case IDL_UINT64:   *type = "uint64";              break;
+      case IDL_FLOAT:    *type = "float";               break;
+      case IDL_DOUBLE:   *type = "double";              break;
+      case IDL_LDOUBLE:  *type = "long_double";         break;
       case IDL_STRING:
         if (idl_is_bounded(type_spec))
-          idl_snprintf(dims, sizeof(dims), "%"PRIu32, idl_bound(type_spec));
-        type = "string";
+          idl_snprintf(dims, 32, "%"PRIu32, idl_bound(type_spec));
+        *type = "string";
         break;
       case IDL_WSTRING:
         if (idl_is_bounded(type_spec))
-          idl_snprintf(dims, sizeof(dims), "%"PRIu32, idl_bound(type_spec));
-        type = "wstring";
+          idl_snprintf(dims, 32, "%"PRIu32, idl_bound(type_spec));
+        *type = "wstring";
         break;
       default:
         abort();
     }
-  } else {
-    if (IDL_PRINT(&name, print_type, type_spec) < 0)
+  } else if (idl_is_sequence(type_spec)) {
+    /* An anonymous sequence of a sequence, of which the name is printed
+       once: printing it once for its length and once more for its contents
+       at every level takes time exponential in the depth */
+    if (print_templ_name(name, type_spec) < 0)
       return -1;
-    type = name;
+    *type = *name;
+  } else {
+    if (IDL_PRINT(name, print_type, type_spec) < 0)
+      return -1;
+    *type = *name;
   }
+  return 0;
+}
 
+static int print_templ_type_with_element(
+  char *str, size_t size, const void *node, const char *type, const char *dims, bool include_sequence_bounds)
+{
+  const idl_type_spec_t *type_spec = idl_type_spec(node);
   size_t len = copy_sequence(node, "dds_sequence", str, 0, size, include_sequence_bounds);
   for (; idl_is_sequence(type_spec); type_spec = idl_type_spec(type_spec))
     len += copy_sequence(type_spec, "sequence", str, len, size, include_sequence_bounds);
@@ -292,10 +297,44 @@ static int print_templ_type(
   len += cnt;
 
   str[ (size > len ? len : size - 1) ] = '\0';
+  return (int)len;
+}
 
+/* The name of sequence NODE as print_type prints it, in *STRP */
+static int print_templ_name(char **strp, const void *node)
+{
+  const char *type;
+  char dims[32], *name, buf[1];
+  int len = -1;
+  if (templ_element_type(node, &type, dims, &name) < 0)
+    return -1;
+  int cnt = print_templ_type_with_element(buf, sizeof(buf), node, type, dims, false);
+  if ((*strp = idl_malloc((size_t)cnt + 1)) != NULL)
+    len = print_templ_type_with_element(*strp, (size_t)cnt + 1, node, type, dims, false);
   if (name)
     idl_free(name);
-  return (int)len;
+  return len;
+}
+
+static int print_templ_type(
+  char *str, size_t size, const void *node, void *user_data, bool include_sequence_bounds)
+{
+  const char *type;
+  char dims[32], *name;
+
+  (void)user_data;
+  if (idl_type(node) == IDL_STRING)
+    return idl_snprintf(str, size, "char");
+  if (idl_type(node) == IDL_WSTRING)
+    return idl_snprintf(str, size, "wchar_t");
+  /* sequences require a little magic */
+  assert(idl_type(node) == IDL_SEQUENCE);
+  if (templ_element_type(node, &type, dims, &name) < 0)
+    return -1;
+  int len = print_templ_type_with_element(str, size, node, type, dims, include_sequence_bounds);
+  if (name)
+    idl_free(name);
+  return len;
 }
 
 int print_type(char *str, size_t size, const void *ptr, void *user_data)

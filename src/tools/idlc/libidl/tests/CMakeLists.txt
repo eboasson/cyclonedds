@@ -26,7 +26,8 @@ set(idl_test_sources
   module.c
   forward.c
   functions.c
-  visit.c)
+  visit.c
+  print_type.c)
 
 add_cunit_executable(cunit_idl ${idl_test_sources})
 
