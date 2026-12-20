@@ -53,7 +53,9 @@ struct instruction {
       char *type;
       char *member;
       uint32_t member_id;
-      bool empty; /**< field omitted from the C layout; output offset 0 */
+      bool empty; /**< field omitted from the C layout, see ref */
+      char *ref; /**< for an omitted field: member at (or ending at, if ref_end) its offset, NULL for 0 */
+      bool ref_end;
     } offset; /**< name of type and member to generate offsetofm and the member ID */
     struct {
       char *type;

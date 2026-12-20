@@ -161,6 +161,85 @@ stash_opcode(
   return stash_instruction(pstate, instructions, index, &inst);
 }
 
+/* The name of a field in the C type, see stash_offset */
+static const char *field_ident(const idl_node_t *node)
+{
+  if (idl_is_switch_type_spec(node))
+    return "_d";
+  else if (idl_is_case(node))
+    return "_u";
+  else if (idl_is_inherit_spec(node))
+    return STRUCT_BASE_MEMBER_NAME;
+  else
+    return idl_identifier(node);
+}
+
+static bool has_storage(const idl_node_t *member_or_case, const idl_type_spec_t *type_spec)
+{
+  return idl_is_external(member_or_case) || idl_is_optional(member_or_case) || !idl_is_empty(type_spec);
+}
+
+/* A field without storage is left out of the C struct, but the type builder
+   lays it out as an object of size 0 and alignment 1: in a struct, at the end
+   of the member with storage before it, or at 0 if there is none; in a
+   union, where the members of the union are, which is after the
+   discriminator if none of them has storage. Sets REF to that member or to
+   NULL for 0, and REF_END for the end of it. */
+static idl_retcode_t empty_field_ref(const struct field *field, char **ref, bool *ref_end)
+{
+  const idl_node_t *node = field->node;
+  const char *ident = NULL;
+  size_t strip = 1;
+  *ref = NULL;
+  *ref_end = false;
+  if (idl_is_declarator(node) && idl_is_member(idl_parent(node))) {
+    const idl_struct_t *_struct = idl_parent(idl_parent(node));
+    for (const idl_member_t *m = _struct->members; m; m = idl_next(m)) {
+      const idl_declarator_t *d;
+      for (d = m->declarators; d && (const idl_node_t *)d != node; d = idl_next(d))
+        if (has_storage(&m->node, m->type_spec))
+          ident = idl_identifier(d);
+      if (d)
+        break;
+    }
+    if (!ident && _struct->inherit_spec && !idl_is_empty(_struct->inherit_spec->base))
+      ident = STRUCT_BASE_MEMBER_NAME;
+    *ref_end = true;
+  } else if (idl_is_declarator(node) && idl_is_case(idl_parent(node))) {
+    const idl_union_t *_union = idl_parent(idl_parent(node));
+    bool storage = false;
+    for (const idl_case_t *c = _union->cases; c && !storage; c = idl_next(c))
+      storage = has_storage(&c->node, c->type_spec);
+    ident = storage ? "_u" : "_d";
+    *ref_end = !storage;
+    strip = 2; /* "_u" and the declarator */
+  } else {
+    /* an empty base is at offset 0 */
+    assert(idl_is_inherit_spec(node));
+  }
+  if (!ident)
+    return IDL_RETCODE_OK;
+  for (; strip > 0 && field; strip--)
+    field = field->previous;
+  size_t len = strlen(ident) + 1;
+  for (const struct field *fld = field; fld; fld = fld->previous)
+    len += strlen(field_ident(fld->node)) + 1;
+  if (!(*ref = idl_malloc(len)))
+    return IDL_RETCODE_NO_MEMORY;
+  size_t pos = len - 1;
+  (*ref)[pos] = '\0';
+  pos -= strlen(ident);
+  memcpy(*ref + pos, ident, strlen(ident));
+  for (const struct field *fld = field; fld; fld = fld->previous) {
+    const char *id = field_ident(fld->node);
+    (*ref)[--pos] = '.';
+    pos -= strlen(id);
+    memcpy(*ref + pos, id, strlen(id));
+  }
+  assert(pos == 0);
+  return IDL_RETCODE_OK;
+}
+
 static idl_retcode_t
 stash_offset(
   const idl_pstate_t *pstate, struct instructions *instructions, uint32_t index, const struct field *field, bool empty)
@@ -177,14 +256,7 @@ stash_offset(
 
   len = 0;
   for (fld = field; fld; fld = fld->previous) {
-    if (idl_is_switch_type_spec(fld->node))
-      ident = "_d";
-    else if (idl_is_case(fld->node))
-      ident = "_u";
-    else if (idl_is_inherit_spec(fld->node))
-      ident = STRUCT_BASE_MEMBER_NAME;
-    else
-      ident = idl_identifier(fld->node);
+    ident = field_ident(fld->node);
     len += strlen(ident);
     if (!fld->previous)
       break;
@@ -197,14 +269,7 @@ stash_offset(
 
   inst.data.offset.member[pos] = '\0';
   for (fld=field; fld; fld = fld->previous) {
-    if (idl_is_switch_type_spec(fld->node))
-      ident = "_d";
-    else if (idl_is_case(fld->node))
-      ident = "_u";
-    else if (idl_is_inherit_spec(fld->node))
-      ident = STRUCT_BASE_MEMBER_NAME;
-    else
-      ident = idl_identifier(fld->node);
+    ident = field_ident(fld->node);
     cnt = strlen(ident);
     assert(pos >= cnt);
     pos -= cnt;
@@ -224,11 +289,16 @@ stash_offset(
   if (idl_is_declarator(fld->node))
     inst.data.offset.member_id = ((idl_declarator_t *)fld->node)->id.value;
 
+  if (empty && empty_field_ref(field, &inst.data.offset.ref, &inst.data.offset.ref_end))
+    goto err_ref;
+
   if (stash_instruction(pstate, instructions, index, &inst))
     goto err_stash;
 
   return IDL_RETCODE_OK;
 err_stash:
+  idl_free (inst.data.offset.ref);
+err_ref:
  idl_free (inst.data.offset.type);
 err_type:
  idl_free (inst.data.offset.member);
@@ -2657,8 +2727,12 @@ static int print_offset(FILE *fp, const struct instruction *inst)
   type = inst->data.offset.type;
   member = inst->data.offset.member;
   assert((!type && !member) || (type && member));
-  if (!type || inst->data.offset.empty)
+  if (!type || (inst->data.offset.empty && !inst->data.offset.ref))
     return fputs("0u", fp);
+  else if (inst->data.offset.empty && inst->data.offset.ref_end)
+    return idl_fprintf(fp, "offsetof (%1$s, %2$s) + sizeof (((%1$s *) 0)->%2$s)", type, inst->data.offset.ref);
+  else if (inst->data.offset.empty)
+    return idl_fprintf(fp, "offsetof (%s, %s)", type, inst->data.offset.ref);
   else
     return idl_fprintf(fp, "offsetof (%s, %s)", type, member);
 }
@@ -3808,6 +3882,8 @@ instructions_fini(struct instructions *instructions)
     IDL_WARNING_MSVC_OFF (6001);
     switch (inst->type) {
       case OFFSET:
+        if (inst->data.offset.ref)
+          idl_free (inst->data.offset.ref);
         if (inst->data.offset.member)
          idl_free (inst->data.offset.member);
         if (inst->data.offset.type)

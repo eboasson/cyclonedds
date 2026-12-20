@@ -75,7 +75,7 @@ if(ENABLE_TYPELIB)
   configure_file(TypeBuilderTypes.idl TypeBuilderTypesLegacy.idl COPYONLY)
   set(_tb_modules TypeBuilderTypes TypeBuilderTrim TypeBuilderAggregateTryConstruct TypeBuilderArrayTryConstruct
     TypeBuilderArrayTcNested TypeBuilderNestedCollectionKey TypeBuilderNestedArrays TypeBuilderUnionLabelOrder
-    TypeBuilderDerivedKeys TypeBuilderExternalArrayCases TypeBuilderWide)
+    TypeBuilderDerivedKeys TypeBuilderExternalArrayCases TypeBuilderWide TypeBuilderEmptyStructs)
   set(_tb_defines "")
   foreach(_m ${_tb_modules})
     list(APPEND _tb_defines "${_m}=${_m}Legacy")

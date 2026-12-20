@@ -863,6 +863,12 @@ Noteworthy bug fixes:
   try-construct setting on a sequence or array of arrays, which has no
   meaning there, are rejected too. Neither ``idlc`` nor the topic
   descriptor builder generates these.
+* The topic descriptors that ``idlc`` generates give an inline member or
+  union case of an empty struct the offset that the topic descriptor builder
+  gives it, rather than 0: the end of the member before it, or the offset of
+  the members of the union. Such a member has no storage in C and the
+  serializer does not use its offset, but the descriptors from both now have
+  the same instructions.
 * The C code that ``idlc`` generates for a sequence of a typedef'd array of
   an anonymous sequence, such as ``sequence<Q2>`` with ``typedef
   sequence<long> Q2[2]``, now compiles. The topic descriptor used the size

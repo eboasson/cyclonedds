@@ -1523,3 +1523,16 @@ module TypeBuilderWide {
   @topic @mutable struct kwc { @key wchar a; @key wchar b[3]; long v; };
   @topic @final struct kwcoll { @key sequence<wstring> a; @key wstring<3> b[2]; long v; };
 };
+
+// An empty struct has no storage in C, so that idlc leaves an inline member
+// or union case of such a type out of the C struct. The type builder lays it
+// out as an object of size 0 and alignment 1.
+module TypeBuilderEmptyStructs {
+  @nested @final struct e { };
+  @nested @mutable struct em { };
+  @nested @final struct w { e a; e b; };
+  @topic @final struct members { octet o; e a; double d; w b; e c; };
+  @topic @mutable struct members_mut { long x; e a; em b; long y; };
+  @nested @final union u_case switch (long) { case 1: e a; case 2: double d; default: w b; };
+  @topic @final struct cases { octet o; u_case u; };
+};

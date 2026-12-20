@@ -359,7 +359,7 @@ static const uint32_t DDS_Builtin_TypeLookup_Reply_ops [] =
   DDS_OP_JEQ4 | DDS_OP_TYPE_STU | 442 /* CompleteMapType */, 98, offsetof (DDS_XTypes_CompleteTypeObject, _u.map_type), 0u,
   DDS_OP_JEQ4 | DDS_OP_TYPE_STU | 452 /* CompleteEnumeratedType */, 64, offsetof (DDS_XTypes_CompleteTypeObject, _u.enumerated_type), 0u,
   DDS_OP_JEQ4 | DDS_OP_TYPE_STU | 487 /* CompleteBitmaskType */, 65, offsetof (DDS_XTypes_CompleteTypeObject, _u.bitmask_type), 0u,
-  DDS_OP_JEQ4 | DDS_OP_TYPE_STU | 511 /* CompleteExtendedType */, 0, 0u, 0u,
+  DDS_OP_JEQ4 | DDS_OP_TYPE_STU | 511 /* CompleteExtendedType */, 0, offsetof (DDS_XTypes_CompleteTypeObject, _u), 0u,
   DDS_OP_RTS,
 
   /* CompleteAliasType */
@@ -419,7 +419,7 @@ static const uint32_t DDS_Builtin_TypeLookup_Reply_ops [] =
   DDS_OP_JEQ4 | DDS_OP_TYPE_1BY, 16, offsetof (DDS_XTypes_AnnotationParameterValue, _u.char_value), 0u,
   DDS_OP_JEQ4 | DDS_OP_TYPE_4BY, 64, offsetof (DDS_XTypes_AnnotationParameterValue, _u.enumerated_value), 0u,
   DDS_OP_JEQ4 | DDS_OP_TYPE_BST | 8, 32, offsetof (DDS_XTypes_AnnotationParameterValue, _u.string8_value), 0u,
-  DDS_OP_JEQ4 | DDS_OP_TYPE_STU | 9 /* ExtendedAnnotationParameterValue */, 0, 0u, 0u,
+  DDS_OP_JEQ4 | DDS_OP_TYPE_STU | 9 /* ExtendedAnnotationParameterValue */, 0, offsetof (DDS_XTypes_AnnotationParameterValue, _u), 0u,
   DDS_OP_ADR | DDS_OP_TYPE_BST, 0u, 129u,
   DDS_OP_RTS,
   DDS_OP_RTS,
@@ -681,12 +681,12 @@ static const uint32_t DDS_Builtin_TypeLookup_Reply_ops [] =
   DDS_OP_JEQ4 | DDS_OP_TYPE_STU | 186 /* MinimalMapType */, 98, offsetof (DDS_XTypes_MinimalTypeObject, _u.map_type), 0u,
   DDS_OP_JEQ4 | DDS_OP_TYPE_STU | 196 /* MinimalEnumeratedType */, 64, offsetof (DDS_XTypes_MinimalTypeObject, _u.enumerated_type), 0u,
   DDS_OP_JEQ4 | DDS_OP_TYPE_STU | 217 /* MinimalBitmaskType */, 65, offsetof (DDS_XTypes_MinimalTypeObject, _u.bitmask_type), 0u,
-  DDS_OP_JEQ4 | DDS_OP_TYPE_STU | 234 /* MinimalExtendedType */, 0, 0u, 0u,
+  DDS_OP_JEQ4 | DDS_OP_TYPE_STU | 234 /* MinimalExtendedType */, 0, offsetof (DDS_XTypes_MinimalTypeObject, _u), 0u,
   DDS_OP_RTS,
 
   /* MinimalAliasType */
   DDS_OP_ADR | DDS_OP_TYPE_BMK | (1 << DDS_OP_FLAG_SZ_SHIFT), offsetof (DDS_XTypes_MinimalAliasType, alias_flags), 0u, 31u,
-  DDS_OP_ADR | DDS_OP_TYPE_EXT, 0u, (3u << 16u) + 7u /* MinimalAliasHeader */,
+  DDS_OP_ADR | DDS_OP_TYPE_EXT, offsetof (DDS_XTypes_MinimalAliasType, alias_flags) + sizeof (((DDS_XTypes_MinimalAliasType *) 0)->alias_flags), (3u << 16u) + 7u /* MinimalAliasHeader */,
   DDS_OP_ADR | DDS_OP_TYPE_EXT, offsetof (DDS_XTypes_MinimalAliasType, body), (3u << 16u) + 6u /* MinimalAliasBody */,
   DDS_OP_RTS,
 
@@ -701,7 +701,7 @@ static const uint32_t DDS_Builtin_TypeLookup_Reply_ops [] =
 
   /* MinimalAnnotationType */
   DDS_OP_ADR | DDS_OP_TYPE_BMK | (1 << DDS_OP_FLAG_SZ_SHIFT), offsetof (DDS_XTypes_MinimalAnnotationType, annotation_flag), 0u, 31u,
-  DDS_OP_ADR | DDS_OP_TYPE_EXT, 0u, (3u << 16u) + 8u /* MinimalAnnotationHeader */,
+  DDS_OP_ADR | DDS_OP_TYPE_EXT, offsetof (DDS_XTypes_MinimalAnnotationType, annotation_flag) + sizeof (((DDS_XTypes_MinimalAnnotationType *) 0)->annotation_flag), (3u << 16u) + 8u /* MinimalAnnotationHeader */,
   DDS_OP_ADR | DDS_OP_TYPE_SEQ | DDS_OP_SUBTYPE_STU, offsetof (DDS_XTypes_MinimalAnnotationType, member_seq), sizeof (DDS_XTypes_MinimalAnnotationParameter), (4u << 16u) + 7u /* MinimalAnnotationParameter */,
   DDS_OP_RTS,
 
@@ -725,7 +725,7 @@ static const uint32_t DDS_Builtin_TypeLookup_Reply_ops [] =
   /* MinimalStructHeader */
   DDS_OP_DLC | 4,
   DDS_OP_ADR | DDS_OP_TYPE_EXT, offsetof (DDS_XTypes_MinimalStructHeader, base_type), (3u << 16u) + 64684u /* TypeIdentifier */,
-  DDS_OP_ADR | DDS_OP_TYPE_EXT, 0u, (3u << 16u) + 4u /* MinimalTypeDetail */,
+  DDS_OP_ADR | DDS_OP_TYPE_EXT, offsetof (DDS_XTypes_MinimalStructHeader, base_type) + sizeof (((DDS_XTypes_MinimalStructHeader *) 0)->base_type), (3u << 16u) + 4u /* MinimalTypeDetail */,
   DDS_OP_RTS,
 
   /* MinimalTypeDetail */
@@ -743,7 +743,7 @@ static const uint32_t DDS_Builtin_TypeLookup_Reply_ops [] =
 
   /* MinimalUnionType */
   DDS_OP_ADR | DDS_OP_TYPE_BMK | (1 << DDS_OP_FLAG_SZ_SHIFT), offsetof (DDS_XTypes_MinimalUnionType, union_flags), 0u, 31u,
-  DDS_OP_ADR | DDS_OP_TYPE_EXT, 0u, (3u << 16u) + 11u /* MinimalUnionHeader */,
+  DDS_OP_ADR | DDS_OP_TYPE_EXT, offsetof (DDS_XTypes_MinimalUnionType, union_flags) + sizeof (((DDS_XTypes_MinimalUnionType *) 0)->union_flags), (3u << 16u) + 11u /* MinimalUnionHeader */,
   DDS_OP_ADR | DDS_OP_TYPE_EXT, offsetof (DDS_XTypes_MinimalUnionType, discriminator), (3u << 16u) + 13u /* MinimalDiscriminatorMember */,
   DDS_OP_ADR | DDS_OP_TYPE_SEQ | DDS_OP_SUBTYPE_STU, offsetof (DDS_XTypes_MinimalUnionType, member_seq), sizeof (DDS_XTypes_MinimalUnionMember), (4u << 16u) + 15u /* MinimalUnionMember */,
   DDS_OP_RTS,
@@ -767,7 +767,7 @@ static const uint32_t DDS_Builtin_TypeLookup_Reply_ops [] =
   /* MinimalBitsetType */
   DDS_OP_DLC | 5,
   DDS_OP_ADR | DDS_OP_TYPE_BMK | (1 << DDS_OP_FLAG_SZ_SHIFT), offsetof (DDS_XTypes_MinimalBitsetType, bitset_flags), 0u, 31u,
-  DDS_OP_ADR | DDS_OP_TYPE_EXT, 0u, (3u << 16u) + 8u /* MinimalBitsetHeader */,
+  DDS_OP_ADR | DDS_OP_TYPE_EXT, offsetof (DDS_XTypes_MinimalBitsetType, bitset_flags) + sizeof (((DDS_XTypes_MinimalBitsetType *) 0)->bitset_flags), (3u << 16u) + 8u /* MinimalBitsetHeader */,
   DDS_OP_ADR | DDS_OP_TYPE_SEQ | DDS_OP_SUBTYPE_STU, offsetof (DDS_XTypes_MinimalBitsetType, field_seq), sizeof (DDS_XTypes_MinimalBitfield), (4u << 16u) + 7u /* MinimalBitfield */,
   DDS_OP_RTS,
 
