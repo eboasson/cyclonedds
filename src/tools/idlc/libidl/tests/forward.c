@@ -183,4 +183,73 @@ CU_Test(idl_forward, incomplete_type)
 }
 
 
+/* A struct or union is incomplete until its closing brace, so a member or
+   case of that type, also through typedefs and arrays and through other
+   structs and unions that contain it by value, is refused, as is one of a
+   forward declared type that is not defined yet */
+CU_Test(idl_forward, contains_itself)
+{
+  static const struct {
+    const char *idl;
+    idl_retcode_t retcode;
+  } tests[] = {
+    { "struct a { a f1; };", IDL_RETCODE_SEMANTIC_ERROR },
+    { "struct a; struct a { a f1; };", IDL_RETCODE_SEMANTIC_ERROR },
+    { "struct a { long f1; a f2, f3; };", IDL_RETCODE_SEMANTIC_ERROR },
+    { "struct a { long f1; a f2[2]; };", IDL_RETCODE_SEMANTIC_ERROR },
+    { "struct a; typedef a b; struct a { b f1; };", IDL_RETCODE_SEMANTIC_ERROR },
+    { "struct a; typedef a b; struct a { b f1[2]; };", IDL_RETCODE_SEMANTIC_ERROR },
+    { "struct a; typedef a b; typedef b c; struct a { c f1; };", IDL_RETCODE_SEMANTIC_ERROR },
+    { "struct b { long f1; }; struct a : b { a f2; };", IDL_RETCODE_SEMANTIC_ERROR },
+    { "module m { struct a; }; module m { struct a { m::a f1; }; };", IDL_RETCODE_SEMANTIC_ERROR },
+    { "struct a; struct b { a f1; }; struct a { b f2; };", IDL_RETCODE_SEMANTIC_ERROR },
+    { "struct a; typedef a c; struct b { c f1; }; struct a { b f2; };", IDL_RETCODE_SEMANTIC_ERROR },
+    { "struct a; struct b { long f1; }; struct c { a f2; }; struct a { c f3; };", IDL_RETCODE_SEMANTIC_ERROR },
+    { "union a; struct b { a f1; }; union a switch(long) { case 1: b f2; case 2: long f3; };", IDL_RETCODE_SEMANTIC_ERROR },
+    { "struct a; union b switch(long) { case 1: a f1; case 2: long f2; }; struct a { b f3; };", IDL_RETCODE_SEMANTIC_ERROR },
+    { "union a switch(boolean) { case TRUE: a f1; };", IDL_RETCODE_SEMANTIC_ERROR },
+    { "union a; union a switch(boolean) { case TRUE: a f1; };", IDL_RETCODE_SEMANTIC_ERROR },
+    { "union a switch(long) { case 1: a f1; case 2: long f2; };", IDL_RETCODE_SEMANTIC_ERROR },
+    { "union a switch(long) { case 1: long f1; default: a f2; };", IDL_RETCODE_SEMANTIC_ERROR },
+    { "union a switch(long) { case 1: a f1[2]; case 2: long f2; };", IDL_RETCODE_SEMANTIC_ERROR },
+    { "union a; typedef a b; union a switch(long) { case 1: b f1; case 2: long f2; };", IDL_RETCODE_SEMANTIC_ERROR },
+    /* through an external or optional member, an external case or a
+       sequence, and not by value */
+    { "struct a { @external a f1; };", IDL_RETCODE_OK },
+    { "struct a; struct a { @external a f1; };", IDL_RETCODE_OK },
+    { "struct a { long f1; @optional a f2; };", IDL_RETCODE_OK },
+    { "struct a { long f1; @optional @external a f2; };", IDL_RETCODE_OK },
+    { "struct a { sequence<a> f1; };", IDL_RETCODE_OK },
+    { "struct a { sequence<a, 2> f1; };", IDL_RETCODE_OK },
+    { "struct a { @external sequence<a> f1; };", IDL_RETCODE_OK },
+    { "struct a; typedef sequence<a> b; struct a { b f1; };", IDL_RETCODE_OK },
+    { "struct a; typedef a b; struct a { @external b f1; @optional b f2; };", IDL_RETCODE_OK },
+    { "struct b { long f1; }; struct a : b { @optional a f2; };", IDL_RETCODE_OK },
+    { "struct a; struct b { @external a f1; }; struct a { b f2; };", IDL_RETCODE_OK },
+    { "struct a; struct b { sequence<a> f1; }; struct a { b f2; };", IDL_RETCODE_OK },
+    { "struct a; struct b { sequence<a, 3> f1; }; struct a { b f2; };", IDL_RETCODE_OK },
+    { "union a switch(boolean) { case TRUE: @external a f1; };", IDL_RETCODE_OK },
+    { "union a; union a switch(boolean) { case TRUE: @external a f1; };", IDL_RETCODE_OK },
+    { "union a switch(long) { case 1: @external a f1; case 2: long f2; };", IDL_RETCODE_OK },
+    { "union a switch(long) { case 1: sequence<a> f1; case 2: long f2; };", IDL_RETCODE_OK },
+    { "union a; typedef a b; union a switch(long) { case 1: @external b f1; case 2: long f2; };", IDL_RETCODE_OK },
+    { "union a; struct b { @external a f1; }; union a switch(long) { case 1: b f2; case 2: long f3; };", IDL_RETCODE_OK },
+    { "struct a; union b switch(long) { case 1: @external a f1; case 2: long f2; }; struct a { b f3; };", IDL_RETCODE_OK },
+  };
+
+  for (size_t i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {
+    idl_pstate_t *pstate = NULL;
+    idl_retcode_t ret = idl_create_pstate(IDL_FLAG_ANNOTATIONS, NULL, &pstate);
+    CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
+    CU_ASSERT_NEQ_FATAL (pstate, NULL);
+    if (!pstate)
+      return;
+    pstate->config.default_extensibility = IDL_FINAL;
+    ret = idl_parse_string(pstate, tests[i].idl);
+    CU_ASSERT_EQ (ret, tests[i].retcode);
+    printf("test idl: %s - %s\n", tests[i].idl, ret == tests[i].retcode ? "OK" : "FAIL");
+    idl_delete_pstate(pstate);
+  }
+}
+
 // x. provide definition in reopened module

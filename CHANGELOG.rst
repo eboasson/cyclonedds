@@ -998,6 +998,13 @@ Noteworthy bug fixes:
   and the string ended at it without a warning, so ``const string S =
   "a\0b"`` was ``"a"`` and passed the check of a bound of 1. IDL with such
   a literal, also in an annotation, used to compile and now fails.
+* ``idlc`` refuses a struct member or union case of the type being defined
+  that is neither ``@external`` nor ``@optional`` nor in a sequence, also
+  through a typedef or an array, such as ``struct S { S next; }``, as it
+  already refused a member of a forward declared type that is not defined
+  yet. It compiled such types, also when forward declared first, into C
+  that does not compile, and a union without even a warning. IDL with such
+  a member used to compile and now fails.
 * Topic descriptors built from type information (XML types, the Dynamic
   Type API, topics built from discovered types) now lay out ``wchar``
   members and elements as ``wchar_t``, as ``idlc`` and the serializer do.

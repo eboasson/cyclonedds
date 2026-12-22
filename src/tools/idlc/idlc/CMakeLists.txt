@@ -270,6 +270,35 @@ if(BUILD_TESTING)
 endif()
 
 if(BUILD_TESTING)
+  # A struct or union that contains itself by value, also through a typedef,
+  # an array or another struct, has an incomplete type and is refused
+  set(_check "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_output.cmake")
+  set(_idl "${CMAKE_CURRENT_SOURCE_DIR}/tests/contains_itself.idl")
+  function(idlc_contains_itself name)
+    cmake_parse_arguments(CHECK "FAIL" "" "ARGS;EXPECT;REJECT" ${ARGN})
+    set(_out "${CMAKE_CURRENT_BINARY_DIR}/tests/contains_itself_${name}")
+    file(MAKE_DIRECTORY "${_out}")
+    add_test(
+      NAME idlc_contains_itself_${name}
+      COMMAND "${CMAKE_COMMAND}" "-Didlc=$<TARGET_FILE:idlc>"
+        "-Dargs=-o;${_out};${CHECK_ARGS};${_idl}" "-Dfail=${CHECK_FAIL}"
+        "-Dexpect=${CHECK_EXPECT}" "-Dreject=${CHECK_REJECT}" -P "${_check}")
+  endfunction()
+  idlc_contains_itself(struct FAIL ARGS -DSTRUCT
+    EXPECT "14:[0-9]+: Member 'next' has incomplete type 'S': struct 'S' cannot contain itself, only an @external or @optional member or a sequence can refer to it"
+    REJECT "finite")
+  idlc_contains_itself(alias FAIL ARGS -DALIAS
+    EXPECT "17:[0-9]+: Member 'next' has incomplete type 'T': struct 'S' cannot contain itself")
+  idlc_contains_itself(mutual FAIL ARGS -DMUTUAL
+    EXPECT "20:[0-9]+: Member 'a' has incomplete type 'A'")
+  idlc_contains_itself(union FAIL ARGS -DUNION
+    EXPECT "23:[0-9]+: Member 'val' has incomplete type 'U': union 'U' cannot contain itself, only an @external case or a sequence can refer to it")
+  idlc_contains_itself(union_other_case FAIL ARGS -DUNION_OTHER_CASE
+    EXPECT "26:[0-9]+: Member 'val' has incomplete type 'U': union 'U' cannot contain itself")
+  idlc_contains_itself(accepted ARGS -DACCEPTED REJECT "incomplete")
+endif()
+
+if(BUILD_TESTING)
   # The warning for a topic type that the C binding cannot encode in any of
   # the data representations it allows, and the option that leaves it out
   set(_idl "${CMAKE_CURRENT_SOURCE_DIR}/tests/unsupported_data_representation.idl")

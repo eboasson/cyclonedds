@@ -2032,6 +2032,18 @@ idl_retcode_t idl_validate_derived_keys(idl_pstate_t *pstate, void *list)
   return ret;
 }
 
+/* Whether TYPE_SPEC, through typedefs, arrays and forward declarations, is
+   NODE, the struct or union being defined. A definition is complete only at
+   its closing brace, so a member or case of that type has an incomplete
+   type, just like one of a forward declared type that is not defined yet.
+   As every complete struct or union contains only complete types by value,
+   this and the check for forward declarations also refuse a type that
+   contains itself by value through other structs or unions. */
+static bool is_type_being_defined(const void *type_spec, const void *node)
+{
+  return idl_strip(type_spec, IDL_STRIP_ALIASES | IDL_STRIP_ALIASES_ARRAY | IDL_STRIP_FORWARD) == node;
+}
+
 idl_retcode_t
 idl_finalize_struct(
   idl_pstate_t *state,
@@ -2087,6 +2099,15 @@ idl_finalize_struct(
           && (!member->external.value || idl_is_array(decl))
       ) {
         idl_error(state, idl_location(member), "Member '%s' has incomplete type '%s'", decl->name->identifier, idl_identifier(member->type_spec));
+        return IDL_RETCODE_SEMANTIC_ERROR;
+      }
+      if (is_type_being_defined(member->type_spec, node)
+          && !member->external.value && !member->optional.value
+      ) {
+        idl_error(state, idl_location(member),
+          "Member '%s' has incomplete type '%s': struct '%s' cannot contain itself, "
+          "only an @external or @optional member or a sequence can refer to it",
+          decl->name->identifier, idl_identifier(member->type_spec), idl_identifier(node));
         return IDL_RETCODE_SEMANTIC_ERROR;
       }
     }
@@ -2811,6 +2832,13 @@ idl_finalize_union(
         && (!c->external.value || idl_is_array(c))
     ) {
       idl_error(pstate, idl_location(c), "Member '%s' has incomplete type '%s'", c->declarator->name->identifier, idl_identifier(c->type_spec));
+      return IDL_RETCODE_SEMANTIC_ERROR;
+    }
+    if (is_type_being_defined(c->type_spec, node) && !c->external.value) {
+      idl_error(pstate, idl_location(c),
+        "Member '%s' has incomplete type '%s': union '%s' cannot contain itself, "
+        "only an @external case or a sequence can refer to it",
+        c->declarator->name->identifier, idl_identifier(c->type_spec), idl_identifier(node));
       return IDL_RETCODE_SEMANTIC_ERROR;
     }
   }

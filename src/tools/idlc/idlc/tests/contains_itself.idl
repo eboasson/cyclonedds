@@ -1,0 +1,33 @@
+// Copyright(c) 2026 ZettaScale Technology and others
+//
+// This program and the accompanying materials are made available under the
+// terms of the Eclipse Public License v. 2.0 which is available at
+// http://www.eclipse.org/legal/epl-2.0, or the Eclipse Distribution License
+// v. 1.0 which is available at
+// http://www.eclipse.org/org/documents/edl-v10.php.
+//
+// SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
+
+// Structs and unions that contain themselves by value, one case per macro
+
+#if defined(STRUCT)
+struct S; @final struct S { long k; S next; };
+
+#elif defined(ALIAS)
+struct S; typedef S T; @final struct S { long k; T next[2]; };
+
+#elif defined(MUTUAL)
+struct A; @final struct B { A a; }; @final struct A { B b; };
+
+#elif defined(UNION)
+union U; @final union U switch (boolean) { case TRUE: U val; };
+
+#elif defined(UNION_OTHER_CASE)
+@final union U switch (long) { case 1: long x; default: U val; };
+
+#elif defined(ACCEPTED)
+// through an external or optional member, an external case or a sequence
+struct S; @final struct S { long k; @external S e; @optional S o; sequence<S> q; sequence<S, 2> r; };
+struct A; @final struct B { @external A e; sequence<A> q; }; @final struct A { @optional B o; };
+union U; @final union U switch (long) { case 1: long x; case 2: @external U e; case 3: sequence<U> q; };
+#endif
