@@ -6628,14 +6628,31 @@ static enum dds_stream_normalize_result normalize_string (struct normalize_state
     return normalize_error ();
   const uint32_t start = *off;
   *off += sz;
-  // A string in the key must not contain a NUL character: reading ends it at
-  // the first, but a key taken from the data keeps what follows. Elsewhere
-  // reading ending the string there is all there is to it, and senders that
-  // do not check exist. A key is never trimmed or defaulted, so a key string
-  // beyond its bound is refused below anyway.
+  // A string must not contain a NUL character before its end: IDL strings
+  // have none, reading ends the string at the first, and a key taken from
+  // the data would keep what follows. This makes the data malformed, also
+  // for a string beyond its bound. Trimming and defaulting, though, put a
+  // NUL where the string is to end, and normalizing normalized data must
+  // change nothing, so in a string beyond its bound a single NUL exactly
+  // there, at the bound for TRIM and at the start for USE_DEFAULT, is
+  // accepted, also when the sender put it there: the two cannot be told
+  // apart, and reading gives what trimming or defaulting would. A key is
+  // never trimmed or defaulted.
   assert (!key || tc == TC_REJECT || tc == TC_DISCARD);
-  if (key && sz <= maxsz && memchr (st->data + start, 0, sz - 1) != NULL)
-    return normalize_error ();
+  (void) key;
+  if (sz > 1)
+  {
+    const unsigned char *nul = memchr (st->data + start, 0, sz - 1);
+    if (nul != NULL)
+    {
+      const uint32_t pos = (uint32_t) (nul - (st->data + start));
+      const bool at_cut =
+        (sz > maxsz && tc == TC_TRIM && pos == maxsz - 1) ||
+        (sz > maxsz && tc == TC_USE_DEFAULT && pos == 0);
+      if (!at_cut || memchr (nul + 1, 0, sz - 2 - pos) != NULL)
+        return normalize_error ();
+    }
+  }
   if (sz > maxsz)
   {
     switch (tc)
@@ -6694,14 +6711,24 @@ static enum dds_stream_normalize_result normalize_wstring (struct normalize_stat
     return normalize_error ();
   // even, fits in input
   dds_stream_maybe_swap16 (st, off, sz / 2);
-  // verify surrogate pairs are used correctly
+  // verify surrogate pairs are used correctly, and find the NUL code units:
+  // as for strings, the data is malformed if there is one, except where
+  // trimming or defaulting puts them
+  assert (!key || tc == TC_REJECT || tc == TC_DISCARD);
+  (void) key;
   {
     const uint16_t *str = (const uint16_t *) (st->data + *off);
     const uint32_t len = sz / 2;
-    uint32_t i = 0;
+    uint32_t i = 0, nnul = 0, first_nul = 0, last_nul = 0;
     while (i < len)
     {
       if (str[i] < 0xd800 || str[i] >= 0xe000) {
+        if (str[i] == 0)
+        {
+          if (nnul++ == 0)
+            first_nul = i;
+          last_nul = i;
+        }
         i++;
       } else if (str[i] >= 0xd800 && str[i] < 0xdc00) {
         // first half of surrogate pair, must have second half
@@ -6714,18 +6741,28 @@ static enum dds_stream_normalize_result normalize_wstring (struct normalize_stat
         return normalize_error ();
       }
     }
+    if (nnul > 0)
+    {
+      // In a wide string beyond its bound of N = maxsz - 1 code units,
+      // trimming writes one NUL at N, or two over a surrogate pair at the
+      // cut, at N-1 and N or at N and N+1, and defaulting one at 0, or two
+      // at 0 and 1 over a surrogate pair (see below). Normalizing
+      // normalized data must change nothing, so a single run of one or two
+      // NULs in one of those places is accepted, whatever the code units
+      // around it, and any other NUL is an error. That includes NULs that
+      // a sender wrote where a cut surrogate pair would leave them, also
+      // where it had no surrogate pair, as they cannot be told apart from
+      // what trimming or defaulting wrote: reading then gives the string up
+      // to the first NUL, so N-1 code units for NULs at N-1 and N.
+      const bool at_cut = (len > maxsz - 1 && last_nul - first_nul + 1 == nnul && nnul <= 2) &&
+        ((tc == TC_TRIM && (first_nul == maxsz - 1 || last_nul == maxsz - 1)) ||
+         (tc == TC_USE_DEFAULT && first_nul == 0));
+      if (!at_cut)
+        return normalize_error ();
+    }
   }
   const uint32_t start = *off;
   *off += sz;
-  // As for strings, a key must not contain a NUL character
-  assert (!key || tc == TC_REJECT || tc == TC_DISCARD);
-  if (key && sz / 2 <= maxsz - 1)
-  {
-    const uint16_t *str = (const uint16_t *) (st->data + start);
-    for (uint32_t i = 0; i < sz / 2; i++)
-      if (str[i] == 0)
-        return normalize_error ();
-  }
   if (sz / 2 > maxsz - 1)
   {
     switch (tc)

@@ -625,6 +625,21 @@ Limitations on backwards compatibility:
   Recovering a key from a key hash counts the same against 64 KiB, rather
   than one byte for each element without bytes. Writing such a sample
   fails, see the entry on writing samples that readers would drop.
+* A reader now drops a sample with a string or wide string anywhere in it
+  that contains a NUL character before its end, also outside the key and
+  also beyond its bound, whatever its ``@try_construct`` setting: IDL strings
+  have none. It used to accept such strings outside the key and read them up
+  to the first NUL. In a string beyond its bound, NULs are still accepted
+  where trimming or defaulting it puts them, as validated data look the same:
+  one NUL at the bound or at the start, and in a wide string also two where
+  they replace a surrogate pair there, even if the sender's data had none.
+  The string then reads up to the first NUL. Converting such data in
+  ``dds_writecdr`` and ``dds_forwardcdr`` fails with
+  ``DDS_RETCODE_BAD_PARAMETER``, and the matching changes in the C++ and
+  Python bindings refuse such strings when writing. Peers that send such
+  strings, such as implementations based on ``std::string``, lose the whole
+  sample at a Cyclone C or Python reader, with a warning in the log. Type
+  objects and type mappings with such a string are refused too.
 
 Noteworthy bug fixes:
 
@@ -937,8 +952,6 @@ Noteworthy bug fixes:
   and key hashes. Writing such a key through ``dds_writecdr`` or
   ``dds_forwardcdr``, or through the Python binding, which checks the data
   it writes the same way, now fails with ``DDS_RETCODE_BAD_PARAMETER``.
-  Strings outside the key are accepted as before, and end at the first NUL
-  when read.
 * A dispose or unregister that carries only a key hash is now accepted for
   a topic built from type information whose key contains a nonempty
   sequence of empty structs, up to 65536 elements in total. The key hash

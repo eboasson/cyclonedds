@@ -90,7 +90,18 @@ module CdrStreamStringNul {
     string a[2];
     sequence<string> q;
   };
-  // the same bytes in the serialized form, for writing an invalid string
+  @final union u3 switch (long) { case 1: string s; case 2: wstring w; };
+  @mutable struct t3 {
+    @key string k;
+    @key wstring kw;
+    sequence<string> q;
+    sequence<wstring> qw;
+    u3 u;
+    @optional string o;
+    @optional wstring ow;
+    @try_construct(DISCARD) string<8> dc;
+  };
+  // the same bytes in the serialized form, for writing invalid strings
   @final struct chars { sequence<char> nul_marker_member; };
   @final struct str { string nul_marker_member; };
 };

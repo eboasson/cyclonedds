@@ -25,6 +25,7 @@
 #include "dds/ddsrt/countargs.h"
 #include "dds/ddsrt/foreach.h"
 #include "dds/ddsi/ddsi_serdata.h"
+#include "dds/ddsi/ddsi_typelib.h"
 #include "dds/ddsc/dds_public_impl.h"
 #include "dds/ddsc/dds_internal_api.h"
 #include "dds/cdr/dds_cdrstream.h"
@@ -1169,7 +1170,6 @@ CU_Test (ddsc_cdrstream, appendable_mutable, .init = cdrstream_init, .fini = cdr
   } // iterate over tests
 }
 
-#ifndef DDS_HAS_TYPE_DISCOVERY
 static dds_topic_descriptor_t topic_descriptor_without_type_information (const dds_topic_descriptor_t *src)
 {
   return (dds_topic_descriptor_t) {
@@ -1185,7 +1185,6 @@ static dds_topic_descriptor_t topic_descriptor_without_type_information (const d
     .restrict_data_representation = src->restrict_data_representation
   };
 }
-#endif
 
 CU_TheoryDataPoints (ddsc_cdrstream, appendable_omitted_member) = {
   CU_DataPoints (dds_data_representation_id_t, DDS_DATA_REPRESENTATION_XCDR1, DDS_DATA_REPRESENTATION_XCDR1,
@@ -6704,12 +6703,13 @@ CU_Test (ddsc_cdrstream, check_wstring_normalize)
   }
 }
 
-/* A string in the key must not contain a NUL character. Reading it would end
-   it at the first, while a key taken from the data keeps what follows, so
-   that the instance would differ from what the application sees. Elsewhere
-   reading just ends the string at the first NUL, as it always has: other
-   implementations send such strings. A struct of strings is the same in
-   XCDR1 and XCDR2. */
+/* A string must not contain a NUL character before its end, as IDL strings
+   have none: reading would end it at the first, and in the key, a key taken
+   from the data would keep what follows, so that the instance would differ
+   from what the application sees. Only where trimming or defaulting a
+   string beyond its bound puts a NUL is one accepted, so that normalizing
+   normalized data changes nothing. A struct of strings is the same in XCDR1
+   and XCDR2. */
 CU_Test (ddsc_cdrstream, string_nul_character)
 {
 #define K(...) STR(__VA_ARGS__)
@@ -6725,15 +6725,20 @@ CU_Test (ddsc_cdrstream, string_nul_character)
     { false, NULL, NULL, NULL, NULL,     CDR(K('a',0,'c'), WSTR('x','y'), STR('d','e','f'), STR('g','h','i'), STR('j','k','l'), WSTR('m','n')) },
     { false, NULL, NULL, NULL, NULL,     CDR(K(0,'b','c'), WSTR('x','y'), STR('d','e','f'), STR('g','h','i'), STR('j','k','l'), WSTR('m','n')) },
     { false, NULL, NULL, NULL, NULL,     CDR(K('a','b','c'), WSTR('x',0), STR('d','e','f'), STR('g','h','i'), STR('j','k','l'), WSTR('m','n')) },
-    // elsewhere, the string ends at the first NUL
-    { true,  "d", "ghi", "jkl", L"mn",   CDR(K('a','b','c'), WSTR('x','y'), STR('d',0,'f'), STR('g','h','i'), STR('j','k','l'), WSTR('m','n')) },
-    { true,  "def", "g", "jkl", L"mn",   CDR(K('a','b','c'), WSTR('x','y'), STR('d','e','f'), STR('g',0,'i'), STR('j','k','l'), WSTR('m','n')) },
-    { true,  "def", "ghi", "", L"mn",    CDR(K('a','b','c'), WSTR('x','y'), STR('d','e','f'), STR('g','h','i'), STR(0,'k','l'), WSTR('m','n')) },
-    { true,  "def", "ghi", "jkl", L"m",  CDR(K('a','b','c'), WSTR('x','y'), STR('d','e','f'), STR('g','h','i'), STR('j','k','l'), WSTR('m',0)) },
-    // beyond the bound, with TRIM and USE_DEFAULT
+    // elsewhere
+    { false, NULL, NULL, NULL, NULL,     CDR(K('a','b','c'), WSTR('x','y'), STR('d',0,'f'), STR('g','h','i'), STR('j','k','l'), WSTR('m','n')) },
+    { false, NULL, NULL, NULL, NULL,     CDR(K('a','b','c'), WSTR('x','y'), STR('d','e',0), STR('g','h','i'), STR('j','k','l'), WSTR('m','n')) },
+    { false, NULL, NULL, NULL, NULL,     CDR(K('a','b','c'), WSTR('x','y'), STR('d','e','f'), STR('g',0,'i'), STR('j','k','l'), WSTR('m','n')) },
+    { false, NULL, NULL, NULL, NULL,     CDR(K('a','b','c'), WSTR('x','y'), STR('d','e','f'), STR('g','h','i'), STR(0,'k','l'), WSTR('m','n')) },
+    { false, NULL, NULL, NULL, NULL,     CDR(K('a','b','c'), WSTR('x','y'), STR('d','e','f'), STR('g','h','i'), STR('j','k','l'), WSTR('m',0)) },
+    { false, NULL, NULL, NULL, NULL,     CDR(K('a','b','c'), WSTR('x','y'), STR('d','e','f'), STR('g','h','i'), STR('j','k','l'), WSTR(0,'n')) },
+    // beyond the bound, with TRIM and USE_DEFAULT: only where they put a NUL
     { true,  "def", "ghi", "jkl", L"mn", CDR(K('a','b','c'), WSTR('x','y'), STR('d','e','f'), STR('g','h','i',0,'x','y','z'), STR('j','k','l'), WSTR('m','n')) },
-    { true,  "def", "g", "jkl", L"mn",   CDR(K('a','b','c'), WSTR('x','y'), STR('d','e','f'), STR('g',0,'i','x','y','z','w'), STR('j','k','l'), WSTR('m','n')) },
-    { true,  "def", "ghi", "", L"mn",    CDR(K('a','b','c'), WSTR('x','y'), STR('d','e','f'), STR('g','h','i'), STR('j',0,'l','m','n','o','p'), WSTR('m','n')) },
+    { false, NULL, NULL, NULL, NULL,     CDR(K('a','b','c'), WSTR('x','y'), STR('d','e','f'), STR('g','h','i',0,'x',0,'z'), STR('j','k','l'), WSTR('m','n')) },
+    { false, NULL, NULL, NULL, NULL,     CDR(K('a','b','c'), WSTR('x','y'), STR('d','e','f'), STR('g',0,'i','x','y','z','w'), STR('j','k','l'), WSTR('m','n')) },
+    { true,  "def", "ghi", "", L"mn",    CDR(K('a','b','c'), WSTR('x','y'), STR('d','e','f'), STR('g','h','i'), STR(0,'k','l','m','n','o','p'), WSTR('m','n')) },
+    { false, NULL, NULL, NULL, NULL,     CDR(K('a','b','c'), WSTR('x','y'), STR('d','e','f'), STR('g','h','i'), STR(0,'k','l','m','n',0,'p'), WSTR('m','n')) },
+    { false, NULL, NULL, NULL, NULL,     CDR(K('a','b','c'), WSTR('x','y'), STR('d','e','f'), STR('g','h','i'), STR('j',0,'l','m','n','o','p'), WSTR('m','n')) },
   };
 #undef K
   const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
@@ -6809,8 +6814,8 @@ CU_Test (ddsc_cdrstream, string_nul_character_collections)
   } tests[] = {
     { true, "ghi", "pqr", CDR(32,16, STR('a','b','c'), STR('d','e','f'), 32,16, STR('g','h','i'), STR('j','k','l'), 32,20, 32,2, STR('m','n','o'), STR('p','q','r')) },
     { false, NULL, NULL,  CDR(32,16, STR('a','b','c'), STR('d',0,'f'), 32,16, STR('g','h','i'), STR('j','k','l'), 32,20, 32,2, STR('m','n','o'), STR('p','q','r')) },
-    { true, "g", "pqr",   CDR(32,16, STR('a','b','c'), STR('d','e','f'), 32,16, STR('g',0,'i'), STR('j','k','l'), 32,20, 32,2, STR('m','n','o'), STR('p','q','r')) },
-    { true, "ghi", "p",   CDR(32,16, STR('a','b','c'), STR('d','e','f'), 32,16, STR('g','h','i'), STR('j','k','l'), 32,20, 32,2, STR('m','n','o'), STR('p',0,'r')) },
+    { false, NULL, NULL,  CDR(32,16, STR('a','b','c'), STR('d','e','f'), 32,16, STR('g',0,'i'), STR('j','k','l'), 32,20, 32,2, STR('m','n','o'), STR('p','q','r')) },
+    { false, NULL, NULL,  CDR(32,16, STR('a','b','c'), STR('d','e','f'), 32,16, STR('g','h','i'), STR('j','k','l'), 32,20, 32,2, STR('m','n','o'), STR('p',0,'r')) },
   };
   const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
   struct dds_cdrstream_desc desc;
@@ -6839,6 +6844,375 @@ CU_Test (ddsc_cdrstream, string_nul_character_collections)
     ddsrt_free (cdr);
   }
   dds_cdrstream_desc_fini (&desc, a);
+}
+
+/* Normalizes CDR in XCDR1 and XCDR2 with DESC, expecting RES, and if that is
+   success, normalizes the result again, which must change nothing, and
+   reads it into SAMPLE, a buffer of DESC's sample size, for CHECK */
+static void string_nul_normalize_read (const dds_topic_descriptor_t *tdesc, uint32_t cdrsize, const uint8_t *cdr, enum dds_stream_normalize_result exp, void (*check) (const void *sample, size_t i), size_t i)
+{
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  struct dds_cdrstream_desc desc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, tdesc), DDS_RETCODE_OK);
+  for (int v = 0; v < 2; v++)
+  {
+    const enum dds_cdr_enc_version xcdrv = v ? XCDR2 : XCDR1;
+    tprintf ("running test %zu xcdr%d\n", i, v ? 2 : 1);
+    unsigned char *data = ddsrt_memdup (cdr, cdrsize);
+    uint32_t size1, size2;
+    CU_ASSERT_EQ_FATAL (dds_stream_normalize (data, cdrsize, false, xcdrv, &desc, false, &size1), exp);
+    if (exp == DDS_STREAM_NORMALIZE_SUCCESS)
+    {
+      CU_ASSERT_EQ_FATAL (size1, cdrsize);
+      unsigned char * const once = ddsrt_memdup (data, size1);
+      CU_ASSERT_EQ_FATAL (dds_stream_normalize (data, size1, false, xcdrv, &desc, false, &size2), DDS_STREAM_NORMALIZE_SUCCESS);
+      CU_ASSERT_EQ (size2, size1);
+      CU_ASSERT_EQ (memcmp (data, once, size1), 0);
+      ddsrt_free (once);
+      void *sample = ddsrt_calloc (1, tdesc->m_size);
+      dds_istream_t is;
+      dds_istream_init_well_formed (&is, size1, data, xcdrv);
+      dds_stream_read_sample (&is, sample, a, &desc);
+      CU_ASSERT_EQ (is.m_index, size1);
+      check (sample, i);
+      dds_stream_free_sample (sample, a, desc.ops.ops);
+      ddsrt_free (sample);
+    }
+    ddsrt_free (data);
+  }
+  dds_cdrstream_desc_fini (&desc, a);
+}
+
+static const char *string_nul_tc_f2[16], *string_nul_tc_f3[16];
+static const wchar_t *wstring_nul_tc_f2[24], *wstring_nul_tc_f3[24];
+
+static void string_nul_tc_check (const void *vs, size_t i)
+{
+  const CdrStreamTryconstruct_t2 *s = vs;
+  CU_ASSERT_STREQ (s->f1, "abc");
+  CU_ASSERT_STREQ (s->f2, string_nul_tc_f2[i]);
+  CU_ASSERT_STREQ (s->f3, string_nul_tc_f3[i]);
+  CU_ASSERT_STREQ (s->f4, "jkl");
+}
+
+static void wstring_nul_tc_check (const void *vs, size_t i)
+{
+  const CdrStreamTryconstruct_t3 *s = vs;
+  CU_ASSERT_EQ (wcscmp (s->f1, L"ab"), 0);
+  CU_ASSERT_EQ (wcscmp (s->f2, wstring_nul_tc_f2[i]), 0);
+  CU_ASSERT_EQ (wcscmp (s->f3, wstring_nul_tc_f3[i]), 0);
+  CU_ASSERT_EQ (wcscmp (s->f4, L"gh"), 0);
+}
+
+/* An embedded NUL makes the data malformed whatever the bound and the
+   try-construct setting: such a string is not discarded, trimmed or
+   defaulted. A NUL is only accepted where trimming or defaulting a string
+   beyond its bound puts one itself, as normalizing normalized data must
+   change nothing, and reading then gives what trimming or defaulting would.
+   In both structs, the bound is 3, f1 has DISCARD, f2 TRIM, f3 USE_DEFAULT
+   and f4 is unbounded. */
+CU_Test (ddsc_cdrstream, string_nul_character_tryconstruct)
+{
+  const enum dds_stream_normalize_result OK = DDS_STREAM_NORMALIZE_SUCCESS, ERR = DDS_STREAM_NORMALIZE_ERROR, DIS = DDS_STREAM_NORMALIZE_DISCARD;
+  const struct {
+    enum dds_stream_normalize_result res;
+    const char *f2, *f3;
+    uint32_t cdrsize;
+    const uint8_t *cdr;
+  } tests[] = {
+    { OK,  "def", "ghi", CDR(STR('a','b','c'), STR('d','e','f'), STR('g','h','i'), STR('j','k','l')) },
+    // DISCARD
+    { ERR, NULL, NULL,   CDR(STR('a',0,'c'), STR('d','e','f'), STR('g','h','i'), STR('j','k','l')) },
+    { DIS, NULL, NULL,   CDR(STR('a','b','c','d','e','f','g'), STR('d','e','f'), STR('g','h','i'), STR('j','k','l')) },
+    { ERR, NULL, NULL,   CDR(STR('a','b','c',0,'e','f','g'), STR('d','e','f'), STR('g','h','i'), STR('j','k','l')) },
+    // TRIM
+    { ERR, NULL, NULL,   CDR(STR('a','b','c'), STR('d',0,'f'), STR('g','h','i'), STR('j','k','l')) },
+    { OK,  "def", "ghi", CDR(STR('a','b','c'), STR('d','e','f','g','x','y','z'), STR('g','h','i'), STR('j','k','l')) },
+    { OK,  "def", "ghi", CDR(STR('a','b','c'), STR('d','e','f',0,'x','y','z'), STR('g','h','i'), STR('j','k','l')) },
+    { ERR, NULL, NULL,   CDR(STR('a','b','c'), STR('d',0,'f','g','x','y','z'), STR('g','h','i'), STR('j','k','l')) },
+    { ERR, NULL, NULL,   CDR(STR('a','b','c'), STR('d','e','f',0,'x',0,'z'), STR('g','h','i'), STR('j','k','l')) },
+    // USE_DEFAULT
+    { ERR, NULL, NULL,   CDR(STR('a','b','c'), STR('d','e','f'), STR(0,'h','i'), STR('j','k','l')) },
+    { OK,  "def", "",    CDR(STR('a','b','c'), STR('d','e','f'), STR('g','h','i','x','y','z','w'), STR('j','k','l')) },
+    { OK,  "def", "",    CDR(STR('a','b','c'), STR('d','e','f'), STR(0,'h','i','x','y','z','w'), STR('j','k','l')) },
+    { ERR, NULL, NULL,   CDR(STR('a','b','c'), STR('d','e','f'), STR('g',0,'i','x','y','z','w'), STR('j','k','l')) },
+    { ERR, NULL, NULL,   CDR(STR('a','b','c'), STR('d','e','f'), STR(0,'h','i','x','y',0,'w'), STR('j','k','l')) },
+    // unbounded
+    { ERR, NULL, NULL,   CDR(STR('a','b','c'), STR('d','e','f'), STR('g','h','i'), STR('j','k',0)) },
+  };
+  DDSRT_STATIC_ASSERT (sizeof (tests) / sizeof (tests[0]) <= sizeof (string_nul_tc_f2) / sizeof (string_nul_tc_f2[0]));
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    string_nul_tc_f2[i] = tests[i].f2;
+    string_nul_tc_f3[i] = tests[i].f3;
+    string_nul_normalize_read (&CdrStreamTryconstruct_t2_desc, tests[i].cdrsize, tests[i].cdr, tests[i].res, string_nul_tc_check, i);
+  }
+
+  // The same for wide strings, with trimming putting two NULs in place of a
+  // surrogate pair at the bound, and defaulting two in place of one at the
+  // start (see tryconstruct_wstring_trim_surrogate_pair)
+  const struct {
+    enum dds_stream_normalize_result res;
+    const wchar_t *f2, *f3;
+    uint32_t cdrsize;
+    const uint8_t *cdr;
+  } wtests[] = {
+    { OK,  L"cd", L"ef",  CDR(WSTR('a','b'), WSTR('c','d'), WSTR('e','f'), WSTR('g','h')) },
+    // DISCARD
+    { ERR, NULL, NULL,    CDR(WSTR('a',0), WSTR('c','d'), WSTR('e','f'), WSTR('g','h')) },
+    { DIS, NULL, NULL,    CDR(WSTR('a','b','c','d'), WSTR('c','d'), WSTR('e','f'), WSTR('g','h')) },
+    { ERR, NULL, NULL,    CDR(WSTR('a','b','c',0), WSTR('c','d'), WSTR('e','f'), WSTR('g','h')) },
+    // TRIM
+    { ERR, NULL, NULL,    CDR(WSTR('a','b'), WSTR('c',0), WSTR('e','f'), WSTR('g','h')) },
+    { OK,  L"cde", L"ef", CDR(WSTR('a','b'), WSTR('c','d','e','x'), WSTR('e','f'), WSTR('g','h')) },
+    { OK,  L"cde", L"ef", CDR(WSTR('a','b'), WSTR('c','d','e',0), WSTR('e','f'), WSTR('g','h')) },
+    { OK,  L"cd", L"ef",  CDR(WSTR('a','b'), WSTR('c','d',0,0), WSTR('e','f'), WSTR('g','h')) },
+    { OK,  L"cde", L"ef", CDR(WSTR('a','b'), WSTR('c','d','e',0,0,'x'), WSTR('e','f'), WSTR('g','h')) },
+    { ERR, NULL, NULL,    CDR(WSTR('a','b'), WSTR('c',0,'e','x'), WSTR('e','f'), WSTR('g','h')) },
+    { ERR, NULL, NULL,    CDR(WSTR('a','b'), WSTR('c','d','e',0,'x',0), WSTR('e','f'), WSTR('g','h')) },
+    { ERR, NULL, NULL,    CDR(WSTR('a','b'), WSTR('c','d','e',0,0,0), WSTR('e','f'), WSTR('g','h')) },
+    { ERR, NULL, NULL,    CDR(WSTR('a','b'), WSTR('c','d',0,'x'), WSTR('e','f'), WSTR('g','h')) },
+    // USE_DEFAULT
+    { ERR, NULL, NULL,    CDR(WSTR('a','b'), WSTR('c','d'), WSTR(0,'f'), WSTR('g','h')) },
+    { OK,  L"cd", L"",    CDR(WSTR('a','b'), WSTR('c','d'), WSTR('e','f','g','h'), WSTR('g','h')) },
+    { OK,  L"cd", L"",    CDR(WSTR('a','b'), WSTR('c','d'), WSTR(0,'f','g','h'), WSTR('g','h')) },
+    { OK,  L"cd", L"",    CDR(WSTR('a','b'), WSTR('c','d'), WSTR(0,0,'g','h'), WSTR('g','h')) },
+    { ERR, NULL, NULL,    CDR(WSTR('a','b'), WSTR('c','d'), WSTR('e',0,'g','h'), WSTR('g','h')) },
+    { ERR, NULL, NULL,    CDR(WSTR('a','b'), WSTR('c','d'), WSTR(0,'f',0,'h'), WSTR('g','h')) },
+    // unbounded
+    { ERR, NULL, NULL,    CDR(WSTR('a','b'), WSTR('c','d'), WSTR('e','f'), WSTR('g',0)) },
+    { ERR, NULL, NULL,    CDR(WSTR('a','b'), WSTR('c','d'), WSTR('e','f'), WSTR(0,'h')) },
+  };
+  DDSRT_STATIC_ASSERT (sizeof (wtests) / sizeof (wtests[0]) <= sizeof (wstring_nul_tc_f2) / sizeof (wstring_nul_tc_f2[0]));
+  for (size_t i = 0; i < sizeof (wtests) / sizeof (wtests[0]); i++)
+  {
+    wstring_nul_tc_f2[i] = wtests[i].f2;
+    wstring_nul_tc_f3[i] = wtests[i].f3;
+    string_nul_normalize_read (&CdrStreamTryconstruct_t3_desc, wtests[i].cdrsize, wtests[i].cdr, wtests[i].res, wstring_nul_tc_check, i);
+  }
+}
+
+/* Replaces the middle character of the one occurrence of "a#c" (if WIDE,
+   in UTF-16 in native byte order) in BUF with a NUL */
+static void string_nul_patch (unsigned char *buf, uint32_t size, bool wide)
+{
+  const unsigned char pat[] = { 'a', '#', 'c' };
+  const uint32_t w = wide ? 2 : 1;
+  uint32_t found = 0, pos = 0;
+  for (uint32_t i = 0; i + 3 * w <= size; i++)
+  {
+    bool eq = true;
+    for (uint32_t k = 0; k < 3 && eq; k++)
+    {
+      uint16_t u = (uint16_t) pat[k];
+      if (wide)
+        eq = (memcmp (buf + i + 2 * k, &u, 2) == 0);
+      else
+        eq = (buf[i + k] == pat[k]);
+    }
+    if (eq)
+    {
+      found++;
+      pos = i + w;
+    }
+  }
+  CU_ASSERT_EQ_FATAL (found, 1);
+  memset (buf + pos, 0, w);
+}
+
+/* An embedded NUL in a string or wide string is refused wherever it is: in
+   the key, in a sequence, in a union case and in an optional member, in
+   sample data and in a serialized key. The data are those of a valid sample
+   with "a#c" in one place, and the '#' replaced by a NUL. */
+CU_Test (ddsc_cdrstream, string_nul_character_positions)
+{
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  struct dds_cdrstream_desc desc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, &CdrStreamStringNul_t3_desc), DDS_RETCODE_OK);
+  char *q[] = { "xyz", "uvw" };
+  wchar_t *qw[] = { L"xyz", L"uvw" };
+  char o[] = "opq";
+  wchar_t ow[] = L"opq";
+  const CdrStreamStringNul_t3 base = {
+    .k = "key", .kw = L"keyw",
+    .q = { ._length = 2, ._maximum = 2, ._buffer = q },
+    .qw = { ._length = 2, ._maximum = 2, ._buffer = qw },
+    .u = { ._d = 1, ._u.s = "union" },
+    .o = o, .ow = ow, .dc = "bounded"
+  };
+  enum { K, KW, Q, QW, US, UW, O, OW, DC, NONE };
+  for (int field = K; field <= NONE; field++)
+  {
+    CdrStreamStringNul_t3 s = base;
+    char *q1[] = { "xyz", "a#c" };
+    wchar_t *qw1[] = { L"a#c", L"uvw" };
+    char o1[] = "a#c";
+    wchar_t ow1[] = L"a#c";
+    bool wide = false;
+    switch (field)
+    {
+      case K: s.k = "a#c"; break;
+      case KW: s.kw = L"a#c"; wide = true; break;
+      case Q: s.q._buffer = q1; break;
+      case QW: s.qw._buffer = qw1; wide = true; break;
+      case US: s.u._u.s = "a#c"; break;
+      case UW: s.u._d = 2; s.u._u.w = L"a#c"; wide = true; break;
+      case O: s.o = o1; break;
+      case OW: s.ow = ow1; wide = true; break;
+      case DC: ddsrt_strlcpy (s.dc, "a#c", sizeof (s.dc)); break;
+      case NONE: break;
+    }
+    for (int v = 0; v < 2; v++)
+    {
+      const enum dds_cdr_enc_version xcdrv = v ? XCDR2 : XCDR1;
+      tprintf ("field %d xcdr%d\n", field, v ? 2 : 1);
+      for (int just_key = 0; just_key < 2; just_key++)
+      {
+        if (just_key && field != K && field != KW && field != NONE)
+          continue;
+        dds_ostream_t os;
+        dds_ostream_init (&os, a, 0, xcdrv);
+        if (just_key)
+          CU_ASSERT_FATAL (dds_stream_write_key (&os, DDS_CDR_KEY_SERIALIZATION_SAMPLE, a, (const char *) &s, &desc));
+        else
+          CU_ASSERT_FATAL (dds_stream_write_sample (&os, a, &s, &desc));
+        uint32_t size;
+        if (field != NONE)
+          string_nul_patch (os.m_buffer, os.m_index, wide);
+        CU_ASSERT_EQ (dds_stream_normalize (os.m_buffer, os.m_index, false, xcdrv, &desc, just_key, &size),
+                      (field == NONE) ? DDS_STREAM_NORMALIZE_SUCCESS : DDS_STREAM_NORMALIZE_ERROR);
+        dds_ostream_fini (&os, a);
+      }
+    }
+  }
+  dds_cdrstream_desc_fini (&desc, a);
+}
+
+/* Type objects and type mappings are validated like samples, and so an
+   embedded NUL in, e.g., a member name is refused */
+CU_Test (ddsc_cdrstream, string_nul_character_type_mapping)
+{
+  const struct dds_type_meta_ser *tm = &CdrStreamStringNul_str_desc.type_mapping;
+  CU_ASSERT_FATAL (tm->sz > 0);
+  ddsi_typemap_t *map = ddsi_typemap_deser (tm->data, tm->sz);
+  CU_ASSERT_NEQ_FATAL (map, NULL);
+  ddsi_typemap_fini (map);
+  ddsrt_free (map);
+
+  unsigned char *data = ddsrt_memdup (tm->data, tm->sz);
+  const char *name = "nul_marker_member";
+  const size_t len = strlen (name);
+  uint32_t found = 0;
+  for (uint32_t i = 0; i + len <= tm->sz; i++)
+  {
+    if (memcmp (data + i, name, len) == 0)
+    {
+      data[i + 3] = 0;
+      found++;
+    }
+  }
+  CU_ASSERT_EQ_FATAL (found, 1);
+  CU_ASSERT_EQ (ddsi_typemap_deser (data, tm->sz), NULL);
+  ddsrt_free (data);
+}
+
+/* Takes all samples from RD, expecting exactly one, with string S */
+static void string_nul_take_one (dds_entity_t reader, const char *s)
+{
+  void *samples[2] = { NULL, NULL };
+  dds_sample_info_t infos[2];
+  dds_return_t n = dds_take (reader, samples, infos, 2, 2);
+  CU_ASSERT_EQ_FATAL (n, 1);
+  CU_ASSERT_FATAL (infos[0].valid_data);
+  const CdrStreamStringNul_str *x = samples[0];
+  CU_ASSERT_STREQ (x->nul_marker_member, s);
+  CU_ASSERT_EQ (dds_return_loan (reader, samples, n), DDS_RETCODE_OK);
+}
+
+/* A peer that writes a string with an embedded NUL loses the sample at a C
+   reader, whether it is delivered over the network or in the same process,
+   and writing or forwarding such data with a writer of the string type
+   fails. Here the writer sends the bytes of such a string as a sequence of
+   characters, without type information, so that matching uses the type name
+   only. */
+CU_Test (ddsc_cdrstream, string_nul_character_delivery, .init = cdrstream_init, .fini = cdrstream_fini, .timeout = 60)
+{
+  char topicname[100], topicname2[100];
+  create_unique_topic_name ("string_nul_character_delivery", topicname, sizeof (topicname));
+  create_unique_topic_name ("string_nul_character_delivery2", topicname2, sizeof (topicname2));
+  dds_topic_descriptor_t wrdesc = topic_descriptor_without_type_information (&CdrStreamStringNul_chars_desc);
+  wrdesc.m_typename = CdrStreamStringNul_str_desc.m_typename;
+  const dds_entity_t dp1b = dds_create_participant (DDS_DOMAINID1, NULL, NULL);
+  CU_ASSERT_GT_FATAL (dp1b, 0);
+  tp1 = dds_create_topic (dp1, &wrdesc, topicname, NULL, NULL);
+  CU_ASSERT_GT_FATAL (tp1, 0);
+  const dds_entity_t tp1b = dds_create_topic (dp1b, &CdrStreamStringNul_str_desc, topicname, NULL, NULL);
+  CU_ASSERT_GT_FATAL (tp1b, 0);
+  const dds_entity_t tp1c = dds_create_topic (dp1b, &CdrStreamStringNul_str_desc, topicname2, NULL, NULL);
+  CU_ASSERT_GT_FATAL (tp1c, 0);
+  tp2 = dds_create_topic (dp2, &CdrStreamStringNul_str_desc, topicname, NULL, NULL);
+  CU_ASSERT_GT_FATAL (tp2, 0);
+
+  dds_qos_t *qos = dds_create_qos ();
+  dds_qset_reliability (qos, DDS_RELIABILITY_RELIABLE, DDS_SECS (5));
+  dds_qset_history (qos, DDS_HISTORY_KEEP_ALL, DDS_LENGTH_UNLIMITED);
+  rd = dds_create_reader (dp2, tp2, qos, NULL);
+  CU_ASSERT_GT_FATAL (rd, 0);
+  const dds_entity_t rdl = dds_create_reader (dp1b, tp1b, qos, NULL);
+  CU_ASSERT_GT_FATAL (rdl, 0);
+  const dds_entity_t rdc = dds_create_reader (dp1b, tp1c, qos, NULL);
+  CU_ASSERT_GT_FATAL (rdc, 0);
+  wr = dds_create_writer (dp1, tp1, qos, NULL);
+  CU_ASSERT_GT_FATAL (wr, 0);
+  const dds_entity_t wrc = dds_create_writer (dp1b, tp1c, qos, NULL);
+  CU_ASSERT_GT_FATAL (wrc, 0);
+  dds_delete_qos (qos);
+  sync_reader_writer (dp2, rd, dp1, wr);
+  sync_reader_writer (dp1b, rdl, dp1, wr);
+  sync_reader_writer (dp1b, rdc, dp1b, wrc);
+  /* the writer matching the local reader satisfies sync_reader_writer, and
+     the writer does not send samples written before it matches the remote
+     reader to that reader */
+  dds_publication_matched_status_t pm;
+  const dds_time_t tend = dds_time () + DDS_SECS (10);
+  dds_return_t rc;
+  while ((rc = dds_get_publication_matched_status (wr, &pm)) == DDS_RETCODE_OK && pm.current_count < 2 && dds_time () < tend)
+    dds_sleepfor (DDS_MSECS (10));
+  CU_ASSERT_EQ_FATAL (rc, DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (pm.current_count, 2);
+
+  char bad_chars[] = { 'a', 0, 'c', 0 }, good_chars[] = { 'a', 'b', 'c', 0 };
+  const CdrStreamStringNul_chars bad = { .nul_marker_member = { ._length = 4, ._maximum = 4, ._buffer = bad_chars } };
+  const CdrStreamStringNul_chars good = { .nul_marker_member = { ._length = 4, ._maximum = 4, ._buffer = good_chars } };
+
+  // the reader drops the first, and the second follows it
+  const dds_entity_t cond = dds_create_readcondition (rd, DDS_ANY_STATE);
+  CU_ASSERT_GT_FATAL (cond, 0);
+  const dds_entity_t ws = dds_create_waitset (dp2);
+  CU_ASSERT_GT_FATAL (ws, 0);
+  CU_ASSERT_EQ_FATAL (dds_waitset_attach (ws, cond, 0), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_write (wr, &bad), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_write (wr, &good), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_wait_for_acks (wr, DDS_SECS (10)), DDS_RETCODE_OK);
+  dds_attach_t triggered;
+  CU_ASSERT_EQ_FATAL (dds_waitset_wait (ws, &triggered, 1, DDS_SECS (10)), 1);
+  string_nul_take_one (rd, "abc");
+  // local delivery is synchronous
+  string_nul_take_one (rdl, "abc");
+
+  // writing or forwarding converts the data to the type of the writer
+  const struct ddsi_sertype *st;
+  CU_ASSERT_EQ_FATAL (dds_get_entity_sertype (wr, &st), DDS_RETCODE_OK);
+  struct ddsi_serdata *sd_bad = ddsi_serdata_from_sample (st, SDK_DATA, &bad);
+  CU_ASSERT_NEQ_FATAL (sd_bad, NULL);
+  struct ddsi_serdata *sd_good = ddsi_serdata_from_sample (st, SDK_DATA, &good);
+  CU_ASSERT_NEQ_FATAL (sd_good, NULL);
+  CU_ASSERT_EQ (dds_writecdr (wrc, ddsi_serdata_ref (sd_bad)), DDS_RETCODE_BAD_PARAMETER);
+  CU_ASSERT_EQ (dds_forwardcdr (wrc, ddsi_serdata_ref (sd_bad)), DDS_RETCODE_BAD_PARAMETER);
+  CU_ASSERT_EQ (dds_forwardcdr (wrc, ddsi_serdata_ref (sd_good)), DDS_RETCODE_OK);
+  string_nul_take_one (rdc, "abc");
+  ddsi_serdata_unref (sd_bad);
+  ddsi_serdata_unref (sd_good);
 }
 
 /* Writing or forwarding data of another type converts it to the type of the
