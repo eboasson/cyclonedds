@@ -60,7 +60,7 @@ idlc_generate(TARGET TypeNesting FILES TypeNesting.idl WARNINGS no-implicit-exte
 idlc_generate(TARGET DynamicData FILES DynamicData.idl WARNINGS no-implicit-extensibility)
 idlc_generate(TARGET SertypeData FILES SertypeData.idl)
 if(ENABLE_TYPELIB)
-  idlc_generate(TARGET XSpace FILES XSpace.idl XSpaceEnum.idl XSpaceEnumUnion.idl XSpaceMustUnderstand.idl XSpaceNestedKey.idl XSpaceTypeConsistencyEnforcement.idl XSpaceUnionLabels.idl XSpaceMinimalEquivalence.idl XSpaceMinimalEquivalenceFlags.idl XSpaceArrayTrim.idl RecursiveVectors.idl WARNINGS no-implicit-extensibility no-inherit-appendable no-union-label-order)
+  idlc_generate(TARGET XSpace FILES XSpace.idl XSpaceEnum.idl XSpaceEnumUnion.idl XSpaceMustUnderstand.idl XSpaceNestedKey.idl XSpaceTypeConsistencyEnforcement.idl XSpaceUnionLabels.idl XSpaceMinimalEquivalence.idl XSpaceMinimalEquivalenceFlags.idl XSpaceArrayTrim.idl XSpaceBitmaskCollections.idl RecursiveVectors.idl WARNINGS no-implicit-extensibility no-inherit-appendable no-union-label-order)
   idlc_generate(TARGET XSpaceLegacyLabels FILES XSpaceMinimalEquivalenceLabels.idl FEATURES legacy-union-label-order WARNINGS no-implicit-extensibility)
   # The types of XSpaceMinimalEquivalenceFlags.idl as module MEFlagsLegacy,
   # with the minimal type identifiers of idlc before the option

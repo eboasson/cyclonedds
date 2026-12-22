@@ -57,6 +57,7 @@
 #include "XSpaceMinimalEquivalenceFlagsLegacy.h"
 #include "XSpaceMinimalEquivalenceLabels.h"
 #include "XSpaceArrayTrim.h"
+#include "XSpaceBitmaskCollections.h"
 #include "XSpaceNoTypeInfo.h"
 #include "TypeBuilderTypes.h"
 #include "DerivedKeysPragma.h"
@@ -2742,3 +2743,139 @@ CU_Test (ddsc_xtypes_assignability, derived_keys_writer_off, .init = derived_key
   dk_run_one_sided (false);
 }
 
+
+/* Collections of bitmasks and collections of the unsigned integer type of
+   the same size: XTypes makes the element types assignable both ways, but
+   XCDR2 frames the collections differently, so they are not assignable.
+   Each pair is listed with the integer type first. */
+#define BC(n) &XSpaceBmColl_ ## n ## _desc
+static const struct { const dds_topic_descriptor_t *u, *b; } bmcoll_refused[] = {
+  { BC(SeqU), BC(SeqB) },
+  { BC(ArrU), BC(ArrB) },
+  { BC(NestedSeqU), BC(NestedSeqB) },
+  { BC(SeqArrU), BC(SeqArrB) },
+  { BC(AliasElemU), BC(AliasElemB) },
+  { BC(AliasSeqU), BC(AliasSeqB) },
+  { BC(Seq8U), BC(Seq8B) },
+  { BC(SeqI), BC(SeqE) },
+  { BC(KeySeqU), BC(KeySeqB) },
+  { BC(KeyArrU), BC(KeyArrB) },
+  /* aliases on one side only */
+  { BC(AliasElemU), BC(SeqB) },
+  { BC(SeqU), BC(AliasSeqB) }
+};
+
+/* Whether reader type RD is assignable from writer type WR, which are the
+   types of topics in the domain of GV, and why not */
+static bool bmcoll_assignable (struct ddsi_domaingv *gv, const dds_topic_descriptor_t *rd, const dds_topic_descriptor_t *wr, enum ddsi_strong_assignability strong, struct ddsi_non_assignability_reason *reason)
+{
+  dds_typeinfo_t *rd_ti = ddsi_typeinfo_deser (rd->type_information.data, rd->type_information.sz);
+  dds_typeinfo_t *wr_ti = ddsi_typeinfo_deser (wr->type_information.data, wr->type_information.sz);
+  CU_ASSERT_FATAL (rd_ti != NULL && wr_ti != NULL);
+  const dds_type_consistency_enforcement_qospolicy_t tce = {
+    .kind = DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION, .ignore_sequence_bounds = true, .ignore_string_bounds = true
+  };
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  const struct ddsi_type *rd_type = ddsi_type_lookup_locked (gv, ddsi_typeinfo_minimal_typeid (rd_ti));
+  const struct ddsi_type *wr_type = ddsi_type_lookup_locked (gv, ddsi_typeinfo_minimal_typeid (wr_ti));
+  CU_ASSERT_FATAL (rd_type != NULL && wr_type != NULL);
+  const bool assignable = ddsi_xt_is_assignable_from (gv, &rd_type->xt, &wr_type->xt, &tce, strong, reason, DDSI_NONASSIGN_REASON_DETAIL_PATH);
+  ddsrt_mutex_unlock (&gv->typelib_lock);
+  dds_free_typeinfo (wr_ti);
+  dds_free_typeinfo (rd_ti);
+  return assignable;
+}
+
+/* The assignability check refuses each pair in both directions with a
+   reason of its own, with either set of rules and either interpretation
+   of strong assignability, also in the topic key. A bitmask and an integer
+   outside a collection, and equal collections, remain assignable. */
+CU_Test (ddsc_xtypes_assignability, bitmask_collections_refused)
+{
+  const dds_topic_descriptor_t *controls[][2] = {
+    { BC(MemberU), BC(MemberB) }, { BC(SeqU), BC(AliasElemU) }, { BC(SeqB), BC(AliasSeqB) }
+  };
+  for (int rules_1_4 = 0; rules_1_4 <= 1; rules_1_4++)
+  {
+    dds_entity_t domain;
+    const dds_entity_t pp = create_participant_config (DDS_DOMAINID_PUB, rules_1_4 ? XTYPES_1_4_BETA1_CONFIG : "", &domain);
+    struct ddsi_domaingv *gv = get_domaingv (pp);
+    /* Topics make the types known in the type library */
+    const dds_topic_descriptor_t *descs[2 * sizeof (bmcoll_refused) / sizeof (bmcoll_refused[0]) + 2 * sizeof (controls) / sizeof (controls[0])];
+    size_t ndescs = 0;
+    for (size_t i = 0; i < sizeof (bmcoll_refused) / sizeof (bmcoll_refused[0]); i++)
+    {
+      descs[ndescs++] = bmcoll_refused[i].u;
+      descs[ndescs++] = bmcoll_refused[i].b;
+    }
+    for (size_t i = 0; i < sizeof (controls) / sizeof (controls[0]); i++)
+    {
+      descs[ndescs++] = controls[i][0];
+      descs[ndescs++] = controls[i][1];
+    }
+    for (size_t i = 0; i < ndescs; i++)
+    {
+      char topic_name[100];
+      create_unique_topic_name ("ddsc_xtypes_assignability", topic_name, sizeof (topic_name));
+      CU_ASSERT_GT_FATAL (dds_create_topic (pp, descs[i], topic_name, NULL, NULL), 0);
+    }
+    for (int strict = 0; strict <= 1; strict++)
+    {
+      const enum ddsi_strong_assignability strong = strict ? DDSI_STRONG_ASSIGNABILITY_STRICT : DDSI_STRONG_ASSIGNABILITY_RELAXED;
+      for (size_t i = 0; i < sizeof (bmcoll_refused) / sizeof (bmcoll_refused[0]); i++)
+      {
+        for (int dir = 0; dir <= 1; dir++)
+        {
+          const dds_topic_descriptor_t *rd = dir ? bmcoll_refused[i].b : bmcoll_refused[i].u;
+          const dds_topic_descriptor_t *wr = dir ? bmcoll_refused[i].u : bmcoll_refused[i].b;
+          tprintf ("%s, %s: %s reading %s\n", rules_1_4 ? "xtypes-1.4-beta1" : "xtypes-1.3", strict ? "strict" : "relaxed", rd->m_typename, wr->m_typename);
+          struct ddsi_non_assignability_reason reason;
+          CU_ASSERT (!bmcoll_assignable (gv, rd, wr, strong, &reason));
+          CU_ASSERT_EQ (reason.code, DDSI_NONASSIGN_ELEMENT_FRAMING);
+          CU_ASSERT (strstr (reason.path, "[]") != NULL);
+          CU_ASSERT (strstr (reason.detail, "XCDR2 framing") != NULL);
+        }
+        /* Each type is assignable from itself */
+        struct ddsi_non_assignability_reason reason;
+        CU_ASSERT (bmcoll_assignable (gv, bmcoll_refused[i].b, bmcoll_refused[i].b, strong, &reason));
+        CU_ASSERT (bmcoll_assignable (gv, bmcoll_refused[i].u, bmcoll_refused[i].u, strong, &reason));
+      }
+      for (size_t i = 0; i < sizeof (controls) / sizeof (controls[0]); i++)
+      {
+        struct ddsi_non_assignability_reason reason;
+        CU_ASSERT (bmcoll_assignable (gv, controls[i][0], controls[i][1], strong, &reason));
+        CU_ASSERT (bmcoll_assignable (gv, controls[i][1], controls[i][0], strong, &reason));
+      }
+    }
+    CU_ASSERT_EQ (dds_delete (domain), DDS_RETCODE_OK);
+  }
+}
+
+static void sample_init_bmcoll_member (void *ptr)
+{
+  XSpaceBmColl_MemberU *wr = ptr;
+  *wr = (XSpaceBmColl_MemberU) { .c = XSpaceBmColl_F1 | XSpaceBmColl_F31, .after = 77 };
+}
+
+static void sample_check_bmcoll_member (void *wrptr, void *rdptr)
+{
+  const XSpaceBmColl_MemberU *wr = wrptr;
+  const XSpaceBmColl_MemberB *rd = rdptr;
+  CU_ASSERT_EQ (rd->c, wr->c);
+  CU_ASSERT_EQ (rd->after, wr->after);
+}
+
+/* Readers and writers of such collections in two domain instances do not
+   match, whichever rules either uses, while a bitmask member still matches
+   an integer member and the data arrive */
+CU_Test (ddsc_xtypes_assignability, bitmask_collections_no_match, .timeout = 60)
+{
+  const size_t pairs[] = { 0, 1, 2, 8 };
+  for (size_t i = 0; i < sizeof (pairs) / sizeof (pairs[0]); i++)
+  {
+    check_assignability_rules_setting (bmcoll_refused[pairs[i]].u, bmcoll_refused[pairs[i]].b, NULL, false, false, 0, 0);
+    check_assignability_rules_setting (bmcoll_refused[pairs[i]].b, bmcoll_refused[pairs[i]].u, NULL, false, false, 0, 0);
+  }
+  check_assignability_rules_setting (BC(MemberB), BC(MemberU), NULL, true, true, sample_init_bmcoll_member, sample_check_bmcoll_member);
+}
+#undef BC

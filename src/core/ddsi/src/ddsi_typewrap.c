@@ -4735,6 +4735,10 @@ static void xt_nonassign_format_detail (const struct xt_assignability_context *c
       xt_nonassign_append (&cursor, end,
                            "types nest too deep to check");
       break;
+    case DDSI_NONASSIGN_ELEMENT_FRAMING:
+      xt_nonassign_append (&cursor, end,
+                           "collections of an enumerated and of a primitive type differ in XCDR2 framing");
+      break;
     case DDSI_NONASSIGN_WIDENING:
       xt_nonassign_append (&cursor, end,
                            "reader member would take a default the writer did not send");
@@ -6623,6 +6627,43 @@ static bool xt_is_assignable_from_bitmask (struct xt_assignability_context *cont
   return xt_non_assignable (context, code, t1, t2, 0);
 }
 
+/* XTypes makes a bitmask and the unsigned integer type of its size
+   assignable both ways (1.3 Tables 15 and 18), but in XCDR2 a sequence or
+   an array has a DHEADER only if its element type is not primitive, and a
+   map only if its key or element type is not (7.4.3.5.3), while enums and
+   bitmasks are not primitive (7.2.2.2, 7.2.2.4.1). A reader would take the
+   length of a collection of integers for a DHEADER, or the DHEADER for the
+   length, and drop the sample or misread it. So collections that differ in
+   their framing because of a pair of a primitive and an enumerated type are
+   refused, in contradiction with these tables, whatever the data
+   representation: matching does not depend on it. Nested collections are
+   covered by the recursion on the element types. */
+static bool xt_is_primitive_enumerated_pair (const struct xt_type *a, const struct xt_type *b)
+{
+  return (xt_is_primitive (a) && xt_is_enumerated (b)) || (xt_is_enumerated (a) && xt_is_primitive (b));
+}
+
+ddsrt_nonnull_all
+static bool xt_collection_elements_framed_alike (struct xt_assignability_context *context, const struct xt_type *e1a, const struct xt_type *e2a)
+{
+  const struct xt_type *e1 = ddsi_xt_unalias (e1a), *e2 = ddsi_xt_unalias (e2a);
+  if (xt_is_primitive_enumerated_pair (e1, e2))
+    return xt_non_assignable (context, DDSI_NONASSIGN_ELEMENT_FRAMING, e1, e2, 0);
+  return true;
+}
+
+ddsrt_nonnull_all
+static bool xt_maps_framed_alike (struct xt_assignability_context *context, const struct xt_type *t1, const struct xt_type *t2)
+{
+  const struct xt_type *k1 = ddsi_xt_unalias (&t1->_u.map.key_type->xt), *k2 = ddsi_xt_unalias (&t2->_u.map.key_type->xt);
+  const struct xt_type *v1 = ddsi_xt_unalias (&t1->_u.map.c.element_type->xt), *v2 = ddsi_xt_unalias (&t2->_u.map.c.element_type->xt);
+  const bool dheader1 = !(xt_is_primitive (k1) && xt_is_primitive (v1));
+  const bool dheader2 = !(xt_is_primitive (k2) && xt_is_primitive (v2));
+  if (dheader1 != dheader2 && (xt_is_primitive_enumerated_pair (k1, k2) || xt_is_primitive_enumerated_pair (v1, v2)))
+    return xt_non_assignable (context, DDSI_NONASSIGN_ELEMENT_FRAMING, t1, t2, 0);
+  return true;
+}
+
 static bool xt_is_assignable_from_impl_body (struct ddsi_domaingv *gv, struct xt_assignability_context *context, const struct xt_type *t1, const struct xt_type *t2, const dds_type_consistency_enforcement_qospolicy_t *tce)
 {
   /* Bitmask type: must be equal, except bitmask can be assigned to uint types and vv */
@@ -6651,7 +6692,8 @@ static bool xt_is_assignable_from_impl_body (struct ddsi_domaingv *gv, struct xt
     {
       struct xt_nonassign_path path;
       xt_nonassign_path_push (context, &path, XT_NONASSIGN_PATH_ARRAY_ELEMENT, xt_nonassign_no_member (), xt_nonassign_no_member (), xt_nonassign_no_label ());
-      const bool result = xt_is_strongly_assignable_from (gv, context, &t1->_u.array.c.element_type->xt, &t2->_u.array.c.element_type->xt, tce);
+      const bool result = xt_collection_elements_framed_alike (context, &t1->_u.array.c.element_type->xt, &t2->_u.array.c.element_type->xt) &&
+                          xt_is_strongly_assignable_from (gv, context, &t1->_u.array.c.element_type->xt, &t2->_u.array.c.element_type->xt, tce);
       xt_nonassign_path_pop (context, &path);
       return result;
     }
@@ -6662,13 +6704,16 @@ static bool xt_is_assignable_from_impl_body (struct ddsi_domaingv *gv, struct xt
     {
       struct xt_nonassign_path path;
       xt_nonassign_path_push (context, &path, XT_NONASSIGN_PATH_SEQUENCE_ELEMENT, xt_nonassign_no_member (), xt_nonassign_no_member (), xt_nonassign_no_label ());
-      const bool result = xt_is_strongly_assignable_from (gv, context, &t1->_u.seq.c.element_type->xt, &t2->_u.seq.c.element_type->xt, tce);
+      const bool result = xt_collection_elements_framed_alike (context, &t1->_u.seq.c.element_type->xt, &t2->_u.seq.c.element_type->xt) &&
+                          xt_is_strongly_assignable_from (gv, context, &t1->_u.seq.c.element_type->xt, &t2->_u.seq.c.element_type->xt, tce);
       xt_nonassign_path_pop (context, &path);
       return result;
     }
     return xt_non_assignable (context, DDSI_NONASSIGN_BOUND, t1, t2, 0);
   }
   if (t1->_d == DDS_XTypes_TK_MAP && t2->_d == DDS_XTypes_TK_MAP) {
+    if (!xt_maps_framed_alike (context, t1, t2))
+      return false;
     struct xt_nonassign_path key_path;
     xt_nonassign_path_push (context, &key_path, XT_NONASSIGN_PATH_MAP_KEY, xt_nonassign_no_member (), xt_nonassign_no_member (), xt_nonassign_no_label ());
     const bool key_assignable = xt_is_strongly_assignable_from (gv, context, &t1->_u.map.key_type->xt, &t2->_u.map.key_type->xt, tce);

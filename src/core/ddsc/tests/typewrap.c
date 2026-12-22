@@ -3943,3 +3943,82 @@ CU_Test (ddsc_typewrap, key_validity_failures_in_recursive_member, .init = typew
   ddsrt_free (a_members);
   ddsrt_free (r.members);
 }
+
+/* A map of KEY to VALUE, for a direct call to the assignability check */
+static void init_assignability_map (struct ddsi_type *map, struct ddsi_type *key, struct ddsi_type *value)
+{
+  *map = (struct ddsi_type) {
+    .refc = 1,
+    .xt = { .kind = DDSI_TYPEID_KIND_PLAIN_COLLECTION_COMPLETE, ._d = DDS_XTypes_TK_MAP,
+      ._u.map = { .c = { .ek = DDS_XTypes_EK_COMPLETE, .element_flags = DDS_XTypes_TRY_CONSTRUCT1, .element_type = value },
+        .key_flags = DDS_XTypes_TRY_CONSTRUCT1, .key_type = key },
+      .id.x = { ._d = DDS_XTypes_TI_PLAIN_MAP_SMALL, ._u.map_sdefn = {
+        .header = { .equiv_kind = DDS_XTypes_EK_COMPLETE, .element_flags = DDS_XTypes_TRY_CONSTRUCT1 },
+        .element_identifier = &value->xt.id.x, .key_flags = DDS_XTypes_TRY_CONSTRUCT1, .key_identifier = &key->xt.id.x } } }
+  };
+}
+
+/* A bitmask and the unsigned integer of its size are assignable as such,
+   but XCDR2 frames a map with a DHEADER unless both its key and element
+   types are primitive, so a bitmask on one side and an integer on the other
+   are refused if only one of the maps would have a DHEADER. Both sets of
+   rules, both interpretations of strong assignability and both
+   directions. */
+CU_Test (ddsc_typewrap, bitmask_map_elements, .init = typewrap_init, .fini = typewrap_fini)
+{
+  struct ddsi_domaingv *gv = get_domaingv (typewrap_participant);
+  struct ddsi_type u32 = { .refc = 1, .xt = { .kind = DDSI_TYPEID_KIND_FULLY_DESCRIPTIVE,
+    ._d = DDS_XTypes_TK_UINT32, .id.x = { ._d = DDS_XTypes_TK_UINT32 } } };
+  struct ddsi_type i16 = { .refc = 1, .xt = { .kind = DDSI_TYPEID_KIND_FULLY_DESCRIPTIVE,
+    ._d = DDS_XTypes_TK_INT16, .id.x = { ._d = DDS_XTypes_TK_INT16 } } };
+  struct ddsi_type str = { .refc = 1, .xt = { .kind = DDSI_TYPEID_KIND_FULLY_DESCRIPTIVE,
+    ._d = DDS_XTypes_TK_STRING8, .id.x = { ._d = DDS_XTypes_TI_STRING8_SMALL } } };
+  struct xt_bitflag flags[2] = { { .position = 0 }, { .position = 31 } };
+  ddsrt_strlcpy (flags[0].detail.name, "F0", sizeof (flags[0].detail.name));
+  ddsrt_strlcpy (flags[1].detail.name, "F31", sizeof (flags[1].detail.name));
+  for (int i = 0; i < 2; i++)
+    ddsi_xt_get_namehash (flags[i].detail.name_hash, flags[i].detail.name);
+  struct ddsi_type bm = { .refc = 1, .xt = { .kind = DDSI_TYPEID_KIND_COMPLETE, ._d = DDS_XTypes_TK_BITMASK,
+    ._u.bitmask = { .flags = DDS_XTypes_IS_FINAL, .bit_bound = 32, .bitflags = { .length = 2, .seq = flags } } } };
+  init_test_hash_id (&bm.xt.id, 1);
+  /* Keys or values of u32 and bm with i16 for the other: one map is framed
+     with a DHEADER, the other is not. With string values both are. */
+  struct ddsi_type key_u, key_b, val_u, val_b, str_u, str_b;
+  init_assignability_map (&key_u, &u32, &i16);
+  init_assignability_map (&key_b, &bm, &i16);
+  init_assignability_map (&val_u, &i16, &u32);
+  init_assignability_map (&val_b, &i16, &bm);
+  init_assignability_map (&str_u, &u32, &str);
+  init_assignability_map (&str_b, &bm, &str);
+  const struct { struct ddsi_type *u, *b; bool assignable; } pairs[] = {
+    { &key_u, &key_b, false }, { &val_u, &val_b, false }, { &str_u, &str_b, true }
+  };
+  const dds_type_consistency_enforcement_qospolicy_t tce = { .kind = DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION };
+  for (int rules = 0; rules < 2; rules++)
+  {
+    gv->config.assignability_rules = rules ? DDSI_ASSIGNABILITY_RULES_XTYPES_1_4_BETA1 : DDSI_ASSIGNABILITY_RULES_XTYPES_1_3;
+    for (int strict = 0; strict < 2; strict++)
+    {
+      const enum ddsi_strong_assignability strong = strict ? DDSI_STRONG_ASSIGNABILITY_STRICT : DDSI_STRONG_ASSIGNABILITY_RELAXED;
+      struct ddsi_non_assignability_reason reason;
+      /* the element types themselves are assignable */
+      CU_ASSERT (ddsi_xt_is_assignable_from (gv, &bm.xt, &u32.xt, &tce, strong, &reason, 0));
+      CU_ASSERT (ddsi_xt_is_assignable_from (gv, &u32.xt, &bm.xt, &tce, strong, &reason, 0));
+      for (size_t i = 0; i < sizeof (pairs) / sizeof (pairs[0]); i++)
+      {
+        for (int dir = 0; dir < 2; dir++)
+        {
+          struct ddsi_type *rd = dir ? pairs[i].b : pairs[i].u, *wr = dir ? pairs[i].u : pairs[i].b;
+          CU_ASSERT_EQ (ddsi_xt_is_assignable_from (gv, &rd->xt, &wr->xt, &tce, strong, &reason, DDSI_NONASSIGN_REASON_DETAIL_PATH), pairs[i].assignable);
+          if (!pairs[i].assignable)
+          {
+            CU_ASSERT_EQ (reason.code, DDSI_NONASSIGN_ELEMENT_FRAMING);
+            CU_ASSERT (strstr (reason.detail, "XCDR2 framing") != NULL);
+          }
+          CU_ASSERT (ddsi_xt_is_assignable_from (gv, &rd->xt, &rd->xt, &tce, strong, &reason, 0));
+        }
+      }
+    }
+  }
+  gv->config.assignability_rules = DDSI_ASSIGNABILITY_RULES_XTYPES_1_3;
+}

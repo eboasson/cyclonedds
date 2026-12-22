@@ -4541,6 +4541,7 @@ static const char *ddsi_non_assignability_code_str (enum ddsi_non_assignability_
     case DDSI_NONASSIGN_CASE_MEMBER_DIFFERS: return "same label selects different members";
     case DDSI_NONASSIGN_WIDENING: return "type widening";
     case DDSI_NONASSIGN_TOO_DEEP: return "nesting too deep";
+    case DDSI_NONASSIGN_ELEMENT_FRAMING: return "element types framed differently";
     case DDSI_NONASSIGN_UNKNOWN: return "unknown";
   }
   return "(invalid code)";

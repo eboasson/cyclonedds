@@ -298,6 +298,17 @@ Limitations on backwards compatibility:
   lists the pairs on which the rules differ. The 1.3 rules accept unions
   whose labels were swapped between cases, so that a value written as one
   member is read as another.
+* Sequences and arrays of a bitmask no longer match those of the unsigned
+  integer type of the same size, also inside other collections and in the
+  key. XTypes 1.3 Tables 15 and 18 make a bitmask and such an integer
+  assignable both ways, but in XCDR2 only a collection of the bitmasks has
+  a DHEADER, so a reader dropped the samples or, for some values, silently
+  read wrong data. The tables are defective here and Cyclone deliberately
+  deviates from them, whatever the data representation. The same holds for
+  maps with such a key or element type if only one of them has a DHEADER. A
+  bitmask member still matches an integer member. Older versions and other
+  vendors may still match such endpoints, which then match on one side
+  only.
 * Union case labels outside the range that a type object can carry, or
   outside the range of the discriminator, are now refused rather than
   wrapped around. ``idlc`` refuses a label of a ``uint64`` discriminator

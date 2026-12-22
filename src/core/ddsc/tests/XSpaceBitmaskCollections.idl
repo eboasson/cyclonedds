@@ -1,0 +1,48 @@
+// Copyright(c) 2026 ZettaScale Technology and others
+//
+// This program and the accompanying materials are made available under the
+// terms of the Eclipse Public License v. 2.0 which is available at
+// http://www.eclipse.org/legal/epl-2.0, or the Eclipse Distribution License
+// v. 1.0 which is available at
+// http://www.eclipse.org/org/documents/edl-v10.php.
+//
+// SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
+
+// A bitmask and the unsigned integer type of its size are assignable both
+// ways, but collections of them are framed differently in XCDR2. The types
+// with U have integer elements, those with B bitmask elements; the C
+// layout of each pair is the same.
+module XSpaceBmColl {
+  @final @bit_bound(32) bitmask B32 { F0, F1, @position(31) F31 };
+  @final @bit_bound(8) bitmask B8 { G0, G1 };
+  typedef B32 B32Alias;
+  typedef uint32 U32Alias;
+  typedef sequence<B32> B32Seq;
+  typedef sequence<uint32> U32Seq;
+  @final enum E { E0, E1 };
+
+  @final struct SeqU { sequence<uint32> c; uint32 after; };
+  @final struct SeqB { sequence<B32> c; uint32 after; };
+  @final struct ArrU { uint32 c[2]; uint32 after; };
+  @final struct ArrB { B32 c[2]; uint32 after; };
+  @final struct NestedSeqU { sequence<sequence<uint32> > c; uint32 after; };
+  @final struct NestedSeqB { sequence<sequence<B32> > c; uint32 after; };
+  @final struct SeqArrU { sequence<U32Seq, 2> c[2]; uint32 after; };
+  @final struct SeqArrB { sequence<B32Seq, 2> c[2]; uint32 after; };
+  @final struct AliasElemU { sequence<U32Alias> c; uint32 after; };
+  @final struct AliasElemB { sequence<B32Alias> c; uint32 after; };
+  @final struct AliasSeqU { U32Seq c; uint32 after; };
+  @final struct AliasSeqB { B32Seq c; uint32 after; };
+  @final struct Seq8U { sequence<uint8> c; uint32 after; };
+  @final struct Seq8B { sequence<B8> c; uint32 after; };
+  @final struct SeqI { sequence<int32> c; uint32 after; };
+  @final struct SeqE { sequence<E> c; uint32 after; };
+  @appendable struct KeySeqU { @key sequence<uint32> k; uint32 v; };
+  @appendable struct KeySeqB { @key sequence<B32> k; uint32 v; };
+  @appendable struct KeyArrU { @key uint32 k[2]; uint32 v; };
+  @appendable struct KeyArrB { @key B32 k[2]; uint32 v; };
+
+  // A bitmask and an integer outside a collection have the same framing
+  @final struct MemberU { uint32 c; uint32 after; };
+  @final struct MemberB { B32 c; uint32 after; };
+};

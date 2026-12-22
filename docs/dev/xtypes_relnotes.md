@@ -381,6 +381,27 @@ announce it, and for them the local option decides, so a pair that only
 the relaxed comparison accepts may match on the Cyclone side only. A
 reader and a writer in the same domain instance always follow the option.
 
+## Collections of bitmasks and integers
+
+XTypes 1.3 makes a bitmask and the unsigned integer type of its size
+assignable both ways, for example a bitmask with `@bit_bound(32)` and
+`uint32`.
+[DDS-XTypes 1.3, Tables 15 and 18](https://www.omg.org/spec/DDS-XTypes/1.3/PDF#page=61)
+In XCDR2 a sequence or an array has a DHEADER only if its element type is
+not primitive, and a map only if its key or element type is not, while
+bitmasks and enums are not primitive.
+[DDS-XTypes 1.3, §7.4.3.5.3](https://www.omg.org/spec/DDS-XTypes/1.3/PDF#page=153)
+A reader of `sequence<uint32>` would take the DHEADER of a writer's
+`sequence<BM>` for the length, and a reader of `sequence<BM>` would take
+the length of a writer's `sequence<uint32>` for a DHEADER; either drops
+the samples or misreads them. Cyclone deliberately
+deviates from the tables here: such sequences and arrays are not
+assignable, also nested in other collections and in the key, and neither
+are maps if only one of them has a DHEADER because of such a pair,
+whatever the data representation. A bitmask member and an integer member
+are still assignable. Older versions and other vendors may match such
+endpoints, which then match on one side only.
+
 ## Type discovery
 
 TypeLookup neither requests nor answers `getTypeDependencies`. With an
