@@ -716,17 +716,20 @@ static dds_return_t deser_data_representation (void * restrict dst, struct flags
      data representation when the default qos for the entity is merged in. */
   if (cnt == 0)
     return 0;
-  x->value.n = cnt;
+  x->value.n = 0;
   x->value.ids = ddsrt_malloc (cnt * sizeof (*x->value.ids));
+  /* Drop duplicates, keeping the first occurrence of each id and their order,
+     as dds_qset_data_representation does for a local QoS */
   /* coverity[tainted_data: FALSE] */
   for (uint32_t n = 0; n < cnt; n++)
   {
     if (deser_int16 (&v, dd, &srcoff) < 0)
       return DDS_RETCODE_BAD_PARAMETER;
-    for (uint32_t n2 = 0; n2 < n; n2++)
-      if (x->value.ids[n2] == v)
-        continue;
-    x->value.ids[n] = v;
+    uint32_t n2;
+    for (n2 = 0; n2 < x->value.n && x->value.ids[n2] != v; n2++)
+      ;
+    if (n2 == x->value.n)
+      x->value.ids[x->value.n++] = v;
   }
   *flagset->present |= flag;
   return 0;

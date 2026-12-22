@@ -707,3 +707,86 @@ CU_Test (ddsi_plist, locator_lists_accept)
     teardown (&gv);
   }
 }
+
+CU_Test (ddsi_plist, data_representation_duplicates, .init = ddsi_plist_init_tables)
+{
+  // A received list of data representation ids keeps the first occurrence
+  // of each id, in order, as dds_qset_data_representation does for a local
+  // QoS, so that both compare equal
+#define MAX_IDS 5
+  static const struct {
+    uint32_t n;
+    dds_data_representation_id_t ids[MAX_IDS];
+    uint32_t nexp;
+    dds_data_representation_id_t exp[MAX_IDS];
+  } cases[] = {
+    { 2, { 0, 2 }, 2, { 0, 2 } },
+    { 2, { 0, 0 }, 1, { 0 } },
+    { 3, { 2, 2, 2 }, 1, { 2 } },
+    { 3, { 0, 2, 2 }, 2, { 0, 2 } },
+    { 3, { 2, 0, 2 }, 2, { 2, 0 } },
+    { 3, { 2, 2, 0 }, 2, { 2, 0 } },
+    { 5, { 2, 2, 0, 0, 2 }, 2, { 2, 0 } },
+    { 4, { 1, 2, 0, 1 }, 3, { 1, 2, 0 } },
+    { 5, { 0, 1, 1, 2, 0 }, 3, { 0, 1, 2 } }
+  };
+  struct ddsi_domaingv gv;
+  setup (&gv, 0);
+  for (size_t i = 0; i < sizeof (cases) / sizeof (cases[0]); i++)
+  {
+    // header, count, ids padded to a multiple of 4 bytes, sentinel
+    unsigned char data[4 + 4 + 2 * MAX_IDS + 2 + 4];
+    DDSRT_STATIC_ASSERT (sizeof (data) % 4 == 0);
+    const uint16_t len = (uint16_t) (4 + 4 * ((2 * cases[i].n + 3) / 4));
+    size_t pos = 0;
+    const uint32_t hdr = ddsrt_toBE4u (((uint32_t) DDSI_PID_DATA_REPRESENTATION << 16) | len);
+    const uint32_t cnt = ddsrt_toBE4u (cases[i].n);
+    memcpy (data + pos, &hdr, 4); pos += 4;
+    memcpy (data + pos, &cnt, 4); pos += 4;
+    for (uint32_t k = 0; k < cases[i].n; k++)
+    {
+      const uint16_t id = ddsrt_toBE2u ((uint16_t) cases[i].ids[k]);
+      memcpy (data + pos, &id, 2); pos += 2;
+    }
+    while (pos % 4)
+      data[pos++] = 0;
+    const uint32_t sentinel = ddsrt_toBE4u ((uint32_t) DDSI_PID_SENTINEL << 16);
+    memcpy (data + pos, &sentinel, 4); pos += 4;
+
+    // parameter lists are 4-byte aligned in a message
+    uint32_t buf[sizeof (data) / sizeof (uint32_t)];
+    memcpy (buf, data, pos);
+    const ddsi_plist_src_t src = {
+      .protocol_version = { 2, 5 },
+      .vendorid = DDSI_VENDORID_ECLIPSE,
+      .encoding = DDSI_RTPS_PL_CDR_BE,
+      .buf = (const unsigned char *) buf,
+      .bufsz = pos,
+      .strict = false
+    };
+    printf ("case %zu\n", i);
+    ddsi_plist_t plist;
+    const dds_return_t ret = ddsi_plist_init_frommsg (&plist, NULL, ~(uint64_t)0, ~(uint64_t)0, &src, &gv, DDSI_PLIST_CONTEXT_ENDPOINT);
+    CU_ASSERT_EQ_FATAL (ret, DDS_RETCODE_OK);
+    CU_ASSERT_EQ (plist.qos.present, DDSI_QP_DATA_REPRESENTATION);
+    CU_ASSERT_EQ (plist.qos.data_representation.value.n, cases[i].nexp);
+    if (plist.qos.data_representation.value.n == cases[i].nexp)
+    {
+      for (uint32_t k = 0; k < cases[i].nexp; k++)
+        CU_ASSERT_EQ (plist.qos.data_representation.value.ids[k], cases[i].exp[k]);
+    }
+
+    // equal to the same list without duplicates
+    dds_data_representation_id_t exp[MAX_IDS];
+    memcpy (exp, cases[i].exp, sizeof (exp));
+    dds_qos_t ref;
+    ddsi_xqos_init_empty (&ref);
+    ref.present = DDSI_QP_DATA_REPRESENTATION;
+    ref.data_representation.value.n = cases[i].nexp;
+    ref.data_representation.value.ids = exp;
+    CU_ASSERT_EQ (ddsi_xqos_delta (&plist.qos, &ref, ~(uint64_t)0), 0);
+    ddsi_plist_fini (&plist);
+  }
+  teardown (&gv);
+#undef MAX_IDS
+}

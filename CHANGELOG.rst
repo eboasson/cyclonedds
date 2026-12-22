@@ -686,6 +686,12 @@ Noteworthy bug fixes:
   attributes (``mapKeyType``, ``mapMaxLength`` and the others of XTypes 1.3
   7.3.2.4.3) as not supported. They used to ignore these attributes and
   build a member or typedef of the map's value type.
+* A data representation QoS received in discovery now drops duplicate ids,
+  keeping the first occurrence of each and their order, as was intended and
+  as ``dds_qset_data_representation`` does. Built-in topic samples no longer
+  list an id twice, and such a QoS now compares equal to one listing each id
+  once, also in ``dds_qos_equal`` and when comparing topic definitions from
+  discovery. Matching is unaffected.
 * Remote endpoints are no longer ignored if their type information lists
   dependencies without giving their number (a count of -1).
 * ``Compatibility/IgnoreTypeInformation`` is a string (a list of vendor
