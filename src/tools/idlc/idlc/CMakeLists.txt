@@ -369,3 +369,28 @@ if(BUILD_TESTING)
   idlc_annotation_error(external_element FAIL ARGS -DEXTERNAL_ELEMENT
     EXPECT "24:[0-9]+: @external can only be applied to struct members and union cases")
 endif()
+
+if(BUILD_TESTING)
+  # Errors in string literals say what is wrong
+  set(_check "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_output.cmake")
+  set(_idl "${CMAKE_CURRENT_SOURCE_DIR}/tests/string_literals.idl")
+  function(idlc_string_literal name)
+    cmake_parse_arguments(CHECK "FAIL" "" "ARGS;EXPECT;REJECT" ${ARGN})
+    set(_out "${CMAKE_CURRENT_BINARY_DIR}/tests/string_literal_${name}")
+    file(MAKE_DIRECTORY "${_out}")
+    add_test(
+      NAME idlc_string_literal_${name}
+      COMMAND "${CMAKE_COMMAND}" "-Didlc=$<TARGET_FILE:idlc>"
+        "-Dargs=-o;${_out};${CHECK_ARGS};${_idl}" "-Dfail=${CHECK_FAIL}"
+        "-Dexpect=${CHECK_EXPECT}" "-Dreject=${CHECK_REJECT}" -P "${_check}")
+  endfunction()
+  idlc_string_literal(wide_narrow FAIL ARGS -DWIDE_NARROW
+    EXPECT "14:24: cannot concatenate a wide string literal and a string literal"
+    REJECT "syntax error")
+  idlc_string_literal(narrow_wide FAIL ARGS -DNARROW_WIDE
+    EXPECT "17:22: cannot concatenate a wide string literal and a string literal"
+    REJECT "syntax error")
+  idlc_string_literal(annotation_wide_narrow FAIL ARGS -DANNOTATION_WIDE_NARROW
+    EXPECT "20:26: cannot concatenate a wide string literal and a string literal"
+    REJECT "syntax error")
+endif()

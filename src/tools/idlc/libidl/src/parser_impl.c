@@ -41,6 +41,7 @@ token_has_owned_string(const idl_token_t *token)
   switch (token->code) {
     case IDL_TOKEN_IDENTIFIER:
     case IDL_TOKEN_STRING_LITERAL:
+    case IDL_TOKEN_WIDE_STRING_LITERAL:
     case IDL_TOKEN_PP_NUMBER:
     case IDL_TOKEN_COMMENT:
     case IDL_TOKEN_LINE_COMMENT:
@@ -798,6 +799,22 @@ parse_floating_literal_expr(
   return IDL_RETCODE_OK;
 }
 
+/* Adjacent string literals are joined only if they are of the same kind:
+   a wide string literal and a string literal have different types */
+static idl_retcode_t
+check_string_literal_kinds(idl_parser_stream_t *stream, int32_t code)
+{
+  const int32_t other = (code == IDL_TOKEN_STRING_LITERAL)
+    ? IDL_TOKEN_WIDE_STRING_LITERAL : IDL_TOKEN_STRING_LITERAL;
+  if (stream->token.code != other)
+    return IDL_RETCODE_OK;
+  idl_error(stream->pstate, &stream->token.location,
+    "cannot concatenate a wide string literal and a string literal");
+  return IDL_RETCODE_SYNTAX_ERROR;
+}
+
+/* A string literal or a wide string literal, joining adjacent ones of the
+   same kind */
 static idl_retcode_t
 parse_string_literal_expr(
   idl_parser_stream_t *stream,
@@ -807,12 +824,13 @@ parse_string_literal_expr(
   idl_pstate_t *pstate = stream->pstate;
   idl_position_t first = stream->token.location.first;
   idl_position_t last = stream->token.location.last;
+  const int32_t code = stream->token.code;
   idl_literal_t *literal = NULL;
   char *value = NULL;
   idl_retcode_t ret;
 
   (void) last;
-  assert(stream->token.code == IDL_TOKEN_STRING_LITERAL);
+  assert(code == IDL_TOKEN_STRING_LITERAL || code == IDL_TOKEN_WIDE_STRING_LITERAL);
   do {
     const char *part = stream->token.value.str;
     size_t len = strlen(part);
@@ -835,10 +853,13 @@ parse_string_literal_expr(
     last = stream->token.location.last;
     if ((ret = stream_advance(stream)) != IDL_RETCODE_OK)
       goto err;
-  } while (stream->token.code == IDL_TOKEN_STRING_LITERAL);
+  } while (stream->token.code == code);
+  if ((ret = check_string_literal_kinds(stream, code)) != IDL_RETCODE_OK)
+    goto err;
 
   *locationp = location_span(first, last);
-  ret = idl_create_literal(pstate, locationp, IDL_STRING, &literal);
+  ret = idl_create_literal(pstate, locationp,
+    (code == IDL_TOKEN_WIDE_STRING_LITERAL) ? IDL_WSTRING : IDL_STRING, &literal);
   if (ret != IDL_RETCODE_OK)
     goto err;
   literal->value.str = value;
@@ -924,7 +945,9 @@ parse_unknown_literal_expr(
 {
   idl_position_t first = stream->token.location.first;
   idl_position_t last;
-  bool string_literal = stream->token.code == IDL_TOKEN_STRING_LITERAL;
+  const int32_t code = stream->token.code;
+  const bool string_literal =
+    (code == IDL_TOKEN_STRING_LITERAL || code == IDL_TOKEN_WIDE_STRING_LITERAL);
   idl_retcode_t ret;
 
   assert(parsing_unknown_annotation_params(stream));
@@ -933,6 +956,7 @@ parse_unknown_literal_expr(
          stream->token.code == IDL_TOKEN_CHAR_LITERAL ||
          stream->token.code == IDL_TOKEN_WIDE_CHAR_LITERAL ||
          stream->token.code == IDL_TOKEN_STRING_LITERAL ||
+         stream->token.code == IDL_TOKEN_WIDE_STRING_LITERAL ||
          stream->token.code == IDL_TOKEN_TRUE ||
          stream->token.code == IDL_TOKEN_FALSE);
 
@@ -940,7 +964,9 @@ parse_unknown_literal_expr(
     last = stream->token.location.last;
     if ((ret = stream_advance(stream)) != IDL_RETCODE_OK)
       return ret;
-  } while (string_literal && stream->token.code == IDL_TOKEN_STRING_LITERAL);
+  } while (string_literal && stream->token.code == code);
+  if (string_literal && (ret = check_string_literal_kinds(stream, code)) != IDL_RETCODE_OK)
+    return ret;
 
   *const_exprp = NULL;
   *locationp = location_span(first, last);
@@ -959,6 +985,7 @@ parse_primary_expr(
        stream->token.code == IDL_TOKEN_CHAR_LITERAL ||
        stream->token.code == IDL_TOKEN_WIDE_CHAR_LITERAL ||
        stream->token.code == IDL_TOKEN_STRING_LITERAL ||
+       stream->token.code == IDL_TOKEN_WIDE_STRING_LITERAL ||
        stream->token.code == IDL_TOKEN_TRUE ||
        stream->token.code == IDL_TOKEN_FALSE))
     return parse_unknown_literal_expr(stream, const_exprp, locationp);
@@ -970,7 +997,8 @@ parse_primary_expr(
     return parse_char_literal_expr(stream, const_exprp, locationp);
   if (stream->token.code == IDL_TOKEN_WIDE_CHAR_LITERAL)
     return parse_wide_char_literal_expr(stream, const_exprp, locationp);
-  if (stream->token.code == IDL_TOKEN_STRING_LITERAL)
+  if (stream->token.code == IDL_TOKEN_STRING_LITERAL ||
+      stream->token.code == IDL_TOKEN_WIDE_STRING_LITERAL)
     return parse_string_literal_expr(stream, const_exprp, locationp);
   if (stream->token.code == IDL_TOKEN_TRUE ||
       stream->token.code == IDL_TOKEN_FALSE)
@@ -1305,7 +1333,7 @@ parse_scoped_const_type(
 
   node = idl_unalias(declaration->node);
   if (!node ||
-      !(idl_mask(node) & (IDL_BASE_TYPE | IDL_STRING | IDL_ENUM | IDL_BITMASK))) {
+      !(idl_mask(node) & (IDL_BASE_TYPE | IDL_STRING | IDL_WSTRING | IDL_ENUM | IDL_BITMASK))) {
     idl_error(pstate, idl_location(scoped_name), fmt, scoped_name->identifier);
     ret = IDL_RETCODE_SEMANTIC_ERROR;
     goto err;
@@ -1324,7 +1352,8 @@ parse_const_type(
 {
   if (token_starts_base_type(stream->token.code))
     return parse_base_type_spec(stream, type_specp);
-  if (stream->token.code == IDL_TOKEN_STRING)
+  if (stream->token.code == IDL_TOKEN_STRING ||
+      stream->token.code == IDL_TOKEN_WSTRING)
     return parse_string_type(stream, type_specp);
   if (stream->token.code == IDL_TOKEN_IDENTIFIER ||
       stream->token.code == IDL_TOKEN_SCOPE)

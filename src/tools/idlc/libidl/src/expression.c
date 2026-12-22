@@ -795,6 +795,7 @@ idl_evaluate(
       case IDL_WCHAR: kind = "wide character"; break;
       case IDL_BOOL: kind = "boolean"; break;
       case IDL_STRING: kind = "string"; break;
+      case IDL_WSTRING: kind = "wide string"; break;
       default: break;
     }
     idl_error(pstate, idl_location(const_expr), fmt, idl_construct(const_expr), kind);
@@ -837,6 +838,26 @@ idl_evaluate(
     } else {
       const char *constr = idl_construct(const_expr);
       idl_error(pstate, idl_location(const_expr), fmt, constr, "string");
+      return IDL_RETCODE_ILLEGAL_EXPRESSION;
+    }
+  } else if (implicit == IDL_WSTRING) {
+    /* A string literal is ISO 8859-1, but IDL files are usually UTF-8, so
+       only ASCII means the same either way. Both are stored as UTF-8. */
+    bool ascii = true;
+    if (idl_type(literal) == IDL_STRING) {
+      for (const char *c = literal->value.str; *c && ascii; c++)
+        ascii = ((unsigned char)*c < 0x80);
+    }
+    if (idl_type(literal) == IDL_WSTRING || (idl_type(literal) == IDL_STRING && ascii)) {
+      if (!(temporary.value.str = idl_strdup(literal->value.str)))
+        return IDL_RETCODE_NO_MEMORY;
+    } else if (idl_type(literal) == IDL_STRING) {
+      idl_error(pstate, idl_location(const_expr),
+        "A string literal for a wide string can only contain ASCII characters, use a wide string literal (L\"...\") instead");
+      return IDL_RETCODE_ILLEGAL_EXPRESSION;
+    } else {
+      const char *constr = idl_construct(const_expr);
+      idl_error(pstate, idl_location(const_expr), fmt, constr, "wide string");
       return IDL_RETCODE_ILLEGAL_EXPRESSION;
     }
   }
@@ -1104,7 +1125,7 @@ compare_enum(const idl_const_expr_t *lhs, const idl_const_expr_t *rhs)
 
 static const char *stringval(const idl_const_expr_t *const_expr)
 {
-  assert(idl_type(const_expr) == IDL_STRING);
+  assert(idl_type(const_expr) == IDL_STRING || idl_type(const_expr) == IDL_WSTRING);
   assert(idl_is_literal(const_expr));
   return ((const idl_literal_t *)const_expr)->value.str;
 }
@@ -1152,7 +1173,7 @@ idl_compare(const void *lhs, const void *rhs)
     return compare_enum(lhs, rhs);
   else if (ltype == IDL_BITMASK)
     return compare_int(lhs, rhs);
-  else if (ltype == IDL_STRING)
+  else if (ltype == IDL_STRING || ltype == IDL_WSTRING)
     return compare_string(lhs, rhs);
 
   return IDL_INVALID; /* non-comparable type */

@@ -167,6 +167,7 @@ static void test_default(
             CU_ASSERT_EQ (def->value.uint16, *(const uint16_t*)test.default_val_ptr);
             break;
           case IDL_STRING:
+          case IDL_WSTRING:
             CU_ASSERT_STREQ (def->value.str, *(const char**)test.default_val_ptr);
             break;
           case IDL_BOOL:
@@ -193,6 +194,8 @@ CU_Test(idl_annotation, idl_default)
   static const uint32_t t6 = 123456789;
   static const double t7 = 123456789;
   static const uint16_t t8 = 0x20ac;
+  static const char *t9 = "abc";
+  static const char *t10 = "\xe2\x82\xac";
   static const idl_default_test_t tests[] = {
     {"struct s { long l; };",                                IDL_RETCODE_OK,                  false, IDL_NULL,    NULL}, //no default whatsoever
     {"struct s { @default(-123456789) long l; };",           IDL_RETCODE_OK,                  true,  IDL_LONG,    &t1},  //default long
@@ -203,6 +206,10 @@ CU_Test(idl_annotation, idl_default)
     {"struct s { @default(123456789) unsigned long l; };",   IDL_RETCODE_OK,                  true,  IDL_ULONG,   &t6},  //default unsigned long
     {"struct s { @default(123456789) double l; };",          IDL_RETCODE_OK,                  true,  IDL_DOUBLE,  &t7},  //setting a double member to integer default
     {"struct s { @default(L'\\u20ac') wchar w; };",           IDL_RETCODE_OK,                  true,  IDL_WCHAR,   &t8},  //default wchar
+    {"struct s { @default(\"abc\") wstring w; };",         IDL_RETCODE_OK,                  true,  IDL_WSTRING, &t9},  //default wstring from ASCII string literal
+    {"struct s { @default(L\"\\u20ac\") wstring w; };",    IDL_RETCODE_OK,                  true,  IDL_WSTRING, &t10}, //default wstring
+    {"struct s { @default(\"\\xe9\") wstring w; };",        IDL_RETCODE_ILLEGAL_EXPRESSION,  false, IDL_NULL,    NULL}, //non-ASCII string literal for wstring
+    {"struct s { @default(L\"abc\") string str; };",        IDL_RETCODE_ILLEGAL_EXPRESSION,  false, IDL_NULL,    NULL}, //wide string literal for string
     {"struct s { @default(8364) wchar w; };",                IDL_RETCODE_ILLEGAL_EXPRESSION,  false, IDL_NULL,    NULL}, //parameter type mismatch (int vs wchar)
     {"struct s { @default(123) @optional long l; };",        IDL_RETCODE_SEMANTIC_ERROR,      false, IDL_NULL,    NULL}, //mixing default and optional
     {"struct s { @default long l; };",                       IDL_RETCODE_SEMANTIC_ERROR,      false, IDL_NULL,    NULL}, //misssing parameter

@@ -724,6 +724,52 @@ print_escaped_chars(FILE *fp, const char *chrs, size_t len)
   return 0;
 }
 
+/* Prints the UTF-8 string STR as the contents of a C wide string literal.
+   Printable ASCII is printed as in a string literal, characters from U+00A0
+   as universal character names, which C does not allow below that, and the
+   others as octal escape sequences, which give the code point. wchar_t is
+   UTF-32 or, on Windows, UTF-16, where the compiler turns a universal
+   character name beyond U+FFFF into a surrogate pair, as the serializer
+   does. */
+static int
+print_escaped_wide_chars(FILE *fp, const char *str)
+{
+  const unsigned char *s = (const unsigned char *)str;
+  size_t i = 0;
+  while (s[i]) {
+    uint32_t v;
+    size_t n;
+    int cnt;
+    /* the scanner only allows valid UTF-8 in a wide string literal */
+    if (s[i] < 0x80) {
+      n = 1; v = s[i];
+    } else if ((s[i] & 0xe0) == 0xc0) {
+      n = 2; v = s[i] & 0x1f;
+    } else if ((s[i] & 0xf0) == 0xe0) {
+      n = 3; v = s[i] & 0x0f;
+    } else {
+      assert((s[i] & 0xf8) == 0xf0);
+      n = 4; v = s[i] & 0x07;
+    }
+    for (size_t j = 1; j < n; j++) {
+      assert((s[i + j] & 0xc0) == 0x80);
+      v = (v << 6) | (s[i + j] & 0x3f);
+    }
+    if (v < 0x80)
+      cnt = print_escaped_char(fp, s[i], (i > 0) ? s[i - 1] : 0);
+    else if (v < 0xa0)
+      cnt = idl_fprintf(fp, "\\%03" PRIo32, v);
+    else if (v <= 0xffff)
+      cnt = idl_fprintf(fp, "\\u%04" PRIx32, v);
+    else
+      cnt = idl_fprintf(fp, "\\U%08" PRIx32, v);
+    if (cnt < 0)
+      return -1;
+    i += n;
+  }
+  return 0;
+}
+
 static int
 print_literal(
   const idl_pstate_t *pstate,
@@ -776,6 +822,10 @@ print_literal(
       if (idl_fprintf(fp, "\"") < 0 || print_escaped_chars(fp, literal->value.str, strlen(literal->value.str)) < 0)
         return -1;
       return idl_fprintf(fp, "\"");
+    case IDL_WSTRING:
+      if (idl_fprintf(fp, "L\"") < 0 || print_escaped_wide_chars(fp, literal->value.str) < 0)
+        return -1;
+      return idl_fprintf(fp, "\"");
     default: {
       char *name;
       assert(type == IDL_ENUM);
@@ -806,6 +856,7 @@ emit_const(
   switch (idl_type(literal)) {
     case IDL_CHAR:
     case IDL_STRING:
+    case IDL_WSTRING:
       lparen = "(";
       rparen = ")";
       break;

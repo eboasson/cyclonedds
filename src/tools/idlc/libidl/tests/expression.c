@@ -63,6 +63,7 @@
 #define INT64(value) LITERAL(IDL_INT64, .int64 = (value))
 #define UINT64(value) LITERAL(IDL_UINT64, .uint64 = (value))
 #define STRING(value) LITERAL(IDL_STRING, .str = (char *) (value))
+#define WSTRING(value) LITERAL(IDL_WSTRING, .str = (char *) (value))
 #define DOUBLE(value) LITERAL(IDL_DOUBLE, .dbl = (value))
 
 static void
@@ -151,6 +152,10 @@ static struct expr wchr_exprs[] = {
   {  x " = L'c' + 1;",    illegal_expression, NULL           },
   {  x " = \"c\";",       illegal_expression, NULL           },
   {  x " = L'\\ud800';",  syntax_error,       NULL           },
+  {  x " = L'\\U20ac';",   ok,                 &WCHAR(0x20ac) },
+  /* a wide character is in the Basic Multilingual Plane */
+  {  x " = L'\\U1F600';",  syntax_error,       NULL           },
+  {  x " = L'\xf0\x9f\x98\x80';", syntax_error, NULL         },
   {  "const long x = L'c';", illegal_expression, NULL        }
 };
 #undef x
@@ -164,7 +169,9 @@ CU_Test(idl_expression, wide_character)
 
 #define x "const string x"
 static struct expr str_exprs[] = {
-  {  x " = \"\\x41\\xe9\\xBc\\x7\";",  ok,  &STRING("A\xe9\xbc\x07") }
+  {  x " = \"\\x41\\xe9\\xBc\\x7\";",  ok,  &STRING("A\xe9\xbc\x07") },
+  /* the end of the input ends a string literal too early */
+  {  x " = \"abc;",  syntax_error,  NULL }
 };
 #undef x
 
@@ -173,6 +180,69 @@ CU_Test(idl_expression, string_hex_escapes)
   const size_t n = (sizeof(str_exprs)/sizeof(str_exprs[0]));
   for (size_t i=0; i < n; i++)
     test_expr(str_exprs[i].str, str_exprs[i].ret, str_exprs[i].val);
+}
+
+/* A wide string is a wide string literal, with adjacent ones joined, or a
+   string literal of ASCII characters only. The value is kept in UTF-8. */
+#define x "const wstring x"
+static struct expr wstr_exprs[] = {
+  {  x " = L\"abc\";",                   ok,                 &WSTRING("abc") },
+  {  x " = L\"\";",                      ok,                 &WSTRING("") },
+  {  x " = L\"ab\" L\"c\" L\"d\";",      ok,                 &WSTRING("abcd") },
+  {  x " = L\"\\\"\\\\\\n\\x41\\101\";", ok,                 &WSTRING("\"\\\nAA") },
+  {  x " = L\"\\xe9\\u20ac\";",          ok,                 &WSTRING("\xc3\xa9\xe2\x82\xac") },
+  {  x " = L\"\\U0001F600\\U10ffff\";",  ok,                 &WSTRING("\xf0\x9f\x98\x80\xf4\x8f\xbf\xbf") },
+  {  x " = L\"\xc3\xa9\xf0\x9f\x98\x80\";", ok,              &WSTRING("\xc3\xa9\xf0\x9f\x98\x80") },
+  /* escape sequences for a surrogate pair give the character they encode */
+  {  x " = L\"\\ud83d\\ude00\\uD83D\\uDE00\";", ok,       &WSTRING("\xf0\x9f\x98\x80\xf0\x9f\x98\x80") },
+  {  x " = L\"\\udbff\\udfffa\";",    ok,                 &WSTRING("\xf4\x8f\xbf\xbf" "a") },
+  {  x " = \"abc\";",                    ok,                 &WSTRING("abc") },
+  {  "const wstring y = L\"\\u20ac\"; " x " = y;", ok,       &WSTRING("\xe2\x82\xac") },
+  {  "typedef wstring w; const w x = L\"a\";", ok,           &WSTRING("a") },
+  {  "const wstring<3> x = L\"a\";",     ok,                 &WSTRING("a") },
+  /* a string literal is ISO 8859-1, but UTF-8 in most IDL files */
+  {  x " = \"\xc3\xa9\";",               illegal_expression, NULL },
+  {  x " = \"\\xe9\";",                  illegal_expression, NULL },
+  {  x " = L'a';",                       illegal_expression, NULL },
+  {  x " = 1;",                          illegal_expression, NULL },
+  {  "const string y = \"a\"; " x " = y;", ok,              &WSTRING("a") },
+  {  "const string y = \"\\xe9\"; " x " = y;", illegal_expression, NULL },
+  /* a wide string cannot contain a null character, a surrogate or a
+     character beyond Unicode, and must be valid UTF-8 */
+  {  x " = L\"a\\0b\";",                 syntax_error,       NULL },
+  {  x " = L\"a\\x00\";",                syntax_error,       NULL },
+  {  x " = L\"\\ud800\";",               syntax_error,       NULL },
+  {  x " = L\"\\udfff\";",               syntax_error,       NULL },
+  {  x " = L\"\\ud83da\";",              syntax_error,       NULL },
+  {  x " = L\"\\ude00\\ud83d\";",         syntax_error,       NULL },
+  {  x " = L\"\\ud83d\\ud83d\\ude00\";",   syntax_error,       NULL },
+  {  x " = L\"\\ud83d\" L\"\\ude00\";",    syntax_error,       NULL },
+  {  x " = L\"\\U00110000\";",           syntax_error,       NULL },
+  {  x " = L\"\xed\xa0\x80\";",          syntax_error,       NULL },
+  {  x " = L\"\xc3\";",                  syntax_error,       NULL },
+  {  x " = L\"\xc0\xaf\";",              syntax_error,       NULL },
+  {  x " = L\"\xf4\x90\x80\x80\";",      syntax_error,       NULL },
+  {  x " = L\"\\q\";",                   syntax_error,       NULL },
+  {  x " = L\"\\x\";",                   syntax_error,       NULL },
+  {  x " = L\"abc;",                     syntax_error,       NULL },
+  /* adjacent wide and narrow string literals are not joined */
+  {  x " = L\"a\" \"b\";",               syntax_error,       NULL },
+  {  x " = \"a\" L\"b\";",               syntax_error,       NULL },
+  {  "const string x = \"a\" L\"b\";",   syntax_error,       NULL },
+  /* a wide string literal is not a string */
+  {  "const string x = L\"a\";",         illegal_expression, NULL },
+  {  "const char x = L\"a\";",           illegal_expression, NULL },
+  {  "const long x = L\"a\";",           illegal_expression, NULL }
+};
+#undef x
+
+CU_Test(idl_expression, wide_string)
+{
+  const size_t n = (sizeof(wstr_exprs)/sizeof(wstr_exprs[0]));
+  for (size_t i=0; i < n; i++) {
+    printf("%s\n", wstr_exprs[i].str);
+    test_expr(wstr_exprs[i].str, wstr_exprs[i].ret, wstr_exprs[i].val);
+  }
 }
 
 #define x "const octet x"

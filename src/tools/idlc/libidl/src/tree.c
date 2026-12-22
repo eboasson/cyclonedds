@@ -637,7 +637,7 @@ bool idl_is_const(const void *ptr)
   const idl_const_t *node = ptr;
   const idl_type_spec_t *type_spec;
   static const idl_mask_t type_mask =
-    IDL_BASE_TYPE | IDL_STRING | IDL_ENUM | IDL_BITMASK;
+    IDL_BASE_TYPE | IDL_STRING | IDL_WSTRING | IDL_ENUM | IDL_BITMASK;
   static const idl_mask_t value_mask =
     IDL_LITERAL | IDL_ENUMERATOR;
 #else
@@ -712,7 +712,7 @@ idl_create_const(
   /* type specifier can be a type definition */
   alias = type_spec;
   type_spec = idl_unalias(type_spec);
-  assert(idl_mask(type_spec) & (IDL_BASE_TYPE|IDL_STRING|IDL_ENUM|IDL_BITMASK));
+  assert(idl_mask(type_spec) & (IDL_BASE_TYPE|IDL_STRING|IDL_WSTRING|IDL_ENUM|IDL_BITMASK));
   node->type_spec = alias;
   if (!idl_scope(alias))
     ((idl_node_t *)alias)->parent = (idl_node_t*)node;
@@ -740,7 +740,8 @@ bool idl_is_literal(const void *ptr)
 
   if (!(idl_mask(node) & IDL_LITERAL))
     return false;
-  if (idl_mask(node) & IDL_STRING)
+  /* the value of a wide string literal is in UTF-8 */
+  if (idl_mask(node) & (IDL_STRING | IDL_WSTRING))
     assert(node->value.str);
   return true;
 }
@@ -750,7 +751,7 @@ static void delete_literal(idl_delete_context_t *ctx, void *ptr)
   (void)ctx;
   idl_literal_t *node = ptr;
   assert(idl_mask(node) & IDL_LITERAL);
-  if (idl_mask(node) & IDL_STRING)
+  if (idl_mask(node) & (IDL_STRING | IDL_WSTRING))
     idl_free(node->value.str);
   idl_free(node);
 }
@@ -776,6 +777,8 @@ static const char *describe_literal(const void *ptr)
     return "floating point literal";
   if (type == IDL_BITMASK)
     return "bitmask literal";
+  if (type == IDL_WSTRING)
+    return "wide string literal";
   assert(type == IDL_STRING);
   return "string literal";
 }

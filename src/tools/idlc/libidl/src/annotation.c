@@ -445,7 +445,7 @@ annotate_default(
     idl_error(pstate, idl_location(annotation_appl),
       "@default cannot be set on optional members");
     return IDL_RETCODE_SEMANTIC_ERROR;
-  } else if (!(idl_mask(value) & IDL_BASE_TYPE) && !(idl_mask(value) & IDL_STRING)) {
+  } else if (!(idl_mask(value) & (IDL_BASE_TYPE | IDL_STRING | IDL_WSTRING))) {
     idl_error(pstate, idl_location(annotation_appl),
       "@default can only set primitive types");
     return IDL_RETCODE_SEMANTIC_ERROR;

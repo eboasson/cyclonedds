@@ -25,4 +25,14 @@ module Consts {
   const string S_TRIGRAPH = "??=??/??'";
   const string S_UTF8 = "\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80" "7";
   const string S_EMPTY = "";
+  const wstring W_ASCII = L"a\"b'c\\d??=";
+  const wstring W_CONCAT = L"ab" L"cd";
+  const wstring W_NARROW = "ascii";
+  const wstring W_CONTROL = L"\t\x01" L"1\x7f\u0080\u009f";
+  const wstring W_UNICODE = L"\u00a0\xe9\u20ac\uffff\U0001F600\U0010FFFF";
+  const wstring W_UTF8 = L"\xc3\xa9" L"é€😀";
+  const wstring W_PAIR = L"\ud83d\ude00";
+  const wstring W_EMPTY = L"";
+  typedef wstring<8> wstring8;
+  const wstring8 W_BOUNDED = L"\U0001F600\U0001F600\U0001F600\U0001F600";
 };

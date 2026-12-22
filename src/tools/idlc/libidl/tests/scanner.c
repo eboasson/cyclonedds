@@ -58,6 +58,7 @@ assert_token(idl_token_t *tok, idl_token_t *xtok)
   switch (xtok->code) {
     case IDL_TOKEN_IDENTIFIER:
     case IDL_TOKEN_STRING_LITERAL:
+    case IDL_TOKEN_WIDE_STRING_LITERAL:
     case IDL_TOKEN_PP_NUMBER:
       if (!xtok->value.str)
         break;
@@ -92,6 +93,7 @@ test_scanner(idl_pstate_t *pstate, idl_token_t *tokvec)
       case IDL_TOKEN_IDENTIFIER:
       case IDL_TOKEN_PP_NUMBER:
       case IDL_TOKEN_STRING_LITERAL:
+      case IDL_TOKEN_WIDE_STRING_LITERAL:
       case IDL_TOKEN_LINE_COMMENT:
       case IDL_TOKEN_COMMENT:
         idl_free(tok.value.str);
@@ -143,7 +145,9 @@ test(const char *str, idl_token_t *tokvec)
 #define TSL(fl, fc, ll, lc) \
   T_STR(IDL_TOKEN_STRING_LITERAL, NULL, fl, fc, ll, lc)
 #define TSL_STR(str, fl, fc, ll, lc) \
-  T_STR(IDL_TOKEN_STRING_LITERAL, str, fl, fc ll, lc)
+  T_STR(IDL_TOKEN_STRING_LITERAL, str, fl, fc, ll, lc)
+#define TWSL_STR(str, fl, fc, ll, lc) \
+  T_STR(IDL_TOKEN_WIDE_STRING_LITERAL, str, fl, fc, ll, lc)
 #define TIL(ullng, fl, fc, ll, lc) \
   T_ULLNG(IDL_TOKEN_INTEGER_LITERAL, 0, fl, fc, ll, lc)
 #define TFL(ldbl, fl, fc, ll, lc) \
@@ -208,6 +212,17 @@ CU_Test(idl_scanner, string_literal)
 
 CU_Test(idl_scanner, string_literal_wrp_seq)
 { test("\"foo bar baz\\\n\"\\\n", TOKVEC( TSL(1,1,2,2), T0(3,1) )); }
+
+/* wide string literal, of which the value is in UTF-8 */
+CU_Test(idl_scanner, wide_string_literal)
+{ test("L\"foo\\u20ac\"", TOKVEC( TWSL_STR("foo\xe2\x82\xac",1,1,1,13), T0(1,13) )); }
+
+CU_Test(idl_scanner, wide_string_literal_adjacent)
+{ test("L\"a\"L\"b\"", TOKVEC( TWSL_STR("a",1,1,1,5), TWSL_STR("b",1,5,1,9), T0(1,9) )); }
+
+/* L followed by a space is an identifier */
+CU_Test(idl_scanner, wide_string_literal_space)
+{ test("L \"a\"", TOKVEC( TI_STR("L",1,1,1,2), TSL_STR("a",1,3,1,6), T0(1,6) )); }
 
 /* integer literal */
 CU_Test(idl_scanner, integer_literal)

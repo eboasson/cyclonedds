@@ -337,7 +337,15 @@ static int32_t
 scan_string_literal(idl_pstate_t *pstate, const char *cur, const char **lim)
 {
   int cnt = 0, esc = 0;
+  int32_t code = IDL_TOKEN_STRING_LITERAL;
 
+  /* a wide string literal is L followed by a string literal, of which the
+     characters are checked when converting it to a value */
+  if (*cur == 'L') {
+    cur = next(pstate, cur);
+    assert(cur < pstate->scanner.limit && *cur == '\"');
+    code = IDL_TOKEN_WIDE_STRING_LITERAL;
+  }
   while ((cur = next(pstate, cur)) < pstate->scanner.limit) {
     if (esc)
       esc = 0;
@@ -351,14 +359,14 @@ scan_string_literal(idl_pstate_t *pstate, const char *cur, const char **lim)
 
   if (cnt < 0 || need_refill(pstate, cur)) {
     return IDL_RETCODE_NEED_REFILL;
-  } else if (cnt > 0) {
+  } else if (cnt > 0 || cur == pstate->scanner.limit) {
     error(pstate, cur, "unterminated string literal");
     return IDL_RETCODE_SYNTAX_ERROR;
   }
 
   assert(*cur == '\"');
   *lim = cur + 1;
-  return IDL_TOKEN_STRING_LITERAL;
+  return code;
 }
 
 static int
@@ -668,6 +676,8 @@ scan(idl_pstate_t *pstate, idl_lexeme_t *lex)
         code = scan_integer_literal(pstate, cur, &lim);
       } else if (chr == 'L' && peek(pstate, next(pstate, cur)) == '\'') {
         code = scan_wide_char_literal(pstate, cur, &lim);
+      } else if (chr == 'L' && peek(pstate, next(pstate, cur)) == '\"') {
+        code = scan_string_literal(pstate, cur, &lim);
       } else if (have_alpha(pstate, cur) || chr == '_') {
         code = scan_identifier(pstate, cur, &lim, false);
       } else if (have(pstate, cur, "::") > 0) {
@@ -768,72 +778,97 @@ unescape(
   return IDL_RETCODE_OK;
 }
 
-/* The value of a wide character literal, the text between the quotes in
-   STR: one character in UTF-8 or an escape sequence. A wide character is a
-   UTF-16 code unit, so it must be in the Basic Multilingual Plane and not a
-   surrogate. An unknown escape sequence is an error, unlike in a character
-   or string literal, where it only gives a warning for compatibility with
-   IDL that older versions accepted. */
-static idl_retcode_t
-wide_char_value(
-  idl_pstate_t *pstate, idl_lexeme_t *lex, const char *str, size_t len, uint32_t *value)
+/* Decodes the character at position *IP of STR, which is LEN bytes long,
+   in a wide character or wide string literal: a character in UTF-8
+   or an escape sequence. The escape sequences are those of C: \ooo with up
+   to 3 octal digits, \xhh with up to 2 hexadecimal digits, \uhhhh with up to
+   4, \Uhhhhhhhh with up to 8, and the simple escape sequences. An unknown
+   escape sequence is an error, unlike in a character or string literal,
+   where it only gives a warning for compatibility with IDL that older
+   versions accepted. Returns false for malformed input, otherwise advances
+   *IP past the character and stores its code point in *VALUE, which may be
+   a surrogate or above U+10FFFF if an escape sequence says so. */
+static bool
+decode_wide_char(const char *str, size_t len, size_t *ip, uint32_t *value)
 {
   static const char seq[][2] = {
     {'n','\n'}, {'t','\t'}, {'v','\v'}, {'b','\b'}, {'r','\r'}, {'f','\f'},
     {'a','\a'}, {'\\','\\'}, {'?','\?'}, {'\'','\''}, {'\"','\"'}, {'\0','\0'}
   };
   const unsigned char *s = (const unsigned char *)str;
-  size_t i = 0;
+  size_t i = *ip;
   uint32_t v = 0;
 
-  if (len == 0)
-    goto invalid;
-  if (s[0] == '\\') {
-    i = 1;
+  if (i >= len)
+    return false;
+  if (s[i] == '\\') {
+    i++;
     if (i < len && idl_isdigit(s[i], 8) != -1) {
       for (size_t j = 0; j < 3 && i < len && idl_isdigit(s[i], 8) != -1; j++)
         v = (v * 8) + (uint32_t)idl_isdigit(s[i++], 8);
-    } else if (i < len && (s[i] == 'x' || s[i] == 'X' || s[i] == 'u')) {
-      /* \x takes up to 2 hexadecimal digits, \u up to 4 */
-      const size_t ndigits = (s[i] == 'u') ? 4 : 2;
+    } else if (i < len && (s[i] == 'x' || s[i] == 'X' || s[i] == 'u' || s[i] == 'U')) {
+      /* \x takes up to 2 hexadecimal digits, \u up to 4, \U up to 8 */
+      const size_t ndigits = (s[i] == 'u') ? 4 : (s[i] == 'U') ? 8 : 2;
       const size_t first = ++i;
       for (; i - first < ndigits && i < len && idl_isdigit(s[i], 16) != -1; i++)
         v = (v * 16) + (uint32_t)idl_isdigit(s[i], 16);
       if (i == first)
-        goto invalid;
+        return false;
     } else if (i < len) {
       size_t j;
       for (j = 0; seq[j][0] && seq[j][0] != str[i]; j++) ;
       if (!seq[j][0])
-        goto invalid;
+        return false;
       v = (unsigned char)seq[j][1];
       i++;
-    }
-  } else if (s[0] < 0x80) {
-    v = s[0];
-    i = 1;
-  } else {
-    /* UTF-8 of at most 3 bytes, as larger code points are not in the BMP */
-    size_t n;
-    if ((s[0] & 0xe0) == 0xc0) {
-      n = 2; v = s[0] & 0x1f;
-    } else if ((s[0] & 0xf0) == 0xe0) {
-      n = 3; v = s[0] & 0x0f;
     } else {
-      goto invalid;
+      return false;
     }
-    if (len < n)
-      goto invalid;
-    for (i = 1; i < n; i++) {
-      if ((s[i] & 0xc0) != 0x80)
-        goto invalid;
-      v = (v << 6) | (s[i] & 0x3f);
+  } else if (s[i] < 0x80) {
+    v = s[i++];
+  } else {
+    size_t n;
+    if ((s[i] & 0xe0) == 0xc0) {
+      n = 2; v = s[i] & 0x1f;
+    } else if ((s[i] & 0xf0) == 0xe0) {
+      n = 3; v = s[i] & 0x0f;
+    } else if ((s[i] & 0xf8) == 0xf0) {
+      n = 4; v = s[i] & 0x07;
+    } else {
+      return false;
     }
-    /* overlong encodings */
-    if ((n == 2 && v < 0x80) || (n == 3 && v < 0x800))
-      goto invalid;
+    if (len - i < n)
+      return false;
+    for (size_t j = 1; j < n; j++) {
+      if ((s[i + j] & 0xc0) != 0x80)
+        return false;
+      v = (v << 6) | (s[i + j] & 0x3f);
+    }
+    /* overlong encodings, surrogates and values beyond Unicode are not
+       valid UTF-8 */
+    if ((n == 2 && v < 0x80) || (n == 3 && v < 0x800) || (n == 4 && v < 0x10000))
+      return false;
+    if ((v >= 0xd800 && v < 0xe000) || v > 0x10ffff)
+      return false;
+    i += n;
   }
-  if (i != len)
+  *ip = i;
+  *value = v;
+  return true;
+}
+
+/* The value of a wide character literal, the text between the quotes in
+   STR: one character in UTF-8 or an escape sequence. A wide character is a
+   UTF-16 code unit, so it must be in the Basic Multilingual Plane and not a
+   surrogate. */
+static idl_retcode_t
+wide_char_value(
+  idl_pstate_t *pstate, idl_lexeme_t *lex, const char *str, size_t len, uint32_t *value)
+{
+  size_t i = 0;
+  uint32_t v = 0;
+
+  if (!decode_wide_char(str, len, &i, &v) || i != len || v > 0xffff)
     goto invalid;
   if (v >= 0xd800 && v < 0xe000) {
     idl_error(pstate, &lex->location, "wide character constant is a surrogate code unit");
@@ -843,6 +878,73 @@ wide_char_value(
   return IDL_RETCODE_OK;
 invalid:
   idl_error(pstate, &lex->location, "invalid wide character constant");
+  return IDL_RETCODE_SYNTAX_ERROR;
+}
+
+/* The value of a wide string literal, the text between the quotes in STR,
+   of which there are LEN bytes, as UTF-8 in *VALUE. A wide string is a
+   sequence of Unicode characters, transmitted as UTF-16, so the characters
+   cannot be surrogates or beyond U+10FFFF, and, as in IDL, cannot be 0. A
+   pair of escape sequences for a high and a low surrogate is the character
+   they encode in UTF-16. */
+static idl_retcode_t
+wide_string_value(
+  idl_pstate_t *pstate, idl_lexeme_t *lex, const char *str, size_t len, char **value)
+{
+  /* a character takes at least as many bytes in the literal as in UTF-8 */
+  char *utf8;
+  size_t i = 0, pos = 0;
+
+  if (!(utf8 = idl_malloc(len + 1)))
+    return IDL_RETCODE_NO_MEMORY;
+  while (i < len) {
+    uint32_t v;
+    if (!decode_wide_char(str, len, &i, &v)) {
+      idl_error(pstate, &lex->location, "invalid wide string literal");
+      goto err;
+    }
+    /* escape sequences for a high and a low surrogate, as UTF-16 has them,
+       are the character outside the Basic Multilingual Plane they encode */
+    if (v >= 0xd800 && v < 0xdc00) {
+      size_t j = i;
+      uint32_t lo;
+      if (decode_wide_char(str, len, &j, &lo) && lo >= 0xdc00 && lo < 0xe000) {
+        v = 0x10000 + ((v - 0xd800) << 10) + (lo - 0xdc00);
+        i = j;
+      }
+    }
+    if (v == 0) {
+      idl_error(pstate, &lex->location, "wide string literal contains a null character");
+      goto err;
+    } else if (v >= 0xd800 && v < 0xe000) {
+      idl_error(pstate, &lex->location, "wide string literal contains a surrogate code point that is not part of a pair");
+      goto err;
+    } else if (v > 0x10ffff) {
+      idl_error(pstate, &lex->location, "wide string literal contains a character beyond U+10FFFF");
+      goto err;
+    }
+    if (v < 0x80) {
+      utf8[pos++] = (char)v;
+    } else if (v < 0x800) {
+      utf8[pos++] = (char)(0xc0 | (v >> 6));
+      utf8[pos++] = (char)(0x80 | (v & 0x3f));
+    } else if (v < 0x10000) {
+      utf8[pos++] = (char)(0xe0 | (v >> 12));
+      utf8[pos++] = (char)(0x80 | ((v >> 6) & 0x3f));
+      utf8[pos++] = (char)(0x80 | (v & 0x3f));
+    } else {
+      utf8[pos++] = (char)(0xf0 | (v >> 18));
+      utf8[pos++] = (char)(0x80 | ((v >> 12) & 0x3f));
+      utf8[pos++] = (char)(0x80 | ((v >> 6) & 0x3f));
+      utf8[pos++] = (char)(0x80 | (v & 0x3f));
+    }
+    assert(pos <= i);
+  }
+  utf8[pos] = '\0';
+  *value = utf8;
+  return IDL_RETCODE_OK;
+err:
+  idl_free(utf8);
   return IDL_RETCODE_SYNTAX_ERROR;
 }
 
@@ -913,6 +1015,16 @@ identifier:
         return ret;
       }
       break;
+    case IDL_TOKEN_WIDE_STRING_LITERAL: {
+      char *value = NULL;
+      assert(len >= 3 && str[0] == 'L' && str[1] == '"' && str[len - 1] == '"');
+      ret = wide_string_value(pstate, lex, str + 2, len - 3, &value);
+      if (str != buf)
+        idl_free(str);
+      if (ret != IDL_RETCODE_OK)
+        return ret;
+      str = value;
+    } break;
     case IDL_TOKEN_WIDE_CHAR_LITERAL: {
       uint32_t value = 0;
       assert(len >= 3 && str[0] == 'L' && str[1] == '\'' && str[len - 1] == '\'');
@@ -941,6 +1053,7 @@ identifier:
     case IDL_TOKEN_IDENTIFIER:
     case IDL_TOKEN_PP_NUMBER:
     case IDL_TOKEN_STRING_LITERAL:
+    case IDL_TOKEN_WIDE_STRING_LITERAL:
     case IDL_TOKEN_COMMENT:
     case IDL_TOKEN_LINE_COMMENT:
       if (str == buf && !(str = idl_strdup(str)))

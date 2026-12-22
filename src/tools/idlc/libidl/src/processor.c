@@ -68,6 +68,7 @@ free_token_value(idl_token_t *tok)
   switch (tok->code) {
     case IDL_TOKEN_IDENTIFIER:
     case IDL_TOKEN_STRING_LITERAL:
+    case IDL_TOKEN_WIDE_STRING_LITERAL:
     case IDL_TOKEN_PP_NUMBER:
     case IDL_TOKEN_COMMENT:
     case IDL_TOKEN_LINE_COMMENT:

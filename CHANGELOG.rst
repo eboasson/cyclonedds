@@ -966,6 +966,14 @@ Noteworthy bug fixes:
 * ``idlc`` escapes quotes, backslashes, control characters and non-ASCII
   bytes in the C definitions of ``string`` and ``char`` constants. A
   constant such as ``"a\"b"`` or ``'\''`` gave C that did not compile.
+* IDL accepts ``wstring`` constants and wide string literals, such as
+  ``L"a\u20ac"``, of which adjacent ones are joined. A string literal of
+  ASCII characters is accepted for a wide string too. A wide string literal
+  cannot contain a null character, a lone surrogate or invalid UTF-8. In C a
+  wide string constant is a ``wchar_t`` string literal, as a ``wstring``
+  member is a ``wchar_t`` pointer. ``@default("...")`` on a ``wstring``
+  member was accepted but gave a default without a value. Wide character
+  literals accept ``\U`` escapes too.
 * Topic descriptors built from type information (XML types, the Dynamic
   Type API, topics built from discovered types) now lay out ``wchar``
   members and elements as ``wchar_t``, as ``idlc`` and the serializer do.
