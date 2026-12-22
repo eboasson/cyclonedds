@@ -27,6 +27,7 @@
 #include "dds/ddsrt/align.h"
 #include "dds/ddsc/dds_public_alloc.h"
 #include "dds/ddsc/dds_opcodes.h"
+#include "dds/ddsc/dds_float128.h"
 
 #if defined (__cplusplus)
 extern "C" {

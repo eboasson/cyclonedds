@@ -315,6 +315,12 @@ int main (int argc, char **argv)
   // dds_public_impl.h
   dds_write_set_batch (0);
 
+  // dds_float128.h
+  dds_float128_from_double (0.0);
+  dds_float128_to_double ((dds_float128_t) DDS_FLOAT128_INIT (0, 0));
+  dds_float128_from_x87 (0, 0);
+  dds_float128_to_x87 ((dds_float128_t) DDS_FLOAT128_INIT (0, 0), ptr, ptr);
+
   // dds_public_listener.h
   dds_create_listener (ptr);
   dds_delete_listener (ptr);

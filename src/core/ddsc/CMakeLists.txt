@@ -48,6 +48,7 @@ prepend(srcs_ddsc "${CMAKE_CURRENT_LIST_DIR}/src/"
   dds_psmx.c
   dds_guid.c
   dds_err_check.c
+  dds_float128.c
 )
 
 if(ENABLE_TYPELIB)
@@ -102,6 +103,7 @@ endif()
 prepend(hdrs_public_ddsc "$<BUILD_INTERFACE:${CMAKE_CURRENT_LIST_DIR}/include>$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>/dds/"
   dds.h
   ddsc/dds_public_error.h
+  ddsc/dds_float128.h
   ddsc/dds_public_impl.h
   ddsc/dds_public_listener.h
   ddsc/dds_public_loan_api.h

@@ -1486,6 +1486,14 @@ Noteworthy bug fixes:
   of the types in a module, with the ``data_representation`` attribute of
   the RTI schema or its synonym ``allowed_data_representation``, taking
   ``xcdr``, ``xcdr2`` and ``xml`` separated by ``|``.
+* The C API has a type ``dds_float128_t`` for IEEE 754 binary128 values, in
+  ``dds/ddsc/dds_float128.h``, which ``dds/dds.h`` includes. It holds the
+  bits as a 128-bit integer in native byte order, takes 16 bytes and is
+  aligned to 8 bytes. Functions convert it to and from ``double``, rounding
+  to nearest with ties to even, and the x87 80-bit extended format. Inline
+  functions convert it to and from ``long double`` where that is binary128,
+  x87 extended or ``double``, and to and from ``_Float128`` or
+  ``__float128`` where the compiler has one.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------
