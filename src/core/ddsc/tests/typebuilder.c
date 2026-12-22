@@ -35,6 +35,7 @@
 #include "CdrStreamNestedArrays.h"
 #include "CdrStreamDataFree.h"
 #include "SerdataData.h"
+#include "Float128Types.h"
 #include "CUnit/Test.h"
 #include "test_common.h"
 
@@ -1058,7 +1059,6 @@ CU_Test(ddsc_typebuilder, alias_toplevel, .init = typebuilder_init, .fini = type
 
 CU_Test(ddsc_typebuilder, union_float128_case, .init = typebuilder_init, .fini = typebuilder_fini)
 {
-  // IDLC doesn't support long double, so create the FLOAT128 case dynamically.
   dds_dynamic_type_t dtype = dds_dynamic_type_create (g_participant, (dds_dynamic_type_descriptor_t) {
     .kind = DDS_DYNAMIC_UNION,
     .name = "float128_union",
@@ -1094,6 +1094,29 @@ CU_Test(ddsc_typebuilder, union_float128_case, .init = typebuilder_init, .fini =
   dds_delete_topic_descriptor (desc);
   dds_free_typeinfo (type_info);
   dds_dynamic_type_unref (&dtype);
+}
+
+/* idlc maps long double to dds_float128_t, with the layout and instructions
+   of the type builder */
+CU_Test(ddsc_typebuilder, float128_idlc, .init = typebuilder_init, .fini = typebuilder_fini)
+{
+  const dds_topic_descriptor_t *descs[] = {
+    &Float128Types_members_desc, &Float128Types_appendable_members_desc,
+    &Float128Types_mutable_members_desc, &Float128Types_with_union_desc
+  };
+  for (size_t i = 0; i < sizeof (descs) / sizeof (descs[0]); i++)
+    check_topic_desc (descs[i]);
+}
+
+/* The same for long double keys, which compare by their bits */
+CU_Test(ddsc_typebuilder, float128_idlc_keys, .init = typebuilder_init, .fini = typebuilder_fini)
+{
+  const dds_topic_descriptor_t *descs[] = {
+    &Float128Types_key_scalar_desc, &Float128Types_key_array_desc,
+    &Float128Types_key_nested_desc, &Float128Types_key_mutable_desc
+  };
+  for (size_t i = 0; i < sizeof (descs) / sizeof (descs[0]); i++)
+    check_topic_desc (descs[i]);
 }
 
 static void check_descriptor_layout (const dds_topic_descriptor_t *desc, const dds_topic_descriptor_t *generated,
@@ -1598,7 +1621,7 @@ CU_Test (ddsc_typebuilder, keys_shared_nested_structs_without_key_fields, .init 
 
 CU_Test (ddsc_typebuilder, external_float128_layout, .init = typebuilder_init, .fini = typebuilder_fini)
 {
-  /* IDLC does not map FLOAT128 to C, but an external member occupies a pointer. */
+  /* An external member occupies a pointer. */
   struct float128_sample {
     uint8_t before;
     uint64_t (*value)[2];
