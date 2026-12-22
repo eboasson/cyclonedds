@@ -1040,7 +1040,7 @@ CU_Test (ddsc_qos, reader_type_consistency_normalization)
   const struct ddsi_sertype *sertype;
   CU_ASSERT_EQ_FATAL (dds_get_entity_sertype (reader, &sertype), DDS_RETCODE_OK);
   const struct dds_sertype_default *type = (const struct dds_sertype_default *) sertype;
-  CU_ASSERT_EQ (type->normalize_flags, DDS_STREAM_NORMALIZE_FLAG_PREVENT_TYPE_WIDENING | DDS_STREAM_NORMALIZE_FLAG_REQUIRE_FULL_CONSUMPTION | DDS_STREAM_NORMALIZE_PRIVATE_FLAG_EXACT_TYPE);
+  CU_ASSERT_EQ (type->normalize_flags, DDS_STREAM_NORMALIZE_FLAG_REFUSE_MISSING | DDS_STREAM_NORMALIZE_FLAG_REFUSE_UNKNOWN | DDS_STREAM_NORMALIZE_PRIVATE_FLAG_EXACT_TYPE);
   CU_ASSERT_EQ_FATAL (dds_get_qos (reader, qos), DDS_RETCODE_OK);
   bool prevent_type_widening = true;
   CU_ASSERT_FATAL (dds_qget_type_consistency (qos, NULL, NULL, NULL, NULL, &prevent_type_widening, NULL));
@@ -1051,7 +1051,14 @@ CU_Test (ddsc_qos, reader_type_consistency_normalization)
   CU_ASSERT_GT_FATAL (reader_allow, 0);
   CU_ASSERT_EQ_FATAL (dds_get_entity_sertype (reader_allow, &sertype), DDS_RETCODE_OK);
   type = (const struct dds_sertype_default *) sertype;
-  CU_ASSERT_EQ (type->normalize_flags, DDS_STREAM_NORMALIZE_FLAG_PREVENT_TYPE_WIDENING | DDS_STREAM_NORMALIZE_FLAG_REQUIRE_FULL_CONSUMPTION);
+  CU_ASSERT_EQ (type->normalize_flags, DDS_STREAM_NORMALIZE_FLAG_REFUSE_MISSING);
+
+  dds_qset_type_consistency (qos, DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION, false, false, false, false, false);
+  const dds_entity_t reader_widen = dds_create_reader (pp, topic, qos, NULL);
+  CU_ASSERT_GT_FATAL (reader_widen, 0);
+  CU_ASSERT_EQ_FATAL (dds_get_entity_sertype (reader_widen, &sertype), DDS_RETCODE_OK);
+  type = (const struct dds_sertype_default *) sertype;
+  CU_ASSERT_EQ (type->normalize_flags, DDS_STREAM_NORMALIZE_FLAG_NONE);
 
   dds_delete_qos (qos);
   CU_ASSERT_EQ (dds_delete (pp), DDS_RETCODE_OK);

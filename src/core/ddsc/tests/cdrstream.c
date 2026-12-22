@@ -1271,6 +1271,119 @@ CU_Theory ((dds_data_representation_id_t representation, bool padded), ddsc_cdrs
 #undef C
 #undef F
 
+/* A writer matched by type name alone, because it has no type information,
+   can be of a type that is narrower or wider than the reader's. Matching
+   cannot check that, so the reader checks the data: with prevent_type_widening
+   it drops samples that lack a member of its type, and with
+   DISALLOW_TYPE_COERCION also samples that have members its type lacks.
+   Readers that allow type coercion get the default value for a missing
+   member and ignore an unknown one. */
+CU_TheoryDataPoints (ddsc_cdrstream, type_name_match_refuse) = {
+  CU_DataPoints (bool, false, false, true, true),
+  CU_DataPoints (dds_data_representation_id_t, DDS_DATA_REPRESENTATION_XCDR1, DDS_DATA_REPRESENTATION_XCDR2,
+    DDS_DATA_REPRESENTATION_XCDR1, DDS_DATA_REPRESENTATION_XCDR2)
+};
+
+CU_Theory ((bool mutable_type, dds_data_representation_id_t representation), ddsc_cdrstream, type_name_match_refuse,
+  .init = cdrstream_init, .fini = cdrstream_fini, .timeout = 60)
+{
+  char topicname[100];
+  create_unique_topic_name ("type_name_match_refuse", topicname, sizeof (topicname));
+  const dds_topic_descriptor_t *rddesc = mutable_type ? &CdrStreamTypeName_m_desc : &CdrStreamTypeName_a_desc;
+  const dds_topic_descriptor_t *wrdescs_src[] = {
+    mutable_type ? &CdrStreamTypeName_mn_desc : &CdrStreamTypeName_an_desc,
+    rddesc,
+    mutable_type ? &CdrStreamTypeName_mw_desc : &CdrStreamTypeName_aw_desc
+  };
+  enum { NARROWER, SAME, WIDER, NWR };
+  enum { ALLOW, WIDENING, DISALLOW, NRD };
+  // whether each reader receives the samples of each writer
+  static const bool delivered[NRD][NWR] = {
+    [ALLOW] = { true, true, true },
+    [WIDENING] = { false, true, true },
+    [DISALLOW] = { false, true, false }
+  };
+
+  dds_qos_t *qos = dds_create_qos ();
+  dds_qset_reliability (qos, DDS_RELIABILITY_RELIABLE, DDS_SECS (5));
+  dds_qset_history (qos, DDS_HISTORY_KEEP_ALL, DDS_LENGTH_UNLIMITED);
+  dds_qset_data_representation (qos, 2, (dds_data_representation_id_t[]) { DDS_DATA_REPRESENTATION_XCDR1, DDS_DATA_REPRESENTATION_XCDR2 });
+  tp2 = dds_create_topic (dp2, rddesc, topicname, NULL, NULL);
+  CU_ASSERT_GT_FATAL (tp2, 0);
+  dds_entity_t rds[NRD], conds[NRD], wss[NRD];
+  for (int r = 0; r < NRD; r++)
+  {
+    switch (r)
+    {
+      case ALLOW: dds_qset_type_consistency (qos, DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION, true, true, false, false, false); break;
+      case WIDENING: dds_qset_type_consistency (qos, DDS_TYPE_CONSISTENCY_ALLOW_TYPE_COERCION, true, true, false, true, false); break;
+      case DISALLOW: dds_qset_type_consistency (qos, DDS_TYPE_CONSISTENCY_DISALLOW_TYPE_COERCION, false, false, false, true, false); break;
+    }
+    rds[r] = dds_create_reader (dp2, tp2, qos, NULL);
+    CU_ASSERT_GT_FATAL (rds[r], 0);
+    conds[r] = dds_create_readcondition (rds[r], DDS_ANY_STATE);
+    CU_ASSERT_GT_FATAL (conds[r], 0);
+    wss[r] = dds_create_waitset (dp2);
+    CU_ASSERT_GT_FATAL (wss[r], 0);
+    CU_ASSERT_EQ_FATAL (dds_waitset_attach (wss[r], conds[r], 0), DDS_RETCODE_OK);
+  }
+
+  // the writers remain, so that the instance does not become not-alive and
+  // give the readers an invalid sample
+  dds_qset_data_representation (qos, 1, &representation);
+  dds_entity_t pps[NWR];
+  for (int w = 0; w < NWR; w++)
+  {
+    tprintf ("writer %d\n", w);
+    // each writer in a participant of its own, as each has a type of its own
+    const dds_entity_t pp = pps[w] = dds_create_participant (DDS_DOMAINID1, NULL, NULL);
+    CU_ASSERT_GT_FATAL (pp, 0);
+    dds_topic_descriptor_t wrdesc = topic_descriptor_without_type_information (wrdescs_src[w]);
+    wrdesc.m_typename = rddesc->m_typename;
+    const dds_entity_t tp = dds_create_topic (pp, &wrdesc, topicname, NULL, NULL);
+    CU_ASSERT_GT_FATAL (tp, 0);
+    const dds_entity_t wrw = dds_create_writer (pp, tp, qos, NULL);
+    CU_ASSERT_GT_FATAL (wrw, 0);
+    for (int r = 0; r < NRD; r++)
+      sync_reader_writer (dp2, rds[r], pp, wrw);
+    /* matching the first reader satisfies sync_reader_writer for the others,
+       and the writer does not send samples written before it matches a
+       reader to that reader */
+    dds_publication_matched_status_t pm;
+    const dds_time_t tend = dds_time () + DDS_SECS (10);
+    dds_return_t rc;
+    while ((rc = dds_get_publication_matched_status (wrw, &pm)) == DDS_RETCODE_OK && pm.current_count < NRD && dds_time () < tend)
+      dds_sleepfor (DDS_MSECS (10));
+    CU_ASSERT_EQ_FATAL (rc, DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (pm.current_count, NRD);
+
+    // all types start with m1, m2 and m3, as far as they have them
+    const int32_t sample[3] = { 11 + 10 * w, 12 + 10 * w, 13 + 10 * w };
+    CU_ASSERT_EQ_FATAL (dds_write (wrw, sample), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_wait_for_acks (wrw, DDS_SECS (10)), DDS_RETCODE_OK);
+    for (int r = 0; r < NRD; r++)
+    {
+      dds_attach_t triggered;
+      const dds_return_t n = dds_waitset_wait (wss[r], &triggered, 1, delivered[r][w] ? DDS_SECS (10) : DDS_MSECS (500));
+      CU_ASSERT_EQ (n, delivered[r][w] ? 1 : 0);
+      int32_t received[2] = { -1, -1 };
+      void *ptrs[1] = { received };
+      dds_sample_info_t info;
+      const dds_return_t ntaken = dds_take (rds[r], ptrs, &info, 1, 1);
+      CU_ASSERT_EQ_FATAL (ntaken, delivered[r][w] ? 1 : 0);
+      if (ntaken == 1)
+      {
+        CU_ASSERT_FATAL (info.valid_data);
+        CU_ASSERT_EQ (received[0], sample[0]);
+        CU_ASSERT_EQ (received[1], (w == NARROWER) ? 0 : sample[1]);
+      }
+    }
+  }
+  for (int w = 0; w < NWR; w++)
+    CU_ASSERT_EQ (dds_delete (pps[w]), DDS_RETCODE_OK);
+  dds_delete_qos (qos);
+}
+
 CU_Test (ddsc_cdrstream, descriptor_flag_initializer)
 {
   /* The first three initializers are pointers. The fourth selects enum defaults. */
@@ -5895,7 +6008,7 @@ static void check_mutable_shared_union_key (const dds_topic_descriptor_t *topic_
     CU_ASSERT_EQ (choice._u.implicit_fields.added, sample.choice._u.implicit_fields.added);
     check_mutable_selected_arm (&reader, version);
     CU_ASSERT_EQ (dds_stream_normalize_with_flags (os.m_buffer, os.m_index, false, version, &reader, false,
-      DDS_STREAM_NORMALIZE_FLAG_PREVENT_TYPE_WIDENING, &actual_size), DDS_STREAM_NORMALIZE_ERROR);
+      DDS_STREAM_NORMALIZE_FLAG_REFUSE_MISSING, &actual_size), DDS_STREAM_NORMALIZE_ERROR);
     dds_ostream_fini (&os, alloc);
   }
   dds_cdrstream_desc_fini (&reader, alloc);
@@ -5936,7 +6049,7 @@ CU_Test (ddsc_cdrstream, mutable_key_only_omits_must_understand)
     uint32_t actual_size;
     CU_ASSERT_EQ_FATAL (dds_stream_normalize (os.m_buffer, os.m_index, false, version, &desc, true, &actual_size), DDS_STREAM_NORMALIZE_SUCCESS);
     CU_ASSERT_EQ_FATAL (dds_stream_normalize_with_flags (os.m_buffer, os.m_index, false, version, &desc, true,
-      DDS_STREAM_NORMALIZE_FLAG_PREVENT_TYPE_WIDENING, &actual_size), DDS_STREAM_NORMALIZE_SUCCESS);
+      DDS_STREAM_NORMALIZE_FLAG_REFUSE_MISSING, &actual_size), DDS_STREAM_NORMALIZE_SUCCESS);
     CU_ASSERT_EQ (actual_size, os.m_index);
     CdrStreamMutable_newer result = { 0 };
     dds_istream_t is;
@@ -5986,7 +6099,7 @@ CU_Test (ddsc_cdrstream, check_mutable_prevent_type_widening_normalize)
 
     actual_size = 0;
     cdr = ddsrt_memdup (tests[i].cdr, tests[i].cdrsize);
-    norm_res = dds_stream_normalize_with_flags (cdr, tests[i].cdrsize, false, tests[i].xcdr_version, &desc, false, DDS_STREAM_NORMALIZE_FLAG_PREVENT_TYPE_WIDENING, &actual_size);
+    norm_res = dds_stream_normalize_with_flags (cdr, tests[i].cdrsize, false, tests[i].xcdr_version, &desc, false, DDS_STREAM_NORMALIZE_FLAG_REFUSE_MISSING, &actual_size);
     CU_ASSERT_EQ_FATAL (norm_res, tests[i].strict_result);
     ddsrt_free (cdr);
 
@@ -7632,7 +7745,7 @@ static void check_appendable_inherited_key_tail (const dds_topic_descriptor_t *t
         CU_ASSERT_EQ (is.m_index, size);
       }
       CU_ASSERT_EQ_FATAL (dds_stream_normalize_with_flags (data, size, false, version, &desc, false,
-        DDS_STREAM_NORMALIZE_FLAG_PREVENT_TYPE_WIDENING, &actual),
+        DDS_STREAM_NORMALIZE_FLAG_REFUSE_MISSING, &actual),
         (version == XCDR2 && count == 4) ? DDS_STREAM_NORMALIZE_SUCCESS : DDS_STREAM_NORMALIZE_ERROR);
     }
   }
@@ -7828,9 +7941,9 @@ CU_Test (ddsc_cdrstream, check_appendable_prevent_type_widening_normalize)
   };
 
   // The flags that the default sertype derives for a reader with
-  // prevent_type_widening, and in addition for DISALLOW_TYPE_COERCION
-  const uint32_t strict_flags = DDS_STREAM_NORMALIZE_FLAG_PREVENT_TYPE_WIDENING | DDS_STREAM_NORMALIZE_FLAG_REQUIRE_FULL_CONSUMPTION;
-  const uint32_t exact_flags = strict_flags | DDS_STREAM_NORMALIZE_PRIVATE_FLAG_EXACT_TYPE;
+  // prevent_type_widening, and for DISALLOW_TYPE_COERCION
+  const uint32_t strict_flags = DDS_STREAM_NORMALIZE_FLAG_REFUSE_MISSING;
+  const uint32_t exact_flags = strict_flags | DDS_STREAM_NORMALIZE_FLAG_REFUSE_UNKNOWN | DDS_STREAM_NORMALIZE_PRIVATE_FLAG_EXACT_TYPE;
   for (uint32_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
   {
     uint32_t act_size;
@@ -7843,7 +7956,7 @@ CU_Test (ddsc_cdrstream, check_appendable_prevent_type_widening_normalize)
 #undef D
 
 #define D(n) (&CdrStreamAppendable_ ## n ## _desc)
-CU_Test (ddsc_cdrstream, check_require_full_consumption_normalize)
+CU_Test (ddsc_cdrstream, check_refuse_unknown_trailing_normalize)
 {
   // Regression coverage for issue #2453: a payload in which the length of a
   // bounded sequence is zero while the serialized elements are still present.
@@ -7883,13 +7996,96 @@ CU_Test (ddsc_cdrstream, check_require_full_consumption_normalize)
     if (tests[i].normal_valid && tests[i].normal_consumes_all)
       CU_ASSERT_EQ_FATAL (act_size, tests[i].cdrsize);
     run_test_normalize (D(bounded_seq), tests[i].cdr, tests[i].cdrsize, tests[i].xcdr_version,
-                        tests[i].strict_valid, DDS_STREAM_NORMALIZE_FLAG_REQUIRE_FULL_CONSUMPTION, &act_size);
+                        tests[i].strict_valid, DDS_STREAM_NORMALIZE_FLAG_REFUSE_UNKNOWN, &act_size);
     if (tests[i].strict_valid)
       CU_ASSERT_EQ_FATAL (act_size, tests[i].cdrsize);
   }
 }
 #undef D
 
+
+/* With DDS_STREAM_NORMALIZE_FLAG_REFUSE_UNKNOWN, data that the reader's type
+   has no place for are an error at every level: data left in the DHEADER
+   (XCDR2) or the bound (XCDR1) of an appendable value after the reader's
+   last member, a member of a mutable type or a case of a mutable union that
+   the reader's type lacks, and data after the top-level value. Padding to a
+   multiple of 4 at the end of an XCDR1 parameter is still accepted, as
+   writers pad parameters of members of mutable types (Cyclone too, except
+   for appendable values) and some pad the parameters of optional members. In
+   XCDR2 a member must fill its EMHEADER exactly, with or without the flag. */
+#define D(n) (&CdrStreamRefuseUnknown_ ## n ## _desc)
+#define EMH(lc_, id_) 32,(((uint32_t) (lc_) << 28) | (uint32_t) (id_))
+CU_Test (ddsc_cdrstream, check_refuse_unknown_normalize)
+{
+  const uint16_t end = DDS_XCDR1_PL_SHORT_PID_LIST_END;
+  const struct {
+    const char *name;
+    const dds_topic_descriptor_t *desc;
+    enum dds_cdr_enc_version xcdr_version;
+    bool normal_valid;
+    bool refuse_valid;
+    uint32_t cdrsize;
+    const uint8_t *cdr;
+  } tests[] = {
+    // top-level appendable
+    { "a-complete", D(a), XCDR1, true, true, CDR(32,1, 32,2) },
+    { "a-trailing", D(a), XCDR1, true, false, CDR(32,1, 32,2, 32,3) },
+    { "a-trailing-byte", D(a), XCDR1, true, false, CDR(32,1, 32,2, 8,0) },
+    { "a-complete", D(a), XCDR2, true, true, CDR(DHDR(32,1, 32,2)) },
+    { "a-dheader-trailing", D(a), XCDR2, true, false, CDR(DHDR(32,1, 32,2, 32,3)) },
+    { "a-trailing", D(a), XCDR2, true, false, CDR(DHDR(32,1, 32,2), 32,3) },
+    // appendable union
+    { "fau-complete", D(fau), XCDR2, true, true, CDR(DHDR(32,1, 32,7)) },
+    { "fau-dheader-trailing", D(fau), XCDR2, true, false, CDR(DHDR(32,1, 32,7, 32,9)) },
+    // members of a mutable struct in XCDR1
+    { "m-complete", D(m), XCDR1, true, true, CDR(PHDR(1,8), 32,1, 32,2, PHDR(2,1), 8,5, PAD3, PHDR(3,1), 8,6, PAD3, PHDR(4,4), 32,7, PHDR(end,0)) },
+    { "m-appendable-trailing", D(m), XCDR1, true, false, CDR(PHDR(1,12), 32,1, 32,2, 32,3, PHDR(end,0)) },
+    { "m-appendable-padded", D(m), XCDR1, true, true, CDR(PHDR(2,4), 8,5, PAD3, PHDR(end,0)) },
+    { "m-appendable-overlong", D(m), XCDR1, true, false, CDR(PHDR(2,8), 8,5, PAD3, 32,0, PHDR(end,0)) },
+    { "m-appendable-odd", D(m), XCDR1, true, false, CDR(PHDR(2,2), 8,5, 8,0, PAD2, PHDR(end,0)) },
+    { "m-octet-padded", D(m), XCDR1, true, true, CDR(PHDR(3,4), 8,6, PAD3, PHDR(end,0)) },
+    { "m-octet-overlong", D(m), XCDR1, true, false, CDR(PHDR(3,8), 8,6, PAD3, 32,0, PHDR(end,0)) },
+    { "m-unknown", D(m), XCDR1, true, false, CDR(PHDR(9,4), 32,0, PHDR(4,4), 32,7, PHDR(end,0)) },
+    { "m-unknown-extended", D(m), XCDR1, true, false, CDR(PHDR_EXT(0x10000,4), 32,0, PHDR(end,0)) },
+    { "m-reserved", D(m), XCDR1, true, false, CDR(PHDR(0x3F04,4), 32,0, PHDR(end,0)) },
+    { "m-impl-ext", D(m), XCDR1, true, false, CDR(PHDR(DDS_XCDR1_PL_SHORT_FLAG_IMPL_EXT | 9,4), 32,0, PHDR(end,0)) },
+    { "m-ignore", D(m), XCDR1, true, false, CDR(PHDR(0x3F03,4), 32,0, PHDR(4,4), 32,7, PHDR(end,0)) },
+    { "m-trailing", D(m), XCDR1, true, false, CDR(PHDR(4,4), 32,7, PHDR(end,0), 32,0) },
+    // members of a mutable struct in XCDR2
+    { "m-complete", D(m), XCDR2, true, true, CDR(DHDR(EMH(4,1), 32,12, DHDR(32,1, 32,2), EMH(0,3), 8,6, PAD3, EMH(2,4), 32,7)) },
+    { "m-appendable-trailing", D(m), XCDR2, true, false, CDR(DHDR(EMH(4,1), 32,16, DHDR(32,1, 32,2, 32,3))) },
+    { "m-octet-padded", D(m), XCDR2, false, false, CDR(DHDR(EMH(4,3), 32,4, 8,6, PAD3)) },
+    { "m-unknown", D(m), XCDR2, true, false, CDR(DHDR(EMH(2,9), 32,0, EMH(2,4), 32,7)) },
+    { "m-trailing", D(m), XCDR2, true, false, CDR(DHDR(EMH(2,4), 32,7), 32,0) },
+    // optional members of a final struct in XCDR1
+    { "fo-complete", D(fo), XCDR1, true, true, CDR(PHDR(1,1), 8,5, PAD3, PHDR(2,1), 8,6, PAD3, 32,7) },
+    { "fo-octet-padded", D(fo), XCDR1, true, true, CDR(PHDR(1,4), 8,5, PAD3, PHDR(2,1), 8,6, PAD3, 32,7) },
+    { "fo-octet-overlong", D(fo), XCDR1, true, false, CDR(PHDR(1,8), 8,5, PAD3, 32,0, PHDR(2,1), 8,6, PAD3, 32,7) },
+    { "fo-appendable-padded", D(fo), XCDR1, true, true, CDR(PHDR(1,0), PHDR(2,4), 8,6, PAD3, 32,7) },
+    { "fo-appendable-trailing", D(fo), XCDR1, true, false, CDR(PHDR(1,0), PHDR(2,8), 8,6, PAD3, 32,9, 32,7) },
+    // cases of a mutable union
+    { "fmu-complete", D(fmu), XCDR1, true, true, CDR(PHDR(0,4), 32,1, PHDR(1,4), 32,7, PHDR(end,0)) },
+    { "fmu-no-case", D(fmu), XCDR1, true, true, CDR(PHDR(0,4), 32,2, PHDR(end,0)) },
+    { "fmu-unknown-case", D(fmu), XCDR1, true, false, CDR(PHDR(0,4), 32,2, PHDR(5,4), 32,7, PHDR(end,0)) },
+    { "fmu-reserved", D(fmu), XCDR1, true, false, CDR(PHDR(0,4), 32,1, PHDR(0x3F04,4), 32,7, PHDR(end,0)) },
+    { "fmu-case-overlong", D(fmu), XCDR1, true, false, CDR(PHDR(0,4), 32,1, PHDR(1,8), 32,7, 32,0, PHDR(end,0)) },
+    { "fmu-disc-overlong", D(fmu), XCDR1, true, false, CDR(PHDR(0,8), 32,1, 32,0, PHDR(1,4), 32,7, PHDR(end,0)) },
+    { "fmu-complete", D(fmu), XCDR2, true, true, CDR(DHDR(EMH(2,0), 32,1, EMH(2,1), 32,7)) },
+    { "fmu-no-case", D(fmu), XCDR2, true, true, CDR(DHDR(EMH(2,0), 32,2)) },
+    { "fmu-unknown-case", D(fmu), XCDR2, true, false, CDR(DHDR(EMH(2,0), 32,2, EMH(2,5), 32,7)) }
+  };
+  for (uint32_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    uint32_t act_size = 0;
+    tprintf ("running test %s for type %s xcdr%d\n", tests[i].name, tests[i].desc->m_typename, tests[i].xcdr_version == XCDR1 ? 1 : 2);
+    run_test_normalize (tests[i].desc, tests[i].cdr, tests[i].cdrsize, tests[i].xcdr_version, tests[i].normal_valid, DDS_STREAM_NORMALIZE_FLAG_NONE, &act_size);
+    run_test_normalize (tests[i].desc, tests[i].cdr, tests[i].cdrsize, tests[i].xcdr_version, tests[i].refuse_valid, DDS_STREAM_NORMALIZE_FLAG_REFUSE_UNKNOWN, &act_size);
+    if (tests[i].refuse_valid)
+      CU_ASSERT_EQ (act_size, tests[i].cdrsize);
+  }
+}
+#undef EMH
+#undef D
 
 static bool eq_CdrStreamTryconstruct_t1 (const void *va, const void *vb)
 {

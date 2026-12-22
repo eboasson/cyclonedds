@@ -46,8 +46,8 @@ extern "C" {
 /* A private flag must not coincide with a public one. List every public
    flag here. */
 DDSRT_STATIC_ASSERT (((DDS_STREAM_NORMALIZE_PRIVATE_FLAG_EXACT_TYPE | DDS_STREAM_NORMALIZE_PRIVATE_FLAG_TYPE_DATA) &
-                      (DDS_STREAM_NORMALIZE_FLAG_PREVENT_TYPE_WIDENING |
-                       DDS_STREAM_NORMALIZE_FLAG_REQUIRE_FULL_CONSUMPTION)) == 0);
+                      (DDS_STREAM_NORMALIZE_FLAG_REFUSE_MISSING |
+                       DDS_STREAM_NORMALIZE_FLAG_REFUSE_UNKNOWN)) == 0);
 
 /* Instruction flags that dds_cdrstream_desc_init sets in its copy of the
    instructions, and that a topic descriptor never contains. They tell the

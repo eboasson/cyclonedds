@@ -238,13 +238,25 @@ static struct ddsi_sertype * sertype_default_derive_sertype (const struct ddsi_s
 {
   const struct dds_sertype_default *base_sertype_default = (const struct dds_sertype_default *) base_sertype;
   struct dds_sertype_default *derived_sertype = NULL;
-  /* A DISALLOW_TYPE_COERCION reader (prevent_type_widening is then always
-     set) also rejects a missing appendable tail of optional members, which
-     only a writer of a different type can send */
-  const uint32_t required_normalize_flags = tce_qos.prevent_type_widening
-    ? (DDS_STREAM_NORMALIZE_FLAG_PREVENT_TYPE_WIDENING | DDS_STREAM_NORMALIZE_FLAG_REQUIRE_FULL_CONSUMPTION |
-       (tce_qos.kind == DDS_TYPE_CONSISTENCY_DISALLOW_TYPE_COERCION ? DDS_STREAM_NORMALIZE_PRIVATE_FLAG_EXACT_TYPE : 0u))
-    : DDS_STREAM_NORMALIZE_FLAG_NONE;
+  /* Matching ensures the reader's type is no wider than the writer's with
+     prevent_type_widening, and that it is the writer's type with
+     DISALLOW_TYPE_COERCION, but only for a writer with type information.
+     The flags check the same for the data of a writer matched by type name
+     alone: with prevent_type_widening, data must not lack a non-optional
+     member of the reader's type; with DISALLOW_TYPE_COERCION, they must not
+     lack anything, not even a tail of optional members of an appendable
+     type, nor contain anything that the reader's type has no place for.
+     DISALLOW_TYPE_COERCION implies prevent_type_widening for a reader. A
+     writer normally has no policy and passes an all-zero one, which is
+     DISALLOW_TYPE_COERCION without prevent_type_widening, and it must keep
+     the type of the topic, so that local readers can share its samples. */
+  uint32_t required_normalize_flags;
+  if (!tce_qos.prevent_type_widening)
+    required_normalize_flags = DDS_STREAM_NORMALIZE_FLAG_NONE;
+  else if (tce_qos.kind == DDS_TYPE_CONSISTENCY_DISALLOW_TYPE_COERCION)
+    required_normalize_flags = DDS_STREAM_NORMALIZE_FLAG_REFUSE_MISSING | DDS_STREAM_NORMALIZE_FLAG_REFUSE_UNKNOWN | DDS_STREAM_NORMALIZE_PRIVATE_FLAG_EXACT_TYPE;
+  else
+    required_normalize_flags = DDS_STREAM_NORMALIZE_FLAG_REFUSE_MISSING;
 
   assert (base_sertype);
 

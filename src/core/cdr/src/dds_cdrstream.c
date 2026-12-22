@@ -381,6 +381,7 @@ struct normalize_state {
   bool in_key;                    // a containing field is part of the topic key, unless outside_key
   bool uni_case_may_be_absent;    // appendable union body: its bound may end after the discriminator
   bool check_only;                // validate only, leaving data untouched (requires !bswap)
+  bool xcdr1_param;               // bound is that of an XCDR1 parameter, which may include padding
   uint32_t max_align_lg2;         // lg2 of max align in stream (3 for XCDR1, 2 for XCDR2)
   enum dds_cdr_enc_version xcdr_version; // CDR version (XCDR1 or XCDR2)
   enum cdr_data_kind cdr_kind;    // key or data
@@ -7052,6 +7053,35 @@ static struct normalize_state offset_and_shorten_normalize_state (struct normali
   return x;
 }
 
+/* The state for the value of an XCDR1 parameter of SZ bytes at OFF: its
+   length bounds it, but writers may pad it to a multiple of 4 */
+static struct normalize_state xcdr1_param_normalize_state (struct normalize_state const * const st, uint32_t off, uint32_t sz)
+{
+  struct normalize_state x = offset_and_shorten_normalize_state (st, off, sz);
+  x.xcdr1_param = true;
+  return x;
+}
+
+/* Whether data that the reader's type has no place for are an error (see
+   DDS_STREAM_NORMALIZE_FLAG_REFUSE_UNKNOWN) */
+static inline bool normalize_refuse_unknown (struct normalize_state const * const st)
+{
+  return st->cdr_kind == CDR_KIND_DATA && (st->normalize_flags & DDS_STREAM_NORMALIZE_FLAG_REFUSE_UNKNOWN);
+}
+
+/* Whether a value that ends at OFF in a bound of SIZE bytes leaves nothing
+   that refusing unknown data must refuse: nothing at all, or the padding to
+   a multiple of 4 that XTypes 1.1 and other implementations, also Cyclone
+   for most members of a mutable type, include in the length of an XCDR1
+   parameter. The value of a parameter starts at a multiple of 4. */
+static inline bool normalize_trailing_ok (struct normalize_state const * const st, uint32_t off, uint32_t size)
+{
+  assert (off <= size);
+  if (off == size || !normalize_refuse_unknown (st))
+    return true;
+  return st->xcdr1_param && size - off < 4 && (size % 4) == 0;
+}
+
 static struct normalize_state shorten_normalize_state (struct normalize_state const * const st, uint32_t sz)
 {
   assert (sz <= st->size);
@@ -7778,7 +7808,8 @@ static enum dds_stream_normalize_result normalize_mutable_uni_xcdr2 (struct norm
   }
   else
   {
-    if (must_understand)
+    /* The reader's type has no case for the discriminator */
+    if (must_understand || normalize_refuse_unknown (st))
       return normalize_error ();
     *off = member_st.size;
   }
@@ -7809,11 +7840,11 @@ static enum dds_stream_normalize_result normalize_mutable_uni_xcdr1 (struct norm
   uint64_t disc = 0;
   uint32_t input_offset = *off;
   uint32_t off1 = 0;
-  const struct normalize_state disc_st = offset_and_shorten_normalize_state (st, input_offset, param_length);
+  const struct normalize_state disc_st = xcdr1_param_normalize_state (st, input_offset, param_length);
   enum dds_stream_normalize_result res = read_normalize_uni_disc (&disc_st, &off1, union_ops, disc_role, &disc);
   if (res != DDS_STREAM_NORMALIZE_SUCCESS)
     return res;
-  if (off1 > param_length)
+  if (off1 > param_length || !normalize_trailing_ok (&disc_st, off1, param_length))
     return normalize_error ();
   *off += param_length;
 
@@ -7834,7 +7865,7 @@ static enum dds_stream_normalize_result normalize_mutable_uni_xcdr1 (struct norm
     case NPHR1_ERROR:
       return normalize_error ();
     case NPHR1_NOT_FOUND:
-      if (must_understand)
+      if (must_understand || normalize_refuse_unknown (st))
         return normalize_error ();
       /* Reading skips a parameter with a reserved id, and then constructs
          the default value of the case, as the end of the list must follow */
@@ -7850,14 +7881,14 @@ static enum dds_stream_normalize_result normalize_mutable_uni_xcdr1 (struct norm
       if (jeq_op)
       {
         off1 = 0;
-        const struct normalize_state member_st = offset_and_shorten_normalize_state (st, input_offset, param_length);
+        const struct normalize_state member_st = xcdr1_param_normalize_state (st, input_offset, param_length);
         res = normalize_union_case_value (&member_st, &off1, jeq_op);
         if (res != DDS_STREAM_NORMALIZE_SUCCESS)
           return res;
-        if (off1 > param_length)
+        if (off1 > param_length || !normalize_trailing_ok (&member_st, off1, param_length))
           return normalize_error ();
       }
-      else if (must_understand)
+      else if (must_understand || normalize_refuse_unknown (st))
         return normalize_error ();
       *off += param_length;
       break;
@@ -8076,10 +8107,12 @@ static enum dds_stream_normalize_result stream_normalize_adr (struct normalize_s
         const uint32_t input_offset = *off;
         uint32_t off1 = 0;
         enum dds_stream_normalize_result res;
-        const struct normalize_state st1 = offset_and_shorten_normalize_state (st, input_offset, param_length);
+        const struct normalize_state st1 = xcdr1_param_normalize_state (st, input_offset, param_length);
         if ((res = stream_normalize_adr_impl (&st1, &off1, ops)) != DDS_STREAM_NORMALIZE_SUCCESS)
           return res;
         assert (off1 <= param_length);
+        if (!normalize_trailing_ok (&st1, off1, param_length))
+          return normalize_error ();
         // move forward by parameter length, ignoring any extraneous bytes
         *off += param_length;
         break;
@@ -8102,12 +8135,13 @@ static enum dds_stream_normalize_result stream_normalize_adr (struct normalize_s
    outside the active topic key, so only its first member counts here and
    the opcodes give the rest.
 
-   With prevent_type_widening, every non-optional member is required: the
-   writer did not send it, and the reader would have to give it its default
-   value. An optional member that the writer did not send is simply absent,
-   as for a mutable type (mutable_member_is_required). */
+   With DDS_STREAM_NORMALIZE_FLAG_REFUSE_MISSING, which the default sertype
+   sets for a reader with prevent_type_widening, every non-optional member is
+   required: the writer did not send it, and the reader would have to give it
+   its default value. An optional member that the writer did not send is
+   simply absent, as for a mutable type (mutable_member_is_required). */
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
-static bool appendable_required_tail (const uint32_t *dlc, const uint32_t *op, bool outside_key, bool prevent_widening, const uint32_t **required_end, const uint32_t **end)
+static bool appendable_required_tail (const uint32_t *dlc, const uint32_t *op, bool outside_key, bool refuse_missing, const uint32_t **required_end, const uint32_t **end)
 {
   const uint32_t *prefix_end = dlc + DDS_OP_DLC_REQUIRED_PREFIX (*dlc);
   *required_end = op;
@@ -8129,7 +8163,7 @@ static bool appendable_required_tail (const uint32_t *dlc, const uint32_t *op, b
         return false;
       required = (op == dlc + 1 && op < prefix_end) ||
                  (!outside_key && (*op & DDS_OP_FLAG_KEY)) ||
-                 (prevent_widening && !op_type_optional (*op));
+                 (refuse_missing && !op_type_optional (*op));
     }
     if (required && next > *required_end)
       *required_end = next;
@@ -8151,8 +8185,8 @@ static enum dds_stream_normalize_result stream_normalize_delimited_members (cons
        have stopped here just as well (see normalize_member_value) */
     if (st->cdr_kind == CDR_KIND_DATA && *off == st->size && !(DDS_OP (insn) == DDS_OP_ADR && member_datafree (insn, st->xcdr_version, st->cdr_kind)))
     {
-      const bool prevent_widening = (st->normalize_flags & DDS_STREAM_NORMALIZE_FLAG_PREVENT_TYPE_WIDENING) != 0;
-      if (end == NULL && !appendable_required_tail (dlc, *ops, st->outside_key, prevent_widening, &required_end, &end))
+      const bool refuse_missing = (st->normalize_flags & DDS_STREAM_NORMALIZE_FLAG_REFUSE_MISSING) != 0;
+      if (end == NULL && !appendable_required_tail (dlc, *ops, st->outside_key, refuse_missing, &required_end, &end))
         return normalize_error ();
       if (*ops >= required_end)
       {
@@ -8216,8 +8250,12 @@ static enum dds_stream_normalize_result stream_normalize_delimited (struct norma
     return normalize_error ();
   const struct normalize_state st1 = shorten_normalize_state (st, *off + delimited_sz);
   const enum dds_stream_normalize_result res = stream_normalize_delimited_members (&st1, off, ops, scope);
-  if (res == DDS_STREAM_NORMALIZE_SUCCESS)
-    *off = st1.size; /* skip any trailing writer-only fields */
+  if (res != DDS_STREAM_NORMALIZE_SUCCESS)
+    return res;
+  /* skip any trailing writer-only fields, unless refusing those */
+  if (!normalize_trailing_ok (&st1, *off, st1.size))
+    return normalize_error ();
+  *off = st1.size;
   return res;
 }
 
@@ -8257,14 +8295,14 @@ static bool mutable_member_mask_nonzero (const uint32_t mask[MUTABLE_MEMBER_MASK
    sample. A member of the topic key does. A must-understand member does not:
    it concerns a member of the writer's type that the reader does not know
    (XTypes 1.4 Beta 1), and a sample with such a member carries the flag.
-   With prevent_type_widening, every non-optional member is required, as in
-   appendable_required_tail. */
+   With DDS_STREAM_NORMALIZE_FLAG_REFUSE_MISSING, every non-optional member
+   is required, as in appendable_required_tail. */
 static bool mutable_member_is_required (const struct normalize_state *st, uint32_t adr)
 {
   if (!st->outside_key && (adr & DDS_OP_FLAG_KEY))
     return true;
   return st->cdr_kind == CDR_KIND_DATA && !op_type_optional (adr) &&
-    (st->normalize_flags & DDS_STREAM_NORMALIZE_FLAG_PREVENT_TYPE_WIDENING);
+    (st->normalize_flags & DDS_STREAM_NORMALIZE_FLAG_REFUSE_MISSING);
 }
 
 static bool dds_stream_pl_required_mask (const struct normalize_state *st, const uint32_t *ops, uint32_t *slot, uint32_t missing[MUTABLE_MEMBER_MASK_WORDS])
@@ -8434,7 +8472,8 @@ static enum dds_stream_normalize_result stream_normalize_xcdr1_pl (struct normal
         paramlist_end = true;
         break;
       case NPHR1_NOT_FOUND:
-        if (must_understand) // must_understand and unknown means we have to reject the input
+        // must_understand and unknown means we have to reject the input
+        if (must_understand || normalize_refuse_unknown (st))
           return normalize_error ();
         *off += param_length;
         break;
@@ -8449,7 +8488,7 @@ static enum dds_stream_normalize_result stream_normalize_xcdr1_pl (struct normal
         if (param_length > st->size - *off)
           return normalize_error ();
         // don't allow member values that exceed its declared size
-        const struct normalize_state st1 = offset_and_shorten_normalize_state (st, input_offset, param_length);
+        const struct normalize_state st1 = xcdr1_param_normalize_state (st, input_offset, param_length);
         uint32_t off1 = 0;
         uint32_t slot = 0;
         switch (dds_stream_normalize_pl_member (&st1, &off1, phdr_mid, *ops, &slot, missing, seen, present_default_ptr))
@@ -8460,7 +8499,7 @@ static enum dds_stream_normalize_result stream_normalize_xcdr1_pl (struct normal
               and a sample that is dropped because the data is invalid. This requires
               changes in the cdrstream interface, but also in the serdata interface to
               pass the return value to ddsi_receive. */
-            if (must_understand)
+            if (must_understand || normalize_refuse_unknown (st))
               return normalize_error ();
             break;
           case NPMR_FOUND:
@@ -8475,7 +8514,10 @@ static enum dds_stream_normalize_result stream_normalize_xcdr1_pl (struct normal
             // For appendable types, we don't expect to consume all param_length bytes.
             //
             // The only practical compromise is to accept padding under all
-            // circumstances ...
+            // circumstances, and when refusing unknown data, to accept no more
+            // than padding to a multiple of 4.
+            if (!normalize_trailing_ok (&st1, off1, param_length))
+              return normalize_error ();
             break;
           case NPMR_DISCARD:
             return normalize_discard ();
@@ -8569,7 +8611,7 @@ static enum dds_stream_normalize_result stream_normalize_xcdr2_pl (struct normal
            and a sample that is dropped because the data is invalid. This requires
            changes in the cdrstream interface, but also in the serdata interface to
            pass the return value to ddsi_receive. */
-        if (must_understand)
+        if (must_understand || normalize_refuse_unknown (st))
           return normalize_error ();
         *off = st2.size;
         break;
@@ -8666,7 +8708,12 @@ static enum dds_stream_normalize_result stream_normalize_data_impl (struct norma
         {
           if ((res = stream_normalize_delimited_members (st, off, ops, delimited_scope (scope))) != DDS_STREAM_NORMALIZE_SUCCESS)
             return res;
-          *off = st->size; /* no DHEADER: the enclosing stream bounds the value */
+          /* no DHEADER: the enclosing stream bounds the value exactly (see
+             union_case_may_be_omitted), and anything after it is data of
+             the writer's type that the reader's type has no place for */
+          if (!normalize_trailing_ok (st, *off, st->size))
+            return normalize_error ();
+          *off = st->size;
         }
         break;
       }
@@ -8915,9 +8962,7 @@ enum dds_stream_normalize_result dds_stream_normalize_with_flags (void *data, ui
        beyond it may be the serialized form of a different, assignable type.
        Rejecting that is only correct if the reader knows that is not the case,
        hence the opt-in flag. */
-    if (res == DDS_STREAM_NORMALIZE_SUCCESS &&
-        (flags & DDS_STREAM_NORMALIZE_FLAG_REQUIRE_FULL_CONSUMPTION) &&
-        *actual_size != size)
+    if (res == DDS_STREAM_NORMALIZE_SUCCESS && !normalize_trailing_ok (&st, *actual_size, size))
       return normalize_error ();
     return res;
   }

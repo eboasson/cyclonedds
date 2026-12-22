@@ -1333,6 +1333,15 @@ Noteworthy bug fixes:
   ``DDS_RETCODE_BAD_PARAMETER`` rather than ``DDS_RETCODE_ERROR`` when the
   data are of another type and are not valid for the type of the writer, as
   ``dds_write`` does for a sample that cannot be serialized.
+* A reader with ``DISALLOW_TYPE_COERCION`` now drops a sample of a writer
+  matched by type name alone if it has data that the reader's type has no
+  place for, at any depth: a member id that a mutable type lacks, or
+  anything after the last member of an appendable type, except for the
+  padding at the end of an XCDR1 parameter. It ignored such data, except
+  after the end of the sample, which a reader with only
+  ``prevent_type_widening`` no longer checks. The normalization flags
+  ``PREVENT_TYPE_WIDENING`` and ``REQUIRE_FULL_CONSUMPTION`` are now called
+  ``REFUSE_MISSING`` and ``REFUSE_UNKNOWN``; the old names remain.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

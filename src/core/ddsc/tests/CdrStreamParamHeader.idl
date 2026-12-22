@@ -218,3 +218,25 @@ module CdrStreamMutable {
     @key @external allocation_base values[2];
   };
 };
+
+// Data that a reader's type has no place for
+module CdrStreamRefuseUnknown {
+  @appendable struct a { long m1; long m2; };
+  @appendable struct ab { octet b; };
+  @appendable union au switch (long) { case 1: long x; };
+  @final struct fau { au u; };
+  @mutable struct m { @id(1) a x; @id(2) ab y; @id(3) octet b; @id(4) long l; };
+  @final struct fo { @optional @id(1) octet b; @optional @id(2) ab y; long l; };
+  @mutable union mu switch (long) { case 1: long x; };
+  @final struct fmu { mu u; };
+};
+
+// Writers matched by type name only, narrower and wider than the reader
+module CdrStreamTypeName {
+  @appendable struct an { long m1; };
+  @appendable struct a { long m1; long m2; };
+  @appendable struct aw { long m1; long m2; long m3; };
+  @mutable struct mn { @id(1) long m1; };
+  @mutable struct m { @id(1) long m1; @id(2) long m2; };
+  @mutable struct mw { @id(1) long m1; @id(2) long m2; @id(3) long m3; };
+};

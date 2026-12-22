@@ -124,17 +124,44 @@ enum dds_stream_normalize_result {
  */
 enum dds_stream_normalize_flags {
   DDS_STREAM_NORMALIZE_FLAG_NONE = 0u,
-  DDS_STREAM_NORMALIZE_FLAG_PREVENT_TYPE_WIDENING = 1u << 0,
-  /** Require the normalized extent of a data sample to cover the entire input.
+  /** Refuse sample data that lack a non-optional member of the reader's type.
    * <br>
-   * Without this flag, octets beyond the extent of the reader's type are
-   * accepted and ignored, which is what makes it possible to receive data of a
-   * type that is not (fully) known to the reader. It is therefore only
-   * appropriate when the writer's type is known to be equivalent to the
-   * reader's type, e.g., when the reader is configured to not allow any type
-   * coercion. Encapsulation padding must be excluded from @p size by the
-   * caller. Key-only normalization is not affected by this flag. */
-  DDS_STREAM_NORMALIZE_FLAG_REQUIRE_FULL_CONSUMPTION = 1u << 1
+   * Without this flag, a member that is absent from the data, such as a
+   * member of the tail of an appendable type or a member of a mutable type
+   * that the writer's type does not have, gets its default value. With it,
+   * such data are an error unless the member is optional, so that the reader
+   * never invents a value for a member that the writer did not send. Key
+   * members are always required, and key-only normalization is not affected
+   * by this flag. */
+  DDS_STREAM_NORMALIZE_FLAG_REFUSE_MISSING = 1u << 0,
+  /** Refuse sample data that contain something the reader's type has no
+   * place for.
+   * <br>
+   * Without this flag, data beyond the extent of the reader's type are
+   * accepted and ignored, which is what makes it possible to receive data of
+   * a type that is not (fully) known to the reader. With it, the following
+   * are an error, at every level of nesting:
+   * - data after the last member of the reader's type within the
+   *   DHEADER of an appendable struct or union (XCDR2) or within the bound of
+   *   an appendable value (XCDR1, where something always bounds it exactly);
+   * - a member of a mutable struct with a member id that the reader's type
+   *   lacks, or the case of a mutable union with a discriminator value for
+   *   which the reader's type has no case, whether it is must-understand or
+   *   not;
+   * - data after the end of the value of the top-level type.
+   * Up to 3 octets of padding to a multiple of 4 at the end of an XCDR1
+   * parameter, as XTypes 1.1 and other implementations write, are still
+   * accepted. It is therefore only appropriate when the writer's type is
+   * known to be equivalent to the reader's type, e.g., when the reader is
+   * configured to not allow any type coercion. Encapsulation padding must be
+   * excluded from @p size by the caller. Key-only normalization is not
+   * affected by this flag. */
+  DDS_STREAM_NORMALIZE_FLAG_REFUSE_UNKNOWN = 1u << 1,
+  /** Old name of DDS_STREAM_NORMALIZE_FLAG_REFUSE_MISSING */
+  DDS_STREAM_NORMALIZE_FLAG_PREVENT_TYPE_WIDENING = DDS_STREAM_NORMALIZE_FLAG_REFUSE_MISSING,
+  /** Old name of DDS_STREAM_NORMALIZE_FLAG_REFUSE_UNKNOWN, which refuses
+   * everything it refused and more */
+  DDS_STREAM_NORMALIZE_FLAG_REQUIRE_FULL_CONSUMPTION = DDS_STREAM_NORMALIZE_FLAG_REFUSE_UNKNOWN
 };
 
 typedef struct dds_istream {
