@@ -482,6 +482,7 @@ int main (int argc, char **argv)
   dds_dynamic_type_set_bit_bound (ptr, 0);
   dds_dynamic_type_set_extensibility (ptr, 0);
   dds_dynamic_type_set_nested (ptr, 0);
+  dds_dynamic_type_set_data_representation (ptr, 0);
   dds_dynamic_type_set_try_construct (ptr, 0);
   dds_dynamic_type_unref (ptr);
 #endif

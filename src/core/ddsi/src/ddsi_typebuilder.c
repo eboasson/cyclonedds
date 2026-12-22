@@ -292,6 +292,7 @@ struct typebuilder_data
   struct typebuilder_aggregated_type toplevel_type;
   struct typebuilder_dep_types dep_types;
   uint32_t flags;
+  uint32_t restrict_data_representation;
   uint32_t n_keys;
   uint32_t keys_size; /* allocated entries of keys */
   uint32_t n_key_ops; /* ops that the keys need, see add_key_path */
@@ -2953,7 +2954,7 @@ static dds_return_t get_topic_descriptor (dds_topic_descriptor_t *desc, struct t
     .type_information.sz = typeinfo_sz,
     .type_mapping.data = typemap_data,
     .type_mapping.sz = typemap_sz,
-    .restrict_data_representation = 0
+    .restrict_data_representation = tbd->restrict_data_representation
   };
 
   /* A descriptor is only of use if creating a topic accepts it, and that
@@ -2983,6 +2984,68 @@ err:
   ddsrt_free (typeinfo_data);
   ddsrt_free (typemap_data);
   return ret;
+}
+
+#define TYPEBUILDER_KNOWN_DATA_REPRESENTATIONS \
+  (DDS_DATA_REPRESENTATION_FLAG_XCDR1 | DDS_DATA_REPRESENTATION_FLAG_XML | DDS_DATA_REPRESENTATION_FLAG_XCDR2)
+
+static void data_representations_reachable (struct ddsrt_hh *visited, struct ddsi_type *type, uint32_t *allowed)
+{
+  if (ddsi_type_visit_seen (visited, type))
+    return;
+  if (type->data_representation != 0)
+    *allowed &= type->data_representation;
+  /* A descriptor built now must remain what one built later for the same
+     type identifier would be, so that a topic can be created again: from
+     now on a dynamic type registration with another set fails */
+  type->data_representation_fixed = true;
+  switch (type->xt._d)
+  {
+    case DDS_XTypes_TK_ALIAS:
+      data_representations_reachable (visited, type->xt._u.alias.related_type, allowed);
+      break;
+    case DDS_XTypes_TK_SEQUENCE:
+      data_representations_reachable (visited, type->xt._u.seq.c.element_type, allowed);
+      break;
+    case DDS_XTypes_TK_ARRAY:
+      data_representations_reachable (visited, type->xt._u.array.c.element_type, allowed);
+      break;
+    case DDS_XTypes_TK_MAP:
+      data_representations_reachable (visited, type->xt._u.map.key_type, allowed);
+      data_representations_reachable (visited, type->xt._u.map.c.element_type, allowed);
+      break;
+    case DDS_XTypes_TK_STRUCTURE:
+      if (type->xt._u.structure.base_type)
+        data_representations_reachable (visited, type->xt._u.structure.base_type, allowed);
+      for (uint32_t m = 0; m < type->xt._u.structure.members.length; m++)
+        data_representations_reachable (visited, type->xt._u.structure.members.seq[m].type, allowed);
+      break;
+    case DDS_XTypes_TK_UNION:
+      data_representations_reachable (visited, type->xt._u.union_type.disc_type, allowed);
+      for (uint32_t m = 0; m < type->xt._u.union_type.members.length; m++)
+        data_representations_reachable (visited, type->xt._u.union_type.members.seq[m].type, allowed);
+      break;
+    default:
+      break;
+  }
+}
+
+/* A sample of a type contains all objects of the types it contains, so a
+   topic of it can use only the data representations that all of those allow,
+   as idlc does for @data_representation. A dynamic type registration can set
+   them on a type in the type library, so they are read and fixed with the
+   type library locked. */
+static dds_return_t data_representations_allowed (struct ddsi_domaingv *gv, const struct ddsi_type *type, uint32_t *allowed)
+{
+  struct ddsrt_hh *visited;
+  if ((visited = ddsi_type_visit_new ()) == NULL)
+    return DDS_RETCODE_OUT_OF_RESOURCES;
+  *allowed = UINT32_MAX;
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  data_representations_reachable (visited, (struct ddsi_type *) type, allowed);
+  ddsrt_mutex_unlock (&gv->typelib_lock);
+  ddsi_type_visit_free (visited);
+  return (*allowed & TYPEBUILDER_KNOWN_DATA_REPRESENTATIONS) ? DDS_RETCODE_OK : DDS_RETCODE_BAD_PARAMETER;
 }
 
 dds_return_t ddsi_topic_descriptor_from_type (struct ddsi_domaingv *gv, dds_topic_descriptor_t *desc, const struct ddsi_type *type)
@@ -3019,6 +3082,14 @@ dds_return_t ddsi_topic_descriptor_from_type_with_flags (struct ddsi_domaingv *g
   if ((ret = typebuilder_add_aggrtype (tbd, &tbd->toplevel_type, unaliased_type)) != DDS_RETCODE_OK)
     goto err;
   set_implicit_keys_aggrtype (&tbd->toplevel_type, true, IMPLICIT_KEY_NONE);
+  uint32_t allowed_data_representations;
+  if ((ret = data_representations_allowed (gv, type, &allowed_data_representations)) != DDS_RETCODE_OK)
+    goto err;
+  if (allowed_data_representations != UINT32_MAX)
+  {
+    tbd->flags |= DDS_TOPIC_RESTRICT_DATA_REPRESENTATION;
+    tbd->restrict_data_representation = allowed_data_representations & TYPEBUILDER_KNOWN_DATA_REPRESENTATIONS;
+  }
   if ((ret = get_topic_descriptor (desc, tbd)) != DDS_RETCODE_OK)
     goto err;
 

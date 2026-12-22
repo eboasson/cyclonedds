@@ -343,6 +343,8 @@ struct ddsi_type {
   uint32_t refc;                                /* refcount for this record */
   uint64_t suffix_mark;                         /* scratch for finding the suffix types of a component */
   uint64_t suffix_dead;                         /* ddsi_type_scc::suffix_dead of a component it does not lead back to */
+  uint32_t data_representation;                 /* allowed data representations (DDS_DATA_REPRESENTATION_FLAG_*) set locally, 0 if not set; not in the type object */
+  bool data_representation_fixed;               /* data_representation can no longer change: a dynamic type registration or a topic descriptor used it */
 };
 
 /* The xt_type member must be at offset 0 so that the type identifier field

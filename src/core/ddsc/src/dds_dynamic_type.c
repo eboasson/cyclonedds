@@ -487,6 +487,28 @@ dds_return_t dds_dynamic_type_set_nested (dds_dynamic_type_t *type, bool is_nest
   return type->ret;
 }
 
+dds_return_t dds_dynamic_type_set_data_representation (dds_dynamic_type_t *type, uint32_t allowed)
+{
+  dds_return_t ret;
+  if ((ret = check_type_param (type, false)) != DDS_RETCODE_OK)
+    return ret;
+
+  switch (xtkind_to_typekind (ddsi_type_get_kind (get_dtype_complete (type))))
+  {
+    case DDS_DYNAMIC_STRUCTURE:
+    case DDS_DYNAMIC_UNION:
+    case DDS_DYNAMIC_ENUMERATION:
+    case DDS_DYNAMIC_BITMASK:
+      type->ret = ddsi_dynamic_type_set_data_representation (get_dtype_complete (type), allowed);
+      break;
+    default:
+      type->ret = DDS_RETCODE_BAD_PARAMETER;
+      break;
+  }
+
+  return type->ret;
+}
+
 dds_return_t dds_dynamic_type_set_autoid (dds_dynamic_type_t *type, enum dds_dynamic_type_autoid value)
 {
   dds_return_t ret;

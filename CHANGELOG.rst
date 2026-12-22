@@ -1429,6 +1429,14 @@ Noteworthy bug fixes:
   surrogate pair, which printing now writes as one character. A union
   discriminator of a typedef of a signed integer, or a negative label of an
   int64 discriminator, now selects the case with that label in a sample.
+* Types built with the Dynamic Type API can allow only some data
+  representations, as ``@data_representation`` does in IDL, with
+  ``dds_dynamic_type_set_data_representation``. Topic descriptors built
+  for a type now restrict a topic to the representations that all types
+  it contains allow, as ``idlc`` does. A type identifier has one set while
+  the type is in use, so registering an identical type with another set,
+  or with one where the first had none or the reverse, fails with
+  ``DDS_RETCODE_PRECONDITION_NOT_MET``.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

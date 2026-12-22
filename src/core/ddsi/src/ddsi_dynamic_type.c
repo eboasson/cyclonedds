@@ -1083,6 +1083,18 @@ static dds_return_t dynamic_type_finish_locked (struct ddsi_domaingv *gv, struct
   return ret;
 }
 
+/* The allowed data representations are not in the type object, so the type
+   that replaces a construction record gets them from it, and from then on
+   they are fixed while the type is in the type library.
+   dynamic_type_check_data_representation_locked has made sure they agree
+   if they were fixed already. */
+static void dynamic_type_fix_data_representation (struct ddsi_type *canonical, const struct ddsi_type *constructed)
+{
+  assert (!canonical->data_representation_fixed || constructed->data_representation == canonical->data_representation);
+  canonical->data_representation = constructed->data_representation;
+  canonical->data_representation_fixed = true;
+}
+
 static dds_return_t dynamic_type_finalize_locked (struct ddsi_type **type, struct dynamic_type_finalize_state *state)
 {
   dds_return_t ret = DDS_RETCODE_OK;
@@ -1104,6 +1116,10 @@ static dds_return_t dynamic_type_finalize_locked (struct ddsi_type **type, struc
   ddsi_xt_get_typeid_impl (&(*type)->xt, &ti, (*type)->xt.kind);
 
   struct ddsi_type *ref_type = ddsi_type_lookup_locked_impl (gv, &ti);
+  if (ref_type == NULL)
+    (*type)->data_representation_fixed = true;
+  else if (ref_type->state != DDSI_TYPE_INVALID)
+    dynamic_type_fix_data_representation (ref_type, *type);
   if (ref_type && ddsi_type_resolved_locked (gv, ref_type, DDSI_TYPE_IGNORE_DEPS))
   {
     /* A known definition can still depend on a missing TypeObject. Install
@@ -1189,6 +1205,135 @@ err_typeid:
   return ret;
 }
 
+struct dynamic_type_data_repr_state {
+  struct ddsrt_hh *visited;
+  struct dynamic_type_data_repr_entry {
+    struct DDS_XTypes_TypeIdentifier ti;
+    uint32_t allowed;
+  } *seen;
+  uint32_t n, max;
+};
+
+static dds_return_t dynamic_type_check_data_representation1 (struct dynamic_type_data_repr_state *st, const struct ddsi_type *type);
+
+static dds_return_t dynamic_type_check_data_representation_deps (struct dynamic_type_data_repr_state *st, const struct ddsi_type *type)
+{
+  dds_return_t ret = DDS_RETCODE_OK;
+  switch (type->xt._d)
+  {
+    case DDS_XTypes_TK_ALIAS:
+      return dynamic_type_check_data_representation1 (st, type->xt._u.alias.related_type);
+    case DDS_XTypes_TK_SEQUENCE:
+      return dynamic_type_check_data_representation1 (st, type->xt._u.seq.c.element_type);
+    case DDS_XTypes_TK_ARRAY:
+      return dynamic_type_check_data_representation1 (st, type->xt._u.array.c.element_type);
+    case DDS_XTypes_TK_MAP:
+      if ((ret = dynamic_type_check_data_representation1 (st, type->xt._u.map.key_type)) == DDS_RETCODE_OK)
+        ret = dynamic_type_check_data_representation1 (st, type->xt._u.map.c.element_type);
+      return ret;
+    case DDS_XTypes_TK_STRUCTURE:
+      if (type->xt._u.structure.base_type)
+        ret = dynamic_type_check_data_representation1 (st, type->xt._u.structure.base_type);
+      for (uint32_t m = 0; m < type->xt._u.structure.members.length && ret == DDS_RETCODE_OK; m++)
+        ret = dynamic_type_check_data_representation1 (st, type->xt._u.structure.members.seq[m].type);
+      return ret;
+    case DDS_XTypes_TK_UNION:
+      ret = dynamic_type_check_data_representation1 (st, type->xt._u.union_type.disc_type);
+      for (uint32_t m = 0; m < type->xt._u.union_type.members.length && ret == DDS_RETCODE_OK; m++)
+        ret = dynamic_type_check_data_representation1 (st, type->xt._u.union_type.members.seq[m].type);
+      return ret;
+    default:
+      return ret;
+  }
+}
+
+static bool dynamic_type_has_data_representation (const struct ddsi_type *type)
+{
+  switch (type->xt._d)
+  {
+    case DDS_XTypes_TK_STRUCTURE: case DDS_XTypes_TK_UNION:
+    case DDS_XTypes_TK_ENUM: case DDS_XTypes_TK_BITMASK:
+      return true;
+    default:
+      return false;
+  }
+}
+
+static dds_return_t dynamic_type_check_data_representation1 (struct dynamic_type_data_repr_state *st, const struct ddsi_type *type)
+{
+  while (type->state == DDSI_TYPE_REPLACED)
+    type = type->replacement;
+  if (type->state != DDSI_TYPE_COMPLETING || ddsi_type_visit_seen (st->visited, type))
+    return DDS_RETCODE_OK;
+  if (dynamic_type_has_data_representation (type))
+  {
+    /* Not having a set conflicts with having one, as the descriptors built
+       for a type identifier must not depend on which registration came
+       last */
+    struct DDS_XTypes_TypeIdentifier ti;
+    ddsi_xt_get_typeid_impl (&type->xt, &ti, type->xt.kind);
+    const struct ddsi_type *ref = ddsi_type_lookup_locked_impl (type->gv, &ti);
+    bool conflict = (ref != NULL && ref->state != DDSI_TYPE_INVALID && ref->data_representation_fixed &&
+                     ref->data_representation != type->data_representation);
+    uint32_t i;
+    for (i = 0; i < st->n && !conflict; i++)
+    {
+      if (ddsi_typeid_compare_impl (&st->seen[i].ti, &ti) == 0)
+      {
+        conflict = (st->seen[i].allowed != type->data_representation);
+        break;
+      }
+    }
+    if (conflict || i < st->n)
+    {
+      ddsi_typeid_fini_impl (&ti);
+      if (conflict)
+      {
+        struct ddsi_domaingv * const gv = type->gv;
+        GVTRACE ("dynamic type has other allowed data representations than a type with the same type identifier\n");
+        return DDS_RETCODE_PRECONDITION_NOT_MET;
+      }
+    }
+    else
+    {
+      if (st->n == st->max)
+      {
+        const uint32_t max = st->max ? 2 * st->max : 4;
+        struct dynamic_type_data_repr_entry *seen = ddsrt_realloc_s (st->seen, max * sizeof (*seen));
+        if (seen == NULL)
+        {
+          ddsi_typeid_fini_impl (&ti);
+          return DDS_RETCODE_OUT_OF_RESOURCES;
+        }
+        st->seen = seen;
+        st->max = max;
+      }
+      st->seen[st->n].ti = ti;
+      st->seen[st->n].allowed = type->data_representation;
+      st->n++;
+    }
+  }
+  return dynamic_type_check_data_representation_deps (st, type);
+}
+
+/* The allowed data representations are not in the type object, but one type
+   identifier has one set (or none) while it is in the type library: check
+   that the types being completed agree with each other and with the known
+   types with the same identifiers of which the set is fixed, before anything
+   is identified. */
+static dds_return_t dynamic_type_check_data_representation_locked (const struct ddsi_type *type)
+{
+  struct dynamic_type_data_repr_state st = { .visited = ddsi_type_visit_new () };
+  if (st.visited == NULL)
+    return DDS_RETCODE_OUT_OF_RESOURCES;
+  const dds_return_t ret = dynamic_type_check_data_representation1 (&st, type);
+  for (uint32_t i = 0; i < st.n; i++)
+    ddsi_typeid_fini_impl (&st.seen[i].ti);
+  ddsrt_free (st.seen);
+  ddsi_type_visit_free (st.visited);
+  return ret;
+}
+
 static dds_return_t dynamic_type_complete_locked (struct ddsi_type **type)
 {
   dds_return_t ret = DDS_RETCODE_OK;
@@ -1209,7 +1354,8 @@ static dds_return_t dynamic_type_complete_locked (struct ddsi_type **type)
      using construction references, without leaving an inactive SCC behind. */
   if ((ret = dynamic_type_check_depth_locked (*type)) != DDS_RETCODE_OK ||
       (ret = dynamic_type_mark_completing_locked (type)) != DDS_RETCODE_OK ||
-      (ret = ddsi_xt_validate (gv, *type)) != DDS_RETCODE_OK)
+      (ret = ddsi_xt_validate (gv, *type)) != DDS_RETCODE_OK ||
+      (ret = dynamic_type_check_data_representation_locked (*type)) != DDS_RETCODE_OK)
   {
     /* A validation scratch allocation can also fail here. Aborting then
        invalidates even unidentified children held by another public handle;
@@ -1453,6 +1599,17 @@ dds_return_t ddsi_dynamic_type_set_nested (struct ddsi_type *type, bool is_neste
   assert (type->xt._d == DDS_XTypes_TK_STRUCTURE || type->xt._d == DDS_XTypes_TK_UNION);
   uint16_t flag = is_nested ? DDS_XTypes_IS_NESTED : 0u;
   return set_type_flags (type, flag, DDS_XTypes_IS_NESTED);
+}
+
+dds_return_t ddsi_dynamic_type_set_data_representation (struct ddsi_type *type, uint32_t allowed)
+{
+  assert (type->xt._d == DDS_XTypes_TK_STRUCTURE || type->xt._d == DDS_XTypes_TK_UNION ||
+          type->xt._d == DDS_XTypes_TK_ENUM || type->xt._d == DDS_XTypes_TK_BITMASK);
+  assert (type->state == DDSI_TYPE_CONSTRUCTING);
+  if (allowed == 0)
+    return DDS_RETCODE_BAD_PARAMETER;
+  type->data_representation = allowed;
+  return DDS_RETCODE_OK;
 }
 
 dds_return_t ddsi_dynamic_type_set_autoid (struct ddsi_type *type, enum dds_dynamic_type_autoid value)
@@ -2225,5 +2382,7 @@ struct ddsi_type *ddsi_dynamic_type_dup (const struct ddsi_type *src)
   ddsrt_mutex_lock (&src->gv->typelib_lock);
   ddsi_xt_copy (src->gv, &dst->xt, &src->xt);
   ddsrt_mutex_unlock (&src->gv->typelib_lock);
+  /* the allowed data representations are not in the type object */
+  dst->data_representation = src->data_representation;
   return dst;
 }

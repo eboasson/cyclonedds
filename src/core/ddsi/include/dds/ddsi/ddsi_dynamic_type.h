@@ -93,6 +93,9 @@ dds_return_t ddsi_dynamic_type_set_bitbound (struct ddsi_type *type, uint16_t bi
 dds_return_t ddsi_dynamic_type_set_nested (struct ddsi_type *type, bool is_nested);
 
 /** @component dynamic_type_support */
+dds_return_t ddsi_dynamic_type_set_data_representation (struct ddsi_type *type, uint32_t allowed);
+
+/** @component dynamic_type_support */
 dds_return_t ddsi_dynamic_type_set_autoid (struct ddsi_type *type, enum dds_dynamic_type_autoid value);
 
 /** @component dynamic_type_support */

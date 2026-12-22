@@ -457,6 +457,45 @@ DDS_EXPORT dds_return_t dds_dynamic_type_set_try_construct (dds_dynamic_type_t *
 DDS_EXPORT dds_return_t dds_dynamic_type_set_nested (dds_dynamic_type_t *type, bool is_nested);
 
 /**
+ * @brief Set the data representations that a Dynamic Type allows
+ * @ingroup dynamic_type
+ * @component dynamic_type_api
+ *
+ * This is the equivalent of the IDL annotation `@data_representation`
+ * (XTypes 1.3, 7.3.1.2.1.15). A topic descriptor built for a type, with
+ * @ref dds_create_topic_descriptor, allows only the representations that
+ * every structure, union, enumeration and bitmask that the type contains
+ * allows, as for a type that idlc compiles. If none remain, creating the
+ * descriptor fails.
+ *
+ * The set is not in the type object, so it does not change the type
+ * identifier. A type identifier has one set, or none, while the type is in
+ * the type library of the domain: the first registration of a type with
+ * that identifier, or the first topic descriptor built for a type that
+ * contains it, fixes it, and every topic descriptor built in the domain
+ * for a type containing it gets it, also when the type information came
+ * from a remote participant. Registering an identical type with another
+ * set, or with a set when the first registration had none, or without one
+ * when it had one, then fails with DDS_RETCODE_PRECONDITION_NOT_MET, so
+ * that a registration cannot change the descriptors that others build.
+ * Once nothing uses the type any more, the type library forgets it and its
+ * set.
+ *
+ * @param[in,out] type Dynamic Type to set the allowed data representations for. This can be a structure, union, enumeration or bitmask type.
+ * @param[in] allowed A non-zero mask of DDS_DATA_REPRESENTATION_FLAG_* values (@ref DDS_DATA_REPRESENTATION_FLAG_XCDR1, @ref DDS_DATA_REPRESENTATION_FLAG_XML, @ref DDS_DATA_REPRESENTATION_FLAG_XCDR2).
+ *
+ * @return dds_return_t Return code. In case of an error, the return code field in the provided type is also set to this value.
+ *
+ * @retval DDS_RETCODE_OK
+ *            The set is stored successfully.
+ * @retval DDS_RETCODE_BAD_PARAMETER
+ *            One or more of the provided parameters are invalid: the type is of another kind, or the mask is 0.
+ * @retval DDS_RETCODE_PRECONDITION_NOT_MET
+ *            The provided type is not in the CONSTRUCTING state.
+ */
+DDS_EXPORT dds_return_t dds_dynamic_type_set_data_representation (dds_dynamic_type_t *type, uint32_t allowed);
+
+/**
  * @brief Set the auto-id kind of a Dynamic Type
  * @ingroup dynamic_type
  * @component dynamic_type_api
@@ -727,7 +766,10 @@ DDS_EXPORT dds_return_t dds_dynamic_member_set_try_construct (dds_dynamic_type_t
  *            is not valid, for example because it nests deeper than
  *            @ref DDS_MAX_TYPE_NESTING_DEPTH.
  * @retval DDS_RETCODE_PRECONDITION_NOT_MET
- *            The provided type cannot be finalized.
+ *            The provided type cannot be finalized, or it or a type it
+ *            contains allows other data representations than a type with
+ *            the same identifier in the type library (see
+ *            @ref dds_dynamic_type_set_data_representation).
  * @retval DDS_RETCODE_OUT_OF_RESOURCES
  *            Not enough resources to create the type.
  */

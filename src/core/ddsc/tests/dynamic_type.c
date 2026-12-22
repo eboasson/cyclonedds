@@ -3858,3 +3858,344 @@ CU_Test (ddsc_dynamic_type, refuse_type_of_other_domain, .init = dynamic_type_in
   ddsrt_mutex_unlock (&gv1->typelib_lock);
   CU_ASSERT_EQ (dds_delete (domain1), DDS_RETCODE_OK);
 }
+
+/* A struct S { int32 a; } with name NAME, allowing ALLOWED (0: not set) */
+static dds_dynamic_type_t make_repr_struct (const char *name, uint32_t allowed)
+{
+  dds_dynamic_type_t s = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = name });
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&s, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_INT32, "a")), DDS_RETCODE_OK);
+  if (allowed)
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_data_representation (&s, allowed), DDS_RETCODE_OK);
+  return s;
+}
+
+/* The data representations a topic descriptor for TYPE restricts topics to,
+   UINT32_MAX if it does not restrict them, 0 if creating it fails */
+static uint32_t repr_registered (dds_dynamic_type_t *type, dds_return_t expected_register)
+{
+  dds_typeinfo_t *type_info;
+  dds_return_t ret = dds_dynamic_type_register (type, &type_info);
+  CU_ASSERT_EQ_FATAL (ret, expected_register);
+  if (ret != DDS_RETCODE_OK)
+    return 0;
+  dds_topic_descriptor_t *descriptor;
+  uint32_t allowed = 0;
+  if (dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, participant, type_info, 0, &descriptor) == DDS_RETCODE_OK)
+  {
+    allowed = (descriptor->m_flagset & DDS_TOPIC_RESTRICT_DATA_REPRESENTATION) ? descriptor->restrict_data_representation : UINT32_MAX;
+    dds_delete_topic_descriptor (descriptor);
+  }
+  dds_free_typeinfo (type_info);
+  return allowed;
+}
+
+/* Whether a writer with data representation REPR can be created for a topic
+   of TYPE, which is registered */
+static bool repr_writer_ok (dds_dynamic_type_t *type, dds_data_representation_id_t repr)
+{
+  dds_typeinfo_t *type_info;
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_register (type, &type_info), DDS_RETCODE_OK);
+  dds_topic_descriptor_t *descriptor;
+  CU_ASSERT_EQ_FATAL (dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, participant, type_info, 0, &descriptor), DDS_RETCODE_OK);
+  char topic_name[100];
+  create_unique_topic_name ("ddsc_dynamic_type", topic_name, sizeof (topic_name));
+  const dds_entity_t topic = dds_create_topic (participant, descriptor, topic_name, NULL, NULL);
+  CU_ASSERT_GT_FATAL (topic, 0);
+  dds_qos_t *qos = dds_create_qos ();
+  dds_qset_data_representation (qos, 1, (dds_data_representation_id_t[]) { repr });
+  const dds_entity_t writer = dds_create_writer (participant, topic, qos, NULL);
+  dds_delete_qos (qos);
+  CU_ASSERT_EQ (dds_delete (topic), DDS_RETCODE_OK);
+  dds_delete_topic_descriptor (descriptor);
+  dds_free_typeinfo (type_info);
+  return writer > 0;
+}
+
+CU_Test (ddsc_dynamic_type, data_representation_setter, .init = dynamic_type_init, .fini = dynamic_type_fini)
+{
+  /* Structs, unions, enums and bitmasks only, with a non-empty set, while
+     constructing; an error sticks to the type */
+  dds_dynamic_type_t s = make_repr_struct ("S", 0);
+  CU_ASSERT_EQ (dds_dynamic_type_set_data_representation (&s, 0), DDS_RETCODE_BAD_PARAMETER);
+  CU_ASSERT_EQ (dds_dynamic_type_set_data_representation (&s, DDS_DATA_REPRESENTATION_FLAG_XCDR2), DDS_RETCODE_BAD_PARAMETER);
+  dds_dynamic_type_unref (&s);
+
+  dds_dynamic_type_t seq = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) {
+    .kind = DDS_DYNAMIC_SEQUENCE, .name = "Seq", .element_type = DDS_DYNAMIC_TYPE_SPEC_PRIM (DDS_DYNAMIC_INT32) });
+  CU_ASSERT_EQ_FATAL (seq.ret, DDS_RETCODE_OK);
+  CU_ASSERT_EQ (dds_dynamic_type_set_data_representation (&seq, DDS_DATA_REPRESENTATION_FLAG_XCDR2), DDS_RETCODE_BAD_PARAMETER);
+  CU_ASSERT_EQ (seq.ret, DDS_RETCODE_BAD_PARAMETER);
+  dds_dynamic_type_unref (&seq);
+
+  const dds_dynamic_type_kind_t kinds[] = { DDS_DYNAMIC_UNION, DDS_DYNAMIC_ENUMERATION, DDS_DYNAMIC_BITMASK };
+  for (size_t i = 0; i < sizeof (kinds) / sizeof (kinds[0]); i++)
+  {
+    dds_dynamic_type_t t = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) {
+      .kind = kinds[i], .name = "T", .discriminator_type = DDS_DYNAMIC_TYPE_SPEC_PRIM (DDS_DYNAMIC_INT32) });
+    CU_ASSERT_EQ (dds_dynamic_type_set_data_representation (&t, DDS_DATA_REPRESENTATION_FLAG_XCDR1), DDS_RETCODE_OK);
+    dds_dynamic_type_unref (&t);
+  }
+
+  dds_dynamic_type_t r = make_repr_struct ("Registered", DDS_DATA_REPRESENTATION_FLAG_XCDR2);
+  CU_ASSERT_EQ (repr_registered (&r, DDS_RETCODE_OK), DDS_DATA_REPRESENTATION_FLAG_XCDR2);
+  CU_ASSERT_EQ (dds_dynamic_type_set_data_representation (&r, DDS_DATA_REPRESENTATION_FLAG_XCDR1), DDS_RETCODE_PRECONDITION_NOT_MET);
+  dds_dynamic_type_unref (&r);
+}
+
+/* The topic descriptor allows the representations that all types reachable
+   from the topic type allow, and writers can only use those */
+CU_Test (ddsc_dynamic_type, data_representation_restricts, .init = dynamic_type_init, .fini = dynamic_type_fini)
+{
+  dds_dynamic_type_t plain = make_repr_struct ("Plain", 0);
+  CU_ASSERT_EQ (repr_registered (&plain, DDS_RETCODE_OK), UINT32_MAX);
+  CU_ASSERT (repr_writer_ok (&plain, DDS_DATA_REPRESENTATION_XCDR1));
+  CU_ASSERT (repr_writer_ok (&plain, DDS_DATA_REPRESENTATION_XCDR2));
+  dds_dynamic_type_unref (&plain);
+
+  static const struct { const char *name; uint32_t allowed; } own[] = {
+    { "Xcdr1", DDS_DATA_REPRESENTATION_FLAG_XCDR1 },
+    { "Xcdr2", DDS_DATA_REPRESENTATION_FLAG_XCDR2 }
+  };
+  for (size_t i = 0; i < sizeof (own) / sizeof (own[0]); i++)
+  {
+    dds_dynamic_type_t s = make_repr_struct (own[i].name, own[i].allowed);
+    CU_ASSERT_EQ (repr_registered (&s, DDS_RETCODE_OK), own[i].allowed);
+    CU_ASSERT_EQ (repr_writer_ok (&s, DDS_DATA_REPRESENTATION_XCDR1), own[i].allowed == DDS_DATA_REPRESENTATION_FLAG_XCDR1);
+    CU_ASSERT_EQ (repr_writer_ok (&s, DDS_DATA_REPRESENTATION_XCDR2), own[i].allowed == DDS_DATA_REPRESENTATION_FLAG_XCDR2);
+    dds_dynamic_type_unref (&s);
+  }
+
+  /* Representations other than XCDR1, XML and XCDR2 are not in the
+     descriptor, as in one from idlc */
+  dds_dynamic_type_t unknown = make_repr_struct ("Unknown", DDS_DATA_REPRESENTATION_FLAG_XCDR2 | (1u << 7));
+  CU_ASSERT_EQ (repr_registered (&unknown, DDS_RETCODE_OK), DDS_DATA_REPRESENTATION_FLAG_XCDR2);
+  dds_dynamic_type_unref (&unknown);
+
+  /* Through an alias of a sequence of an enum, in a union, in a struct that
+     allows all */
+  dds_dynamic_type_t e = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_ENUMERATION, .name = "NestedE" });
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_enum_literal (&e, "E0", DDS_DYNAMIC_ENUM_LITERAL_VALUE_AUTO, true), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_data_representation (&e, DDS_DATA_REPRESENTATION_FLAG_XCDR2), DDS_RETCODE_OK);
+  dds_dynamic_type_t seq = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) {
+    .kind = DDS_DYNAMIC_SEQUENCE, .name = "NestedSeq", .element_type = DDS_DYNAMIC_TYPE_SPEC (e) });
+  dds_dynamic_type_t alias = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) {
+    .kind = DDS_DYNAMIC_ALIAS, .name = "NestedA", .base_type = DDS_DYNAMIC_TYPE_SPEC (seq) });
+  dds_dynamic_type_t u = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) {
+    .kind = DDS_DYNAMIC_UNION, .name = "NestedU", .discriminator_type = DDS_DYNAMIC_TYPE_SPEC_PRIM (DDS_DYNAMIC_INT32) });
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&u, DDS_DYNAMIC_UNION_MEMBER (alias, "a", 1, ((int32_t[]) { 1 }))), DDS_RETCODE_OK);
+  dds_dynamic_type_t s = make_repr_struct ("NestedS", DDS_DATA_REPRESENTATION_FLAG_XCDR1 | DDS_DATA_REPRESENTATION_FLAG_XCDR2);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&s, DDS_DYNAMIC_MEMBER (u, "u")), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (repr_registered (&s, DDS_RETCODE_OK), DDS_DATA_REPRESENTATION_FLAG_XCDR2);
+  CU_ASSERT (!repr_writer_ok (&s, DDS_DATA_REPRESENTATION_XCDR1));
+  CU_ASSERT (repr_writer_ok (&s, DDS_DATA_REPRESENTATION_XCDR2));
+  dds_dynamic_type_unref (&s);
+
+  /* Through a base type; and none left is an error */
+  dds_dynamic_type_t base = make_repr_struct ("Base1", DDS_DATA_REPRESENTATION_FLAG_XCDR1);
+  dds_dynamic_type_t derived = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) {
+    .kind = DDS_DYNAMIC_STRUCTURE, .name = "Derived1", .base_type = DDS_DYNAMIC_TYPE_SPEC (base) });
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&derived, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_INT32, "b")), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (repr_registered (&derived, DDS_RETCODE_OK), DDS_DATA_REPRESENTATION_FLAG_XCDR1);
+  dds_dynamic_type_unref (&derived);
+
+  dds_dynamic_type_t inner = make_repr_struct ("Inner2", DDS_DATA_REPRESENTATION_FLAG_XCDR2);
+  dds_dynamic_type_t outer = make_repr_struct ("Outer1", DDS_DATA_REPRESENTATION_FLAG_XCDR1);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&outer, DDS_DYNAMIC_MEMBER (inner, "i")), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (repr_registered (&outer, DDS_RETCODE_OK), 0);
+  dds_dynamic_type_unref (&outer);
+}
+
+/* The set is not in the type object, but one type identifier has one set, or
+   none, while it is in the type library: registering an identical type that
+   has another fails, also if one of them has none */
+CU_Test (ddsc_dynamic_type, data_representation_reregister, .init = dynamic_type_init, .fini = dynamic_type_fini)
+{
+  dds_dynamic_type_t a = make_repr_struct ("Again", DDS_DATA_REPRESENTATION_FLAG_XCDR1);
+  CU_ASSERT_EQ (repr_registered (&a, DDS_RETCODE_OK), DDS_DATA_REPRESENTATION_FLAG_XCDR1);
+  dds_dynamic_type_t same = make_repr_struct ("Again", DDS_DATA_REPRESENTATION_FLAG_XCDR1);
+  CU_ASSERT_EQ (repr_registered (&same, DDS_RETCODE_OK), DDS_DATA_REPRESENTATION_FLAG_XCDR1);
+  dds_dynamic_type_t unset = make_repr_struct ("Again", 0);
+  CU_ASSERT_EQ (repr_registered (&unset, DDS_RETCODE_PRECONDITION_NOT_MET), 0);
+  dds_dynamic_type_t other = make_repr_struct ("Again", DDS_DATA_REPRESENTATION_FLAG_XCDR2);
+  CU_ASSERT_EQ (repr_registered (&other, DDS_RETCODE_PRECONDITION_NOT_MET), 0);
+  dds_dynamic_type_unref (&other);
+  dds_dynamic_type_unref (&unset);
+  dds_dynamic_type_unref (&same);
+  CU_ASSERT_EQ (repr_registered (&a, DDS_RETCODE_OK), DDS_DATA_REPRESENTATION_FLAG_XCDR1);
+
+  /* A type without a set does not get one from a later registration: that
+     would change the descriptors built for the handle of the earlier one */
+  dds_dynamic_type_t late = make_repr_struct ("Late", 0);
+  CU_ASSERT_EQ (repr_registered (&late, DDS_RETCODE_OK), UINT32_MAX);
+  dds_dynamic_type_t late2 = make_repr_struct ("Late", DDS_DATA_REPRESENTATION_FLAG_XCDR2);
+  CU_ASSERT_EQ (repr_registered (&late2, DDS_RETCODE_PRECONDITION_NOT_MET), 0);
+  CU_ASSERT_EQ (repr_registered (&late, DDS_RETCODE_OK), UINT32_MAX);
+  dds_dynamic_type_unref (&late2);
+  dds_dynamic_type_unref (&late);
+
+  /* A conflict in a contained type fails the registration of the containing
+     one, without affecting a later registration that agrees; as do two types
+     with one identifier and different sets in one registration, also if one
+     of them has none. The type library still has the type, as A uses it. */
+  for (int pass = 0; pass < 3; pass++)
+  {
+    static const uint32_t inner_allowed[] = { DDS_DATA_REPRESENTATION_FLAG_XCDR2, 0, DDS_DATA_REPRESENTATION_FLAG_XCDR1 };
+    dds_dynamic_type_t inner = make_repr_struct ("Again", inner_allowed[pass]);
+    dds_dynamic_type_t outer = make_repr_struct ("Outer", 0);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&outer, DDS_DYNAMIC_MEMBER (inner, "i")), DDS_RETCODE_OK);
+    CU_ASSERT_EQ (repr_registered (&outer, pass < 2 ? DDS_RETCODE_PRECONDITION_NOT_MET : DDS_RETCODE_OK), pass < 2 ? 0 : DDS_DATA_REPRESENTATION_FLAG_XCDR1);
+    dds_dynamic_type_unref (&outer);
+  }
+  for (int pass = 0; pass < 2; pass++)
+  {
+    dds_dynamic_type_t i1 = make_repr_struct ("Twice", DDS_DATA_REPRESENTATION_FLAG_XCDR1);
+    dds_dynamic_type_t i2 = make_repr_struct ("Twice", pass == 0 ? DDS_DATA_REPRESENTATION_FLAG_XCDR2 : 0);
+    dds_dynamic_type_t both = make_repr_struct ("Both", 0);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&both, DDS_DYNAMIC_MEMBER (i1, "i1")), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&both, DDS_DYNAMIC_MEMBER (i2, "i2")), DDS_RETCODE_OK);
+    CU_ASSERT_EQ (repr_registered (&both, DDS_RETCODE_PRECONDITION_NOT_MET), 0);
+    dds_dynamic_type_unref (&both);
+  }
+
+  /* The type library forgets a type when it is no longer used, and with it
+     the set */
+  dds_dynamic_type_unref (&a);
+  dds_dynamic_type_t forgotten = make_repr_struct ("Again", DDS_DATA_REPRESENTATION_FLAG_XCDR2);
+  CU_ASSERT_EQ (repr_registered (&forgotten, DDS_RETCODE_OK), DDS_DATA_REPRESENTATION_FLAG_XCDR2);
+  dds_dynamic_type_unref (&forgotten);
+}
+
+/* Registers TYPE, which must succeed, builds a descriptor from the result and
+   creates the topic NAME with it; returns the type information */
+static dds_typeinfo_t *repr_topic (dds_dynamic_type_t *type, const char *name, uint32_t expected_allowed)
+{
+  dds_typeinfo_t *type_info;
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_register (type, &type_info), DDS_RETCODE_OK);
+  dds_topic_descriptor_t *descriptor;
+  CU_ASSERT_EQ_FATAL (dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, participant, type_info, 0, &descriptor), DDS_RETCODE_OK);
+  const uint32_t allowed = (descriptor->m_flagset & DDS_TOPIC_RESTRICT_DATA_REPRESENTATION) ? descriptor->restrict_data_representation : UINT32_MAX;
+  CU_ASSERT_EQ (allowed, expected_allowed);
+  CU_ASSERT_GT (dds_create_topic (participant, descriptor, name, NULL, NULL), 0);
+  dds_delete_topic_descriptor (descriptor);
+  return type_info;
+}
+
+/* Two components register identical types, one with a set and one without,
+   and create topics independently: the second registration fails, and leaves
+   the descriptors the first gets, and its topics, as they were */
+CU_Test (ddsc_dynamic_type, data_representation_two_registrations, .init = dynamic_type_init, .fini = dynamic_type_fini)
+{
+  static const uint32_t first_allowed[] = { 0, DDS_DATA_REPRESENTATION_FLAG_XCDR2 };
+  for (size_t i = 0; i < sizeof (first_allowed) / sizeof (first_allowed[0]); i++)
+  {
+    char topic_name[100];
+    create_unique_topic_name ("ddsc_dynamic_type", topic_name, sizeof (topic_name));
+    const uint32_t expected = first_allowed[i] ? first_allowed[i] : UINT32_MAX;
+    const char *type_name = first_allowed[i] ? "SharedSet" : "SharedUnset";
+    dds_dynamic_type_t first = make_repr_struct (type_name, first_allowed[i]);
+    dds_typeinfo_t *type_info = repr_topic (&first, topic_name, expected);
+
+    dds_dynamic_type_t second = make_repr_struct (type_name, first_allowed[i] ? 0 : DDS_DATA_REPRESENTATION_FLAG_XCDR2);
+    dds_typeinfo_t *type_info2 = NULL;
+    CU_ASSERT_EQ (dds_dynamic_type_register (&second, &type_info2), DDS_RETCODE_PRECONDITION_NOT_MET);
+    CU_ASSERT_EQ (type_info2, NULL);
+    dds_dynamic_type_unref (&second);
+
+    /* The first can still create its topic again, and another */
+    dds_free_typeinfo (repr_topic (&first, topic_name, expected));
+    create_unique_topic_name ("ddsc_dynamic_type", topic_name, sizeof (topic_name));
+    dds_free_typeinfo (repr_topic (&first, topic_name, expected));
+    dds_free_typeinfo (type_info);
+    dds_dynamic_type_unref (&first);
+  }
+}
+
+/* A copy of a type under construction allows what the original allows */
+CU_Test (ddsc_dynamic_type, data_representation_dup, .init = dynamic_type_init, .fini = dynamic_type_fini)
+{
+  dds_dynamic_type_t s = make_repr_struct ("Duplicated", DDS_DATA_REPRESENTATION_FLAG_XCDR2);
+  dds_dynamic_type_t d = dds_dynamic_type_dup (&s);
+  CU_ASSERT_EQ_FATAL (d.ret, DDS_RETCODE_OK);
+  CU_ASSERT_EQ (repr_registered (&d, DDS_RETCODE_OK), DDS_DATA_REPRESENTATION_FLAG_XCDR2);
+  CU_ASSERT (!repr_writer_ok (&d, DDS_DATA_REPRESENTATION_XCDR1));
+  CU_ASSERT (repr_writer_ok (&d, DDS_DATA_REPRESENTATION_XCDR2));
+  /* The original is identical, set included */
+  CU_ASSERT_EQ (repr_registered (&s, DDS_RETCODE_OK), DDS_DATA_REPRESENTATION_FLAG_XCDR2);
+  dds_dynamic_type_unref (&d);
+  dds_dynamic_type_unref (&s);
+
+  /* A copy of a type without a set has none */
+  dds_dynamic_type_t u = make_repr_struct ("DuplicatedUnset", 0);
+  dds_dynamic_type_t du = dds_dynamic_type_dup (&u);
+  CU_ASSERT_EQ_FATAL (du.ret, DDS_RETCODE_OK);
+  CU_ASSERT_EQ (repr_registered (&du, DDS_RETCODE_OK), UINT32_MAX);
+  dds_dynamic_type_unref (&du);
+  dds_dynamic_type_unref (&u);
+}
+
+/* A type learned from a remote participant has no set. A local registration
+   can give it one as long as no topic descriptor has been built for it, after
+   which a registration with a set fails as for a local type without one. */
+CU_Test (ddsc_dynamic_type, data_representation_remote_type, .init = dynamic_type_init, .fini = dynamic_type_fini)
+{
+  char *config = test_config_from_env (DDS_CONFIG, 0);
+  const dds_entity_t domain1 = dds_create_domain (1, config);
+  ddsrt_free (config);
+  CU_ASSERT_GEQ_FATAL (domain1, 0);
+  const dds_entity_t participant1 = dds_create_participant (1, NULL, NULL);
+  CU_ASSERT_GEQ_FATAL (participant1, 0);
+  struct ddsi_domaingv *gv = get_domaingv (participant);
+
+  for (int pass = 0; pass < 2; pass++)
+  {
+    /* The remote type, registered in the other domain */
+    const char *name = pass == 0 ? "Remote" : "RemoteUsed";
+    dds_dynamic_type_t r = dds_dynamic_type_create (participant1, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = name });
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&r, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_INT32, "a")), DDS_RETCODE_OK);
+    dds_typeinfo_t *type_info;
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_register (&r, &type_info), DDS_RETCODE_OK);
+    const ddsi_typeid_t *type_id = ddsi_typeinfo_complete_typeid (type_info);
+    dds_typeobj_t *type_obj;
+    CU_ASSERT_EQ_FATAL (dds_get_typeobj (participant1, (const dds_typeid_t *) type_id, 0, &type_obj), DDS_RETCODE_OK);
+
+    /* Received in this domain, as type lookup would */
+    struct ddsi_type *received;
+    ddsrt_mutex_lock (&gv->typelib_lock);
+    CU_ASSERT_EQ_FATAL (ddsi_type_ref_id_locked (gv, &received, type_id), DDS_RETCODE_OK);
+    CU_ASSERT_EQ_FATAL (ddsi_type_add_typeobj (gv, received, (const struct DDS_XTypes_TypeObject *) type_obj), DDS_RETCODE_OK);
+    ddsrt_mutex_unlock (&gv->typelib_lock);
+    dds_free_typeobj (type_obj);
+
+    dds_topic_descriptor_t *descriptor;
+    if (pass == 1)
+    {
+      CU_ASSERT_EQ_FATAL (dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, participant, type_info, 0, &descriptor), DDS_RETCODE_OK);
+      CU_ASSERT_EQ (descriptor->m_flagset & DDS_TOPIC_RESTRICT_DATA_REPRESENTATION, 0);
+      dds_delete_topic_descriptor (descriptor);
+    }
+
+    dds_dynamic_type_t l = make_repr_struct (name, DDS_DATA_REPRESENTATION_FLAG_XCDR2);
+    dds_typeinfo_t *local_type_info = NULL;
+    CU_ASSERT_EQ (dds_dynamic_type_register (&l, &local_type_info), pass == 0 ? DDS_RETCODE_OK : DDS_RETCODE_PRECONDITION_NOT_MET);
+    if (local_type_info)
+      dds_free_typeinfo (local_type_info);
+
+    CU_ASSERT_EQ_FATAL (dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, participant, type_info, 0, &descriptor), DDS_RETCODE_OK);
+    if (pass == 0)
+    {
+      CU_ASSERT_NEQ (descriptor->m_flagset & DDS_TOPIC_RESTRICT_DATA_REPRESENTATION, 0);
+      CU_ASSERT_EQ (descriptor->restrict_data_representation, DDS_DATA_REPRESENTATION_FLAG_XCDR2);
+    }
+    else
+    {
+      CU_ASSERT_EQ (descriptor->m_flagset & DDS_TOPIC_RESTRICT_DATA_REPRESENTATION, 0);
+    }
+    dds_delete_topic_descriptor (descriptor);
+
+    dds_dynamic_type_unref (&l);
+    ddsi_type_unref (gv, received);
+    dds_free_typeinfo (type_info);
+    dds_dynamic_type_unref (&r);
+  }
+  CU_ASSERT_EQ (dds_delete (domain1), DDS_RETCODE_OK);
+}
