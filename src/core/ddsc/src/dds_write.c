@@ -516,10 +516,12 @@ static dds_return_t dds_writecdr_impl_common (struct dds_writer *wr, struct ddsi
   const bool uses_psmx = (wr->m_endpoint.psmx_endpoints.length > 0);
   const bool require_copy = uses_psmx && din->a.loan == NULL && ddsrt_atomic_ld32 (&din->a.refc) > 1;
   struct ddsi_serdata_any *d;
-  if (convert_serdata (&d, ddsi_wr, din, require_copy) != DDS_RETCODE_OK)
+  if ((ret = convert_serdata (&d, ddsi_wr, din, require_copy)) != DDS_RETCODE_OK)
   {
+    // Converting validates the data for the writer's type, and data that are
+    // not valid for it are a bad parameter, as they are for dds_write
     ddsi_serdata_unref (&din->a);
-    return DDS_RETCODE_ERROR;
+    return (ret == DDS_RETCODE_BAD_PARAMETER) ? ret : DDS_RETCODE_ERROR;
   }
   else if (d != din)
   {

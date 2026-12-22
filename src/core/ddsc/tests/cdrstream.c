@@ -6841,6 +6841,59 @@ CU_Test (ddsc_cdrstream, string_nul_character_collections)
   dds_cdrstream_desc_fini (&desc, a);
 }
 
+/* Writing or forwarding data of another type converts it to the type of the
+   writer, which validates it, and data that are not valid for the writer's
+   type are a bad parameter, as for dds_write. Here the data are the bytes of
+   a sequence of characters, of which the last must be a NUL to be a string. */
+CU_Test (ddsc_cdrstream, writecdr_convert_invalid)
+{
+  char topicname[100], topicname2[100];
+  create_unique_topic_name ("writecdr_convert_invalid", topicname, sizeof (topicname));
+  create_unique_topic_name ("writecdr_convert_invalid2", topicname2, sizeof (topicname2));
+  const dds_entity_t pp = dds_create_participant (DDS_DOMAIN_DEFAULT, NULL, NULL);
+  CU_ASSERT_GT_FATAL (pp, 0);
+  const dds_entity_t tpc = dds_create_topic (pp, &CdrStreamStringNul_chars_desc, topicname, NULL, NULL);
+  CU_ASSERT_GT_FATAL (tpc, 0);
+  const dds_entity_t tps = dds_create_topic (pp, &CdrStreamStringNul_str_desc, topicname2, NULL, NULL);
+  CU_ASSERT_GT_FATAL (tps, 0);
+  dds_qos_t *qos = dds_create_qos ();
+  dds_qset_reliability (qos, DDS_RELIABILITY_RELIABLE, DDS_SECS (5));
+  dds_qset_history (qos, DDS_HISTORY_KEEP_ALL, DDS_LENGTH_UNLIMITED);
+  const dds_entity_t rds = dds_create_reader (pp, tps, qos, NULL);
+  CU_ASSERT_GT_FATAL (rds, 0);
+  const dds_entity_t wrs = dds_create_writer (pp, tps, qos, NULL);
+  CU_ASSERT_GT_FATAL (wrs, 0);
+  dds_delete_qos (qos);
+  sync_reader_writer (pp, rds, pp, wrs);
+
+  char bad_chars[] = { 'a', 'b', 'c' }, good_chars[] = { 'a', 'b', 'c', 0 };
+  const CdrStreamStringNul_chars bad = { .nul_marker_member = { ._length = 3, ._maximum = 3, ._buffer = bad_chars } };
+  const CdrStreamStringNul_chars good = { .nul_marker_member = { ._length = 4, ._maximum = 4, ._buffer = good_chars } };
+  const struct ddsi_sertype *st;
+  CU_ASSERT_EQ_FATAL (dds_get_entity_sertype (tpc, &st), DDS_RETCODE_OK);
+  struct ddsi_serdata *sd_bad = ddsi_serdata_from_sample (st, SDK_DATA, &bad);
+  CU_ASSERT_NEQ_FATAL (sd_bad, NULL);
+  struct ddsi_serdata *sd_good = ddsi_serdata_from_sample (st, SDK_DATA, &good);
+  CU_ASSERT_NEQ_FATAL (sd_good, NULL);
+  CU_ASSERT_EQ (dds_writecdr (wrs, ddsi_serdata_ref (sd_bad)), DDS_RETCODE_BAD_PARAMETER);
+  CU_ASSERT_EQ (ddsrt_atomic_ld32 (&sd_bad->refc), 1);
+  CU_ASSERT_EQ (dds_forwardcdr (wrs, ddsi_serdata_ref (sd_bad)), DDS_RETCODE_BAD_PARAMETER);
+  CU_ASSERT_EQ (ddsrt_atomic_ld32 (&sd_bad->refc), 1);
+  CU_ASSERT_EQ (dds_forwardcdr (wrs, ddsi_serdata_ref (sd_good)), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (ddsrt_atomic_ld32 (&sd_good->refc), 1);
+  ddsi_serdata_unref (sd_bad);
+  ddsi_serdata_unref (sd_good);
+
+  void *samples[2] = { NULL, NULL };
+  dds_sample_info_t infos[2];
+  const dds_return_t n = dds_take (rds, samples, infos, 2, 2);
+  CU_ASSERT_EQ_FATAL (n, 1);
+  CU_ASSERT_FATAL (infos[0].valid_data);
+  CU_ASSERT_STREQ (((const CdrStreamStringNul_str *) samples[0])->nul_marker_member, "abc");
+  CU_ASSERT_EQ (dds_return_loan (rds, samples, n), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (dds_delete (pp), DDS_RETCODE_OK);
+}
+
 static void run_test_normalize (
     const dds_topic_descriptor_t *tdesc, const uint8_t *cdr, uint32_t cdrsize,
     enum dds_cdr_enc_version xcdr_version, bool valid, uint32_t flags, uint32_t *act_size)

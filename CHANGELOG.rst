@@ -1316,6 +1316,10 @@ Noteworthy bug fixes:
   bytes of a case it did not know in XCDR1. Creating a topic of such a type
   now fails, as it already did for a type that uses the union only where
   nothing delimits it.
+* ``dds_writecdr`` and ``dds_forwardcdr`` now fail with
+  ``DDS_RETCODE_BAD_PARAMETER`` rather than ``DDS_RETCODE_ERROR`` when the
+  data are of another type and are not valid for the type of the writer, as
+  ``dds_write`` does for a sample that cannot be serialized.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

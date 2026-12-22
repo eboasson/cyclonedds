@@ -90,4 +90,7 @@ module CdrStreamStringNul {
     string a[2];
     sequence<string> q;
   };
+  // the same bytes in the serialized form, for writing an invalid string
+  @final struct chars { sequence<char> nul_marker_member; };
+  @final struct str { string nul_marker_member; };
 };
