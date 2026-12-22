@@ -131,6 +131,16 @@ struct ddsi_domaingv *ddsi_type_get_gv (const struct ddsi_type *type);
 /** @component type_system */
 DDS_XTypes_TypeKind ddsi_type_get_kind (const struct ddsi_type *type);
 
+/**
+ * @brief The type at the end of the chain of aliases that starts at a type
+ * @component type_system
+ *
+ * @param[in] type  the type
+ * @returns `type` if it is not an alias, else the type it resolves to, or
+ *   NULL if a type in the chain is not known
+ */
+const struct ddsi_type *ddsi_type_unalias (const struct ddsi_type *type);
+
 
 #ifdef DDS_HAS_TYPELIB
 

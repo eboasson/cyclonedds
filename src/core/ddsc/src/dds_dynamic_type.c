@@ -128,10 +128,25 @@ static bool union_disc_valid (dds_dynamic_type_spec_t type_spec)
         type_spec.type.primitive == DDS_DYNAMIC_UINT8 || type_spec.type.primitive == DDS_DYNAMIC_UINT16 || type_spec.type.primitive == DDS_DYNAMIC_UINT32 || type_spec.type.primitive == DDS_DYNAMIC_UINT64 ||
         type_spec.type.primitive == DDS_DYNAMIC_CHAR8 || type_spec.type.primitive == DDS_DYNAMIC_CHAR16;
     case DDS_DYNAMIC_TYPE_KIND_DEFINITION: {
+      /* An alias must resolve to a valid kind, which is checked here rather
+         than only when registering the union. A primitive type can be given
+         as a type as well. Bitmasks are an extension: XTypes 1.3 7.2.2.4.4.3
+         does not list them. */
       if (type_spec.type.type.ret != DDS_RETCODE_OK || get_dtype_complete (&type_spec.type.type) == NULL)
         return false;
-      DDS_XTypes_TypeKind xtkind = ddsi_type_get_kind (get_dtype_complete (&type_spec.type.type));
-      return xtkind == DDS_XTypes_TK_ENUM || xtkind == DDS_XTypes_TK_BITMASK || xtkind == DDS_XTypes_TK_ALIAS;
+      const struct ddsi_type *disc_type = ddsi_type_unalias (get_dtype_complete (&type_spec.type.type));
+      if (disc_type == NULL)
+        return false;
+      switch (ddsi_type_get_kind (disc_type))
+      {
+        case DDS_XTypes_TK_BOOLEAN: case DDS_XTypes_TK_BYTE: case DDS_XTypes_TK_CHAR8: case DDS_XTypes_TK_CHAR16:
+        case DDS_XTypes_TK_INT8: case DDS_XTypes_TK_INT16: case DDS_XTypes_TK_INT32: case DDS_XTypes_TK_INT64:
+        case DDS_XTypes_TK_UINT8: case DDS_XTypes_TK_UINT16: case DDS_XTypes_TK_UINT32: case DDS_XTypes_TK_UINT64:
+        case DDS_XTypes_TK_ENUM: case DDS_XTypes_TK_BITMASK:
+          return true;
+        default:
+          return false;
+      }
     }
   }
   return false;

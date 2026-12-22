@@ -4253,6 +4253,13 @@ DDS_XTypes_TypeKind ddsi_type_get_kind (const struct ddsi_type *type)
   return type->xt._d;
 }
 
+const struct ddsi_type *ddsi_type_unalias (const struct ddsi_type *type)
+{
+  while (type != NULL && type->xt._d == DDS_XTypes_TK_ALIAS)
+    type = type->xt._u.alias.related_type;
+  return type;
+}
+
 /* Freeing a type releases its dependencies, which can free those in turn.
    Doing that recursively would take stack space proportional to the depth
    of nesting or inheritance, which a peer controls, as it controls the type

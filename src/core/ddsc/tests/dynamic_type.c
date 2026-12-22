@@ -929,6 +929,113 @@ CU_Test (ddsc_dynamic_type, union_member_prop, .init = dynamic_type_init, .fini 
   dds_dynamic_type_unref (&dunion);
 }
 
+/* The kinds of discriminator that XTypes 1.3 7.2.2.4.4.3 allows, and
+   bitmasks as idlc does, given as a primitive, as a type, as an alias and as
+   an alias of an alias. Other kinds are refused when creating the union,
+   also through an alias. */
+enum disc_form { DISC_PRIM, DISC_TYPE, DISC_ALIAS, DISC_ALIAS_ALIAS };
+
+static dds_dynamic_type_t make_disc_type (dds_dynamic_type_kind_t kind, const char *name)
+{
+  dds_dynamic_type_t t;
+  switch (kind)
+  {
+    case DDS_DYNAMIC_ENUMERATION:
+      t = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = kind, .name = name });
+      CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_enum_literal (&t, "E0", DDS_DYNAMIC_ENUM_LITERAL_VALUE_AUTO, false), DDS_RETCODE_OK);
+      CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_enum_literal (&t, "E1", DDS_DYNAMIC_ENUM_LITERAL_VALUE_AUTO, false), DDS_RETCODE_OK);
+      break;
+    case DDS_DYNAMIC_BITMASK:
+      t = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = kind, .name = name });
+      CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_bitmask_field (&t, "B0", DDS_DYNAMIC_BITMASK_POSITION_AUTO), DDS_RETCODE_OK);
+      break;
+    case DDS_DYNAMIC_STRUCTURE:
+      t = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = kind, .name = name });
+      CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&t, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_INT32, "m")), DDS_RETCODE_OK);
+      break;
+    default:
+      t = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = kind, .name = name });
+      break;
+  }
+  CU_ASSERT_EQ_FATAL (t.ret, DDS_RETCODE_OK);
+  return t;
+}
+
+static dds_dynamic_type_spec_t make_disc_spec (dds_dynamic_type_kind_t kind, enum disc_form form, const char *name)
+{
+  char aname[64];
+  if (form == DISC_PRIM)
+    return DDS_DYNAMIC_TYPE_SPEC_PRIM (kind);
+  dds_dynamic_type_t t = make_disc_type (kind, name);
+  for (int i = (int) DISC_TYPE; i < (int) form; i++)
+  {
+    (void) snprintf (aname, sizeof (aname), "%s_alias%d", name, i);
+    t = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_ALIAS, .name = aname, .base_type = DDS_DYNAMIC_TYPE_SPEC (t) });
+    CU_ASSERT_EQ_FATAL (t.ret, DDS_RETCODE_OK);
+  }
+  return DDS_DYNAMIC_TYPE_SPEC (t);
+}
+
+CU_Test (ddsc_dynamic_type, union_discriminator_kinds, .init = dynamic_type_init, .fini = dynamic_type_fini)
+{
+  static const struct { dds_dynamic_type_kind_t kind; bool valid; bool is_signed; } kinds[] = {
+    { DDS_DYNAMIC_BOOLEAN, true, false }, { DDS_DYNAMIC_BYTE, true, false },
+    { DDS_DYNAMIC_INT8, true, true }, { DDS_DYNAMIC_INT16, true, true }, { DDS_DYNAMIC_INT32, true, true }, { DDS_DYNAMIC_INT64, true, true },
+    { DDS_DYNAMIC_UINT8, true, false }, { DDS_DYNAMIC_UINT16, true, false }, { DDS_DYNAMIC_UINT32, true, false }, { DDS_DYNAMIC_UINT64, true, false },
+    { DDS_DYNAMIC_CHAR8, true, false }, { DDS_DYNAMIC_CHAR16, true, false },
+    { DDS_DYNAMIC_ENUMERATION, true, false }, { DDS_DYNAMIC_BITMASK, true, false },
+    { DDS_DYNAMIC_FLOAT32, false, false }, { DDS_DYNAMIC_FLOAT64, false, false }, { DDS_DYNAMIC_FLOAT128, false, false },
+    { DDS_DYNAMIC_STRING8, false, false }, { DDS_DYNAMIC_STRING16, false, false }, { DDS_DYNAMIC_STRUCTURE, false, false }
+  };
+  for (size_t k = 0; k < sizeof (kinds) / sizeof (kinds[0]); k++)
+  {
+    for (enum disc_form form = DISC_PRIM; form <= DISC_ALIAS_ALIAS; form++)
+    {
+      // Only primitives can be given as such
+      const bool is_prim = kinds[k].kind >= DDS_DYNAMIC_BOOLEAN && kinds[k].kind <= DDS_DYNAMIC_CHAR16;
+      if (form == DISC_PRIM && !is_prim)
+        continue;
+      char name[64];
+      (void) snprintf (name, sizeof (name), "union_disc_%d_%d", (int) kinds[k].kind, (int) form);
+      tprintf ("%s: kind %d form %d\n", name, (int) kinds[k].kind, (int) form);
+      char dname[72];
+      (void) snprintf (dname, sizeof (dname), "%s_d", name);
+      dds_dynamic_type_spec_t disc = make_disc_spec (kinds[k].kind, form, dname);
+      dds_dynamic_type_t u = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) {
+        .kind = DDS_DYNAMIC_UNION, .name = name, .discriminator_type = disc
+      });
+      if (!kinds[k].valid)
+      {
+        CU_ASSERT_EQ (u.ret, DDS_RETCODE_BAD_PARAMETER);
+        continue;
+      }
+      CU_ASSERT_EQ_FATAL (u.ret, DDS_RETCODE_OK);
+      CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&u, DDS_DYNAMIC_UNION_MEMBER_PRIM (DDS_DYNAMIC_INT32, "a", 1, ((int32_t[]) { 1 }))), DDS_RETCODE_OK);
+      if (kinds[k].is_signed)
+      {
+        const int32_t neg = (kinds[k].kind == DDS_DYNAMIC_INT64) ? -7 : -1;
+        CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&u, DDS_DYNAMIC_UNION_MEMBER_PRIM (DDS_DYNAMIC_INT16, "b", 1, ((int32_t[]) { neg }))), DDS_RETCODE_OK);
+      }
+      char sname[72];
+      (void) snprintf (sname, sizeof (sname), "%s_s", name);
+      dds_dynamic_type_t s = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = sname });
+      CU_ASSERT_EQ_FATAL (s.ret, DDS_RETCODE_OK);
+      CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&s, DDS_DYNAMIC_MEMBER (u, "u")), DDS_RETCODE_OK);
+      dds_typeinfo_t *type_info;
+      CU_ASSERT_EQ_FATAL (dds_dynamic_type_register (&s, &type_info), DDS_RETCODE_OK);
+      dds_topic_descriptor_t *descriptor;
+      CU_ASSERT_EQ_FATAL (dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, participant, type_info, 0, &descriptor), DDS_RETCODE_OK);
+      char topic_name[100];
+      create_unique_topic_name ("ddsc_dynamic_type", topic_name, sizeof (topic_name));
+      const dds_entity_t topic = dds_create_topic (participant, descriptor, topic_name, NULL, NULL);
+      CU_ASSERT_GT (topic, 0);
+      dds_delete_topic_descriptor (descriptor);
+      dds_free_typeinfo (type_info);
+      dds_dynamic_type_unref (&s);
+    }
+  }
+}
+
 CU_Test (ddsc_dynamic_type, union_discriminator_member_id, .init = dynamic_type_init, .fini = dynamic_type_fini)
 {
   CU_ASSERT_EQ_FATAL (DDS_DYNAMIC_MEMBER_ID_DISCRIMINATOR, DDS_DYNAMIC_MEMBER_ID_AUTO + 1u);

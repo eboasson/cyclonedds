@@ -655,6 +655,11 @@ Limitations on backwards compatibility:
   2^32-1 for such a discriminator also with ``-t``, as it already did with
   type information: in C topic descriptors that older versions generated
   with ``-t``, such a label now selects a negative value.
+* The Dynamic Type API now refuses a union discriminator that is an alias
+  of a type that cannot be a discriminator when creating the union, with
+  ``DDS_RETCODE_BAD_PARAMETER``; it used to fail only when registering the
+  type. A primitive type given as a type rather than with
+  ``DDS_DYNAMIC_TYPE_SPEC_PRIM`` is now accepted as a discriminator.
 
 Noteworthy bug fixes:
 
