@@ -1,0 +1,95 @@
+// Copyright(c) 2026 ZettaScale Technology and others
+//
+// This program and the accompanying materials are made available under the
+// terms of the Eclipse Public License v. 2.0 which is available at
+// http://www.eclipse.org/legal/epl-2.0, or the Eclipse Distribution License
+// v. 1.0 which is available at
+// http://www.eclipse.org/org/documents/edl-v10.php.
+//
+// SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
+
+// IDL long double, which the C binding maps to dds_float128_t
+
+module Float128Types {
+
+  const long double HALF = 0.5;
+  const long double THIRD = 1.0 / 3.0;
+  const long double TWO = 2;
+  const long double MINUS_ZERO = -0.0;
+
+  typedef long double ld;
+  typedef long double ld2[2];
+
+  @topic @final
+  struct members {
+    octet o;
+    long double v;
+    long double a[2];
+    octet p;
+    sequence<long double> s;
+    ld t;
+  };
+
+  @topic @appendable
+  struct appendable_members {
+    octet o;
+    ld2 a;
+    sequence<long double, 2> s;
+    @optional long double opt;
+    @external long double ext;
+  };
+
+  @topic @mutable
+  struct mutable_members {
+    @id(3) long double v;
+    @id(1) octet o;
+    @id(7) @optional long double opt;
+    @id(8) sequence<ld> s;
+  };
+
+  @nested @final
+  union u switch (long) {
+    case 1: long double v;
+    case 2: long double a[2];
+    case 3: sequence<long double> s;
+    case 4: @external long double ext;
+    default: octet o;
+  };
+
+  @topic @final
+  struct with_union {
+    octet o;
+    u x;
+    u y;
+  };
+
+  @topic @final
+  struct key_scalar {
+    @key long double k;
+    long v;
+  };
+
+  @topic @final
+  struct key_array {
+    long v;
+    @key long double k[2];
+  };
+
+  @nested @appendable
+  struct inner {
+    octet o;
+    @key long double k;
+  };
+
+  @topic @appendable
+  struct key_nested {
+    @key inner i;
+    long double v;
+  };
+
+  @topic @mutable
+  struct key_mutable {
+    @id(2) @key long double k;
+    @id(1) @key octet o;
+  };
+};

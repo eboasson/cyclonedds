@@ -381,6 +381,48 @@ static const DDS_XTypes_TypeIdentifier *plain_sequence_element_type_id (const DD
   }
 }
 
+/* IDL long double is TK_FLOAT128, also as the element type of an array or a
+   sequence */
+CU_Test(idlc_type_meta, long_double_float128)
+{
+  const char *idl = "@topic @final struct s { long double v; long double a[2]; sequence<long double> q; @key long double k; };";
+  uint32_t flags = IDL_FLAG_EXTENDED_DATA_TYPES | IDL_FLAG_ANONYMOUS_TYPES | IDL_FLAG_ANNOTATIONS;
+  idl_pstate_t *pstate = NULL;
+  struct descriptor descriptor;
+  struct descriptor_type_meta dtm;
+  CU_ASSERT_EQ_FATAL (idl_create_pstate (flags, NULL, &pstate), IDL_RETCODE_OK);
+  memset (&descriptor, 0, sizeof (descriptor));
+  CU_ASSERT_EQ_FATAL (generate_test_descriptor (pstate, idl, &descriptor), IDL_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (generate_descriptor_type_meta (pstate, descriptor.topic, &dtm), IDL_RETCODE_OK);
+  const DDS_XTypes_CompleteStructType *cs = &dtm.admin->to_complete->_u.complete._u.struct_type;
+  const DDS_XTypes_MinimalStructType *ms = &dtm.admin->to_minimal->_u.minimal._u.struct_type;
+  CU_ASSERT_EQ_FATAL (cs->member_seq._length, 4);
+  CU_ASSERT_EQ_FATAL (ms->member_seq._length, 4);
+  for (uint32_t m = 0; m < 4; m++)
+  {
+    const DDS_XTypes_TypeIdentifier *tis[] = { &cs->member_seq._buffer[m].common.member_type_id, &ms->member_seq._buffer[m].common.member_type_id };
+    for (size_t i = 0; i < sizeof (tis) / sizeof (tis[0]); i++)
+    {
+      const DDS_XTypes_TypeIdentifier *ti = tis[i];
+      if (m == 1)
+      {
+        CU_ASSERT_EQ_FATAL (ti->_d, DDS_XTypes_TI_PLAIN_ARRAY_SMALL);
+        ti = ti->_u.array_sdefn.element_identifier;
+      }
+      else if (m == 2)
+      {
+        ti = plain_sequence_element_type_id (ti);
+        CU_ASSERT_NEQ_FATAL (ti, NULL);
+      }
+      CU_ASSERT_EQ (ti->_d, DDS_XTypes_TK_FLOAT128);
+    }
+  }
+  CU_ASSERT (cs->member_seq._buffer[3].common.member_flags & DDS_XTypes_IS_KEY);
+  descriptor_type_meta_fini (&dtm);
+  descriptor_fini (&descriptor);
+  idl_delete_pstate (pstate);
+}
+
 static void check_recursive_struct_type_meta (const struct descriptor_type_meta *dtm)
 {
   const struct type_meta *tm = dtm->admin;

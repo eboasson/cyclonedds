@@ -147,7 +147,7 @@ static int print_base_type(
     case IDL_UINT64:  type = "uint64_t";    break;
     case IDL_FLOAT:   type = "float";       break;
     case IDL_DOUBLE:  type = "double";      break;
-    case IDL_LDOUBLE: type = "long double"; break;
+    case IDL_LDOUBLE: type = "dds_float128_t"; break;
     case IDL_STRING:  type = "char";        break;
     case IDL_WSTRING: type = "wchar_t";     break;
     default:

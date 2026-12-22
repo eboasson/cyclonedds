@@ -339,7 +339,12 @@ static struct expr flt_exprs[] = {
   {  "const wchar c = L'a'; " x " = c;", illegal_expression, NULL  },
   {  "const float x = 'a';",       illegal_expression, NULL         },
   {  "const float x = L'a';",      illegal_expression, NULL         },
-  {  "const long double x = 'a';", illegal_expression, NULL         }
+  {  "const long double x = 'a';", illegal_expression, NULL         },
+  /* C has no literal for an infinity or a NaN */
+  {  "const long double x = 1e5000;",    out_of_range,       NULL    },
+  {  "const long double x = -1e5000;",   out_of_range,       NULL    },
+  {  "const long double x = 1.0 / 0.0;", illegal_expression, NULL    },
+  {  "const long double x = 0.0 / 0.0;", illegal_expression, NULL    }
 };
 #undef x
 #undef y

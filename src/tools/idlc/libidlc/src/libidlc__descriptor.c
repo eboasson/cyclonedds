@@ -917,8 +917,8 @@ static idl_retcode_t add_typecode(const idl_pstate_t *pstate, const idl_type_spe
       *add_to |= ((uint32_t)DDS_OP_VAL_8BY << shift) | (uint32_t)DDS_OP_FLAG_FP;
       break;
     case IDL_LDOUBLE:
-      idl_error (pstate, type_spec, "Long doubles are currently unsupported");
-      return IDL_RETCODE_UNSUPPORTED;
+      /* binary128 in a dds_float128_t, as the type builder lays it out */
+      *add_to |= ((uint32_t)DDS_OP_VAL_16BY << shift) | (uint32_t)DDS_OP_FLAG_FP;
       break;
     case IDL_STRING:
       if (idl_is_bounded(type_spec))
@@ -2667,7 +2667,7 @@ static int print_opcode(FILE *fp, const struct instruction *inst)
     if (type == DDS_OP_VAL_ENU) {
       idl_snprintf(buf, sizeof(buf), " | (%u << DDS_OP_FLAG_SZ_SHIFT)", (inst->data.opcode.code & DDS_OP_FLAG_SZ_MASK) >> DDS_OP_FLAG_SZ_SHIFT);
       vec[len++] = buf;
-    } else if (type != DDS_OP_VAL_BLN && type != DDS_OP_VAL_1BY && type != DDS_OP_VAL_2BY && type != DDS_OP_VAL_4BY && type != DDS_OP_VAL_8BY && type != DDS_OP_VAL_STR && type != DDS_OP_VAL_WSTR) {
+    } else if (type != DDS_OP_VAL_BLN && type != DDS_OP_VAL_1BY && type != DDS_OP_VAL_2BY && type != DDS_OP_VAL_4BY && type != DDS_OP_VAL_8BY && type != DDS_OP_VAL_16BY && type != DDS_OP_VAL_STR && type != DDS_OP_VAL_WSTR) {
       /* lower 16 bits contain an offset */
       idl_snprintf(buf, sizeof(buf), " | %u", (uint16_t) DDS_OP_JUMP (inst->data.opcode.code));
       vec[len++] = buf;

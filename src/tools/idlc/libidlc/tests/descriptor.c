@@ -552,6 +552,9 @@ CU_Test(idlc_descriptor, key_valid_types)
     { true, "@topic struct test { @key long a; @key unsigned long b; @key long c[3]; }; " },
     { true, "@topic struct test { @key long long a; @key unsigned long long b; @key long long c[3]; }; " },
     { true, "@topic struct test { @key float a; @key double b; @key float c[3]; }; " },
+    { true, "@topic struct test { @key long double a; @key long double b[3]; }; " },
+    { true, "@topic struct test { @key sequence<long double> a; }; " },
+    { true, "@nested struct sub { long double a; }; @topic struct test { @key sub a; }; " },
     { true, "enum e { E1, E2 }; @topic struct test { @key e a; @key e b[3]; }; " },
     { true, "bitmask bm { BM1, BM2 }; @topic struct test { @key bm a; @key bm b[3]; }; " },
     { true, "@topic struct test { @key string a; @key string<5> b; @key string c[3]; }; " },
@@ -641,6 +644,51 @@ CU_Test(idlc_descriptor, union_wchar_discriminator)
     descriptor_fini (&descriptor);
     idl_delete_pstate (pstate);
   }
+}
+
+/* IDL long double is binary128 in 16 bytes: DDS_OP_VAL_16BY with the
+   floating-point flag, as the type builder gives it */
+CU_Test(idlc_descriptor, long_double)
+{
+  static const char *idl =
+    "typedef long double ld; "
+    "@nested union u switch (long) { case 1: long double v; case 2: ld a[2]; case 3: sequence<ld> s; }; "
+    "@topic @final struct test { long double v; long double a[3]; sequence<long double> s; sequence<ld, 2> b; @key ld k; u x; };";
+  uint32_t flags = IDL_FLAG_EXTENDED_DATA_TYPES | IDL_FLAG_ANONYMOUS_TYPES | IDL_FLAG_ANNOTATIONS;
+  idl_pstate_t *pstate = NULL;
+  struct descriptor descriptor;
+  CU_ASSERT_EQ_FATAL (idl_create_pstate (flags, NULL, &pstate), IDL_RETCODE_OK);
+  memset (&descriptor, 0, sizeof (descriptor));
+  CU_ASSERT_EQ_FATAL (generate_test_descriptor (pstate, idl, &descriptor), IDL_RETCODE_OK);
+  uint32_t nadr = 0, nkey = 0, njeq = 0, ncoll = 0;
+  for (const struct constructed_type *ctype = descriptor.constructed_types; ctype; ctype = ctype->next) {
+    for (uint32_t op = 0; op < ctype->instructions.count; op++) {
+      const struct instruction *inst = &ctype->instructions.table[op];
+      if (inst->type != OPCODE)
+        continue;
+      const uint32_t code = inst->data.opcode.code;
+      if (DDS_OP (code) == DDS_OP_ADR && DDS_OP_TYPE (code) == DDS_OP_VAL_16BY) {
+        CU_ASSERT (code & DDS_OP_FLAG_FP);
+        CU_ASSERT (!(code & DDS_OP_FLAG_SGN));
+        nadr++;
+        if (code & DDS_OP_FLAG_KEY)
+          nkey++;
+      } else if (DDS_OP (code) == DDS_OP_ADR && (DDS_OP_TYPE (code) == DDS_OP_VAL_ARR || DDS_OP_TYPE (code) == DDS_OP_VAL_SEQ || DDS_OP_TYPE (code) == DDS_OP_VAL_BSQ)) {
+        CU_ASSERT_EQ (DDS_OP_SUBTYPE (code), DDS_OP_VAL_16BY);
+        CU_ASSERT (code & DDS_OP_FLAG_FP);
+        ncoll++;
+      } else if (DDS_OP (code) == DDS_OP_JEQ4 && DDS_OP_TYPE (code) == DDS_OP_VAL_16BY) {
+        njeq++;
+      }
+    }
+  }
+  CU_ASSERT_EQ (nadr, 2);
+  CU_ASSERT_EQ (nkey, 1);
+  CU_ASSERT_EQ (ncoll, 5);
+  CU_ASSERT_EQ (njeq, 1);
+  CU_ASSERT_EQ (descriptor.n_keys, 1);
+  descriptor_fini (&descriptor);
+  idl_delete_pstate (pstate);
 }
 
 /* Appends "@nested @final struct NAME { sequence<...<long>...> m0; ...

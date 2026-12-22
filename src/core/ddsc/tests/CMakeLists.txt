@@ -59,6 +59,7 @@ idlc_generate(TARGET Array100 FILES Array100.idl WARNINGS no-implicit-extensibil
 idlc_generate(TARGET TypeNesting FILES TypeNesting.idl WARNINGS no-implicit-extensibility)
 idlc_generate(TARGET DynamicData FILES DynamicData.idl WARNINGS no-implicit-extensibility)
 idlc_generate(TARGET SertypeData FILES SertypeData.idl)
+idlc_generate(TARGET Float128Types FILES Float128Types.idl)
 if(ENABLE_TYPELIB)
   idlc_generate(TARGET XSpace FILES XSpace.idl XSpaceEnum.idl XSpaceEnumUnion.idl XSpaceMustUnderstand.idl XSpaceNestedKey.idl XSpaceTypeConsistencyEnforcement.idl XSpaceUnionLabels.idl XSpaceMinimalEquivalence.idl XSpaceMinimalEquivalenceFlags.idl XSpaceArrayTrim.idl XSpaceBitmaskCollections.idl RecursiveVectors.idl WARNINGS no-implicit-extensibility no-inherit-appendable no-union-label-order)
   idlc_generate(TARGET XSpaceLegacyLabels FILES XSpaceMinimalEquivalenceLabels.idl FEATURES legacy-union-label-order WARNINGS no-implicit-extensibility)
@@ -344,6 +345,7 @@ target_link_libraries(cunit_ddsc PRIVATE
   CdrStreamKeyFlags
   SerdataData
   SertypeData
+  Float128Types
   ddsc
 )
 

@@ -14,9 +14,14 @@
 
 #include "dds/dds.h"
 #include "dds/ddsrt/bswap.h"
+#include "dds/ddsrt/endian.h"
+#include "dds/ddsrt/heap.h"
 #include "dds/ddsc/dds_float128.h"
+#include "dds/cdr/dds_cdrstream.h"
+#include "dds/ddsi/ddsi_serdata.h"
 
 #include "test_common.h"
+#include "Float128Types.h"
 
 static uint64_t dbl_bits (double d)
 {
@@ -351,4 +356,472 @@ CU_Test (ddsc_float128, native)
 #else
   CU_PASS ("no native binary128 type");
 #endif
+}
+
+/* The generated C code for IDL long double */
+
+static const dds_float128_t F_ONE = DDS_FLOAT128_INIT (UINT64_C (0x3fff000000000000), 0);
+static const dds_float128_t F_MZERO = DDS_FLOAT128_INIT (UINT64_C (0x8000000000000000), 0);
+static const dds_float128_t F_TINY = DDS_FLOAT128_INIT (0, 1);
+static const dds_float128_t F_NAN = DDS_FLOAT128_INIT (UINT64_C (0x7fff800000000000), UINT64_C (0x0123456789abcdef));
+static const dds_float128_t F_INF = DDS_FLOAT128_INIT (UINT64_C (0xffff000000000000), 0);
+static const dds_float128_t F_THIRD = DDS_FLOAT128_INIT (UINT64_C (0x3ffd555555555555), UINT64_C (0x5555555555555555));
+
+static bool f128_eq (dds_float128_t a, dds_float128_t b)
+{
+  return a.h == b.h && a.l == b.l;
+}
+
+CU_Test (ddsc_float128, idl_mapping)
+{
+  /* the constants are long double literals */
+  CU_ASSERT_EQ (sizeof (Float128Types_HALF), sizeof (long double));
+  CU_ASSERT (Float128Types_HALF == 0.5L);
+  /* idlc evaluates the expression in the long double of the platform */
+  CU_ASSERT (Float128Types_THIRD == 1.0L / 3.0L);
+  CU_ASSERT_EQ (sizeof (Float128Types_TWO), sizeof (long double));
+  CU_ASSERT (Float128Types_TWO == 2.0L);
+  CU_ASSERT (Float128Types_MINUS_ZERO == 0.0L && signbit (Float128Types_MINUS_ZERO));
+  const dds_float128_t half = dds_float128_from_double ((double) Float128Types_HALF);
+  CU_ASSERT (f128_eq (half, (dds_float128_t) DDS_FLOAT128_INIT (UINT64_C (0x3ffe000000000000), 0)));
+
+  /* long double is a dds_float128_t, also through a typedef */
+  Float128Types_ld t = F_ONE;
+  Float128Types_ld2 a2 = { F_TINY, F_THIRD };
+  Float128Types_members m;
+  m.v = t;
+  m.a[0] = a2[0];
+  m.s._buffer = dds_sequence_long_double_allocbuf (1);
+  m.s._buffer[0] = F_NAN;
+  CU_ASSERT (f128_eq (m.v, F_ONE) && f128_eq (m.a[0], F_TINY) && f128_eq (m.s._buffer[0], F_NAN));
+  dds_free (m.s._buffer);
+  CU_ASSERT_EQ (sizeof (m.t), 16);
+  CU_ASSERT_EQ (offsetof (Float128Types_members, v), 8);
+  CU_ASSERT_EQ (Float128Types_members_desc.m_align, 8);
+  CU_ASSERT_EQ (offsetof (Float128Types_u, _u), 8);
+}
+
+/* Expected serialized data, built independently of the serializer */
+struct expected {
+  unsigned char b[512];
+  uint32_t n;
+  bool be;
+  uint32_t xcdrv;
+};
+
+static void exp_align (struct expected *e, uint32_t a)
+{
+  /* XCDR2 aligns 8-byte and larger primitives to 4 bytes */
+  if (e->xcdrv == DDSI_RTPS_CDR_ENC_VERSION_2 && a > 4)
+    a = 4;
+  while (e->n % a)
+    e->b[e->n++] = 0;
+}
+
+static void exp_u8 (struct expected *e, uint8_t v)
+{
+  e->b[e->n++] = v;
+}
+
+static void exp_u32 (struct expected *e, uint32_t v)
+{
+  exp_align (e, 4);
+  for (int i = 0; i < 4; i++)
+    e->b[e->n++] = (unsigned char) (v >> (e->be ? 24 - 8 * i : 8 * i));
+}
+
+static void exp_u64 (struct expected *e, uint64_t v)
+{
+  for (int i = 0; i < 8; i++)
+    e->b[e->n++] = (unsigned char) (v >> (e->be ? 56 - 8 * i : 8 * i));
+}
+
+static void exp_f128 (struct expected *e, dds_float128_t v)
+{
+  /* the 16 bytes of binary128 in the byte order of the data */
+  exp_align (e, 8);
+  if (e->be)
+  {
+    exp_u64 (e, v.h);
+    exp_u64 (e, v.l);
+  }
+  else
+  {
+    exp_u64 (e, v.l);
+    exp_u64 (e, v.h);
+  }
+}
+
+static void exp_init (struct expected *e, bool be, uint32_t xcdrv)
+{
+  memset (e, 0, sizeof (*e));
+  e->be = be;
+  e->xcdrv = xcdrv;
+}
+
+typedef void (*make_expected_fn) (struct expected *e, const void *sample);
+
+/* Writes SAMPLE in both versions and byte orders and checks the bytes
+   against EXPECTED if not null, reads back the data and checks that the
+   result writes the same bytes, and checks that printing works */
+static void check_wire (const dds_topic_descriptor_t *desc, const void *sample, make_expected_fn make_expected)
+{
+  const struct dds_cdrstream_allocator *allocator = &dds_cdrstream_default_allocator;
+  struct dds_cdrstream_desc cdesc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&cdesc, desc), DDS_RETCODE_OK);
+  const uint32_t reprs = dds_stream_supported_data_representations (cdesc.ops.ops);
+  for (uint32_t xcdrv = DDSI_RTPS_CDR_ENC_VERSION_1; xcdrv <= DDSI_RTPS_CDR_ENC_VERSION_2; xcdrv++)
+  {
+    const uint32_t flag = (xcdrv == DDSI_RTPS_CDR_ENC_VERSION_1) ? DDS_DATA_REPRESENTATION_FLAG_XCDR1 : DDS_DATA_REPRESENTATION_FLAG_XCDR2;
+    if (!(reprs & flag))
+      continue;
+    for (int be = 0; be <= 1; be++)
+    {
+      tprintf ("%s XCDR%"PRIu32" %s\n", desc->m_typename, xcdrv, be ? "BE" : "LE");
+      dds_ostream_t os;
+      bool ok;
+      if (be)
+      {
+        dds_ostreamBE_init ((dds_ostreamBE_t *) &os, allocator, 0, xcdrv);
+        ok = dds_stream_write_sampleBE ((dds_ostreamBE_t *) &os, allocator, sample, &cdesc);
+      }
+      else
+      {
+        dds_ostreamLE_init ((dds_ostreamLE_t *) &os, allocator, 0, xcdrv);
+        ok = dds_stream_write_sampleLE ((dds_ostreamLE_t *) &os, allocator, sample, &cdesc);
+      }
+      CU_ASSERT_FATAL (ok);
+      if (make_expected)
+      {
+        struct expected e;
+        exp_init (&e, be, xcdrv);
+        make_expected (&e, sample);
+        CU_ASSERT_MEMEQ (os.m_buffer, os.m_index, e.b, e.n);
+      }
+
+      const bool swap = (DDSRT_ENDIAN == DDSRT_LITTLE_ENDIAN) ? be : !be;
+      uint32_t actual_size;
+      CU_ASSERT_EQ_FATAL (dds_stream_normalize (os.m_buffer, os.m_index, swap, xcdrv, &cdesc, false, &actual_size), DDS_STREAM_NORMALIZE_SUCCESS);
+      CU_ASSERT_EQ_FATAL (actual_size, os.m_index);
+      void *read = ddsrt_calloc (1, desc->m_size);
+      dds_istream_t is;
+      dds_istream_init_well_formed (&is, os.m_index, os.m_buffer, xcdrv);
+      dds_stream_read_sample (&is, read, allocator, &cdesc);
+
+      char buf[1000];
+      dds_istream_init_well_formed (&is, os.m_index, os.m_buffer, xcdrv);
+      (void) dds_stream_print_sample (&is, &cdesc, buf, sizeof (buf));
+      tprintf ("sample: %s\n", buf);
+
+      /* what was read writes the same bytes as the original in native order */
+      dds_ostream_t os1, os2;
+      dds_ostream_init (&os1, allocator, 0, xcdrv);
+      dds_ostream_init (&os2, allocator, 0, xcdrv);
+      CU_ASSERT_FATAL (dds_stream_write_sample (&os1, allocator, sample, &cdesc));
+      CU_ASSERT_FATAL (dds_stream_write_sample (&os2, allocator, read, &cdesc));
+      CU_ASSERT_MEMEQ (os2.m_buffer, os2.m_index, os1.m_buffer, os1.m_index);
+      dds_ostream_fini (&os1, allocator);
+      dds_ostream_fini (&os2, allocator);
+      dds_sample_free (read, desc, DDS_FREE_ALL);
+      dds_ostream_fini (&os, allocator);
+    }
+  }
+  dds_cdrstream_desc_fini (&cdesc, allocator);
+}
+
+static void expected_members (struct expected *e, const void *vsample)
+{
+  const Float128Types_members *s = vsample;
+  exp_u8 (e, s->o);
+  exp_f128 (e, s->v);
+  exp_f128 (e, s->a[0]);
+  exp_f128 (e, s->a[1]);
+  exp_u8 (e, s->p);
+  exp_u32 (e, s->s._length);
+  for (uint32_t i = 0; i < s->s._length; i++)
+    exp_f128 (e, s->s._buffer[i]);
+  exp_f128 (e, s->t);
+}
+
+CU_Test (ddsc_float128, wire_members)
+{
+  dds_float128_t seq[] = { F_NAN, F_INF };
+  const Float128Types_members sample = {
+    .o = 0x11, .v = F_ONE, .a = { F_MZERO, F_TINY }, .p = 0x22,
+    .s = { ._length = 2, ._maximum = 2, ._buffer = seq, ._release = false }, .t = F_THIRD
+  };
+  check_wire (&Float128Types_members_desc, &sample, expected_members);
+
+  /* the alignment is 8 in XCDR1 and 4 in XCDR2, the bytes are those of a
+     128-bit integer */
+  struct expected e;
+  exp_init (&e, true, DDSI_RTPS_CDR_ENC_VERSION_1);
+  expected_members (&e, &sample);
+  CU_ASSERT_EQ (e.n, 112);
+  static const unsigned char one_be[16] = { 0x3f, 0xff };
+  CU_ASSERT_MEMEQ (e.b + 8, 16, one_be, 16);
+  exp_init (&e, false, DDSI_RTPS_CDR_ENC_VERSION_2);
+  expected_members (&e, &sample);
+  CU_ASSERT_EQ (e.n, 108);
+  static const unsigned char one_le[16] = { [14] = 0xff, [15] = 0x3f };
+  CU_ASSERT_MEMEQ (e.b + 4, 16, one_le, 16);
+}
+
+static void expected_u (struct expected *e, const Float128Types_u *u)
+{
+  exp_u32 (e, (uint32_t) u->_d);
+  switch (u->_d)
+  {
+    case 1: exp_f128 (e, u->_u.v); break;
+    case 2: exp_f128 (e, u->_u.a[0]); exp_f128 (e, u->_u.a[1]); break;
+    case 3:
+      exp_u32 (e, u->_u.s._length);
+      for (uint32_t i = 0; i < u->_u.s._length; i++)
+        exp_f128 (e, u->_u.s._buffer[i]);
+      break;
+    case 4: exp_f128 (e, *u->_u.ext); break;
+    default: exp_u8 (e, u->_u.o); break;
+  }
+}
+
+static void expected_with_union (struct expected *e, const void *vsample)
+{
+  const Float128Types_with_union *s = vsample;
+  exp_u8 (e, s->o);
+  expected_u (e, &s->x);
+  expected_u (e, &s->y);
+}
+
+CU_Test (ddsc_float128, wire_union)
+{
+  dds_float128_t seq[] = { F_THIRD, F_MZERO, F_INF };
+  dds_float128_t ext = F_NAN;
+  const Float128Types_with_union samples[] = {
+    { .o = 1, .x = { ._d = 1, ._u.v = F_ONE }, .y = { ._d = 3, ._u.s = { ._length = 3, ._maximum = 3, ._buffer = seq } } },
+    { .o = 2, .x = { ._d = 2, ._u.a = { F_TINY, F_THIRD } }, .y = { ._d = 4, ._u.ext = &ext } },
+    { .o = 3, .x = { ._d = 9, ._u.o = 0x33 }, .y = { ._d = 1, ._u.v = F_MZERO } }
+  };
+  for (size_t i = 0; i < sizeof (samples) / sizeof (samples[0]); i++)
+    check_wire (&Float128Types_with_union_desc, &samples[i], expected_with_union);
+}
+
+CU_Test (ddsc_float128, wire_appendable_mutable)
+{
+  dds_float128_t seq[] = { F_THIRD, F_INF };
+  dds_float128_t opt = F_TINY, ext = F_NAN;
+  const Float128Types_appendable_members app = {
+    .o = 1, .a = { F_ONE, F_MZERO }, .s = { ._length = 2, ._maximum = 2, ._buffer = seq }, .opt = &opt, .ext = &ext
+  };
+  check_wire (&Float128Types_appendable_members_desc, &app, 0);
+  const Float128Types_appendable_members app_noopt = {
+    .o = 1, .a = { F_ONE, F_MZERO }, .s = { ._length = 0 }, .opt = NULL, .ext = &ext
+  };
+  check_wire (&Float128Types_appendable_members_desc, &app_noopt, 0);
+  const Float128Types_mutable_members mut = {
+    .v = F_THIRD, .o = 2, .opt = &opt, .s = { ._length = 2, ._maximum = 2, ._buffer = seq }
+  };
+  check_wire (&Float128Types_mutable_members_desc, &mut, 0);
+
+  /* in XCDR2, a mutable member of type long double has 16 bytes, which a
+     member header can only give with a separate length */
+  const struct dds_cdrstream_allocator *allocator = &dds_cdrstream_default_allocator;
+  struct dds_cdrstream_desc cdesc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&cdesc, &Float128Types_mutable_members_desc), DDS_RETCODE_OK);
+  const Float128Types_mutable_members mut1 = { .v = F_ONE, .o = 2 };
+  dds_ostreamBE_t os;
+  dds_ostreamBE_init (&os, allocator, 0, DDSI_RTPS_CDR_ENC_VERSION_2);
+  CU_ASSERT_FATAL (dds_stream_write_sampleBE (&os, allocator, &mut1, &cdesc));
+  static const unsigned char expected[] = {
+    0, 0, 0, 44, /* DHEADER */
+    0x40, 0, 0, 3, 0, 0, 0, 16, /* EMHEADER with LC 4 for id 3, NEXTINT */
+    0x3f, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 1, 2, 0, 0, 0, /* LC 0 for id 1, padding */
+    0x40, 0, 0, 8, 0, 0, 0, 4, 0, 0, 0, 0 /* LC 4 for id 8, empty sequence */
+  };
+  CU_ASSERT_MEMEQ (os.x.m_buffer, os.x.m_index, expected, sizeof (expected));
+  dds_ostreamBE_fini (&os, allocator);
+  dds_cdrstream_desc_fini (&cdesc, allocator);
+}
+
+static void be16 (unsigned char *dst, dds_float128_t v)
+{
+  for (int i = 0; i < 8; i++)
+  {
+    dst[i] = (unsigned char) (v.h >> (56 - 8 * i));
+    dst[8 + i] = (unsigned char) (v.l >> (56 - 8 * i));
+  }
+}
+
+CU_Test (ddsc_float128, key_hash)
+{
+  const struct dds_cdrstream_allocator *allocator = &dds_cdrstream_default_allocator;
+  struct dds_cdrstream_desc cdesc;
+
+  /* a single long double key is a fixed-size key of 16 bytes: the key hash
+     holds them in big-endian order (XTypes 1.3, 7.6.8) */
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&cdesc, &Float128Types_key_scalar_desc), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (cdesc.flagset & (DDS_TOPIC_FIXED_KEY | DDS_TOPIC_FIXED_KEY_XCDR2 | DDS_TOPIC_FIXED_KEY_XCDR2_KEYHASH),
+    DDS_TOPIC_FIXED_KEY | DDS_TOPIC_FIXED_KEY_XCDR2 | DDS_TOPIC_FIXED_KEY_XCDR2_KEYHASH);
+  const Float128Types_key_scalar ks = { .k = F_THIRD, .v = 7 };
+  unsigned char expected[32];
+  be16 (expected, F_THIRD);
+  dds_ostreamBE_t os;
+  dds_ostreamBE_init (&os, allocator, 0, DDSI_RTPS_CDR_ENC_VERSION_2);
+  CU_ASSERT_FATAL (dds_stream_write_keyBE (&os, DDS_CDR_KEY_SERIALIZATION_KEYHASH, allocator, (const char *) &ks, &cdesc));
+  CU_ASSERT_MEMEQ (os.x.m_buffer, os.x.m_index, expected, 16);
+  Float128Types_key_scalar ks1 = { .v = 0 };
+  CU_ASSERT_FATAL (dds_stream_read_keyhash (os.x.m_buffer, &ks1, allocator, &cdesc, DDS_STREAM_NORMALIZE_FLAG_NONE));
+  CU_ASSERT (f128_eq (ks1.k, F_THIRD));
+  dds_ostreamBE_fini (&os, allocator);
+  dds_cdrstream_desc_fini (&cdesc, allocator);
+
+  /* an array of two is 32 bytes, too large for a fixed key; the key hash is
+     the MD5 hash of the big-endian bytes, which extracting the key from data
+     in either version gives too */
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&cdesc, &Float128Types_key_array_desc), DDS_RETCODE_OK);
+  CU_ASSERT_EQ (cdesc.flagset & (DDS_TOPIC_FIXED_KEY | DDS_TOPIC_FIXED_KEY_XCDR2 | DDS_TOPIC_FIXED_KEY_XCDR2_KEYHASH), 0);
+  const Float128Types_key_array ka = { .v = 7, .k = { F_ONE, F_NAN } };
+  be16 (expected, F_ONE);
+  be16 (expected + 16, F_NAN);
+  dds_ostreamBE_init (&os, allocator, 0, DDSI_RTPS_CDR_ENC_VERSION_2);
+  CU_ASSERT_FATAL (dds_stream_write_keyBE (&os, DDS_CDR_KEY_SERIALIZATION_KEYHASH, allocator, (const char *) &ka, &cdesc));
+  CU_ASSERT_MEMEQ (os.x.m_buffer, os.x.m_index, expected, 32);
+  dds_ostreamBE_fini (&os, allocator);
+  for (uint32_t xcdrv = DDSI_RTPS_CDR_ENC_VERSION_1; xcdrv <= DDSI_RTPS_CDR_ENC_VERSION_2; xcdrv++)
+  {
+    dds_ostream_t data;
+    dds_ostream_init (&data, allocator, 0, xcdrv);
+    CU_ASSERT_FATAL (dds_stream_write_sample (&data, allocator, &ka, &cdesc));
+    dds_istream_t is;
+    dds_istream_init_well_formed (&is, data.m_index, data.m_buffer, xcdrv);
+    dds_ostreamBE_init (&os, allocator, 0, DDSI_RTPS_CDR_ENC_VERSION_2);
+    CU_ASSERT_FATAL (dds_stream_extract_keyBE_from_data (&is, &os, allocator, &cdesc));
+    CU_ASSERT_MEMEQ (os.x.m_buffer, os.x.m_index, expected, 32);
+    dds_ostreamBE_fini (&os, allocator);
+    dds_ostream_fini (&data, allocator);
+  }
+  dds_cdrstream_desc_fini (&cdesc, allocator);
+}
+
+typedef void (*make_key_sample_fn) (void *sample, dds_float128_t k, int32_t v);
+
+static void make_key_scalar (void *vs, dds_float128_t k, int32_t v)
+{
+  Float128Types_key_scalar *s = vs;
+  s->k = k;
+  s->v = v;
+}
+
+static void make_key_array (void *vs, dds_float128_t k, int32_t v)
+{
+  Float128Types_key_array *s = vs;
+  s->v = v;
+  s->k[0] = F_ONE;
+  s->k[1] = k;
+}
+
+static void make_key_nested (void *vs, dds_float128_t k, int32_t v)
+{
+  Float128Types_key_nested *s = vs;
+  s->i.o = 1;
+  s->i.k = k;
+  s->v = dds_float128_from_double (v);
+}
+
+static void make_key_mutable (void *vs, dds_float128_t k, int32_t v)
+{
+  Float128Types_key_mutable *s = vs;
+  s->k = k;
+  s->o = (uint8_t) v;
+}
+
+CU_Test (ddsc_float128, key_instances)
+{
+  const struct {
+    const dds_topic_descriptor_t *desc;
+    make_key_sample_fn make;
+    bool v_is_key;
+  } tests[] = {
+    { &Float128Types_key_scalar_desc, make_key_scalar, false },
+    { &Float128Types_key_array_desc, make_key_array, false },
+    { &Float128Types_key_nested_desc, make_key_nested, false },
+    { &Float128Types_key_mutable_desc, make_key_mutable, true }
+  };
+  const dds_entity_t pp = dds_create_participant (DDS_DOMAIN_DEFAULT, NULL, NULL);
+  CU_ASSERT_GT_FATAL (pp, 0);
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    const dds_data_representation_id_t reprs[] = { DDS_DATA_REPRESENTATION_XCDR1, DDS_DATA_REPRESENTATION_XCDR2 };
+    struct dds_cdrstream_desc cdesc;
+    CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&cdesc, tests[i].desc), DDS_RETCODE_OK);
+    const uint32_t supported = dds_stream_supported_data_representations (cdesc.ops.ops);
+    dds_cdrstream_desc_fini (&cdesc, &dds_cdrstream_default_allocator);
+    for (size_t r = 0; r < sizeof (reprs) / sizeof (reprs[0]); r++)
+    {
+      /* XCDR1 cannot delimit the appendable struct in key_nested */
+      if (!(supported & (reprs[r] == DDS_DATA_REPRESENTATION_XCDR1 ? DDS_DATA_REPRESENTATION_FLAG_XCDR1 : DDS_DATA_REPRESENTATION_FLAG_XCDR2)))
+        continue;
+      tprintf ("%s XCDR%d\n", tests[i].desc->m_typename, reprs[r] == DDS_DATA_REPRESENTATION_XCDR1 ? 1 : 2);
+      char topic_name[100];
+      create_unique_topic_name ("ddsc_float128_key", topic_name, sizeof (topic_name));
+      const dds_entity_t tp = dds_create_topic (pp, tests[i].desc, topic_name, NULL, NULL);
+      CU_ASSERT_GT_FATAL (tp, 0);
+      dds_qos_t *qos = dds_create_qos ();
+      dds_qset_data_representation (qos, 1, &reprs[r]);
+      dds_qset_history (qos, DDS_HISTORY_KEEP_ALL, 0);
+      dds_qset_reliability (qos, DDS_RELIABILITY_RELIABLE, DDS_INFINITY);
+      const dds_entity_t wr = dds_create_writer (pp, tp, qos, NULL);
+      const dds_entity_t rd = dds_create_reader (pp, tp, qos, NULL);
+      dds_delete_qos (qos);
+      CU_ASSERT_GT_FATAL (wr, 0);
+      CU_ASSERT_GT_FATAL (rd, 0);
+
+      /* +0 and -0, and NaNs with different bits, are different instances,
+         equal keys are the same instance */
+      const dds_float128_t keys[] = { F_ONE, F_MZERO, (dds_float128_t) DDS_FLOAT128_INIT (0, 0), F_NAN, F_TINY };
+      const size_t nkeys = sizeof (keys) / sizeof (keys[0]);
+      void *sample = ddsrt_calloc (1, tests[i].desc->m_size);
+      dds_instance_handle_t ih[sizeof (keys) / sizeof (keys[0])];
+      for (size_t k = 0; k < nkeys; k++)
+      {
+        tests[i].make (sample, keys[k], 1);
+        CU_ASSERT_EQ_FATAL (dds_write (wr, sample), DDS_RETCODE_OK);
+        ih[k] = dds_lookup_instance (wr, sample);
+        CU_ASSERT_NEQ_FATAL (ih[k], DDS_HANDLE_NIL);
+        for (size_t k1 = 0; k1 < k; k1++)
+          CU_ASSERT_NEQ (ih[k], ih[k1]);
+      }
+      if (!tests[i].v_is_key)
+      {
+        for (size_t k = 0; k < nkeys; k++)
+        {
+          tests[i].make (sample, keys[k], 2);
+          CU_ASSERT_EQ_FATAL (dds_write (wr, sample), DDS_RETCODE_OK);
+          CU_ASSERT_EQ (dds_lookup_instance (wr, sample), ih[k]);
+        }
+      }
+
+      /* the reader has the same instances, and reads the same keys */
+      void *buf[10] = { NULL };
+      dds_sample_info_t si[10];
+      const int32_t n = dds_take (rd, buf, si, 10, 10);
+      CU_ASSERT_EQ_FATAL (n, (int32_t) (tests[i].v_is_key ? nkeys : 2 * nkeys));
+      for (int32_t j = 0; j < n; j++)
+      {
+        CU_ASSERT_FATAL (si[j].valid_data);
+        size_t k;
+        for (k = 0; k < nkeys; k++)
+        {
+          tests[i].make (sample, keys[k], 1);
+          if (dds_lookup_instance (rd, sample) == si[j].instance_handle)
+            break;
+        }
+        CU_ASSERT_LT (k, nkeys);
+      }
+      dds_return_loan (rd, buf, n);
+      dds_sample_free (sample, tests[i].desc, DDS_FREE_ALL);
+      CU_ASSERT_EQ (dds_delete (tp), DDS_RETCODE_OK);
+    }
+  }
+  CU_ASSERT_EQ (dds_delete (pp), DDS_RETCODE_OK);
 }

@@ -1494,6 +1494,19 @@ Noteworthy bug fixes:
   functions convert it to and from ``long double`` where that is binary128,
   x87 extended or ``double``, and to and from ``_Float128`` or
   ``__float128`` where the compiler has one.
+* ``idlc`` maps IDL ``long double`` to ``dds_float128_t`` in C, so that
+  types with ``long double`` members, array and sequence elements, union
+  cases and keys can be used; it refused them before. Such values are IEEE
+  754 binary128 in 16 bytes, aligned to 8 bytes in XCDR1 and to 4 in
+  XCDR2, as the topic descriptor builder already laid them out for types
+  from discovery or the Dynamic Type API. Keys compare by their bits, so
+  that ``+0`` and ``-0``, and NaNs with different bits, are different keys.
+  A ``const long double`` is now a ``long double`` literal with the
+  shortest decimal that gives the value back, such as ``0.5L``, where
+  ``idlc`` printed it with six decimals as a ``double``. ``idlc`` computes
+  it in the ``long double`` of the machine it runs on, so its precision and
+  the generated text depend on that machine: on macOS arm64 and with MSVC
+  it has the precision of a ``double``.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

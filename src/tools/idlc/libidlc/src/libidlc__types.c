@@ -10,6 +10,7 @@
 
 #include <assert.h>
 #include <errno.h>
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -770,16 +771,37 @@ print_escaped_wide_chars(FILE *fp, const char *str)
   return 0;
 }
 
+/* A long double constant is a long double literal in C, as C has no
+   constant expressions of type dds_float128_t, the type of a long double
+   member: the shortest decimal that reads back as the same long double in
+   idlc, which holds it in the long double of the platform it runs on, so
+   the precision of the value, and the text, depend on that platform.
+   The value must be finite, see emit_const. */
+static int
+print_long_double(FILE *fp, const idl_literal_t *literal)
+{
+  const long double value = literal->value.ldbl;
+  char buf[64];
+  assert(isfinite(value));
+  for (int prec = 1; ; prec++) {
+    if (idl_snprintf(buf, sizeof(buf), "%.*Lg", prec, value) < 0)
+      return -1;
+    if (prec >= 40 || idl_strtold(buf, NULL) == value)
+      break;
+  }
+  /* digits alone with an L suffix would be a long integer */
+  const char *suffix = strpbrk(buf, ".eE") ? "L" : ".0L";
+  return idl_fprintf(fp, "%s%s", buf, suffix);
+}
+
 static int
 print_literal(
-  const idl_pstate_t *pstate,
   struct generator *gen,
   const idl_literal_t *literal)
 {
   idl_type_t type;
   FILE *fp = gen->header.handle;
 
-  (void)pstate;
   switch ((type = idl_type(literal))) {
     case IDL_CHAR:
       if (idl_fprintf(fp, "'") < 0 || print_escaped_chars(fp, &literal->value.chr, 1) < 0)
@@ -817,7 +839,7 @@ print_literal(
     case IDL_DOUBLE:
       return idl_fprintf(fp, "%f", literal->value.dbl);
     case IDL_LDOUBLE:
-      return idl_fprintf(fp, "%Lf", literal->value.ldbl);
+      return print_long_double(fp, literal);
     case IDL_STRING:
       if (idl_fprintf(fp, "\"") < 0 || print_escaped_chars(fp, literal->value.str, strlen(literal->value.str)) < 0)
         return -1;
@@ -851,6 +873,13 @@ emit_const(
 
   (void)revisit;
   (void)path;
+  /* C has no literal for an infinity or a NaN. Evaluating a constant
+     expression already refuses them, this keeps them out of the C code
+     should one get here anyway. */
+  if (idl_type(literal) == IDL_LDOUBLE && !isfinite(literal->value.ldbl)) {
+    idl_error(pstate, idl_location(literal), "long double constant is not a finite number");
+    return IDL_RETCODE_SEMANTIC_ERROR;
+  }
   if (IDL_PRINTA(&type, print_type, node) < 0)
     return IDL_RETCODE_NO_MEMORY;
   switch (idl_type(literal)) {
@@ -865,7 +894,7 @@ emit_const(
   }
   if (idl_fprintf(gen->header.handle, "#define %s %s", type, lparen) < 0)
     return IDL_RETCODE_NO_MEMORY;
-  if (print_literal(pstate, gen, literal) < 0)
+  if (print_literal(gen, literal) < 0)
     return IDL_RETCODE_NO_MEMORY;
   if (idl_fprintf(gen->header.handle, "%s\n", rparen) < 0)
     return IDL_RETCODE_NO_MEMORY;

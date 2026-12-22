@@ -129,6 +129,11 @@ The table below shows the primitive types supported by the IDL compiler and the 
     - ``double``
     - ``double``
     - 64-bit floating point number
+  * - ``long double``
+    - ``n/a``
+    - ``dds_float128_t``
+    - not supported
+    - IEEE 754 binary128 floating point number, see :ref:`idl_long_double`
   * - ``string``
     - ``n/a``
     - ``char *``
@@ -141,6 +146,16 @@ The table below shows the primitive types supported by the IDL compiler and the 
     - Wide string, UTF-16 encoded in the data
 
 A bounded string, ``string<N>``, holds at most N bytes and maps to ``char[N+1]`` in C, a bounded wide string, ``wstring<N>``, holds at most N UTF-16 code units and maps to ``wchar_t[N+1]`` in C. The C++ binding maps a bounded string to ``std::string``.
+
+.. _idl_long_double:
+
+***********
+long double
+***********
+
+IDL ``long double`` is the XTypes ``Float128`` type, IEEE 754 binary128 in the data: 16 bytes, aligned to 8 bytes in XCDR1 and to 4 in XCDR2. C has no portable binary128 type (``long double`` is the x87 80-bit format on x86, binary128 on aarch64 Linux and the same as ``double`` on macOS arm64 and with MSVC), so the C binding maps it to ``dds_float128_t`` from ``dds/ddsc/dds_float128.h``: a 16-byte, 8-byte aligned struct that holds the bits as a native-endian 128-bit integer. ``dds_float128_from_double`` and ``dds_float128_to_double`` convert from and to ``double``, the latter rounding to nearest, ties to even. Where the platform has them, ``dds_float128_from_long_double`` and ``dds_float128_to_long_double`` convert from and to ``long double``, and ``dds_float128_from_native`` and ``dds_float128_to_native`` from and to ``_Float128`` or ``__float128``. ``DDS_FLOAT128_INIT(hi, lo)`` initializes a value from its bits. A ``long double`` can be a key. Keys compare by their bits, so ``+0`` and ``-0``, and NaNs with different bits, are different instances. The C++ binding does not support ``long double``.
+
+A ``const long double`` becomes a macro for a ``long double`` literal, for example ``0.5L``, because C cannot have a ``dds_float128_t`` constant expression; ``dds_float128_from_long_double`` converts it. The IDL compiler evaluates the constant in the ``long double`` of the machine it runs on and prints the shortest decimal that gives that value back, so the precision of the constant, and the generated text, depend on that machine: on macOS arm64 and with MSVC it has only the precision of a ``double``, so that, for example, ``1e-400`` becomes ``0.0L``.
 
 .. _idl_arrays:
 

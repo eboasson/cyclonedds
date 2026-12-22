@@ -23,8 +23,7 @@ libraries with `xmltype -x appendable`.
 ## Type definitions and language bindings
 
 - IDLC and the runtime C topic descriptor builder cannot map a type containing
-  a map or bitset to a C sample. The IDLC C backend also rejects IDL
-  `long double`.
+  a map or bitset to a C sample.
 - Union inheritance is unsupported.
 - IDLC refuses `@external` on collection elements such as
   `sequence<@external T>`. Its C backend ignores explicit member `@default`
