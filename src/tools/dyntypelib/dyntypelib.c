@@ -439,7 +439,16 @@ static dds_return_t add_member (const struct make_context *ctxt, struct dds_dyna
 static dds_return_t set_extensibility (const struct make_context *ctxt, struct dyntype *t, const struct elem *elem, struct dyntypelib_error *err)
 {
   const char *ext = getattr (elem, "extensibility");
-  t->extensibility = t->base_struct ? t->base_struct->extensibility : ctxt->dtl->default_extensibility;
+  /* A derived struct has the extensibility of its base. As in idlc, an enum
+     or a bitmask is appendable only if that is the default, as they cannot
+     be mutable, and others get the default */
+  const enum dds_dynamic_type_extensibility def = ctxt->dtl->default_extensibility;
+  if (t->base_struct)
+    t->extensibility = t->base_struct->extensibility;
+  else if (t->kind == DDS_XTypes_TK_ENUM || t->kind == DDS_XTypes_TK_BITMASK)
+    t->extensibility = (def == DDS_DYNAMIC_TYPE_EXT_APPENDABLE) ? DDS_DYNAMIC_TYPE_EXT_APPENDABLE : DDS_DYNAMIC_TYPE_EXT_FINAL;
+  else
+    t->extensibility = def;
   if (ext)
   {
     if (strcmp (ext, "final") == 0)
@@ -1030,7 +1039,7 @@ struct dyntypelib *dtl_new (dds_entity_t dp)
   struct dyntypelib *dtl = ddsrt_malloc (sizeof (*dtl));
   dtl->dp = dp;
   dtl->print_types = false;
-  dtl->default_extensibility = DDS_DYNAMIC_TYPE_EXT_APPENDABLE;
+  dtl->default_extensibility = DDS_DYNAMIC_TYPE_EXT_FINAL;
   dtl->typelib = ddsrt_hh_new (32, namehash, nameequal);
   dtl->typecache = type_cache_new ();
   ppc_init (&dtl->ppc);
@@ -1042,9 +1051,17 @@ void dtl_set_print_types (struct dyntypelib *dtl, bool print_types)
   dtl->print_types = print_types;
 }
 
-void dtl_set_default_extensibility (struct dyntypelib *dtl, enum dds_dynamic_type_extensibility default_extensibility)
+dds_return_t dtl_set_default_extensibility (struct dyntypelib *dtl, enum dds_dynamic_type_extensibility default_extensibility)
 {
-  dtl->default_extensibility = default_extensibility;
+  switch (default_extensibility)
+  {
+    case DDS_DYNAMIC_TYPE_EXT_FINAL:
+    case DDS_DYNAMIC_TYPE_EXT_APPENDABLE:
+    case DDS_DYNAMIC_TYPE_EXT_MUTABLE:
+      dtl->default_extensibility = default_extensibility;
+      return DDS_RETCODE_OK;
+  }
+  return DDS_RETCODE_BAD_PARAMETER;
 }
 
 static void free_type (struct dyntype *t)

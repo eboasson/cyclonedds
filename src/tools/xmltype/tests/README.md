@@ -36,7 +36,7 @@ xmltype_case(nested_key_appendable_omitted_to_bare
   NestedKey::Omitted/NestedKey::Bare omitted.xml)
 ```
 
-The helper adds `-x 1` and `-x 2` in separate tests with the suffixes
+The helper adds `-r 1` and `-r 2` in separate tests with the suffixes
 `_xcdr1` and `_xcdr2`. It also adds `-c 11001`, which forces type validation,
 permits widening, and ignores sequence and string bounds. Override these
 defaults with `XCDR 1` or `XCDR 2` to select one encoding, or with a setting
@@ -56,7 +56,14 @@ the oversized sample with `-d`, a fitting control sample as the final
 argument, and its expected reader value with `-e`.
 The [omission cases](omissions/CMakeLists.txt) exercise all three construction
 policies. The `xmltype_expect_failure` helper tests the tool's own failure
-messages by checking for exit status 1 and the expected diagnostic text.
+messages by checking for exit status 1 and the expected diagnostic text,
+and `xmltype_expect_usage_error` does the same for invalid options, which
+exit with status 2.
+
+Types without an `extensibility` attribute are final, as in `idlc`, unless
+`-x appendable` or `-x mutable` changes the default; the
+[default extensibility cases](default_extensibility/CMakeLists.txt) check
+this. Give a type its extensibility explicitly when a case depends on it.
 
 ## Nested keys and must-understand
 
@@ -86,11 +93,11 @@ the writer.
 From this directory, these commands check a delivered value and a rejection.
 
 ```sh
-xmltype -E XMLTYPE_EXTENSIBILITY=appendable -x 1 -c 11001 -e nested_key/defaulted.xml \
+xmltype -E XMLTYPE_EXTENSIBILITY=appendable -r 1 -c 11001 -e nested_key/defaulted.xml \
   nested_key/inner.xml nested_key/topic.xml \
   NestedKey::Omitted/NestedKey::Bare nested_key/omitted.xml
 
-xmltype -E XMLTYPE_EXTENSIBILITY=mutable -x 2 -c 11001 -q type-consistency \
+xmltype -E XMLTYPE_EXTENSIBILITY=mutable -r 2 -c 11001 -q type-consistency \
   nested_key/inner.xml nested_key/topic.xml \
   NestedKey::Explicit/NestedKey::Omitted
 ```
@@ -164,10 +171,10 @@ return value directly.
 Run the cases with
 `ctest --test-dir build -R '^xmltype_(check_)?omissions_' --output-on-failure`.
 The command below prints the TypeObjects and serialized bytes for one
-case. Run it from [omissions](omissions/). Use `-x 1` for XCDR1.
+case. Run it from [omissions](omissions/). Use `-r 1` for XCDR1.
 
 ```sh
-xmltype -x 2 -c 11001 -E POLICY=trim -M -CC -e exact.xml \
+xmltype -r 2 -c 11001 -E POLICY=trim -M -CC -e exact.xml \
   types.xml Omissions::Wide/Omissions::Narrow long_sequence.xml
 ```
 
@@ -363,7 +370,7 @@ From [inheritance](inheritance/), the following command
 also prints the TypeObjects, descriptor instructions, data and key bytes.
 
 ```sh
-xmltype -x 2 -c 11001 -E ZONE_ID=5 EPOCH_ID=32 -M -CC -e sample.xml \
+xmltype -r 2 -c 11001 -E ZONE_ID=5 EPOCH_ID=32 -M -CC -e sample.xml \
   types.xml Inheritance::Derived/Inheritance::Reordered sample.xml
 ```
 
@@ -421,10 +428,10 @@ matching the types registered in each domain.
 Run `ctest --test-dir build -R '^xmltype_(check_)?instance_identity_' -V`
 to see the handle observations. From [instance_identity](instance_identity/),
 the following command also prints the type descriptions, descriptors and
-serialized keys. Change `-x 2` to `-x 1` for XCDR1.
+serialized keys. Change `-r 2` to `-r 1` for XCDR1.
 
 ```sh
-xmltype -x 2 -c 11001 -M -CC -I -E ELEMENT=Empty empty.xml keyed.xml Identity::Keyed \
+xmltype -r 2 -c 11001 -M -CC -I -E ELEMENT=Empty empty.xml keyed.xml Identity::Keyed \
   A base.xml A update.xml B tenant.xml C one.xml D three.xml A base.xml
 ```
 
@@ -489,7 +496,7 @@ following from [recursive](recursive/).
 
 ```sh
 for x in 1 2; do
-  xmltype -x "$x" -c 11001 -M -CC -E COST_TYPE=uint32 \
+  xmltype -r "$x" -c 11001 -M -CC -E COST_TYPE=uint32 \
     E1=0x100000001 E2=0x200000002 E3=0x300000003 -e base.xml \
     v1.xml v2.xml RecursiveV2::Envelope/RecursiveV1::Envelope added.xml
 done

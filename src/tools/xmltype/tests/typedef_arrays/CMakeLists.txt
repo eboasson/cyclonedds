@@ -16,7 +16,7 @@
 # omit the encapsulation header. Each check looks for one line of a dump.
 function(typedef_arrays_dump name x type sample line)
   xmltype_expect_output(typedef_arrays_${name}_xcdr${x} "${line}"
-    -x ${x} -C types.xml TypedefArrays::${type} ${sample})
+    -r ${x} -C types.xml TypedefArrays::${type} ${sample})
 endfunction()
 
 # Values written and read back

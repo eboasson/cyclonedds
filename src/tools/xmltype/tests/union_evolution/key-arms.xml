@@ -1,7 +1,7 @@
 <dds>
   <types>
     <module name="KeyArms">
-      <enum name="Kind">
+      <enum name="Kind" extensibility="appendable">
         <enumerator name="COMMON" value="3"/>
         <enumerator name="FIRST" value="9"/>
         <enumerator name="SECOND" value="41"/>
@@ -36,7 +36,7 @@
           <member name="extra" id="13" type="nonBasic" nonBasicTypeName="${PEER_ARM:-Arm}"/>
         </case>
       </union>
-      <enum name="NarrowKind">
+      <enum name="NarrowKind" extensibility="appendable">
         <enumerator name="COMMON" value="3"/>
         <enumerator name="FIRST" value="9" defaultLiteral="true"/>
       </enum>

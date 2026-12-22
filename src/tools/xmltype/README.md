@@ -20,7 +20,7 @@ if your generator puts executables in a configuration-specific directory.
 cmake --build build --target xmltype
 export PATH="$PWD/build/bin:$PATH"
 cd src/tools/xmltype/tests/omissions
-xmltype -x 2 -c 11001 -E POLICY=trim -f xml \
+xmltype -r 2 -c 11001 -E POLICY=trim -f xml \
   types.xml Omissions::Wide/Omissions::Narrow long_string.xml
 ```
 
@@ -31,11 +31,11 @@ received `<sample>` after the TypeObjects and the echoed input. Its text is
 
 To turn that observation into a regression check, give `-e` the
 [expected reader sample](tests/omissions/exact.xml). The following command
-checks every field and exits zero on success. Use `-x 1` to repeat it with
+checks every field and exits zero on success. Use `-r 1` to repeat it with
 XCDR1.
 
 ```sh
-xmltype -x 2 -c 11001 -E POLICY=trim -e exact.xml \
+xmltype -r 2 -c 11001 -E POLICY=trim -e exact.xml \
   types.xml Omissions::Wide/Omissions::Narrow long_string.xml
 ```
 
@@ -107,7 +107,7 @@ were able to exchange data after the oversized write. The check observes
 delivery and does not identify which internal function discarded the sample.
 
 ```sh
-xmltype -x 2 -c 11001 -E POLICY=discard -d long_string.xml -e fitting.xml \
+xmltype -r 2 -c 11001 -E POLICY=discard -d long_string.xml -e fitting.xml \
   types.xml Omissions::Wide/Omissions::Narrow fitting.xml
 ```
 
@@ -116,7 +116,7 @@ In that directory, the same pair can also test incompatibility. Here
 narrow reader must report incompatible type consistency before any write.
 
 ```sh
-xmltype -x 2 -c 00001 -E POLICY=trim -q type-consistency \
+xmltype -r 2 -c 00001 -E POLICY=trim -q type-consistency \
   types.xml Omissions::Wide/Omissions::Narrow
 ```
 
@@ -127,7 +127,7 @@ update the non-key fields of `A`, change the sequence key to select `B`,
 then revisit `A`. Add `-C` to see the key bytes for each write.
 
 ```sh
-xmltype -x 2 -c 11001 -I -E ELEMENT=Cell cell.xml keyed.xml Identity::Keyed \
+xmltype -r 2 -c 11001 -I -E ELEMENT=Cell cell.xml keyed.xml Identity::Keyed \
   A base.xml A update.xml B one.xml A base.xml
 ```
 
@@ -145,13 +145,14 @@ and received values. Use the exit status in scripts.
 | `0` | The check passed, or diagnostic processing completed. A diagnostic run makes no assertion about matching or delivery. |
 | `1` | An error or failed expectation. See the diagnostic on stderr. |
 | `2` | Invalid command syntax or option usage. |
-| `77` | During a check with `-x 1` or `-x 2`, a local topic could not be created and its descriptor excludes the requested representation. No matching result is available. |
+| `77` | During a check with `-r 1` or `-r 2`, a local topic could not be created and its descriptor excludes the requested representation. No matching result is available. |
 
 ### Representation and endpoint settings
 
 | Option | Effect |
 |---|---|
-| `-x N` | Select XCDR1 (`1`) or XCDR2 (`2`). Omitting the option or giving `0` leaves the choice to Cyclone. |
+| `-r N` | Select XCDR1 (`1`) or XCDR2 (`2`). Omitting the option or giving `0` leaves the choice to Cyclone. |
+| `-x EXT` | Set the extensibility of types in the libraries that do not set one, as `idlc -x` does: `final` (the default), `appendable` or `mutable`. It applies to structs without a base and to unions; a derived struct has its base's extensibility, and enums and bitmasks are appendable with `appendable` and final otherwise. XTypes 1.3 (7.3.1.2.1.8) and other vendors' XML make such types appendable, so use `-x appendable` to read their libraries as they do. |
 | `-L` | Build the topic descriptors with `DDS_TOPIC_DESCRIPTOR_LEGACY_FLAT_TYPEDEF_ARRAYS`, which flattens an array of typedef'd arrays into one array as Cyclone DDS 11.1 and earlier do. In XCDR2 the flattened array has at most one DHEADER, rather than one for the outer array and one for each inner array whose elements are not primitive. XCDR1 does not change. |
 | `-c BITS` | Set the five type-consistency flags described below. The policy kind is `ALLOW_TYPE_COERCION`. |
 | `-i ID` | Select the DDS domain. The default is `DDS_DOMAIN_DEFAULT`. |
@@ -192,7 +193,7 @@ the descriptors and the separate data and key dumps. The data includes
 both fields, and the key contains only `station`.
 
 ```sh
-xmltype -x 2 -c 11001 -CC -e reading.xml sensor.xml Sensor::Reading reading.xml
+xmltype -r 2 -c 11001 -CC -e reading.xml sensor.xml Sensor::Reading reading.xml
 ```
 
 In sample XML, struct fields use their member names. Nest elements for a

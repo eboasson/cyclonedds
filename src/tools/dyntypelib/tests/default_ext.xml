@@ -1,0 +1,28 @@
+<dds>
+  <types>
+    <module name="${MODULE:?set MODULE}">
+      <struct name="S">
+        <member name="a" type="int32"/>
+      </struct>
+      <struct name="Base" extensibility="mutable">
+        <member name="b" id="1" type="int32"/>
+      </struct>
+      <struct name="Derived" baseType="Base">
+        <member name="c" id="2" type="int32"/>
+      </struct>
+      <struct name="DerivedS" baseType="S">
+        <member name="c" type="int32"/>
+      </struct>
+      <union name="U">
+        <discriminator type="int32"/>
+        <case><caseDiscriminator value="1"/><member name="a" type="int32"/></case>
+      </union>
+      <enum name="E">
+        <enumerator name="E0" value="0"/>
+      </enum>
+      <bitmask name="B">
+        <flag name="B0" position="0"/>
+      </bitmask>
+    </module>
+  </types>
+</dds>

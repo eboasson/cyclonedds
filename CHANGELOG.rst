@@ -660,6 +660,16 @@ Limitations on backwards compatibility:
   ``DDS_RETCODE_BAD_PARAMETER``; it used to fail only when registering the
   type. A primitive type given as a type rather than with
   ``DDS_DYNAMIC_TYPE_SPEC_PRIM`` is now accepted as a discriminator.
+* XML type libraries now make a struct without a base or a union without
+  an ``extensibility`` attribute final, as ``idlc`` does, rather than
+  appendable, and an enum or bitmask appendable only if the default is
+  appendable. This changes the type identifiers of such types.
+  ``dtl_set_default_extensibility`` now returns ``dds_return_t``, refuses
+  invalid values and applies to libraries added after the call. In
+  ``xmltype``, ``-x final|appendable|mutable`` sets that default, as for
+  ``idlc``, and the XCDR version option is now ``-r 0|1|2``; use
+  ``-x appendable`` for XML of other vendors, which follow the XTypes
+  default.
 
 Noteworthy bug fixes:
 

@@ -1,0 +1,18 @@
+<!--
+  Types without an extensibility, which xmltype -x sets: final by default,
+  as in idlc. An enum is appendable only with -x appendable.
+-->
+<dds>
+  <types>
+    <module name="DefaultExt">
+      <enum name="E">
+        <enumerator name="E0" value="0"/>
+        <enumerator name="E1" value="1"/>
+      </enum>
+      <struct name="S">
+        <member name="e" type="nonBasic" nonBasicTypeName="E"/>
+        <member name="a" type="int32"/>
+      </struct>
+    </module>
+  </types>
+</dds>

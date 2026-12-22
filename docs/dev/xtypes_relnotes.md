@@ -13,9 +13,12 @@ rules. [DDS-XTypes 1.3, §7.3.1.2.1.8](https://www.omg.org/spec/DDS-XTypes/1.3/P
 | Derived struct | Its base's extensibility, regardless of `-x`. |
 | Enum or bitmask | `appendable` with `-x appendable`, otherwise `final`. |
 
-The XML type library importer defaults to `appendable`. As a result, the
-same struct without a base or extensibility annotation gets different
-TypeIdentifiers in IDL and XML with the default settings.
+The XML type library importer (dyntypelib, and so `xmltype`) follows the
+same rules, with `final` as the default unless changed with
+`dtl_set_default_extensibility` or `xmltype -x`, so that a type without an
+extensibility gets the same TypeIdentifier from IDL and from XML. Other
+vendors' XML follows the XTypes default of `appendable`: read their
+libraries with `xmltype -x appendable`.
 
 ## Type definitions and language bindings
 

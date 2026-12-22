@@ -86,7 +86,12 @@ dds_return_t dtl_set_error (struct dyntypelib_error *err, const struct elem *ele
 
 struct dyntypelib *dtl_new (dds_entity_t dp);
 void dtl_set_print_types (struct dyntypelib *dtl, bool print_types);
-void dtl_set_default_extensibility (struct dyntypelib *dtl, enum dds_dynamic_type_extensibility default_extensibility);
+/* Sets the extensibility of the types in libraries added after the call that
+   do not set one: of structs without a base and of unions. Enums and
+   bitmasks are appendable if it is appendable and final otherwise, as in
+   idlc. The default is final. Returns DDS_RETCODE_BAD_PARAMETER for an
+   invalid value, which leaves the default unchanged. */
+dds_return_t dtl_set_default_extensibility (struct dyntypelib *dtl, enum dds_dynamic_type_extensibility default_extensibility);
 dds_return_t dtl_add_xml_type_library (struct dyntypelib *dtl, const char *xml_type_lib, struct dyntypelib_error *err);
 /* As above, optionally expanding environment variables in this file. */
 dds_return_t dtl_add_xml_type_library_with_options (struct dyntypelib *dtl, const char *xml_type_lib, bool expand_env, struct dyntypelib_error *err);

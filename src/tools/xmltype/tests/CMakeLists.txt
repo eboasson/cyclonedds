@@ -58,7 +58,7 @@ function(xmltype_case name)
   endif()
   foreach(x IN LISTS CASE_XCDR)
     set(test "xmltype_${name}_xcdr${x}")
-    add_test(NAME ${test} COMMAND xmltype -x ${x} -c ${CASE_TCE} ${CASE_UNPARSED_ARGUMENTS})
+    add_test(NAME ${test} COMMAND xmltype -r ${x} -c ${CASE_TCE} ${CASE_UNPARSED_ARGUMENTS})
     xmltype_test_properties(${test} "${config}")
   endforeach()
 endfunction()
@@ -69,9 +69,18 @@ set(xmltype_failure_script "${CMAKE_CURRENT_SOURCE_DIR}/expect_failure.cmake")
 # exercise the command's diagnostics, so one representation suffices.
 function(xmltype_expect_failure name diagnostic)
   set(test "xmltype_check_${name}")
-  set(command ${CMAKE_CROSSCOMPILING_EMULATOR} "$<TARGET_FILE:xmltype>" -x 2 -c 11001 ${ARGN})
+  set(command ${CMAKE_CROSSCOMPILING_EMULATOR} "$<TARGET_FILE:xmltype>" -r 2 -c 11001 ${ARGN})
   add_test(NAME ${test} COMMAND "${CMAKE_COMMAND}"
     "-Dcommand=${command}" "-Ddiagnostic=${diagnostic}" -P "${xmltype_failure_script}")
+  xmltype_test_properties(${test})
+endfunction()
+
+# Check that invalid usage fails with exit status 2 and the diagnostic.
+function(xmltype_expect_usage_error name diagnostic)
+  set(test "xmltype_usage_${name}")
+  set(command ${CMAKE_CROSSCOMPILING_EMULATOR} "$<TARGET_FILE:xmltype>" -r 2 -c 11001 ${ARGN})
+  add_test(NAME ${test} COMMAND "${CMAKE_COMMAND}"
+    "-Dcommand=${command}" "-Ddiagnostic=${diagnostic}" -Dstatus=2 -P "${xmltype_failure_script}")
   xmltype_test_properties(${test})
 endfunction()
 
@@ -81,7 +90,7 @@ set(xmltype_output_script "${CMAKE_CURRENT_SOURCE_DIR}/expect_output.cmake")
 # text, for example in the type descriptions that it prints without -e.
 function(xmltype_expect_output name expected)
   set(test "xmltype_output_${name}")
-  set(command ${CMAKE_CROSSCOMPILING_EMULATOR} "$<TARGET_FILE:xmltype>" -x 2 -c 11001 ${ARGN})
+  set(command ${CMAKE_CROSSCOMPILING_EMULATOR} "$<TARGET_FILE:xmltype>" -r 2 -c 11001 ${ARGN})
   add_test(NAME ${test} COMMAND "${CMAKE_COMMAND}"
     "-Dcommand=${command}" "-Dexpected=${expected}" -P "${xmltype_output_script}")
   xmltype_test_properties(${test})
@@ -93,7 +102,7 @@ set(xmltype_unavailable_script "${CMAKE_CURRENT_SOURCE_DIR}/expect_unavailable.c
 # use with exit status 77, which ctest otherwise treats as a skipped test.
 function(xmltype_expect_unavailable name xcdrv)
   set(test "xmltype_unavailable_${name}_xcdr${xcdrv}")
-  set(command ${CMAKE_CROSSCOMPILING_EMULATOR} "$<TARGET_FILE:xmltype>" -x ${xcdrv} -c 11001 ${ARGN})
+  set(command ${CMAKE_CROSSCOMPILING_EMULATOR} "$<TARGET_FILE:xmltype>" -r ${xcdrv} -c 11001 ${ARGN})
   add_test(NAME ${test} COMMAND "${CMAKE_COMMAND}"
     "-Dcommand=${command}" "-Ddiagnostic=XCDR${xcdrv} unavailable for" -P "${xmltype_unavailable_script}")
   xmltype_test_properties(${test})
@@ -118,3 +127,4 @@ add_subdirectory(union_labels)
 add_subdirectory(member_names)
 add_subdirectory(minimal_equivalence)
 add_subdirectory(typedef_arrays)
+add_subdirectory(default_extensibility)

@@ -399,16 +399,18 @@ OPTIONS:\n\
 -q POLICY      require both endpoints to report this incompatible QoS policy\n\
                (positive numeric ID or type-consistency)\n\
 -f FORMAT      print samples as json or xml\n\
--x 0|1|2       force default (0) or XCDR version N\n\
 -i ID          use domain ID\n\
 -I             check instance identity across writes (same label = same instance)\n\
 -L             flatten arrays of typedef'd arrays into one array, as Cyclone DDS 11.1\n\
                and earlier do, changing the XCDR2 representation\n\
 -M             also print minimal type object\n\
 -P P           use partition instead of default\n\
+-r 0|1|2       force default (0) or XCDR version N\n\
 -R             use binary data without input validation\n\
 -s SEC         sleep SEC seconds after creating the reader/writer\n\
 -T NAME        use topic NAME\n\
+-x EXT         default extensibility of types without one, as for idlc:\n\
+               final (the default), appendable or mutable\n\
 ",
            argv0, argv0, argv0, argv0);
   exit (2);
@@ -429,6 +431,7 @@ int main (int argc, char **argv)
   uint32_t expected_policy = 0;
   uint32_t entity_sleep_seconds = 0;
   int xcdrv = 0;
+  enum dds_dynamic_type_extensibility default_extensibility = DDS_DYNAMIC_TYPE_EXT_FINAL;
   dds_domainid_t domainid = DDS_DOMAIN_DEFAULT;
   bool print_min_typeobj = false;
   uint32_t print_cdr_level = 0;
@@ -438,7 +441,7 @@ int main (int argc, char **argv)
     /* Stop getopt at operands even on systems that normally reorder argv.
        An assignment can be followed by more options. A consumed -- ends both. */
     const int before = optind;
-    const int opt = getopt (argc, argv, "+c:CEd:e:f:i:ILMP:q:Rs:T:x:");
+    const int opt = getopt (argc, argv, "+c:CEd:e:f:i:ILMP:q:r:Rs:T:x:");
     if (opt == EOF)
     {
       if (vars && optind == before && optind < argc && is_assignment (argv[optind]))
@@ -515,12 +518,24 @@ int main (int argc, char **argv)
       case 'T':
         topicname = optarg;
         break;
-      case 'x':
+      case 'r':
         if (optarg[0] < '0' || optarg[0] > '2' || optarg[1] != '\0') {
           fprintf (stderr, "%s: %s is not a valid setting for XCDR version\n", argv[0], optarg);
           exit (2);
         }
         xcdrv = optarg[0] - '0';
+        break;
+      case 'x':
+        if (strcmp (optarg, "final") == 0)
+          default_extensibility = DDS_DYNAMIC_TYPE_EXT_FINAL;
+        else if (strcmp (optarg, "appendable") == 0)
+          default_extensibility = DDS_DYNAMIC_TYPE_EXT_APPENDABLE;
+        else if (strcmp (optarg, "mutable") == 0)
+          default_extensibility = DDS_DYNAMIC_TYPE_EXT_MUTABLE;
+        else {
+          fprintf (stderr, "%s: %s is not a valid extensibility\n", argv[0], optarg);
+          exit (2);
+        }
         break;
       default:
         usage (argv[0]);
@@ -561,6 +576,8 @@ int main (int argc, char **argv)
     exitfmt ("%s: create_participant failed: %s\n", argv[0], dds_strretcode (dp));
 
   struct dyntypelib *dtl = dtl_new (dp);
+  if ((rc = dtl_set_default_extensibility (dtl, default_extensibility)) != DDS_RETCODE_OK)
+    exitfmt ("%s: dtl_set_default_extensibility: %s\n", argv[0], dds_strretcode (rc));
   struct dyntypelib_error err;
 
   /* A checked pair should see only its own endpoints, even when other
