@@ -172,38 +172,27 @@ struct typebuilder_union
 
 /* The value in the JEQ instruction for case label LABEL. The deserializer
    reads the discriminator as an unsigned value of its own size and
-   compares it with the 32-bit value of the instruction extended with
-   zeros. A negative label of a signed 64-bit discriminator would need
-   sign extension, so it cannot be represented; the C backend of idlc
-   refuses such labels too. */
-static dds_return_t union_case_label_to_disc_value (const struct typebuilder_type *disc_type, int32_t label, uint32_t *disc_value)
+   compares it with the 32-bit value of the instruction, extended with
+   zeros, or for a signed 64-bit discriminator with its sign, as the label
+   in a type object is an int32. */
+static uint32_t union_case_label_to_disc_value (const struct typebuilder_type *disc_type, int32_t label)
 {
   switch (disc_type->type_code)
   {
     case DDS_OP_VAL_1BY:
-      *disc_value = (uint8_t) label;
-      break;
+      return (uint8_t) label;
     case DDS_OP_VAL_2BY:
-      *disc_value = (uint16_t) label;
-      break;
+      return (uint16_t) label;
     case DDS_OP_VAL_ENU:
       if (disc_type->args.enum_args.bit_bound <= 8)
-        *disc_value = (uint8_t) label;
+        return (uint8_t) label;
       else if (disc_type->args.enum_args.bit_bound <= 16)
-        *disc_value = (uint16_t) label;
+        return (uint16_t) label;
       else
-        *disc_value = (uint32_t) label;
-      break;
-    case DDS_OP_VAL_8BY:
-      if (label < 0 && disc_type->args.prim_args.is_signed)
-        return DDS_RETCODE_UNSUPPORTED;
-      *disc_value = (uint32_t) label;
-      break;
+        return (uint32_t) label;
     default:
-      *disc_value = (uint32_t) label;
-      break;
+      return (uint32_t) label;
   }
-  return DDS_RETCODE_OK;
 }
 
 static uint32_t type_code_to_op_type (enum dds_stream_typecode type_code)
@@ -1282,10 +1271,7 @@ static dds_return_t typebuilder_add_union (struct typebuilder_data *tbd, struct 
       label->is_external = (member->flags & DDS_XTypes_IS_EXTERNAL) != 0;
       label->is_default = l == member->label_seq._length;
       label->is_last_label = l == n_labels - 1;
-      if (label->is_default)
-        label->disc_value = 0;
-      else if ((ret = union_case_label_to_disc_value (&tb_aggrtype->detail._union.disc_type, member->label_seq._buffer[l], &label->disc_value)) != DDS_RETCODE_OK)
-        goto err;
+      label->disc_value = label->is_default ? 0 : union_case_label_to_disc_value (&tb_aggrtype->detail._union.disc_type, member->label_seq._buffer[l]);
       if ((ret = typebuilder_add_type (tbd, &label->type, member->type, label->is_external, false, typebuilder_tc_for (member->flags, member->type, DDSI_XT_TC_MEMBER))) != DDS_RETCODE_OK)
         goto err;
       const struct typebuilder_layout member_layout = { label->type.size, label->type.align };

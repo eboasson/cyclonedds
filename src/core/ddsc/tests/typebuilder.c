@@ -196,7 +196,8 @@ CU_TheoryDataPoints (ddsc_typebuilder, topic_desc) = {
                  &TypeBuilderEmptyStructs_keys_desc, &TypeBuilderEmptyStructs_key_empty_desc,
                  &TypeBuilderEmptyStructs_empty_topic_desc, &TypeBuilderEmptyStructs_empty_topic_app_desc,
                  &TypeBuilderEmptyStructs_empty_topic_mut_desc, &TypeBuilderEmptyStructs_empty_members_desc,
-                 &TypeBuilderEmptyStructs_empty_derived_desc ),
+                 &TypeBuilderEmptyStructs_empty_derived_desc,
+                 &TypeBuilderUnionDiscriminators_s_desc, &TypeBuilderUnionDiscriminators_k_desc ),
 };
 #undef D
 
@@ -1955,6 +1956,65 @@ CU_Test (ddsc_typebuilder, recursive_key, .init = typebuilder_init, .fini = type
   }
 }
 
+/* The labels of a signed 64-bit discriminator are negative as int64
+   values, so that a case is selected only by the value of the label, and
+   not by the value of its 32 bits extended with zeros */
+CU_Test (ddsc_typebuilder, union_int64_negative_label)
+{
+  static const struct { int64_t d; char member; } tests[] = {
+    { INT32_MIN, 'a' }, { -7, 'b' }, { INT32_MAX, 'c' },
+    { -8, 'd' }, { UINT32_C (0xfffffff9), 'd' }, { INT64_C (-0x80000000) - 1, 'd' }
+  };
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  struct dds_cdrstream_desc desc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, &TypeBuilderUnionDiscriminators_k_desc), DDS_RETCODE_OK);
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    for (int v = 0; v < 2; v++)
+    {
+      const enum dds_cdr_enc_version xv = v ? DDSI_RTPS_CDR_ENC_VERSION_2 : DDSI_RTPS_CDR_ENC_VERSION_1;
+      tprintf ("disc %"PRId64" XCDR%d\n", tests[i].d, v + 1);
+      TypeBuilderUnionDiscriminators_k s;
+      memset (&s, 0, sizeof (s));
+      s.a._d = tests[i].d;
+      switch (tests[i].member)
+      {
+        case 'a': s.a._u.a = 0x12345678; break;
+        case 'b': s.a._u.b = 0x1234; break;
+        case 'c': s.a._u.c = 0x12; break;
+        default: s.a._u.d = 0x12; break;
+      }
+      s.b._d = -7;
+      s.b._u.a = 0x0abcdef0;
+      s.x = 42;
+      dds_ostream_t os;
+      dds_ostream_init (&os, a, 0, xv);
+      CU_ASSERT_FATAL (dds_stream_write_sample (&os, a, &s, &desc));
+      uint32_t actsize;
+      CU_ASSERT_EQ_FATAL (dds_stream_normalize (os.m_buffer, os.m_index, false, xv, &desc, false, &actsize), DDS_STREAM_NORMALIZE_SUCCESS);
+      dds_istream_t is;
+      dds_istream_init_well_formed (&is, actsize, os.m_buffer, xv);
+      TypeBuilderUnionDiscriminators_k r;
+      memset (&r, 0, sizeof (r));
+      dds_stream_read_sample (&is, &r, a, &desc);
+      CU_ASSERT_EQ (r.a._d, s.a._d);
+      switch (tests[i].member)
+      {
+        case 'a': CU_ASSERT_EQ (r.a._u.a, s.a._u.a); break;
+        case 'b': CU_ASSERT_EQ (r.a._u.b, s.a._u.b); break;
+        case 'c': CU_ASSERT_EQ (r.a._u.c, s.a._u.c); break;
+        default: CU_ASSERT_EQ (r.a._u.d, s.a._u.d); break;
+      }
+      CU_ASSERT_EQ (r.b._d, -7);
+      CU_ASSERT_EQ (r.b._u.a, s.b._u.a);
+      CU_ASSERT_EQ (r.x, 42);
+      dds_stream_free_sample (&r, a, desc.ops.ops);
+      dds_ostream_fini (&os, a);
+    }
+  }
+  dds_cdrstream_desc_fini (&desc, a);
+}
+
 CU_Test (ddsc_typebuilder, wchar_discriminator, .init = typebuilder_init, .fini = typebuilder_fini)
 {
   /* A wide character discriminator is a wchar_t, with the labels the code
@@ -2362,13 +2422,11 @@ CU_Test(ddsc_typebuilder, union_default_case_last, .init = typebuilder_init, .fi
   dds_dynamic_type_unref (&dtype);
 }
 
-/* A JEQ instruction holds a 32-bit label that the deserializer extends
-   with zeros to compare it with the discriminator. A negative label of an
-   int64 discriminator would need sign extension instead, so the type
-   builder refuses it rather than build a union that never selects the
-   case. Non-negative labels of 64-bit discriminators are fine, and so are
-   the labels of a uint32 discriminator, which are the bit pattern of the
-   value. */
+/* A JEQ instruction holds a 32-bit label, which the deserializer extends
+   with zeros to compare it with the discriminator, or with the sign for a
+   signed 64-bit one. So a negative label of an int64 discriminator is the
+   label as an int32, as is any label of a 32-bit discriminator, and the
+   labels of a uint32 discriminator are the bit pattern of the value. */
 CU_Test(ddsc_typebuilder, union_label_jeq_value, .init = typebuilder_init, .fini = typebuilder_fini)
 {
   static const struct {
@@ -2377,8 +2435,8 @@ CU_Test(ddsc_typebuilder, union_label_jeq_value, .init = typebuilder_init, .fini
     dds_return_t ret;
   } tests[] = {
     { DDS_DYNAMIC_INT64, 1, DDS_RETCODE_OK },
-    { DDS_DYNAMIC_INT64, -1, DDS_RETCODE_UNSUPPORTED },
-    { DDS_DYNAMIC_INT64, INT32_MIN, DDS_RETCODE_UNSUPPORTED },
+    { DDS_DYNAMIC_INT64, -1, DDS_RETCODE_OK },
+    { DDS_DYNAMIC_INT64, INT32_MIN, DDS_RETCODE_OK },
     { DDS_DYNAMIC_UINT64, 1, DDS_RETCODE_OK },
     { DDS_DYNAMIC_UINT32, INT32_MIN, DDS_RETCODE_OK },
     { DDS_DYNAMIC_UINT32, -1, DDS_RETCODE_OK }

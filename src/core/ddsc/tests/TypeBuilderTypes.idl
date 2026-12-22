@@ -1568,3 +1568,36 @@ module TypeBuilderEmptyStructs {
   @topic @final struct empty_members { e a; e_arr b; wa c; };
   @topic @final struct empty_derived : e { };
 };
+
+// Every kind of discriminator, with labels at the limits of its range and,
+// for a signed 64-bit discriminator, negative labels, which the
+// deserializer extends with their sign. A type object holds the labels as
+// int32, so those of 64-bit discriminators fit in one.
+module TypeBuilderUnionDiscriminators {
+  enum e { E1, E2, E3 };
+  @bit_bound(16) bitmask b { B0, B1, B2 };
+  typedef long long i64;
+  typedef i64 i64b;
+  typedef wchar wc;
+  @final union ubool switch (boolean) { case TRUE: long a; case FALSE: short b; };
+  @final union uoctet switch (octet) { case 0: long a; case 255: short b; };
+  @final union uchar switch (char) { case 'a': long a; case 'z': short b; };
+  @final union uwchar switch (wchar) { case L'a': long a; case L'z': short b; };
+  @final union ui8 switch (int8) { case -128: long a; case -7: short b; case 127: char c; };
+  @final union uu8 switch (uint8) { case 0: long a; case 255: short b; };
+  @final union ui16 switch (short) { case -32768: long a; case 32767: short b; };
+  @final union uu16 switch (unsigned short) { case 0: long a; case 65535: short b; };
+  @final union ui32 switch (long) { case -2147483647-1: long a; case 2147483647: short b; };
+  @final union uu32 switch (unsigned long) { case 0x80000000: long a; case 0xffffffff: short b; };
+  @final union ui64 switch (long long) { case -2147483647-1: long a; case -7: short b; case 2147483647: char c; default: octet d; };
+  @final union uu64 switch (unsigned long long) { case 0: long a; case 2147483647: short b; };
+  @final union ue switch (e) { case E1: long a; case E3: short b; };
+  @final union ub switch (b) { case B0: long a; case B2: short b; };
+  @final union utd switch (i64b) { case -7: long a; case 7: short b; };
+  @final union utdw switch (wc) { case L'a': long a; case L'z': short b; };
+  @topic @final struct s {
+    ubool a; uoctet b; uchar c; uwchar d; ui8 f; uu8 g; ui16 h; uu16 i; ui32 j; uu32 k;
+    ui64 l; uu64 m; ue n; ub o; utd p; utdw q;
+  };
+  @topic @final struct k { @key ui64 a; @key utd b; long x; };
+};

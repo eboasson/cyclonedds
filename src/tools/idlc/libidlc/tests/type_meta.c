@@ -66,13 +66,20 @@ CU_Test(idlc_type_meta, union_max_label_value)
     { true, "uint32", UINT32_MAX,              IDL_RETCODE_OK,            IDL_RETCODE_OK, -1 },
     { true, "uint64", INT32_MAX,               IDL_RETCODE_OK,            IDL_RETCODE_OK, INT32_MAX },
     { true, "uint64", (int64_t) INT32_MAX + 1, IDL_RETCODE_OK,            IDL_RETCODE_OUT_OF_RANGE, 0 },
-    { true, "int64",  INT32_MIN,               IDL_RETCODE_OUT_OF_RANGE,  0, 0 },
+    /* the deserializer extends the label of a signed 64-bit discriminator
+       with its sign, so a negative one works, but one above INT32_MAX does
+       not fit in its 32 bits */
+    { true, "int64",  INT32_MIN,               IDL_RETCODE_OK,            IDL_RETCODE_OK, INT32_MIN },
+    { true, "int64",  -7,                      IDL_RETCODE_OK,            IDL_RETCODE_OK, -7 },
+    { true, "int64",  INT32_MAX,               IDL_RETCODE_OK,            IDL_RETCODE_OK, INT32_MAX },
+    { true, "int64",  (int64_t) INT32_MAX + 1, IDL_RETCODE_OUT_OF_RANGE,  0, 0 },
     { true, "int64",  (int64_t) INT64_MAX,     IDL_RETCODE_OUT_OF_RANGE,  IDL_RETCODE_OUT_OF_RANGE, 0 },
     { true, "int64",  (int64_t) INT64_MIN,     IDL_RETCODE_OUT_OF_RANGE,  IDL_RETCODE_OUT_OF_RANGE, 0 },
     /* the labels of a wchar discriminator are wide characters */
     { true, "wchar",  1,                       IDL_RETCODE_ILLEGAL_EXPRESSION, 0, 0 },
 
     { false, "uint32", (int64_t) INT32_MAX + 1, IDL_RETCODE_OK,           IDL_RETCODE_OK, 0 },
+    { false, "int64",  (int64_t) INT32_MAX + 1, IDL_RETCODE_OUT_OF_RANGE, IDL_RETCODE_OK, 0 },
     { false, "int64",  (int64_t) INT64_MAX,     IDL_RETCODE_OUT_OF_RANGE, IDL_RETCODE_OK, 0 },
     { false, "int64",  (int64_t) INT64_MIN,     IDL_RETCODE_OUT_OF_RANGE, IDL_RETCODE_OK, 0 }
   };

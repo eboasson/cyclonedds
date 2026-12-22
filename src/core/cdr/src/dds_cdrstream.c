@@ -2818,9 +2818,12 @@ static const uint32_t *find_union_case (const uint32_t *union_ops, uint64_t disc
     }
   }
 #endif
+  /* A label is 32 bits, a signed 64-bit discriminator needs it sign-extended */
+  const bool sign_extend = DDS_OP_SUBTYPE (*union_ops) == DDS_SOP_VAL_8BY && (*union_ops & DDS_OP_FLAG_SGN);
   for (ci = 0; ci < numcases - (has_default ? 1 : 0); ci++)
   {
-    if (jeq_op[1] == disc)
+    const uint64_t label = sign_extend ? (uint64_t) (int64_t) (int32_t) jeq_op[1] : jeq_op[1];
+    if (label == disc)
       return jeq_op;
     jeq_op += (DDS_OP (jeq_op[0]) == DDS_OP_JEQ) ? 3 : 4;
   }

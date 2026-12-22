@@ -680,16 +680,16 @@ stash_case_label32(
         cnt = idl_asprintf(strp, "%" PRIu32, literal->value.uint32);
         break;
       case IDL_LLONG:
-      case IDL_INT64: {
-        uint64_t u64 = (uint64_t) literal->value.int64;
-        if (u64 <= UINT32_MAX)
-          cnt = idl_asprintf(strp, "%" PRIu64, u64);
+      case IDL_INT64:
+        /* The deserializer extends the label of a signed 64-bit
+           discriminator with its sign, as a type object holds an int32 */
+        if (literal->value.int64 >= INT32_MIN && literal->value.int64 <= INT32_MAX)
+          cnt = idl_asprintf(strp, "%" PRIu32, (uint32_t) (int32_t) literal->value.int64);
         else {
-          idl_error (pstate, const_expr, "64-bit union case labels are not yet supported in this backend");
+          idl_error (pstate, const_expr, "Case label value of a signed 64-bit discriminator must be in range INT32_MIN..INT32_MAX (inclusive) in this backend");
           return IDL_RETCODE_OUT_OF_RANGE;
         }
         break;
-      }
       case IDL_ULLONG:
       case IDL_UINT64:
         if (literal->value.uint64 <= UINT32_MAX)

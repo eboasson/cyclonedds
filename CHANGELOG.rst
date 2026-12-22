@@ -317,12 +317,6 @@ Limitations on backwards compatibility:
   the range of the discriminator, also through typedefs, where it used to
   load 0x80000000 or 4294967295 for an ``int32`` discriminator as the
   labels -2147483648 and -1.
-* Creating a topic, or a topic descriptor, for a union type with an
-  ``int64`` discriminator and a negative case label, from discovery, an XML
-  type library or the Dynamic Type API, now fails with ``UNSUPPORTED``. The
-  serializer cannot represent such a label: a reader never selected the case
-  and read its data as the default case, if there was one. The C backend of
-  ``idlc`` already refused these labels.
 * A reader with ``prevent_type_widening`` no longer matches a writer whose
   type has an ``@optional`` member that the reader's type has as a
   non-optional member. The writer may leave the member out, and the reader
@@ -652,6 +646,15 @@ Limitations on backwards compatibility:
   strings, such as implementations based on ``std::string``, lose the whole
   sample at a Cyclone C or Python reader, with a warning in the log. Type
   objects and type mappings with such a string are refused too.
+* Unions with a signed 64-bit discriminator can now have negative case
+  labels: the label is an int32 in a type object, and the serializer now
+  extends it with its sign. For such a type from discovery, an XML type
+  library or the Dynamic Type API, a reader never selected the case and
+  read its data as the default case, if there was one, and the C backend of
+  ``idlc`` refused these labels. ``idlc`` now refuses labels from 2^31 to
+  2^32-1 for such a discriminator also with ``-t``, as it already did with
+  type information: in C topic descriptors that older versions generated
+  with ``-t``, such a label now selects a negative value.
 
 Noteworthy bug fixes:
 
