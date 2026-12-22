@@ -898,6 +898,8 @@ static dds_return_t make_bitmask (const struct make_context *ctxt, struct dyntyp
 
   for (const struct elem *m = elem->children; m; m = m->next)
   {
+    if (strcmp (m->name, "bitfield") == 0 && strcmp (elem->name, "bitset") == 0)
+      return dtl_set_error (err, m, "bitsets are not supported\n");
     if (strcmp (m->name, "flag") != 0)
       return dtl_set_error (err, m, "expected \"flag\", got \"%s\"\n", m->name);
 
@@ -936,8 +938,11 @@ static dds_return_t collect_types (struct make_context *ctxt, const struct elem 
     return declare_type (ctxt, elem, ns, DDS_XTypes_TK_ENUM, err);
   else if (strcmp (elem->name, "bitmask") == 0 || strcmp (elem->name, "bitset") == 0)
   {
-    /* RTI Connext's XML writes a bitmask as "bitset". The XTypes XML schema
-       has no "bitset" element, so accepting it as a bitmask is unambiguous. */
+    /* RTI Connext's XML type schema accepts "bitset" as another name for
+       "bitmask", an RTI extension with the same flag children. The XTypes
+       XML type representation has no "bitset" element, and only flag
+       children are accepted, so this cannot be mistaken for an IDL bitset
+       with bitfields. */
     return declare_type (ctxt, elem, ns, DDS_XTypes_TK_BITMASK, err);
   }
   else

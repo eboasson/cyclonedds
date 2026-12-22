@@ -502,9 +502,12 @@ The [enumeration and bitmask cases](enum_bitmask/CMakeLists.txt) include a
 the bitmask were preserved in both XCDR1 and XCDR2.
 
 The [bitset cases](enum_bitmask/bitset.xml) declare the same bitmask once
-as `bitmask` and once as `bitset`, the element RTI Connext's XML uses for a
-bitmask. Both give the same type, so they match in both directions and the
-value reaches the reader unchanged.
+as `bitmask` and once as `bitset`, which RTI Connext's XML type schema
+defines as an RTI extension with the same `flag` children. The XTypes XML
+type representation has no `bitset` element. Both give the same type, so
+they match in both directions and the value reaches the reader unchanged.
+A [`bitset` with `bitfield` children](enum_bitmask/bitfield.xml), as for an
+IDL bitset, is refused: bitsets are not supported.
 
 The [enumerator order cases](enum_bitmask/order.xml) declare the same final
 enum with its enumerators in descending and ascending order. The type lists

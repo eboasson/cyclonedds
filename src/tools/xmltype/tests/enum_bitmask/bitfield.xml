@@ -1,0 +1,18 @@
+<!--
+  An IDL bitset, with bitfields, as a future XML representation might write
+  it. Cyclone reads "bitset" only as another name for "bitmask", with flag
+  children, so it refuses this one.
+-->
+<dds>
+  <types>
+    <module name="EnumBitmaskBitfield">
+      <bitset name="Bits">
+        <bitfield name="a" bitBound="3" type="uint8"/>
+        <bitfield name="b" bitBound="5" type="uint8"/>
+      </bitset>
+      <struct name="S" extensibility="final">
+        <member name="f" type="nonBasic" nonBasicTypeName="Bits"/>
+      </struct>
+    </module>
+  </types>
+</dds>

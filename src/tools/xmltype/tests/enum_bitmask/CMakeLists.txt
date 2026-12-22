@@ -12,12 +12,16 @@
 # The XML mapping allows a bitmask without flags. Zero is its only valid value.
 xmltype_case(bitmask_empty -e empty-sample.xml empty.xml EnumBitmask::Empty empty-sample.xml)
 
-# A bitmask can also be written as "bitset", as RTI Connext's XML does. It
-# gives the same type, so the two match and the value arrives unchanged.
+# A bitmask can also be written as "bitset", an RTI extension in Connext's
+# XML type schema with the same flag children; the XTypes XML representation
+# has no bitset element. It gives the same type, so the two match and the
+# value arrives unchanged. A bitset with bitfields, an IDL bitset, is refused.
 xmltype_case(bitset_alias_set_mask
   -e bitset-sample.xml bitset.xml EnumBitmaskSet::S/EnumBitmaskMask::S bitset-sample.xml)
 xmltype_case(bitset_alias_mask_set
   -e bitset-sample.xml bitset.xml EnumBitmaskMask::S/EnumBitmaskSet::S bitset-sample.xml)
+xmltype_expect_failure(bitset_bitfields "bitsets are not supported"
+  bitfield.xml EnumBitmaskBitfield::S)
 
 # A reader keeps the bits of a bitmask that both types name, and drops the
 # others, whatever its try-construct setting (XTypes 1.3 Table 18). A bitmask
