@@ -2610,24 +2610,30 @@ static int compare_label(const void *lhs, const void *rhs)
 }
 
 /* A type object holds case labels as int32 (XTypes 1.3 Annex B). The labels
-   of unsigned discriminators of up to 32 bits and of bitmasks are the bit
-   pattern of the value, so that every value of a uint32 has a label. Those
-   of other discriminators are the value, which for a 64-bit discriminator
-   must fit an int32, as 1.3 cannot represent a larger label. */
+   of unsigned discriminators of up to 32 bits and of bitmasks of up to 32
+   bits are the bit pattern of the value, so that every value of a uint32
+   has a label. Those of other discriminators are the value, which for a
+   64-bit discriminator, including a bitmask of more than 32 bits, must be
+   in 0..INT32_MAX: 1.3 cannot represent a larger label, and another
+   implementation may sign-extend a negative label to the 64-bit value. */
 bool idl_case_label_typeobject_value(const idl_type_spec_t *switch_type, const idl_case_label_t *case_label, int32_t *label)
 {
   /* The value of a uint64 label of 2^63 or more is negative here */
   const int64_t val = idl_case_label_intvalue(case_label);
   switch (idl_type(switch_type)) {
+    case IDL_BITMASK:
+      if (idl_bound(switch_type) > 32)
+        goto unsigned_64bit;
+      /* fall through */
     case IDL_OCTET: case IDL_CHAR: case IDL_UINT8:
     case IDL_USHORT: case IDL_UINT16: case IDL_WCHAR:
     case IDL_ULONG: case IDL_UINT32:
-    case IDL_BITMASK:
       if (val < 0 || val > UINT32_MAX)
         return false;
       *label = (int32_t)(uint32_t)val;
       return true;
     case IDL_ULLONG: case IDL_UINT64:
+    unsigned_64bit:
       if (val < 0 || val > INT32_MAX)
         return false;
       *label = (int32_t)val;

@@ -962,13 +962,17 @@ get_union_case_label(const idl_pstate_t *pstate, const idl_type_spec_t *switch_t
   if (idl_case_label_typeobject_value (switch_type, cl, label))
     return IDL_RETCODE_OK;
   switch (idl_type (switch_type)) {
+    case IDL_BITMASK:
+      if (idl_bound (switch_type) > 32)
+        goto unsigned_64bit;
+      /* fall through */
     case IDL_OCTET: case IDL_CHAR: case IDL_UINT8:
     case IDL_USHORT: case IDL_UINT16:
     case IDL_ULONG: case IDL_UINT32:
-    case IDL_BITMASK:
       idl_error (pstate, idl_location (cl), "Case label value must be in range 0..UINT32_MAX (inclusive) when generating type meta-data");
       break;
     case IDL_ULLONG: case IDL_UINT64:
+    unsigned_64bit:
       idl_error (pstate, idl_location (cl), "Case label value of a 64-bit discriminator must be in range 0..INT32_MAX (inclusive) when generating type meta-data, as XTypes 1.3 type objects cannot represent other values");
       break;
     default:

@@ -128,6 +128,63 @@ CU_Test(idlc_type_meta, union_max_label_value)
   }
 }
 
+/* The labels of a bitmask discriminator of up to 32 bits are the bit
+   pattern of the value, as for a uint32, those of a larger bitmask must be
+   in 0..INT32_MAX, as for a uint64, because another implementation may
+   sign-extend a negative label to the 64-bit value */
+CU_Test(idlc_type_meta, union_bitmask_label_value)
+{
+  static const struct {
+    bool type_info;
+    uint16_t bit_bound;
+    const char *label;
+    idl_retcode_t result_meta;
+    int32_t value; /* in the type object, if generated */
+  } tests[] = {
+    { true,  32, "F30", IDL_RETCODE_OK,           INT32_C(0x40000000) },
+    { true,  32, "F31", IDL_RETCODE_OK,           INT32_MIN },
+    { true,  33, "F30", IDL_RETCODE_OK,           INT32_C(0x40000000) },
+    { true,  33, "F31", IDL_RETCODE_OUT_OF_RANGE, 0 },
+    { true,  64, "F31", IDL_RETCODE_OUT_OF_RANGE, 0 },
+    { false, 64, "F31", IDL_RETCODE_OK,           0 }
+  };
+  const uint32_t flags = IDL_FLAG_EXTENDED_DATA_TYPES | IDL_FLAG_ANONYMOUS_TYPES | IDL_FLAG_ANNOTATIONS;
+
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    idl_pstate_t *pstate = NULL;
+    struct descriptor descriptor;
+    struct descriptor_type_meta dtm;
+    char idl[256];
+    idl_retcode_t ret;
+
+    idl_snprintf (idl, sizeof (idl),
+      "@bit_bound(%u) bitmask BM { @position(30) F30, @position(31) F31 };\n"
+      "union u switch (BM) { case %s: long l; };", (unsigned) tests[i].bit_bound, tests[i].label);
+    printf ("running test for idl: %s\n", idl);
+    ret = idl_create_pstate (flags, NULL, &pstate);
+    CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
+    memset (&descriptor, 0, sizeof (descriptor));
+    ret = generate_test_descriptor (pstate, idl, &descriptor);
+    CU_ASSERT_EQ_FATAL (ret, IDL_RETCODE_OK);
+    if (tests[i].type_info)
+    {
+      ret = generate_descriptor_type_meta (pstate, descriptor.topic, &dtm);
+      CU_ASSERT_EQ (ret, tests[i].result_meta);
+      if (ret == IDL_RETCODE_OK)
+      {
+        const DDS_XTypes_CompleteUnionMemberSeq *cseq = &dtm.admin->to_complete->_u.complete._u.union_type.member_seq;
+        CU_ASSERT_EQ_FATAL (cseq->_length, 1);
+        CU_ASSERT_EQ_FATAL (cseq->_buffer[0].common.label_seq._length, 1);
+        CU_ASSERT_EQ (cseq->_buffer[0].common.label_seq._buffer[0], tests[i].value);
+      }
+      descriptor_type_meta_fini (&dtm);
+    }
+    descriptor_fini (&descriptor);
+    idl_delete_pstate (pstate);
+  }
+}
+
 /* The labels of a wchar discriminator are the UTF-16 code units */
 CU_Test(idlc_type_meta, union_wchar_label_value)
 {

@@ -977,6 +977,11 @@ Noteworthy bug fixes:
 * ``idlc`` refuses a constant or a ``@default`` value of a bounded string
   or wide string type that exceeds the bound, such as ``const string<2> S =
   "abc"``. The bound of a wide string counts UTF-16 code units.
+* ``idlc`` refuses a case label of 2^31 or more for a bitmask discriminator
+  of more than 32 bits when generating type information, as it does for
+  ``uint64`` discriminators. Type objects hold labels as 32-bit signed
+  integers, and an implementation that sign-extends such a label reads
+  another 64-bit value.
 * Topic descriptors built from type information (XML types, the Dynamic
   Type API, topics built from discovered types) now lay out ``wchar``
   members and elements as ``wchar_t``, as ``idlc`` and the serializer do.
