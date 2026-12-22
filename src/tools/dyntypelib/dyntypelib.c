@@ -468,6 +468,68 @@ static dds_return_t set_extensibility (const struct make_context *ctxt, struct d
   return DDS_RETCODE_OK;
 }
 
+/* The data representations a type allows, @data_representation in IDL. The
+   XTypes XML has no attribute for it; this uses those of the RTI schema,
+   data_representation and its synonym allowed_data_representation, with
+   the same values: xcdr, xcdr2 and xml separated by "|". As in idlc, a type
+   without it has that of the innermost module that has it. */
+static dds_return_t set_data_representation (dds_dynamic_type_t *dtype, const struct elem *elem, struct dyntypelib_error *err)
+{
+  const struct elem *holder;
+  const char *attr = NULL, *value = NULL;
+  for (holder = elem; holder != NULL; holder = holder->parent)
+  {
+    if (holder != elem && strcmp (holder->name, "module") != 0)
+      continue;
+    const char *v = getattr (holder, "data_representation");
+    const char *synonym = getattr (holder, "allowed_data_representation");
+    if (v != NULL && synonym != NULL)
+      return dtl_set_error (err, holder, "both data_representation and allowed_data_representation\n");
+    else if (v != NULL || synonym != NULL)
+    {
+      attr = (v != NULL) ? "data_representation" : "allowed_data_representation";
+      value = (v != NULL) ? v : synonym;
+      break;
+    }
+  }
+  if (value == NULL)
+    return DDS_RETCODE_OK;
+
+  static const struct { const char *name; uint32_t flag; } names[] = {
+    { "xcdr", DDS_DATA_REPRESENTATION_FLAG_XCDR1 },
+    { "xcdr2", DDS_DATA_REPRESENTATION_FLAG_XCDR2 },
+    { "xml", DDS_DATA_REPRESENTATION_FLAG_XML }
+  };
+  uint32_t allowed = 0;
+  const char *p = value;
+  while (true)
+  {
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')
+      p++;
+    size_t n = 0;
+    while ((p[n] >= 'a' && p[n] <= 'z') || (p[n] >= '0' && p[n] <= '9'))
+      n++;
+    size_t i;
+    for (i = 0; i < sizeof (names) / sizeof (names[0]); i++)
+      if (strlen (names[i].name) == n && strncmp (p, names[i].name, n) == 0)
+        break;
+    if (i == sizeof (names) / sizeof (names[0]))
+      return dtl_set_error (err, holder, "invalid %s %s: expected xcdr, xcdr2 or xml separated by |\n", attr, value);
+    allowed |= names[i].flag;
+    p += n;
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')
+      p++;
+    if (*p == 0)
+      break;
+    else if (*p++ != '|')
+      return dtl_set_error (err, holder, "invalid %s %s: expected xcdr, xcdr2 or xml separated by |\n", attr, value);
+  }
+  dds_return_t rc = dds_dynamic_type_set_data_representation (dtype, allowed);
+  if (rc != DDS_RETCODE_OK)
+    return dtl_set_error (err, elem, "set_data_representation failed: %s\n", dds_strretcode (rc));
+  return DDS_RETCODE_OK;
+}
+
 static dds_return_t set_autoid (dds_dynamic_type_t *dtype, const struct elem *elem, struct dyntypelib_error *err)
 {
   const char *autoid = getattr (elem, "autoid");
@@ -531,6 +593,7 @@ static dds_return_t ensure_struct_header (const struct make_context *ctxt, struc
   if (t->dtype->ret != DDS_RETCODE_OK)
     return dtl_set_error (err, elem, "dynamic_type_create %s failed: %s\n", t->name, dds_strretcode (t->dtype->ret));
   if ((rc = set_extensibility (ctxt, t, elem, err)) != DDS_RETCODE_OK ||
+      (rc = set_data_representation (t->dtype, elem, err)) != DDS_RETCODE_OK ||
       (rc = set_autoid (t->dtype, elem, err)) != DDS_RETCODE_OK)
     return rc;
   t->state = DYNTYPE_BASE_RESOLVED;
@@ -771,7 +834,8 @@ static dds_return_t make_union (const struct make_context *ctxt, struct dyntype 
   if (t->dtype->ret != DDS_RETCODE_OK)
     return dtl_set_error (err, elem, "dynamic_type_create %s failed: %s\n", t->name, dds_strretcode (t->dtype->ret));
 
-  if ((rc = set_extensibility (ctxt, t, elem, err)) != 0)
+  if ((rc = set_extensibility (ctxt, t, elem, err)) != 0 ||
+      (rc = set_data_representation (t->dtype, elem, err)) != 0)
     return rc;
   if ((rc = set_autoid (t->dtype, elem, err)) != 0)
     return rc;
@@ -823,7 +887,8 @@ static dds_return_t make_enum (const struct make_context *ctxt, struct dyntype *
   if (t->dtype->ret != DDS_RETCODE_OK)
     return dtl_set_error (err, elem, "dynamic_type_create %s failed: %s\n", t->name, dds_strretcode (t->dtype->ret));
 
-  if ((rc = set_extensibility (ctxt, t, elem, err)) != 0)
+  if ((rc = set_extensibility (ctxt, t, elem, err)) != 0 ||
+      (rc = set_data_representation (t->dtype, elem, err)) != 0)
     return rc;
 
   const char *bitboundstr = getattr (elem, "bitBound");
@@ -890,7 +955,8 @@ static dds_return_t make_bitmask (const struct make_context *ctxt, struct dyntyp
   if (t->dtype->ret != DDS_RETCODE_OK)
     return dtl_set_error (err, elem, "dynamic_type_create %s failed: %s\n", t->name, dds_strretcode (t->dtype->ret));
 
-  if ((rc = set_extensibility (ctxt, t, elem, err)) != 0)
+  if ((rc = set_extensibility (ctxt, t, elem, err)) != 0 ||
+      (rc = set_data_representation (t->dtype, elem, err)) != 0)
     return rc;
 
   const char *bitboundstr = getattr (elem, "bitBound");

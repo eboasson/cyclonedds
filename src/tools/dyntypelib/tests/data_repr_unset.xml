@@ -1,0 +1,9 @@
+<dds>
+  <types>
+    <module name="DataRepr">
+      <struct name="S">
+        <member name="a" type="int32"/>
+      </struct>
+    </module>
+  </types>
+</dds>

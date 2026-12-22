@@ -1,0 +1,32 @@
+<!--
+  The data representations a type allows, as with @data_representation in
+  IDL. The XTypes XML has no attribute for it, these are those of the RTI
+  schema: data_representation, and its synonym allowed_data_representation.
+  A topic allows only the representations that all types in it allow. A
+  type without one of these has that of its module, as in IDL.
+-->
+<dds>
+  <types>
+    <module name="DataRepr" data_representation="${MOD_REPR:-xcdr|xcdr2|xml}">
+      <enum name="E" data_representation="${E_REPR:-xcdr|xcdr2}">
+        <enumerator name="E0" value="0"/>
+        <enumerator name="E1" value="1"/>
+      </enum>
+      <bitmask name="B" data_representation="${B_REPR:-xcdr|xcdr2|xml}">
+        <flag name="B0" position="0"/>
+      </bitmask>
+      <union name="U" data_representation="${U_REPR:-xcdr2|xcdr}">
+        <discriminator type="int32"/>
+        <case><caseDiscriminator value="1"/><member name="b" type="nonBasic" nonBasicTypeName="B"/></case>
+      </union>
+      <struct name="Inner" allowed_data_representation="${INNER_REPR:-xcdr | xcdr2 | xml}">
+        <member name="e" type="nonBasic" nonBasicTypeName="E"/>
+        <member name="u" type="nonBasic" nonBasicTypeName="U"/>
+      </struct>
+      <struct name="S">
+        <member name="i" type="nonBasic" nonBasicTypeName="Inner"/>
+        <member name="a" type="int32"/>
+      </struct>
+    </module>
+  </types>
+</dds>

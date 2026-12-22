@@ -203,6 +203,15 @@ active. Omitting an optional field leaves it absent. An empty element
 can express a present empty string or sequence. Checked runs reject
 unknown struct member names in both the writer input and reader expectation.
 
+A struct, union, enum, bitmask or module can restrict the data
+representations of the types, as `@data_representation` does in IDL, with
+the attribute `data_representation` of the RTI schema, or its synonym
+`allowed_data_representation`. The value combines `xcdr`, `xcdr2` and `xml`
+with `|`, for example `data_representation="xcdr2"`. The XTypes XML has no
+such attribute. A type without one has that of the innermost module with
+one, and a topic allows only what all types in it allow; see the
+[data representation cases](tests/data_representation/CMakeLists.txt).
+
 ### Parameterize XML with `-E`
 
 With `-E`, variable expansion applies to attribute values and element text

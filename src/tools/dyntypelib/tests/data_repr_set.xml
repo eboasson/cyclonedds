@@ -1,0 +1,9 @@
+<dds>
+  <types>
+    <module name="DataRepr" data_representation="${REPR:?set REPR}">
+      <struct name="S">
+        <member name="a" type="int32"/>
+      </struct>
+    </module>
+  </types>
+</dds>

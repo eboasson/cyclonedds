@@ -1437,6 +1437,10 @@ Noteworthy bug fixes:
   the type is in use, so registering an identical type with another set,
   or with one where the first had none or the reverse, fails with
   ``DDS_RETCODE_PRECONDITION_NOT_MET``.
+* XML type libraries can restrict the data representations of a type, or
+  of the types in a module, with the ``data_representation`` attribute of
+  the RTI schema or its synonym ``allowed_data_representation``, taking
+  ``xcdr``, ``xcdr2`` and ``xml`` separated by ``|``.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

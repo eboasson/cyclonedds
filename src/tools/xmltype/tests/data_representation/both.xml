@@ -1,0 +1,8 @@
+<!-- The two names for the allowed data representations exclude each other -->
+<dds>
+  <types>
+    <struct name="Both" data_representation="xcdr" allowed_data_representation="xcdr">
+      <member name="a" type="int32"/>
+    </struct>
+  </types>
+</dds>
