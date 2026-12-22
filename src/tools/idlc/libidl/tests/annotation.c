@@ -96,11 +96,35 @@ CU_Test(idl_annotation, optional)
      "struct s { @optional seq_long s_l_a[15]; };",             IDL_RETCODE_OK,                  {true} },  //set on typedef
     {"struct s { @optional @key char c; };",                    IDL_RETCODE_SEMANTIC_ERROR,      {0} }, //optional not allowed on key members
     {"@optional struct s { char c; };",                         IDL_RETCODE_SEMANTIC_ERROR,      {0} }, //only allowed on member declarators
-    {"enum e {  e_0, @optional e_1};",                          IDL_RETCODE_SEMANTIC_ERROR,      {0} }  //only allowed on members
+    {"enum e {  e_0, @optional e_1};",                          IDL_RETCODE_SEMANTIC_ERROR,      {0} }, //only allowed on members
+    {"union u switch (long) { case 0: @optional char c; };",    IDL_RETCODE_SEMANTIC_ERROR,      {0} }  //union members are never optional
   };
 
   for (size_t i = 0; i < sizeof(tests)/sizeof(tests[0]); i++) {
     test_optional(tests[i]);
+  }
+}
+
+/* @external applies to struct members and union cases (XTypes 1.3 Table 21),
+   anywhere else it is an error */
+CU_Test(idl_annotation, external)
+{
+  static const struct { const char *str; idl_retcode_t ret; } tests[] = {
+    { "struct s { @external long a; };", IDL_RETCODE_OK },
+    { "union u switch (long) { case 1: @external long a; };", IDL_RETCODE_OK },
+    { "struct s { sequence<@external long> a; };", IDL_RETCODE_SEMANTIC_ERROR },
+    { "struct t { long x; };\n"
+      "struct s { sequence<@external t, 3> a; };", IDL_RETCODE_SEMANTIC_ERROR },
+    { "@external struct s { long a; };", IDL_RETCODE_SEMANTIC_ERROR },
+    { "union u switch (@external long) { case 1: long a; };", IDL_RETCODE_SEMANTIC_ERROR }
+  };
+  for (size_t i = 0; i < sizeof(tests)/sizeof(tests[0]); i++) {
+    idl_pstate_t *pstate = NULL;
+    printf("%s\n", tests[i].str);
+    idl_retcode_t ret = parse_string(IDL_FLAG_ANNOTATIONS, tests[i].str, &pstate);
+    CU_ASSERT_EQ (ret, tests[i].ret);
+    if (ret == IDL_RETCODE_OK)
+      idl_delete_pstate(pstate);
   }
 }
 

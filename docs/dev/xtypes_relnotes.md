@@ -26,7 +26,7 @@ libraries with `xmltype -x appendable`.
   a map or bitset to a C sample. The IDLC C backend also rejects IDL
   `long double`. IDLC does not accept `const wstring` declarations.
 - Union inheritance is unsupported.
-- IDLC ignores `@external` on collection elements such as
+- IDLC refuses `@external` on collection elements such as
   `sequence<@external T>`. Its C backend ignores explicit member `@default`
   values.
 - IDLC ignores annotations written in the alternative `//@` syntax, as well

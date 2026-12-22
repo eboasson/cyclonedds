@@ -1,0 +1,25 @@
+// Copyright(c) 2026 ZettaScale Technology and others
+//
+// This program and the accompanying materials are made available under the
+// terms of the Eclipse Public License v. 2.0 which is available at
+// http://www.eclipse.org/legal/epl-2.0, or the Eclipse Distribution License
+// v. 1.0 which is available at
+// http://www.eclipse.org/org/documents/edl-v10.php.
+//
+// SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
+
+// Annotations in places where they are not allowed, one case per macro
+
+#if defined(OPTIONAL_CASE)
+@final union U switch (long) { case 1: @optional long a; };
+
+#elif defined(MUST_UNDERSTAND_CASE)
+@final union U switch (long) { case 1: @must_understand long a; };
+
+#elif defined(KEY_CASE)
+@final union U switch (long) { case 1: @key long a; };
+
+#elif defined(EXTERNAL_ELEMENT)
+@final struct X { long a; };
+@final struct T { sequence<@external X> m; };
+#endif

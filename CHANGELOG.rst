@@ -957,6 +957,12 @@ Noteworthy bug fixes:
   an annotation it does not allow on a case or a flag beyond the bit bound,
   and exits with status 1. Debug builds aborted on an assertion after
   printing the error.
+* ``idlc`` fails on ``@external`` anywhere but on a struct member or a union
+  case, such as on a sequence element. It printed an error but exited with
+  status 0 and generated code without it. The errors for ``@optional`` and
+  ``@must_understand`` on a union case now say that they apply only to
+  struct members, and the one for ``@key`` on a union case that only the
+  discriminator of a union can be a key.
 * Topic descriptors built from type information (XML types, the Dynamic
   Type API, topics built from discovered types) now lay out ``wchar``
   members and elements as ``wchar_t``, as ``idlc`` and the serializer do.

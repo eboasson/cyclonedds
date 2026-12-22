@@ -344,3 +344,28 @@ if(BUILD_TESTING)
     EXPECT "18:[0-9]+: Bit position outside the discriminator's bit bound")
   idlc_bitmask_switch(accepted ARGS -DACCEPTED REJECT ".")
 endif()
+
+if(BUILD_TESTING)
+  # Annotations in places where they are not allowed are errors, which say
+  # where they are allowed
+  set(_check "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_output.cmake")
+  set(_idl "${CMAKE_CURRENT_SOURCE_DIR}/tests/annotation_errors.idl")
+  function(idlc_annotation_error name)
+    cmake_parse_arguments(CHECK "FAIL" "" "ARGS;EXPECT;REJECT" ${ARGN})
+    set(_out "${CMAKE_CURRENT_BINARY_DIR}/tests/annotation_error_${name}")
+    file(MAKE_DIRECTORY "${_out}")
+    add_test(
+      NAME idlc_annotation_error_${name}
+      COMMAND "${CMAKE_COMMAND}" "-Didlc=$<TARGET_FILE:idlc>"
+        "-Dargs=-o;${_out};${CHECK_ARGS};${_idl}" "-Dfail=${CHECK_FAIL}"
+        "-Dexpect=${CHECK_EXPECT}" "-Dreject=${CHECK_REJECT}" -P "${_check}")
+  endfunction()
+  idlc_annotation_error(optional_case FAIL ARGS -DOPTIONAL_CASE
+    EXPECT "14:[0-9]+: @optional can only be applied to struct members")
+  idlc_annotation_error(must_understand_case FAIL ARGS -DMUST_UNDERSTAND_CASE
+    EXPECT "17:[0-9]+: @must_understand can only be applied to struct members")
+  idlc_annotation_error(key_case FAIL ARGS -DKEY_CASE
+    EXPECT "20:[0-9]+: @key cannot be applied to a union case, only the discriminator of a union can be a key")
+  idlc_annotation_error(external_element FAIL ARGS -DEXTERNAL_ELEMENT
+    EXPECT "24:[0-9]+: @external can only be applied to struct members and union cases")
+endif()

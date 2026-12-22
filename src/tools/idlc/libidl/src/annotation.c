@@ -185,9 +185,11 @@ annotate_optional(
     value = ((const idl_literal_t*)const_expr)->value.bln;
   }
 
+  /* union members are never optional (XTypes 1.3 7.2.2.4.4.4.7, Table 21),
+     and idl_is_member is true only for struct members */
   if (!idl_is_member(node)) {
     idl_error(pstate, idl_location(annotation_appl),
-      "@optional can only be assigned to members");
+      "@optional can only be applied to struct members");
     return IDL_RETCODE_SEMANTIC_ERROR;
   } else if (value && mem->key.value) {
     idl_error(pstate, idl_location(annotation_appl),
@@ -365,6 +367,11 @@ annotate_key(
   } else if (idl_mask(node) & IDL_SWITCH_TYPE_SPEC) {
     ((idl_switch_type_spec_t *)node)->key.annotation = annotation_appl;
     ((idl_switch_type_spec_t *)node)->key.value = key;
+  } else if (idl_mask(node) & IDL_CASE) {
+    /* XTypes 1.3 7.2.2.4.4.4.8 */
+    idl_error(pstate, idl_location(annotation_appl),
+      "@key cannot be applied to a union case, only the discriminator of a union can be a key");
+    return IDL_RETCODE_SEMANTIC_ERROR;
   } else {
     idl_error(pstate, idl_location(annotation_appl),
       "@key can only be applied to members of constructed types");
@@ -500,9 +507,10 @@ annotate_must_understand(
     must_understand = literal->value.bln;
   }
 
+  /* only struct members (XTypes 1.3 Table 21) */
   if (!idl_is_member(node)) {
     idl_error(pstate, idl_location(annotation_appl),
-      "@must_understand can only be assigned to members");
+      "@must_understand can only be applied to struct members");
     return IDL_RETCODE_SEMANTIC_ERROR;
   }
 
@@ -1024,7 +1032,8 @@ annotate_external(
     _case->external.value = external;
   } else {
     idl_error(pstate, idl_location(annotation_appl),
-      "@external can only be applied to members of constructed types");
+      "@external can only be applied to struct members and union cases");
+    return IDL_RETCODE_SEMANTIC_ERROR;
   }
 
   return IDL_RETCODE_OK;
