@@ -1905,36 +1905,105 @@ CU_Test (ddsc_typebuilder, float128_key, .init = typebuilder_init, .fini = typeb
   }
 }
 
+/* union U switch (int32) { case 0: int32 x; case 1: U a[2]; }, with the
+   elements of "a" external if EXTERNAL_ELEMENTS, or else with "a" a
+   sequence<U,2>. Either way U has finite values, including its default
+   value, which has case "x". The Dynamic Type API has no setter for
+   external elements, so this sets the flag in the array type before the
+   union is registered. */
+static dds_dynamic_type_t make_union_with_collection_of_itself (const char *name, bool external_elements)
+{
+  dds_dynamic_type_t du = dds_dynamic_type_create (g_participant, (dds_dynamic_type_descriptor_t) {
+    .kind = DDS_DYNAMIC_UNION, .name = name, .discriminator_type = DDS_DYNAMIC_TYPE_SPEC_PRIM (DDS_DYNAMIC_INT32)
+  });
+  CU_ASSERT_EQ_FATAL (du.ret, DDS_RETCODE_OK);
+  char collname[100];
+  (void) snprintf (collname, sizeof (collname), "%s_collection", name);
+  const uint32_t bounds[] = { 2 };
+  dds_dynamic_type_t dcoll = dds_dynamic_type_create (g_participant, (dds_dynamic_type_descriptor_t) {
+    .kind = external_elements ? DDS_DYNAMIC_ARRAY : DDS_DYNAMIC_SEQUENCE, .name = collname,
+    .element_type = DDS_DYNAMIC_TYPE_SPEC (dds_dynamic_type_ref (&du)), .bounds = bounds, .num_bounds = 1
+  });
+  CU_ASSERT_EQ_FATAL (dcoll.ret, DDS_RETCODE_OK);
+  if (external_elements)
+  {
+    for (int i = 0; i < 2; i++)
+      if (dcoll.x[i] != NULL)
+        ((struct ddsi_type *) dcoll.x[i])->xt._u.array.c.element_flags |= DDS_XTypes_IS_EXTERNAL;
+  }
+  int32_t labels[] = { 0, 1 };
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&du, DDS_DYNAMIC_UNION_MEMBER_PRIM (DDS_DYNAMIC_INT32, "x", 1, &labels[0])), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&du, DDS_DYNAMIC_UNION_MEMBER (dcoll, "a", 1, &labels[1])), DDS_RETCODE_OK);
+  return du;
+}
+
+/* struct S { @key int32 k; @external S next; }, with "next" optional if
+   OPTIONAL. Without it, every value of S contains another one, so that S
+   has no finite value; with it, the values of S are finite. */
+static dds_dynamic_type_t make_struct_with_external_self (const char *name, bool optional)
+{
+  dds_dynamic_type_t ds = dds_dynamic_type_create (g_participant, (dds_dynamic_type_descriptor_t) {
+    .kind = DDS_DYNAMIC_STRUCTURE, .name = name
+  });
+  CU_ASSERT_EQ_FATAL (ds.ret, DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&ds, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_INT32, "k")), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_member_set_key (&ds, 0, true), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&ds, DDS_DYNAMIC_MEMBER (dds_dynamic_type_ref (&ds), "next")), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_member_set_external (&ds, 1, true), DDS_RETCODE_OK);
+  if (optional)
+    CU_ASSERT_EQ_FATAL (dds_dynamic_member_set_optional (&ds, 1, true), DDS_RETCODE_OK);
+  return ds;
+}
+
+static dds_return_t register_and_create_descriptor (dds_dynamic_type_t *type)
+{
+  dds_typeinfo_t *type_info;
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_register (type, &type_info), DDS_RETCODE_OK);
+  dds_topic_descriptor_t *desc = NULL;
+  const dds_return_t ret = dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, g_participant, type_info, 0, &desc);
+  if (ret == DDS_RETCODE_OK)
+  {
+    CU_ASSERT_NEQ (desc, NULL);
+    dds_delete_topic_descriptor (desc);
+  }
+  else
+  {
+    CU_ASSERT_EQ (desc, NULL);
+  }
+  dds_free_typeinfo (type_info);
+  return ret;
+}
+
 CU_Test (ddsc_typebuilder, external_array_element_recursion, .init = typebuilder_init, .fini = typebuilder_fini)
 {
-  /* A struct that contains itself through an array of external elements is
-     valid, but the type builder lays out the elements of an array inline,
+  /* A union that contains itself through an array of external elements in
+     one case and ends the recursion in another is valid and has finite
+     values, but the type builder lays out the elements of an array inline,
      so it cannot be built: that is unsupported, not a bad parameter. The
-     Dynamic Type API has no setter for external elements, so this sets the
-     flag in the type before registering it. */
-  dds_dynamic_type_t dstruct = dds_dynamic_type_create (g_participant, (dds_dynamic_type_descriptor_t) {
-    .kind = DDS_DYNAMIC_STRUCTURE, .name = "external_array_element_recursion"
-  });
-  CU_ASSERT_EQ_FATAL (dstruct.ret, DDS_RETCODE_OK);
-  const uint32_t bounds[] = { 2 };
-  dds_dynamic_type_t darray = dds_dynamic_type_create (g_participant, (dds_dynamic_type_descriptor_t) {
-    .kind = DDS_DYNAMIC_ARRAY, .name = "external_array_element_recursion_array",
-    .element_type = DDS_DYNAMIC_TYPE_SPEC (dds_dynamic_type_ref (&dstruct)), .bounds = bounds, .num_bounds = 1
-  });
-  CU_ASSERT_EQ_FATAL (darray.ret, DDS_RETCODE_OK);
-  for (int i = 0; i < 2; i++)
-    if (darray.x[i] != NULL)
-      ((struct ddsi_type *) darray.x[i])->xt._u.array.c.element_flags |= DDS_XTypes_IS_EXTERNAL;
-  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&dstruct, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_INT32, "k")), DDS_RETCODE_OK);
-  CU_ASSERT_EQ_FATAL (dds_dynamic_member_set_key (&dstruct, 0, true), DDS_RETCODE_OK);
-  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&dstruct, DDS_DYNAMIC_MEMBER (darray, "children")), DDS_RETCODE_OK);
-  dds_typeinfo_t *type_info;
-  CU_ASSERT_EQ_FATAL (dds_dynamic_type_register (&dstruct, &type_info), DDS_RETCODE_OK);
-  dds_topic_descriptor_t *desc = NULL;
-  CU_ASSERT_EQ (dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, g_participant, type_info, 0, &desc), DDS_RETCODE_UNSUPPORTED);
-  CU_ASSERT (desc == NULL);
-  dds_free_typeinfo (type_info);
-  dds_dynamic_type_unref (&dstruct);
+     same union with a sequence instead, which the builder lays out as a
+     header, gives a descriptor, so the refusal is not because of its
+     values. */
+  dds_dynamic_type_t du = make_union_with_collection_of_itself ("external_array_element_recursion", true);
+  CU_ASSERT_EQ (register_and_create_descriptor (&du), DDS_RETCODE_UNSUPPORTED);
+  dds_dynamic_type_unref (&du);
+  du = make_union_with_collection_of_itself ("external_array_element_recursion_seq", false);
+  CU_ASSERT_EQ (register_and_create_descriptor (&du), DDS_RETCODE_OK);
+  dds_dynamic_type_unref (&du);
+}
+
+CU_Test (ddsc_typebuilder, external_member_no_finite_value, .init = typebuilder_init, .fini = typebuilder_fini)
+{
+  /* The builder lays out an external member as a pointer, so it can build a
+     struct that contains itself through one, but if the member is not
+     optional, the struct has no finite value and the descriptor is refused
+     as unsupported, as creating a topic refuses it. If the member is
+     optional, the struct is accepted. */
+  dds_dynamic_type_t ds = make_struct_with_external_self ("external_member_no_finite_value", false);
+  CU_ASSERT_EQ (register_and_create_descriptor (&ds), DDS_RETCODE_UNSUPPORTED);
+  dds_dynamic_type_unref (&ds);
+  ds = make_struct_with_external_self ("external_member_no_finite_value_opt", true);
+  CU_ASSERT_EQ (register_and_create_descriptor (&ds), DDS_RETCODE_OK);
+  dds_dynamic_type_unref (&ds);
 }
 
 CU_Test (ddsc_typebuilder, recursive_key, .init = typebuilder_init, .fini = typebuilder_fini)
