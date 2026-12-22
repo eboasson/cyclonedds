@@ -857,3 +857,28 @@ CU_Test(idl_union, wide_character_labels)
     idl_delete_pstate(pstate);
   }
 }
+
+/* An error in a union with a bitmask discriminator leaves the labels that
+   name bit values unevaluated, which must not be mistaken for a corrupt
+   tree when they are deleted */
+CU_Test(idl_union, bitmask_switch_errors)
+{
+  static const struct { const char *idl; idl_retcode_t result; } tests[] = {
+    /* an annotation error on a case */
+    { "@bit_bound(8) bitmask bm { F0, F1 };\n"
+      "union u switch (bm) { case F0: long a; case F1: @optional long b; };", IDL_RETCODE_SEMANTIC_ERROR },
+    /* a bit position the bit bound does not allow */
+    { "@bit_bound(32) bitmask bm { @position(31) F31, F0 };\n"
+      "union u switch (bm) { case F31: long a; };", IDL_RETCODE_OUT_OF_RANGE },
+    { "@bit_bound(8) bitmask bm { F0, F1 };\n"
+      "union u switch (bm) { case F0: long a; case F1: long b; };", IDL_RETCODE_OK }
+  };
+  for (size_t i = 0; i < sizeof(tests) / sizeof(tests[0]); i++) {
+    idl_pstate_t *pstate = NULL;
+    printf("%s\n", tests[i].idl);
+    const idl_retcode_t ret = parse_string(tests[i].idl, &pstate);
+    CU_ASSERT_EQ (ret, tests[i].result);
+    if (ret == IDL_RETCODE_OK)
+      idl_delete_pstate(pstate);
+  }
+}

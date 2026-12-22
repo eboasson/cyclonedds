@@ -12,12 +12,13 @@
 
 # Runs idlc with the arguments in args and checks that it fails if fail is
 # true and succeeds otherwise, and that what it prints matches every regular
-# expression in expect and none in reject.
+# expression in expect and none in reject. Failing means reporting the error
+# and exiting with status 1, not aborting.
 execute_process(COMMAND ${idlc} ${args} RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
 set(out "${out}${err}")
 set(problems "")
-if(fail AND rc STREQUAL "0")
-  string(APPEND problems "expected idlc to fail\n")
+if(fail AND NOT rc STREQUAL "1")
+  string(APPEND problems "expected idlc to fail with exit status 1, got ${rc}\n")
 elseif(NOT fail AND NOT rc STREQUAL "0")
   string(APPEND problems "expected idlc to succeed, got exit ${rc}\n")
 endif()

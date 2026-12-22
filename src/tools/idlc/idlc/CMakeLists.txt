@@ -322,3 +322,25 @@ if(BUILD_TESTING)
       "-Dexpect=-f legacy-flat-typedef-arrays[ \n]+Flatten arrays whose elements are typedef'd arrays"
       "-Dreject=Compatibility;[Cc]onfiguration" -P "${_check}")
 endif()
+
+if(BUILD_TESTING)
+  # Errors in unions with a bitmask discriminator are reported, and idlc
+  # then exits with status 1
+  set(_check "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_output.cmake")
+  set(_idl "${CMAKE_CURRENT_SOURCE_DIR}/tests/bitmask_switch.idl")
+  function(idlc_bitmask_switch name)
+    cmake_parse_arguments(CHECK "FAIL" "" "ARGS;EXPECT;REJECT" ${ARGN})
+    set(_out "${CMAKE_CURRENT_BINARY_DIR}/tests/bitmask_switch_${name}")
+    file(MAKE_DIRECTORY "${_out}")
+    add_test(
+      NAME idlc_bitmask_switch_${name}
+      COMMAND "${CMAKE_COMMAND}" "-Didlc=$<TARGET_FILE:idlc>"
+        "-Dargs=-o;${_out};${CHECK_ARGS};${_idl}" "-Dfail=${CHECK_FAIL}"
+        "-Dexpect=${CHECK_EXPECT}" "-Dreject=${CHECK_REJECT}" -P "${_check}")
+  endfunction()
+  idlc_bitmask_switch(case_annotation FAIL ARGS -DCASE_ANNOTATION
+    EXPECT "15:[0-9]+: @optional")
+  idlc_bitmask_switch(bit_position FAIL ARGS -DBIT_POSITION
+    EXPECT "18:[0-9]+: Bit position outside the discriminator's bit bound")
+  idlc_bitmask_switch(accepted ARGS -DACCEPTED REJECT ".")
+endif()

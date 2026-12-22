@@ -953,6 +953,10 @@ Noteworthy bug fixes:
   sequence<long> Q2[2]``, now compiles. The topic descriptor used the size
   of a sequence type that is only generated if another member declares
   such a sequence.
+* ``idlc`` reports an error in a union with a bitmask discriminator, such as
+  an annotation it does not allow on a case or a flag beyond the bit bound,
+  and exits with status 1. Debug builds aborted on an assertion after
+  printing the error.
 * Topic descriptors built from type information (XML types, the Dynamic
   Type API, topics built from discovered types) now lay out ``wchar``
   members and elements as ``wchar_t``, as ``idlc`` and the serializer do.

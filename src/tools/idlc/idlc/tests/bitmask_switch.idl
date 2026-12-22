@@ -1,0 +1,24 @@
+// Copyright(c) 2026 ZettaScale Technology and others
+//
+// This program and the accompanying materials are made available under the
+// terms of the Eclipse Public License v. 2.0 which is available at
+// http://www.eclipse.org/legal/epl-2.0, or the Eclipse Distribution License
+// v. 1.0 which is available at
+// http://www.eclipse.org/org/documents/edl-v10.php.
+//
+// SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
+
+// Unions with a bitmask discriminator, one case per macro
+
+#if defined(CASE_ANNOTATION)
+@bit_bound(8) bitmask BM { F0, F1 };
+@final union U switch (BM) { case F0: long a; case F1: @optional long b; };
+
+#elif defined(BIT_POSITION)
+@bit_bound(32) bitmask BM { @position(31) F31, F0 };
+@final union U switch (BM) { case F31: long a; };
+
+#elif defined(ACCEPTED)
+@bit_bound(8) bitmask BM { F0, F1 };
+@final union U switch (BM) { case F0: long a; case F1: long b; };
+#endif

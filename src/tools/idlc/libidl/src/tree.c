@@ -3194,9 +3194,9 @@ err_node:
 bool idl_is_case_label(const void *ptr)
 {
 #if !defined(NDEBUG)
-  /* an expression or a reference to a constant until it is evaluated, which
-     may fail */
-  static const idl_mask_t mask = IDL_EXPRESSION | IDL_ENUMERATOR | IDL_CONST;
+  /* an expression or a reference to a constant, an enumerator or a bit
+     value until it is evaluated, which may fail */
+  static const idl_mask_t mask = IDL_EXPRESSION | IDL_ENUMERATOR | IDL_BIT_VALUE | IDL_CONST;
 #endif
   const idl_case_label_t *node = ptr;
 
