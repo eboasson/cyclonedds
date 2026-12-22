@@ -101,6 +101,16 @@ typedef struct ddsi_adlink_participant_version_info
   char *internals;
 } ddsi_adlink_participant_version_info_t;
 
+/* The product version of a remote participant, taken from its participant
+   discovery data in a way that depends on the vendor (see ddsi_plist.c).
+   Cyclone DDS never sends it in this form. */
+typedef struct ddsi_version
+{
+  uint8_t major;
+  uint8_t minor;
+  uint8_t patch;
+} ddsi_version_t;
+
 typedef struct ddsi_plist {
   uint64_t present;
   uint64_t aliased;
@@ -149,6 +159,7 @@ typedef struct ddsi_plist {
   uint32_t cyclone_receive_buffer_size;
   unsigned char cyclone_requests_keyhash;
   unsigned char cyclone_redundant_networking;
+  ddsi_version_t product_version;
 } ddsi_plist_t;
 
 /**

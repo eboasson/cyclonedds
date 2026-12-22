@@ -1899,6 +1899,113 @@ static bool print_generic (char * restrict *buf, size_t * restrict bufsize, cons
   return print_generic1 (buf, bufsize, src, srcoff, desc, "");
 }
 
+/* RTI Connext and eProsima Fast DDS send their product versions in the
+   same form, as vendor-specific parameter 0x8000 with four octets: major,
+   minor, patch (RTI calls it "release") and one that is not used (RTI's
+   "revision", Fast DDS's "tweak"). Padding that a longer parameter may have
+   is ignored.
+
+   The version is only a hint (it selects the interpretation of strong
+   assignability), and all parameters in these vendors' vendor-specific
+   ranges used to be ignored. So a malformed copy is ignored, leaving the
+   version unknown, and so is any copy after the first, rather than making
+   the whole message invalid. */
+static dds_return_t deser_product_version (void * restrict dst, struct flagset *flagset, uint64_t flag, const struct dd *dd, struct ddsi_domaingv const * const gv)
+{
+  ddsi_version_t * const v = dst;
+  if (*flagset->present & flag)
+    GVLOG (DDS_LC_PLIST, "PRODUCT_VERSION repeated: ignored\n");
+  else if (dd->bufsz < 4)
+    GVLOG (DDS_LC_PLIST, "PRODUCT_VERSION malformed: ignored\n");
+  else
+  {
+    v->major = dd->buf[0];
+    v->minor = dd->buf[1];
+    v->patch = dd->buf[2];
+    *flagset->present |= flag;
+  }
+  return 0;
+}
+
+static bool equal_product_version (const void *srcx, const void *srcy, size_t srcoff)
+{
+  const ddsi_version_t *x = (const ddsi_version_t *) ((const char *) srcx + srcoff);
+  const ddsi_version_t *y = (const ddsi_version_t *) ((const char *) srcy + srcoff);
+  return x->major == y->major && x->minor == y->minor && x->patch == y->patch;
+}
+
+static bool parse_version_number (const char **str, uint8_t *v)
+{
+  const char *p = *str;
+  unsigned n = 0;
+  if (!(*p >= '0' && *p <= '9'))
+    return false;
+  while (*p >= '0' && *p <= '9')
+  {
+    n = 10 * n + (unsigned) (*p++ - '0');
+    if (n > UINT8_MAX)
+      return false;
+  }
+  *v = (uint8_t) n;
+  *str = p;
+  return true;
+}
+
+/* Cyclone DDS, like OpenSplice before it, puts "node/version/host/target"
+   in the internals string of its participant version info (see
+   ddsi_get_participant_builtin_topic_data). The version is accepted if it
+   has the form major.minor or major.minor.patch, with numbers of at most
+   255, possibly followed by a suffix such as "-rc1" that does not start
+   with a dot. OpenSplice puts a date in the place of the patch number, as
+   in "6.9.190705OSS", so a patch number that is too large counts as 0. */
+static bool product_version_from_internals (ddsi_version_t *v, const char *internals)
+{
+  const char *p = strchr (internals, '/');
+  ddsi_version_t tmp = { 0, 0, 0 };
+  if (p == NULL)
+    return false;
+  p++;
+  if (!parse_version_number (&p, &tmp.major) || *p++ != '.' || !parse_version_number (&p, &tmp.minor))
+    return false;
+  if (*p == '.')
+  {
+    p++;
+    if (!(*p >= '0' && *p <= '9'))
+      return false;
+    if (!parse_version_number (&p, &tmp.patch))
+    {
+      tmp.patch = 0;
+      while (*p >= '0' && *p <= '9')
+        p++;
+    }
+  }
+  if (*p == '.')
+    return false;
+  *v = tmp;
+  return true;
+}
+
+/* Sets the product version from other parameters once the whole list has
+   been interpreted, if no parameter gave it directly. The vendor id is that
+   of the message, as for the selection of the vendor-specific parameters. */
+static void product_version_from_other_parameters (ddsi_plist_t *dest, uint64_t pwanted, ddsi_vendorid_t vendorid, struct ddsi_domaingv const * const gv)
+{
+  if (!(pwanted & PP_PRODUCT_VERSION) || (dest->present & PP_PRODUCT_VERSION))
+    return;
+  if (ddsi_vendor_is_eclipse_or_opensplice (vendorid))
+  {
+    if ((dest->present & PP_ADLINK_PARTICIPANT_VERSION_INFO) && dest->adlink_participant_version_info.internals)
+    {
+      if (product_version_from_internals (&dest->product_version, dest->adlink_participant_version_info.internals))
+        dest->present |= PP_PRODUCT_VERSION;
+      else
+        GVLOG (DDS_LC_PLIST, "no product version in version info internals: ignored\n");
+    }
+  }
+  /* Other vendors, TwinOaks CoreDX for one, have no known source yet; one
+     that is found in other parameters goes here. */
+}
+
 #define membersize(type, member) sizeof (((type *) 0)->member)
 #define ENTRY(PFX_, NAME_, member_, flag_, validate_, ...)                                 \
   { DDSI_PID_##NAME_, flag_, PFX_##_##NAME_, #NAME_, offsetof (struct ddsi_plist, member_),     \
@@ -2126,6 +2233,25 @@ static const struct piddesc piddesc_adlink[] = {
   { DDSI_PID_SENTINEL, 0, 0, NULL, 0, 0, { .desc = { XSTOP } }, 0 }
 };
 
+/* Understood parameters for the RTI Connext vendor code. Other vendors
+   use the same parameter ids for other things. */
+static const struct piddesc piddesc_rti[] = {
+  { DDSI_PID_RTI_PRODUCT_VERSION, PDF_FUNCTION | PDF_ALLOWMULTI, PP_PRODUCT_VERSION, "RTI_PRODUCT_VERSION",
+    offsetof (struct ddsi_plist, product_version), membersize (struct ddsi_plist, product_version),
+    { .f = { .deser = deser_product_version, .equal = equal_product_version } }, 0 },
+  { DDSI_PID_SENTINEL, 0, 0, NULL, 0, 0, { .desc = { XSTOP } }, 0 }
+};
+
+/* Understood parameters for the eProsima Fast DDS vendor code. Not in
+   piddesc_tables_all, because the product version is the same field as
+   for RTI. */
+static const struct piddesc piddesc_eprosima[] = {
+  { DDSI_PID_EPROSIMA_PRODUCT_VERSION, PDF_FUNCTION | PDF_ALLOWMULTI, PP_PRODUCT_VERSION, "EPROSIMA_PRODUCT_VERSION",
+    offsetof (struct ddsi_plist, product_version), membersize (struct ddsi_plist, product_version),
+    { .f = { .deser = deser_product_version, .equal = equal_product_version } }, 0 },
+  { DDSI_PID_SENTINEL, 0, 0, NULL, 0, 0, { .desc = { XSTOP } }, 0 }
+};
+
 #undef PPM
 #undef PP
 #undef QP
@@ -2147,7 +2273,8 @@ static const struct piddesc *piddesc_tables_output[] = {
    and that require fini/unalias processing */
 static const struct piddesc *piddesc_tables_all[] = {
   piddesc_omg,
-  piddesc_eclipse
+  piddesc_eclipse,
+  piddesc_rti
 };
 
 struct piddesc_index {
@@ -2193,6 +2320,8 @@ struct piddesc_index {
 static const struct piddesc *piddesc_omg_index[DEFAULT_OMG_PIDS_ARRAY_SIZE + SECURITY_OMG_PIDS_ARRAY_SIZE];
 static const struct piddesc *piddesc_eclipse_index[ECLIPSE_PIDS_ARRAY_SIZE];
 static const struct piddesc *piddesc_adlink_index[17];
+static const struct piddesc *piddesc_rti_index[DDSI_PID_RTI_PRODUCT_VERSION - DDSI_PID_VENDORSPECIFIC_FLAG + 1];
+static const struct piddesc *piddesc_eprosima_index[DDSI_PID_EPROSIMA_PRODUCT_VERSION - DDSI_PID_VENDORSPECIFIC_FLAG + 1];
 
 #define INDEX_ANY(vendorid_, tab_) [vendorid_] = { \
     .index_max = sizeof (piddesc_##tab_##_index) / sizeof (piddesc_##tab_##_index[0]) - 1, \
@@ -2202,6 +2331,8 @@ static const struct piddesc *piddesc_adlink_index[17];
 
 static const struct piddesc_index piddesc_vendor_index[] = {
   INDEX_ANY (0, omg),
+  INDEX (RTI, rti),
+  INDEX (EPROSIMA, eprosima),
   INDEX (ECLIPSE, eclipse),
   INDEX (ADLINK_OSPL, adlink),
   INDEX (ADLINK_JAVA, adlink),
@@ -3250,6 +3381,7 @@ dds_return_t ddsi_plist_init_frommsg (ddsi_plist_t *dest, char **nextafterplist,
            but we'll pretend we never saw it */
         if (dursvc_accepted_allzero)
           dest->qos.present &= ~DDSI_QP_DURABILITY_SERVICE;
+        product_version_from_other_parameters (dest, pwanted, src->vendorid, gv);
         pl += sizeof (*par);
         if (nextafterplist)
           *nextafterplist = (char *) pl;
