@@ -68,7 +68,6 @@ static struct ddsi_type * get_dtype_complete (dds_dynamic_type_t *type) { return
 static const struct ddsi_type * get_dtype_complete_c (const dds_dynamic_type_t *type) { return (const struct ddsi_type *) type->x[0]; }
 static struct ddsi_type ** get_dtype_complete_addr (dds_dynamic_type_t *type) { return (struct ddsi_type **) &type->x[0]; }
 static struct ddsi_type * get_dtype_minimal (dds_dynamic_type_t *type) { return (struct ddsi_type *) type->x[1]; }
-static const struct ddsi_type * get_dtype_minimal_c (const dds_dynamic_type_t *type) { return (const struct ddsi_type *) type->x[1]; }
 static struct ddsi_type ** get_dtype_minimal_addr (dds_dynamic_type_t *type) { return (struct ddsi_type **) &type->x[1]; }
 
 static dds_dynamic_type_t dyntype_from_typespec (struct ddsi_domaingv *gv, dds_dynamic_type_spec_t type_spec)
@@ -702,9 +701,10 @@ dds_dynamic_type_t dds_dynamic_type_dup (const dds_dynamic_type_t *src)
   dds_dynamic_type_t dst = { 0 };
   if ((dst.ret = check_type_param (src, true)) == DDS_RETCODE_OK)
   {
-    *get_dtype_complete_addr (&dst) = ddsi_dynamic_type_dup (get_dtype_complete_c (src));
-    *get_dtype_minimal_addr (&dst) = (get_dtype_minimal_c (src) != NULL) ? ddsi_dynamic_type_dup (get_dtype_minimal_c (src)) : NULL;
-    dst.ret = src->ret;
+    /* The copy is under construction, and so it has no minimal type, which
+       registering a type adds */
+    if ((*get_dtype_complete_addr (&dst) = ddsi_dynamic_type_dup (get_dtype_complete_c (src))) == NULL)
+      dst.ret = DDS_RETCODE_PRECONDITION_NOT_MET;
   }
   return dst;
 }

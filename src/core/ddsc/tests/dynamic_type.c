@@ -4133,6 +4133,96 @@ CU_Test (ddsc_dynamic_type, data_representation_dup, .init = dynamic_type_init, 
   dds_dynamic_type_unref (&u);
 }
 
+static dds_dynamic_type_t make_dup_struct (const char *name)
+{
+  dds_dynamic_type_t t = dds_dynamic_type_create (participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = name });
+  CU_ASSERT_EQ_FATAL (t.ret, DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&t, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_UINT32, "a")), DDS_RETCODE_OK);
+  return t;
+}
+
+/* Registers T, which must succeed, and returns its complete type id */
+static ddsi_typeid_t *dup_register (dds_dynamic_type_t *t)
+{
+  dds_typeinfo_t *type_info = NULL;
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_register (t, &type_info), DDS_RETCODE_OK);
+  ddsi_typeid_t *type_id = ddsi_typeid_dup (ddsi_typeinfo_complete_typeid (type_info));
+  dds_free_typeinfo (type_info);
+  return type_id;
+}
+
+/* A copy of a registered type is a new type under construction with the
+   same contents, which registers as the same type unless it is changed */
+CU_Test (ddsc_dynamic_type, dup_registered, .init = dynamic_type_init, .fini = dynamic_type_fini)
+{
+  dds_dynamic_type_t t = make_dup_struct ("DupRegistered");
+  ddsi_typeid_t *id = dup_register (&t);
+
+  dds_dynamic_type_t same = dds_dynamic_type_dup (&t);
+  CU_ASSERT_EQ_FATAL (same.ret, DDS_RETCODE_OK);
+  CU_ASSERT_NEQ_FATAL (same.x[0], t.x[0]);
+  CU_ASSERT_EQ (same.x[1], NULL);
+  CU_ASSERT_EQ (((struct ddsi_type *) same.x[0])->state, DDSI_TYPE_CONSTRUCTING);
+  ddsi_typeid_t *same_id = dup_register (&same);
+  CU_ASSERT_EQ (ddsi_typeid_compare (id, same_id), 0);
+
+  dds_dynamic_type_t changed = dds_dynamic_type_dup (&t);
+  CU_ASSERT_EQ_FATAL (changed.ret, DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&changed, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_INT16, "b")), DDS_RETCODE_OK);
+  ddsi_typeid_t *changed_id = dup_register (&changed);
+  CU_ASSERT_NEQ (ddsi_typeid_compare (id, changed_id), 0);
+
+  /* The original is unaffected and still registered */
+  CU_ASSERT_EQ (((struct ddsi_type *) t.x[0])->state, DDSI_TYPE_RESOLVED);
+  CU_ASSERT_EQ (dds_dynamic_type_add_member (&t, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_INT16, "b")), DDS_RETCODE_PRECONDITION_NOT_MET);
+  t.ret = DDS_RETCODE_OK;
+  ddsi_typeid_t *again_id = dup_register (&t);
+  CU_ASSERT_EQ (ddsi_typeid_compare (id, again_id), 0);
+
+  ddsi_typeid_t *ids[] = { id, same_id, changed_id, again_id };
+  for (size_t i = 0; i < sizeof (ids) / sizeof (ids[0]); i++)
+  {
+    ddsi_typeid_fini (ids[i]);
+    ddsrt_free (ids[i]);
+  }
+  dds_dynamic_type_unref (&changed);
+  dds_dynamic_type_unref (&same);
+  dds_dynamic_type_unref (&t);
+}
+
+/* A handle to a type under construction that another handle registered
+   duplicates the registered type, one to an aborted type duplicates
+   nothing */
+CU_Test (ddsc_dynamic_type, dup_replaced_or_aborted, .init = dynamic_type_init, .fini = dynamic_type_fini)
+{
+  dds_dynamic_type_t t = make_dup_struct ("DupReplaced");
+  dds_dynamic_type_t r = dds_dynamic_type_ref (&t);
+  CU_ASSERT_EQ_FATAL (r.ret, DDS_RETCODE_OK);
+  ddsi_typeid_t *id = dup_register (&t);
+  dds_dynamic_type_t d = dds_dynamic_type_dup (&r);
+  CU_ASSERT_EQ_FATAL (d.ret, DDS_RETCODE_OK);
+  ddsi_typeid_t *d_id = dup_register (&d);
+  CU_ASSERT_EQ (ddsi_typeid_compare (id, d_id), 0);
+  ddsi_typeid_fini (d_id);
+  ddsrt_free (d_id);
+  ddsi_typeid_fini (id);
+  ddsrt_free (id);
+  dds_dynamic_type_unref (&d);
+  dds_dynamic_type_unref (&r);
+  dds_dynamic_type_unref (&t);
+
+  dds_dynamic_type_t a = make_dup_struct ("DupAborted");
+  dds_dynamic_type_t ar = dds_dynamic_type_ref (&a);
+  CU_ASSERT_EQ_FATAL (ar.ret, DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_abort (&a), DDS_RETCODE_OK);
+  dds_dynamic_type_t ad = dds_dynamic_type_dup (&ar);
+  CU_ASSERT_EQ (ad.ret, DDS_RETCODE_PRECONDITION_NOT_MET);
+  CU_ASSERT_EQ (ad.x[0], NULL);
+  CU_ASSERT_EQ (dds_dynamic_type_unref (&ad), DDS_RETCODE_OK);
+  dds_dynamic_type_unref (&ar);
+  dds_dynamic_type_unref (&a);
+}
+
 /* A type learned from a remote participant has no set. A local registration
    can give it one as long as no topic descriptor has been built for it, after
    which a registration with a set fails as for a local type without one. */

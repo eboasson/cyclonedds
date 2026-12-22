@@ -852,11 +852,27 @@ DDS_EXPORT dds_return_t dds_dynamic_type_unref (dds_dynamic_type_t *type);
  * @component dynamic_type_api
  *
  * Duplicates a Dynamic Type. Dependencies of the type are not duplicated,
- * but their ref-count is increased.
+ * but their ref-count is increased. The duplicate is a new type under
+ * construction with the contents of the source type, also if the source type
+ * has been registered, so that members can be added to it. The source type is
+ * not affected.
  *
  * @param src The type to duplicate.
  *
- * @return dds_dynamic_type_t A duplicate of the source type.
+ * @return dds_dynamic_type_t A duplicate of the source type, with `ret` set to
+ *         the return code:
+ *
+ * @retval DDS_RETCODE_OK
+ *            The type was duplicated.
+ * @retval DDS_RETCODE_BAD_PARAMETER
+ *            The source handle is null or holds no type.
+ * @retval DDS_RETCODE_PRECONDITION_NOT_MET
+ *            The source type is neither under construction nor registered,
+ *            for example because it was aborted with
+ *            @ref dds_dynamic_type_abort.
+ *
+ * If the source handle is in an error state, the duplicate holds no type and
+ * has the error of the source handle.
  */
 DDS_EXPORT dds_dynamic_type_t dds_dynamic_type_dup (const dds_dynamic_type_t *src);
 

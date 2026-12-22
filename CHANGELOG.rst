@@ -1507,6 +1507,13 @@ Noteworthy bug fixes:
   it in the ``long double`` of the machine it runs on, so its precision and
   the generated text depend on that machine: on macOS arm64 and with MSVC
   it has the precision of a ``double``.
+* ``dds_dynamic_type_dup`` of a registered type now gives a new type under
+  construction with the same contents, which can be changed and registered.
+  It failed an assertion in a debug build, and otherwise also copied the
+  type identifier and the minimal type of the registered type, which a type
+  under construction does not have. A handle to a type that another handle
+  registered duplicates the registered type, and one to an aborted type
+  gives ``DDS_RETCODE_PRECONDITION_NOT_MET``.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

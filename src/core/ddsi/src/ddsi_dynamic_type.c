@@ -2374,14 +2374,32 @@ err:
 
 struct ddsi_type *ddsi_dynamic_type_dup (const struct ddsi_type *src)
 {
-  assert (src->state == DDSI_TYPE_CONSTRUCTING);
-  struct ddsi_type *dst = ddsrt_calloc (1, sizeof (*dst));
-  dynamic_type_init (src->gv, dst, src->xt._d, src->xt.kind);
+  struct ddsi_domaingv * const gv = src->gv;
   /* the copy references the dependencies of SRC, which releasing a handle
      to another type can free once unreachable */
-  ddsrt_mutex_lock (&src->gv->typelib_lock);
+  ddsrt_mutex_lock (&gv->typelib_lock);
+  /* Registering a type through another handle can have replaced the one
+     this handle holds by the type in the library. A registered type is
+     resolved, but an aborted one is invalid, and one that registering a
+     recursive group of types left half-way has another state still: there
+     is nothing to copy then. */
+  src = dynamic_type_depth_follow (src);
+  if (src->state != DDSI_TYPE_CONSTRUCTING && src->state != DDSI_TYPE_RESOLVED)
+  {
+    ddsrt_mutex_unlock (&gv->typelib_lock);
+    return NULL;
+  }
+  struct ddsi_type *dst = ddsrt_calloc (1, sizeof (*dst));
+  dynamic_type_init (src->gv, dst, src->xt._d, src->xt.kind);
   ddsi_xt_copy (src->gv, &dst->xt, &src->xt);
-  ddsrt_mutex_unlock (&src->gv->typelib_lock);
+  if (src->state == DDSI_TYPE_RESOLVED)
+  {
+    /* A copy of a registered type is under construction, and so it has no
+       type identifier until it is registered */
+    ddsi_typeid_fini (&dst->xt.id);
+    dst->xt.id.x._d = DDS_XTypes_TK_NONE;
+  }
+  ddsrt_mutex_unlock (&gv->typelib_lock);
   /* the allowed data representations are not in the type object */
   dst->data_representation = src->data_representation;
   return dst;

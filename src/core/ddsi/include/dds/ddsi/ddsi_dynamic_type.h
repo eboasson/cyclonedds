@@ -150,7 +150,11 @@ dds_return_t ddsi_dynamic_type_unref (struct ddsi_type *type);
 /** @component dynamic_type_support */
 void ddsi_dynamic_type_unref_fini (struct ddsi_domaingv *gv);
 
-/** @component dynamic_type_support */
+/**
+ * @component dynamic_type_support
+ *
+ * A new type under construction with the contents of SRC, which is under
+ * construction or registered, or NULL if SRC is neither */
 struct ddsi_type * ddsi_dynamic_type_dup (const struct ddsi_type *src);
 
 /** @component dynamic_type_support */
