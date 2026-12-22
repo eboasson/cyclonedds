@@ -397,8 +397,22 @@ void type_cache_typeid_align_size (struct type_cache *tc, const DDS_XTypes_TypeI
   build_typecache_ti (tc, typeid, align, size);
 }
 
-/* A native discriminator is compared with the unsigned label image used by
-   the CDR descriptor. TypeObject labels contain 32 bits even for a 64-bit
+/* The kind of the type that TYPEID identifies, after following typedefs:
+   that of the type object for a hashed type identifier */
+DDS_XTypes_TypeKind type_cache_typeid_unaliased_kind (struct type_cache *tc, const DDS_XTypes_TypeIdentifier *typeid)
+{
+  while (typeid->_d == DDS_XTypes_EK_COMPLETE || typeid->_d == DDS_XTypes_TI_STRONGLY_CONNECTED_COMPONENT)
+  {
+    const DDS_XTypes_CompleteTypeObject *typeobj = type_cache_lookup_typeid (tc, typeid)->typeobj;
+    if (typeobj->_d != DDS_XTypes_TK_ALIAS)
+      return typeobj->_d;
+    typeid = &typeobj->_u.alias_type.body.common.related_type;
+  }
+  return typeid->_d;
+}
+
+/* A native discriminator is compared with the label image used by the CDR
+   descriptor. TypeObject labels contain 32 bits even for a 64-bit
    discriminator, so high discriminator bits can select the default arm. */
 const DDS_XTypes_CompleteUnionMember *type_cache_union_member (struct type_cache *tc, const DDS_XTypes_CompleteUnionType *type, const void *sample)
 {
@@ -414,13 +428,19 @@ const DDS_XTypes_CompleteUnionMember *type_cache_union_member (struct type_cache
     case 8: disc = *(const uint64_t *) sample; mask = UINT32_MAX; break;
     default: abort (); /* validated discriminator type */
   }
+  /* A label is an int32, which for a signed 64-bit discriminator is the
+     value, and for the others the bit pattern of the value */
+  const bool sign_extend = size == 8 && type_cache_typeid_unaliased_kind (tc, &type->discriminator.common.type_id) == DDS_XTypes_TK_INT64;
   const DDS_XTypes_CompleteUnionMember *fallback = NULL;
   for (uint32_t i = 0; i < type->member_seq._length; i++)
   {
     const DDS_XTypes_CompleteUnionMember *m = &type->member_seq._buffer[i];
     for (uint32_t j = 0; j < m->common.label_seq._length; j++)
-      if (disc == ((uint32_t) m->common.label_seq._buffer[j] & mask))
+    {
+      const int32_t label = m->common.label_seq._buffer[j];
+      if (disc == (sign_extend ? (uint64_t) (int64_t) label : ((uint32_t) label & mask)))
         return m;
+    }
     if (m->common.member_flags & DDS_XTypes_IS_DEFAULT)
       fallback = m;
   }

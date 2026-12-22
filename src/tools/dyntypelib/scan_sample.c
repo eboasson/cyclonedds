@@ -8,10 +8,9 @@
 //
 // SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
 
-#define _CRT_SECURE_NO_WARNINGS // mbstowcs, strcpy, wcscpy
+#define _CRT_SECURE_NO_WARNINGS // strcpy, wcscpy
 
 #include <errno.h>
-#include <locale.h>
 
 #include <stdio.h>
 #include <string.h>
@@ -133,19 +132,82 @@ static bool getuint8 (const char *data, uint8_t *v)
   return true;
 }
 
-static wchar_t *s2w_strdup (const char *s)
+/* Decodes the UTF-8 encoded code point at S, returning its length in bytes,
+   or 0 if S does not start with a valid one: overlong forms, surrogates and
+   values beyond 0x10ffff are invalid. A NUL byte ends a sequence, as it is
+   not a continuation byte. */
+static size_t utf8_decode (const unsigned char *s, uint32_t *v)
 {
-  // FIXME: Should probably not be setting locale
-  setlocale(LC_ALL, "");
-  size_t n = mbstowcs (NULL, s, 0);
-  if (n == (size_t) -1)
-    return NULL;
-  wchar_t *w = ddsrt_malloc ((n + 1) * sizeof (*w));
-  if (mbstowcs (w, s, n + 1) == (size_t) -1)
-  {
-    ddsrt_free (w);
-    return NULL;
+  uint32_t cp;
+  size_t n;
+  if (s[0] < 0x80) {
+    *v = s[0];
+    return 1;
+  } else if ((s[0] & 0xe0) == 0xc0) {
+    cp = s[0] & 0x1fu; n = 2;
+  } else if ((s[0] & 0xf0) == 0xe0) {
+    cp = s[0] & 0x0fu; n = 3;
+  } else if ((s[0] & 0xf8) == 0xf0) {
+    cp = s[0] & 0x07u; n = 4;
+  } else {
+    return 0;
   }
+  for (size_t i = 1; i < n; i++)
+  {
+    if ((s[i] & 0xc0) != 0x80)
+      return 0;
+    cp = (cp << 6) | (s[i] & 0x3fu);
+  }
+  if ((n == 2 && cp < 0x80) || (n == 3 && cp < 0x800) || (n == 4 && (cp < 0x10000 || cp > 0x10ffff)) || (cp >= 0xd800 && cp <= 0xdfff))
+    return 0;
+  *v = cp;
+  return n;
+}
+
+/* A char16 is one UTF-8 encoded code point of at most 0xffff, which is how
+   printing a sample writes it, whatever the locale */
+static bool getchar16 (const char *data, wchar_t *v)
+{
+  uint32_t cp;
+  size_t n;
+  if (data[0] == 0 || (n = utf8_decode ((const unsigned char *) data, &cp)) == 0 || data[n] != 0 || cp > 0xffff)
+    return false;
+  *v = (wchar_t) cp;
+  return true;
+}
+
+/* A wstring is UTF-8 encoded, which is how printing a sample writes it,
+   whatever the locale. A code point beyond 0xffff takes a surrogate pair
+   if wchar_t has 16 bits, as in UTF-16, and one wchar_t otherwise. */
+static wchar_t *utf8_to_wstring (const char *s)
+{
+  const unsigned char *u = (const unsigned char *) s;
+  size_t n = 0;
+  for (size_t i = 0, k; u[i] != 0; i += k)
+  {
+    uint32_t cp;
+    if ((k = utf8_decode (u + i, &cp)) == 0)
+      return NULL;
+    n += (sizeof (wchar_t) == 2 && cp > 0xffff) ? 2 : 1;
+  }
+  wchar_t *w = ddsrt_malloc ((n + 1) * sizeof (*w));
+  size_t j = 0;
+  for (size_t i = 0, k; u[i] != 0; i += k)
+  {
+    uint32_t cp;
+    k = utf8_decode (u + i, &cp);
+    if (sizeof (wchar_t) == 2 && cp > 0xffff)
+    {
+      cp -= 0x10000;
+      w[j++] = (wchar_t) (0xd800 + (cp >> 10));
+      w[j++] = (wchar_t) (0xdc00 + (cp & 0x3ff));
+    }
+    else
+    {
+      w[j++] = (wchar_t) cp;
+    }
+  }
+  w[j] = 0;
   return w;
 }
 
@@ -186,9 +248,9 @@ static bool scan_sample1_simple (unsigned char * const base, const uint8_t disc,
     case DDS_XTypes_TK_FLOAT128:
       return getfloat128 (data, base);
     case DDS_XTypes_TK_CHAR16:
-      return data[0] && mbtowc ((wchar_t *) base, data, strlen (data)) == (int) strlen (data);
+      return getchar16 (data, (wchar_t *) base);
     case DDS_XTypes_TK_STRING16:
-      return (*((wchar_t **) base) = s2w_strdup (data)) != NULL;
+      return (*((wchar_t **) base) = utf8_to_wstring (data)) != NULL;
   }
   return false;
 }
@@ -267,9 +329,9 @@ static bool scan_sample1_ti (struct dyntypelib *dtl, unsigned char * obj, DDS_XT
 
     case DDS_XTypes_TI_STRING16_SMALL:
     case DDS_XTypes_TI_STRING16_LARGE: {
-      wchar_t *ws = s2w_strdup (elem->data ? elem->data : "");
+      wchar_t *ws = utf8_to_wstring (elem->data ? elem->data : "");
       if (ws == NULL)
-        return (dtl_set_error (err, elem, "invalid multibyte string\n") == DDS_RETCODE_OK);
+        return (dtl_set_error (err, elem, "invalid UTF-8 string\n") == DDS_RETCODE_OK);
       if (dtl_is_unbounded_string_ti (typeid))
         *(wchar_t **) obj = ws;
       else if (wcslen (ws) > dtl_bounded_string_bound_ti (typeid))
@@ -426,7 +488,7 @@ static bool scan_union (struct dyntypelib *dtl, unsigned char *obj, DDS_XTypes_C
       return (dtl_set_error (err, data_elem, "union: no discriminant, ambiguous label for data element\n") == DDS_RETCODE_OK);
 
     const int32_t dv = data_member->common.label_seq._buffer[0];
-    switch (t->discriminator.common.type_id._d)
+    switch (type_cache_typeid_unaliased_kind (dtl->typecache, &t->discriminator.common.type_id))
     {
       case DDS_XTypes_TK_INT8:  *((int8_t *) obj) = (int8_t) dv; break;
       case DDS_XTypes_TK_INT16: *((int16_t *) obj) = (int16_t) dv; break;

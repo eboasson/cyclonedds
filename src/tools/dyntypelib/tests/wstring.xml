@@ -1,0 +1,11 @@
+<dds>
+  <types>
+    <module name="Wide">
+      <struct name="S">
+        <member name="w" type="wstring"/>
+        <member name="b" type="wstring" stringMaxLength="4"/>
+        <member name="c" type="char16"/>
+      </struct>
+    </module>
+  </types>
+</dds>

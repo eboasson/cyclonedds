@@ -1410,6 +1410,13 @@ Noteworthy bug fixes:
   them as bytes, so that 0 and -0 are different instances. Extracting the
   big-endian key of an array of float128 no longer fails an assertion, and
   printing a float128 value gives all 32 hexadecimal digits.
+* XML samples of dyntypelib and ``xmltype`` read a ``char16`` or a
+  ``wstring`` as UTF-8, as they print it, rather than according to the
+  locale, so that characters beyond ASCII also work in the C locale. Where
+  ``wchar_t`` has 16 bits, a character beyond U+FFFF in a ``wstring`` is a
+  surrogate pair, which printing now writes as one character. A union
+  discriminator of a typedef of a signed integer, or a negative label of an
+  int64 discriminator, now selects the case with that label in a sample.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

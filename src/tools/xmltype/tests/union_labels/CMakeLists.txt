@@ -194,3 +194,19 @@ foreach(bad U8b:-1 U8b:256 U32:-1)
     "caseDiscriminator value ${label} outside the range of the discriminator"
     -E DISC_TYPEDEF=${type} HIGH_LABEL=${label} unsigned.xml UnionUnsigned::HighTS)
 endforeach()
+
+# Discriminators of char16, int8, uint8 and int64, directly and through
+# typedefs, with labels at the limits of their range. The labels of an
+# int64 are int32 values, so -7 is negative and not 2^32 - 7.
+foreach(s low high negative)
+  xmltype_case(union_labels_kinds_${s} -E BAD_TYPE=int8
+    -e kinds-${s}.xml kinds.xml UnionKinds::S kinds-${s}.xml)
+endforeach()
+foreach(bad char16:0x10000 char16:-1 int8:128 int8:-129 uint8:256 int64:2147483648 int64:-2147483649)
+  string(REPLACE ":" ";" bad "${bad}")
+  list(GET bad 0 type)
+  list(GET bad 1 label)
+  xmltype_expect_failure(union_labels_kinds_out_of_range_${type}_${label}
+    "caseDiscriminator value ${label} outside the range of the discriminator"
+    -E BAD_TYPE=${type} BAD_LABEL=${label} kinds.xml UnionKinds::BadS)
+endforeach()

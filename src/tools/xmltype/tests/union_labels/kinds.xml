@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Unions of discriminator kinds with labels at the limits of their range,
+  directly and through chains of typedefs. A type object holds the labels
+  of an int64 discriminator as int32, so -7 is a negative int64. The
+  char16 labels 0 and 0xffff are not characters that XML text can hold,
+  so the samples select the other cases. BAD_LABEL allows checking a label
+  outside the range of the discriminator of BAD_TYPE.
+-->
+<dds>
+  <types>
+    <module name="UnionKinds">
+      <typedef name="W" type="char16"/>
+      <typedef name="W2" type="nonBasic" nonBasicTypeName="W"/>
+      <typedef name="I8" type="int8"/>
+      <typedef name="I8b" type="nonBasic" nonBasicTypeName="I8"/>
+      <typedef name="UB" type="uint8"/>
+      <typedef name="L" type="int64"/>
+      <union name="C16" extensibility="final">
+        <discriminator type="char16"/>
+        <case>
+          <caseDiscriminator value="0"/>
+          <caseDiscriminator value="0xffff"/>
+          <member name="a" id="1" type="int32"/>
+        </case>
+        <case><caseDiscriminator value="0x21"/><member name="b" id="2" type="int16"/></case>
+        <case><caseDiscriminator value="0xfffd"/><member name="c" id="3" type="uint8"/></case>
+      </union>
+      <union name="TC16" extensibility="final">
+        <discriminator type="nonBasic" nonBasicTypeName="W2"/>
+        <case>
+          <caseDiscriminator value="0"/>
+          <caseDiscriminator value="0xffff"/>
+          <member name="a" id="1" type="int32"/>
+        </case>
+        <case><caseDiscriminator value="0x21"/><member name="b" id="2" type="int16"/></case>
+        <case><caseDiscriminator value="0xfffd"/><member name="c" id="3" type="uint8"/></case>
+      </union>
+      <union name="S8" extensibility="final">
+        <discriminator type="int8"/>
+        <case><caseDiscriminator value="-128"/><member name="a" id="1" type="int32"/></case>
+        <case><caseDiscriminator value="127"/><member name="b" id="2" type="int16"/></case>
+      </union>
+      <union name="TS8" extensibility="final">
+        <discriminator type="nonBasic" nonBasicTypeName="I8b"/>
+        <case><caseDiscriminator value="-128"/><member name="a" id="1" type="int32"/></case>
+        <case><caseDiscriminator value="127"/><member name="b" id="2" type="int16"/></case>
+      </union>
+      <union name="U8" extensibility="final">
+        <discriminator type="uint8"/>
+        <case><caseDiscriminator value="0"/><member name="a" id="1" type="int32"/></case>
+        <case><caseDiscriminator value="255"/><member name="b" id="2" type="int16"/></case>
+      </union>
+      <union name="TU8" extensibility="final">
+        <discriminator type="nonBasic" nonBasicTypeName="UB"/>
+        <case><caseDiscriminator value="0"/><member name="a" id="1" type="int32"/></case>
+        <case><caseDiscriminator value="255"/><member name="b" id="2" type="int16"/></case>
+      </union>
+      <union name="S64" extensibility="final">
+        <discriminator type="nonBasic" nonBasicTypeName="L"/>
+        <case><caseDiscriminator value="-2147483648"/><member name="a" id="1" type="int32"/></case>
+        <case><caseDiscriminator value="2147483647"/><member name="b" id="2" type="int16"/></case>
+        <case><caseDiscriminator value="-7"/><member name="c" id="3" type="uint8"/></case>
+      </union>
+      <union name="Bad" extensibility="final">
+        <discriminator type="${BAD_TYPE:-int8}"/>
+        <case><caseDiscriminator value="${BAD_LABEL:-1}"/><member name="a" id="1" type="int32"/></case>
+      </union>
+      <struct name="S" extensibility="final">
+        <member name="c16" id="1" type="nonBasic" nonBasicTypeName="C16"/>
+        <member name="tc16" id="2" type="nonBasic" nonBasicTypeName="TC16"/>
+        <member name="s8" id="3" type="nonBasic" nonBasicTypeName="S8"/>
+        <member name="ts8" id="4" type="nonBasic" nonBasicTypeName="TS8"/>
+        <member name="u8" id="5" type="nonBasic" nonBasicTypeName="U8"/>
+        <member name="tu8" id="6" type="nonBasic" nonBasicTypeName="TU8"/>
+        <member name="s64" id="7" type="nonBasic" nonBasicTypeName="S64"/>
+        <member name="guard" id="8" type="uint32"/>
+      </struct>
+      <struct name="BadS" extensibility="final">
+        <member name="u" id="1" type="nonBasic" nonBasicTypeName="Bad"/>
+      </struct>
+    </module>
+  </types>
+</dds>

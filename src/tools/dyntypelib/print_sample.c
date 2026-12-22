@@ -364,6 +364,17 @@ static dds_return_t write_xml_string (struct print_ctx *ctx, const char *s)
   return DDS_RETCODE_OK;
 }
 
+/* The code point at S[*I], advancing *I past it: a surrogate pair is one if
+   wchar_t has 16 bits, as in UTF-16, which is what scanning a sample gives
+   for a code point beyond 0xffff */
+static uint32_t wstring_codepoint (const wchar_t *s, size_t *i)
+{
+  uint32_t cp = (uint32_t) s[(*i)++];
+  if (sizeof (wchar_t) == 2 && cp >= 0xd800 && cp <= 0xdbff && (uint32_t) s[*i] >= 0xdc00 && (uint32_t) s[*i] <= 0xdfff)
+    cp = 0x10000 + ((cp - 0xd800) << 10) + ((uint32_t) s[(*i)++] - 0xdc00);
+  return cp;
+}
+
 static dds_return_t write_json_wstring (struct print_ctx *ctx, const wchar_t *s)
 {
   dds_return_t rc;
@@ -374,14 +385,13 @@ static dds_return_t write_json_wstring (struct print_ctx *ctx, const wchar_t *s)
     return rc;
   while (s[len] != 0)
   {
-    if (max != 0 && len == max)
+    if (max != 0 && len >= max)
     {
       truncated = true;
       break;
     }
-    if ((rc = write_json_escaped_codepoint (ctx, (uint32_t) s[len])) != DDS_RETCODE_OK)
+    if ((rc = write_json_escaped_codepoint (ctx, wstring_codepoint (s, &len))) != DDS_RETCODE_OK)
       return rc;
-    len++;
   }
   if (truncated && (rc = out_puts (ctx, "...")) != DDS_RETCODE_OK)
     return rc;
@@ -396,14 +406,13 @@ static dds_return_t write_xml_wstring (struct print_ctx *ctx, const wchar_t *s)
   bool truncated = false;
   while (s[len] != 0)
   {
-    if (max != 0 && len == max)
+    if (max != 0 && len >= max)
     {
       truncated = true;
       break;
     }
-    if ((rc = write_xml_escaped_codepoint (ctx, (uint32_t) s[len])) != DDS_RETCODE_OK)
+    if ((rc = write_xml_escaped_codepoint (ctx, wstring_codepoint (s, &len))) != DDS_RETCODE_OK)
       return rc;
-    len++;
   }
   if (truncated)
     return out_puts (ctx, "...");

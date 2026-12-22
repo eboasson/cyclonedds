@@ -1,0 +1,10 @@
+<sample>
+  <c16><discriminator>�</discriminator><c>2</c></c16>
+  <tc16><discriminator>�</discriminator><c>3</c></tc16>
+  <s8><discriminator>127</discriminator><b>4</b></s8>
+  <ts8><discriminator>127</discriminator><b>5</b></ts8>
+  <u8><discriminator>255</discriminator><b>6</b></u8>
+  <tu8><discriminator>255</discriminator><b>7</b></tu8>
+  <s64><discriminator>2147483647</discriminator><b>8</b></s64>
+  <guard>0xc0dec0de</guard>
+</sample>
