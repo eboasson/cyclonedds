@@ -182,6 +182,31 @@ CU_Test(idl_expression, string_hex_escapes)
     test_expr(str_exprs[i].str, str_exprs[i].ret, str_exprs[i].val);
 }
 
+/* A string literal cannot contain a null character, whichever escape
+   sequence gives it and whatever the type of the constant, but a character
+   literal can be one */
+static struct expr str_nul_exprs[] = {
+  {  "const string x = \"a\\0b\";",        syntax_error,  NULL },
+  {  "const string x = \"\\0\";",          syntax_error,  NULL },
+  {  "const string x = \"a\\000\";",       syntax_error,  NULL },
+  {  "const string x = \"a\\x00\";",       syntax_error,  NULL },
+  {  "const string x = \"a\\x0b\";",       ok,            &STRING("a\x0b") },
+  {  "const string x = \"a\" \"\\0\";",    syntax_error,  NULL },
+  {  "const string<1> x = \"a\\0b\";",     syntax_error,  NULL },
+  {  "const wstring x = \"a\\0b\";",       syntax_error,  NULL },
+  {  "const char x = '\\0';",              ok,            &CHAR('\0') },
+  {  "const char x = '\\x00';",            ok,            &CHAR('\0') }
+};
+
+CU_Test(idl_expression, string_null_character)
+{
+  const size_t n = (sizeof(str_nul_exprs)/sizeof(str_nul_exprs[0]));
+  for (size_t i=0; i < n; i++) {
+    printf("%s\n", str_nul_exprs[i].str);
+    test_expr(str_nul_exprs[i].str, str_nul_exprs[i].ret, str_nul_exprs[i].val);
+  }
+}
+
 /* A wide string is a wide string literal, with adjacent ones joined, or a
    string literal of ASCII characters only. The value is kept in UTF-8. */
 #define x "const wstring x"

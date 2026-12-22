@@ -393,6 +393,10 @@ if(BUILD_TESTING)
   idlc_string_literal(annotation_wide_narrow FAIL ARGS -DANNOTATION_WIDE_NARROW
     EXPECT "20:26: cannot concatenate a wide string literal and a string literal"
     REJECT "syntax error")
+  idlc_string_literal(null_string FAIL ARGS -DNULL_STRING
+    EXPECT "23:18: string literal contains a null character")
+  idlc_string_literal(null_default FAIL ARGS -DNULL_DEFAULT
+    EXPECT "26:21: string literal contains a null character")
 endif()
 
 if(BUILD_TESTING)

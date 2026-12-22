@@ -993,6 +993,11 @@ Noteworthy bug fixes:
   type for the type that the typedef stands for. It made a value of no
   type, which was 0 or empty whatever the annotation said, and accepted
   any value, also a string for an integer.
+* ``idlc`` refuses a string literal that contains a null character, such
+  as ``"a\0b"``, as it does a wide string literal. IDL does not allow one,
+  and the string ended at it without a warning, so ``const string S =
+  "a\0b"`` was ``"a"`` and passed the check of a bound of 1. IDL with such
+  a literal, also in an annotation, used to compile and now fails.
 * Topic descriptors built from type information (XML types, the Dynamic
   Type API, topics built from discovered types) now lay out ``wchar``
   members and elements as ``wchar_t``, as ``idlc`` and the serializer do.

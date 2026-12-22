@@ -1014,6 +1014,15 @@ identifier:
           idl_free(str);
         return ret;
       }
+      /* a string cannot contain a null character: IDL does not allow it
+         and the value is kept as a null-terminated string, so an escape
+         sequence for one would silently end the string */
+      if (code == IDL_TOKEN_STRING_LITERAL && strlen(str) != len) {
+        idl_error(pstate, &lex->location, "string literal contains a null character");
+        if (str != buf)
+          idl_free(str);
+        return IDL_RETCODE_SYNTAX_ERROR;
+      }
       break;
     case IDL_TOKEN_WIDE_STRING_LITERAL: {
       char *value = NULL;

@@ -18,4 +18,10 @@ const string S = "a" L"b";
 
 #elif defined(ANNOTATION_WIDE_NARROW)
 @unknown_annotation(L"a" "b") struct S { long a; };
+
+#elif defined(NULL_STRING)
+const string S = "a\0b";
+
+#elif defined(NULL_DEFAULT)
+struct S { @default("a\x00") string s; };
 #endif
