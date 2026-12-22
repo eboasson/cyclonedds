@@ -989,6 +989,10 @@ Noteworthy bug fixes:
   an external case of the union itself, as samples that need the default
   value are dropped. ``-Wno-infinite-type`` and ``-Wno-infinite-default``
   leave the warnings out.
+* ``idlc`` evaluates the value of ``@default`` on a member of a typedef'd
+  type for the type that the typedef stands for. It made a value of no
+  type, which was 0 or empty whatever the annotation said, and accepted
+  any value, also a string for an integer.
 * Topic descriptors built from type information (XML types, the Dynamic
   Type API, topics built from discovered types) now lay out ``wchar``
   members and elements as ``wchar_t``, as ``idlc`` and the serializer do.

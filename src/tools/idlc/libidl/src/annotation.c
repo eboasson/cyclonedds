@@ -431,7 +431,8 @@ annotate_default(
 {
   idl_const_expr_t *value;
   idl_member_t *mem = (idl_member_t*)node;
-  idl_type_spec_t *mem_spec = mem->type_spec;
+  /* the value is that of the type a typedef stands for */
+  idl_type_spec_t *mem_spec = idl_unalias(mem->type_spec);
 
   assert(annotation_appl);
   assert(annotation_appl->parameters);

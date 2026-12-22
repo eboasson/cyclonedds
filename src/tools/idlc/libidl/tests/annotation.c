@@ -144,6 +144,8 @@ static void test_default(
   CU_ASSERT_EQ_FATAL (ret, test.ret);
   if (pstate) {
     idl_struct_t *s = (idl_struct_t *)pstate->root;
+    while (s && !idl_is_struct(s))
+      s = idl_next(s);
     CU_ASSERT_FATAL (idl_is_struct(s));
     idl_member_t *m = NULL;
     IDL_FOREACH(m, s->members) {
@@ -196,6 +198,7 @@ CU_Test(idl_annotation, idl_default)
   static const uint16_t t8 = 0x20ac;
   static const char *t9 = "abc";
   static const char *t10 = "\xe2\x82\xac";
+  static const int32_t t11 = 5;
   static const idl_default_test_t tests[] = {
     {"struct s { long l; };",                                IDL_RETCODE_OK,                  false, IDL_NULL,    NULL}, //no default whatsoever
     {"struct s { @default(-123456789) long l; };",           IDL_RETCODE_OK,                  true,  IDL_LONG,    &t1},  //default long
@@ -221,6 +224,12 @@ CU_Test(idl_annotation, idl_default)
     {"struct s { @default(-123) unsigned long l; };",        IDL_RETCODE_OUT_OF_RANGE,        false, IDL_NULL,    NULL}, //parameter type mismatch (unsigned vs signed)
     {"@default(e_0) enum e { e_0, e_1, e_2, e_3 };",         IDL_RETCODE_SEMANTIC_ERROR,      false, IDL_NULL,    NULL},  //setting default on enums is done through @default_literal
     {"enum e { e_0, e_1, e_2, e_3 }; struct s { @default(e_1) e m_e; };", IDL_RETCODE_SEMANTIC_ERROR, false, IDL_NULL, NULL},  //member @default on enum-typed fields is rejected
+    {"typedef long l; struct s { @default(5) l m; };",      IDL_RETCODE_OK,                  true,  IDL_LONG,    &t11}, //typedef of long
+    {"typedef long l; struct s { @default(\"5\") l m; };",  IDL_RETCODE_ILLEGAL_EXPRESSION,  false, IDL_NULL,    NULL}, //typedef of long, not a string
+    {"typedef string t; struct s { @default(\"abc\") t m; };", IDL_RETCODE_OK,               true,  IDL_STRING,  &t9},  //typedef of string
+    {"typedef string t; struct s { @default(1) t m; };",    IDL_RETCODE_ILLEGAL_EXPRESSION,  false, IDL_NULL,    NULL}, //typedef of string, not an integer
+    {"typedef wstring t; struct s { @default(L\"\\u20ac\") t m; };", IDL_RETCODE_OK,      true,  IDL_WSTRING, &t10}, //typedef of wstring
+    {"typedef string<2> t; struct s { @default(\"abc\") t m; };", IDL_RETCODE_OUT_OF_RANGE, false, IDL_NULL,  NULL}, //typedef of bounded string, too long
   };
 
   for (size_t i = 0; i < sizeof(tests)/sizeof(tests[0]); i++) {
