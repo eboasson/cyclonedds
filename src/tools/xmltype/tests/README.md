@@ -381,10 +381,12 @@ Changing only the payload and guard must leave the instance unchanged.
 | Two empty final structs | 3 | 1. Neither component has a value that can vary. |
 | Tenant and an unbounded sequence of empty final structs | 9 | 4. The keys were (17, length 0), (18, length 0), (17, length 1), and (17, length 3). |
 | Tenant and an unbounded sequence of final structs containing a `uint16` | 13 | 5. Changing the single element's value from 0 to `0x1234` added an instance at the same tenant and length. |
+| A `float128`, an array of two and a final struct holding one | 8 | 7. Each change in a value is another instance, also from 0 to -0, as keys compare the bytes of the value. |
 
-In every case, revisiting a key returned its original handle. The two
+In every case, revisiting a key returned its original handle. The
 negative controls deliberately give two labels to one key, or one label
-to two keys. Both expectations must fail.
+to two keys, one of them to 0 and -0 as `float128` keys. These
+expectations must fail.
 
 [XTypes 1.3 §7.2.2.4.4.4.8](https://www.omg.org/spec/DDS-XTypes/1.3/PDF#page=62)
 includes both a sequence's length and its elements in the key. The abstract

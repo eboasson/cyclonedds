@@ -1,0 +1,7 @@
+<sample>
+  <k>1.5</k>
+  <a><item>0.25</item><item>-3</item></a>
+  <n><x>7</x></n>
+  <payload>23</payload>
+  <guard>0xc0dec0de</guard>
+</sample>

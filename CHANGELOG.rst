@@ -1396,6 +1396,12 @@ Noteworthy bug fixes:
   also refuses a sample of which reading would construct an infinite default
   value, which exhausted the stack, and fails for a type that initialization
   refuses.
+* Types built from type information, an XML type library or the Dynamic
+  Type API can now have a float128 key, also as an array element or in a
+  nested struct. Such a key holds the 16 bytes of the value and compares
+  them as bytes, so that 0 and -0 are different instances. Extracting the
+  big-endian key of an array of float128 no longer fails an assertion, and
+  printing a float128 value gives all 32 hexadecimal digits.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

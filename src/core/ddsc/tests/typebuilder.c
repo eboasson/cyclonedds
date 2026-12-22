@@ -1639,6 +1639,248 @@ CU_Test (ddsc_typebuilder, external_float128_layout, .init = typebuilder_init, .
   dds_dynamic_type_unref (&dtype);
 }
 
+/* IDLC does not map FLOAT128 to C, so a float128 is 16 bytes with the
+   alignment of a 64-bit integer, holding the value in native byte order */
+struct f128 { uint64_t w[2]; };
+struct f128_key { struct f128 k; int32_t v; };
+struct f128_key_array { struct f128 k[2]; int32_t v; };
+
+enum f128_key_shape { F128_KEY_SCALAR, F128_KEY_ARRAY, F128_KEY_NESTED };
+
+static dds_dynamic_type_t f128_key_type (enum f128_key_shape shape, const char *name)
+{
+  dds_dynamic_type_t dtype = dds_dynamic_type_create (g_participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = name });
+  CU_ASSERT_EQ_FATAL (dtype.ret, DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&dtype, DDS_DYNAMIC_TYPE_EXT_FINAL), DDS_RETCODE_OK);
+  switch (shape)
+  {
+    case F128_KEY_SCALAR:
+      CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&dtype, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_FLOAT128, "k")), DDS_RETCODE_OK);
+      break;
+    case F128_KEY_ARRAY: {
+      char aname[64];
+      (void) snprintf (aname, sizeof (aname), "%s_array", name);
+      dds_dynamic_type_t darray = dds_dynamic_type_create (g_participant, (dds_dynamic_type_descriptor_t) {
+        .kind = DDS_DYNAMIC_ARRAY, .name = aname, .element_type = DDS_DYNAMIC_TYPE_SPEC_PRIM (DDS_DYNAMIC_FLOAT128),
+        .bounds = (uint32_t[]) { 2 }, .num_bounds = 1
+      });
+      CU_ASSERT_EQ_FATAL (darray.ret, DDS_RETCODE_OK);
+      CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&dtype, DDS_DYNAMIC_MEMBER (darray, "k")), DDS_RETCODE_OK);
+      break;
+    }
+    case F128_KEY_NESTED: {
+      char iname[64];
+      (void) snprintf (iname, sizeof (iname), "%s_inner", name);
+      dds_dynamic_type_t dinner = dds_dynamic_type_create (g_participant, (dds_dynamic_type_descriptor_t) { .kind = DDS_DYNAMIC_STRUCTURE, .name = iname });
+      CU_ASSERT_EQ_FATAL (dinner.ret, DDS_RETCODE_OK);
+      CU_ASSERT_EQ_FATAL (dds_dynamic_type_set_extensibility (&dinner, DDS_DYNAMIC_TYPE_EXT_FINAL), DDS_RETCODE_OK);
+      CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&dinner, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_FLOAT128, "f")), DDS_RETCODE_OK);
+      CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&dtype, DDS_DYNAMIC_MEMBER (dinner, "k")), DDS_RETCODE_OK);
+      break;
+    }
+  }
+  CU_ASSERT_EQ_FATAL (dds_dynamic_member_set_key (&dtype, 0, true), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_dynamic_type_add_member (&dtype, DDS_DYNAMIC_MEMBER_PRIM (DDS_DYNAMIC_INT32, "v")), DDS_RETCODE_OK);
+  return dtype;
+}
+
+/* Sets the native representation of the float128 from its 16 bytes in
+   little-endian order */
+static void f128_set (struct f128 *x, const uint8_t le[16])
+{
+  uint8_t native[16];
+  for (int i = 0; i < 16; i++)
+    native[i] = (DDSRT_ENDIAN == DDSRT_LITTLE_ENDIAN) ? le[i] : le[15 - i];
+  memcpy (x, native, sizeof (*x));
+}
+
+static void f128_key_check_desc (enum f128_key_shape shape, const dds_topic_descriptor_t *desc)
+{
+  CU_ASSERT_EQ_FATAL (desc->m_nkeys, 1u);
+  CU_ASSERT_EQ (desc->m_size, (shape == F128_KEY_ARRAY) ? sizeof (struct f128_key_array) : sizeof (struct f128_key));
+  CU_ASSERT_EQ (desc->m_align, dds_alignof (struct f128_key));
+  const uint32_t *adr = desc->m_ops;
+  while (DDS_OP (*adr) != DDS_OP_ADR)
+    adr++;
+  CU_ASSERT_FATAL (*adr & DDS_OP_FLAG_KEY);
+  switch (shape)
+  {
+    case F128_KEY_SCALAR:
+      CU_ASSERT_EQ (DDS_OP_TYPE (*adr), DDS_OP_VAL_16BY);
+      break;
+    case F128_KEY_ARRAY:
+      CU_ASSERT_EQ (DDS_OP_TYPE (*adr), DDS_OP_VAL_ARR);
+      CU_ASSERT_EQ (DDS_OP_SUBTYPE (*adr), DDS_OP_VAL_16BY);
+      CU_ASSERT_EQ (adr[2], 2u);
+      break;
+    case F128_KEY_NESTED:
+      CU_ASSERT (DDS_OP_TYPE (*adr) == DDS_OP_VAL_EXT || DDS_OP_TYPE (*adr) == DDS_OP_VAL_16BY);
+      break;
+  }
+}
+
+static void f128_key_check_cdr (enum f128_key_shape shape, struct dds_cdrstream_desc *cdesc, const void *sample, const uint8_t *le, uint32_t n)
+{
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  uint8_t expected_le[32], expected_be[32];
+  for (uint32_t e = 0; e < n; e++)
+    for (int i = 0; i < 16; i++)
+    {
+      expected_le[16 * e + (uint32_t) i] = le[16 * e + (uint32_t) i];
+      expected_be[16 * e + (uint32_t) i] = le[16 * e + 15 - (uint32_t) i];
+    }
+  for (int v = 0; v < 2; v++)
+  {
+    const enum dds_cdr_enc_version xv = v ? DDSI_RTPS_CDR_ENC_VERSION_2 : DDSI_RTPS_CDR_ENC_VERSION_1;
+    tprintf ("shape %d XCDR%d\n", (int) shape, v + 1);
+
+    // The key on its own in native byte order, as written from a sample
+    dds_ostream_t oskey;
+    dds_ostream_init (&oskey, a, 0, xv);
+    CU_ASSERT_FATAL (dds_stream_write_key (&oskey, DDS_CDR_KEY_SERIALIZATION_SAMPLE, a, sample, cdesc));
+    CU_ASSERT_MEMEQ (oskey.m_buffer, oskey.m_index, (DDSRT_ENDIAN == DDSRT_LITTLE_ENDIAN) ? expected_le : expected_be, 16 * n);
+    dds_ostream_fini (&oskey, a);
+
+    // The big-endian key holder of data in native byte order
+    dds_ostream_t os;
+    dds_ostream_init (&os, a, 0, xv);
+    CU_ASSERT_FATAL (dds_stream_write_sample (&os, a, sample, cdesc));
+    dds_istream_t is;
+    dds_istream_init_well_formed (&is, os.m_index, os.m_buffer, xv);
+    dds_ostreamBE_t osbe;
+    dds_ostreamBE_init (&osbe, a, 0, DDSI_RTPS_CDR_ENC_VERSION_2);
+    CU_ASSERT_FATAL (dds_stream_extract_keyBE_from_data (&is, &osbe, a, cdesc));
+    CU_ASSERT_MEMEQ (osbe.x.m_buffer, osbe.x.m_index, expected_be, 16 * n);
+    dds_ostreamBE_fini (&osbe, a);
+
+    // And the same data written big-endian, normalized back to native order
+    dds_ostreamBE_t osdbe;
+    dds_ostreamBE_init (&osdbe, a, 0, xv);
+    CU_ASSERT_FATAL (dds_stream_write_sampleBE (&osdbe, a, sample, cdesc));
+    CU_ASSERT_MEMEQ (osdbe.x.m_buffer, 16 * n, expected_be, 16 * n);
+    uint32_t actsize;
+    CU_ASSERT_EQ_FATAL (dds_stream_normalize (osdbe.x.m_buffer, osdbe.x.m_index, DDSRT_ENDIAN == DDSRT_LITTLE_ENDIAN, xv, cdesc, false, &actsize), DDS_STREAM_NORMALIZE_SUCCESS);
+    CU_ASSERT_MEMEQ (osdbe.x.m_buffer, osdbe.x.m_index, os.m_buffer, os.m_index);
+    dds_ostreamBE_fini (&osdbe, a);
+    dds_ostream_fini (&os, a);
+  }
+}
+
+static void f128_key_check_instances (const dds_topic_descriptor_t *desc, const void *samples, size_t sample_size, size_t key_size, size_t v_offset)
+{
+  // samples: [0] and [2] have the same key, [1] a different one
+  for (int v = 0; v < 2; v++)
+  {
+    char topic_name[100];
+    create_unique_topic_name ("ddsc_typebuilder_f128", topic_name, sizeof (topic_name));
+    dds_qos_t *qos = dds_create_qos ();
+    dds_qset_reliability (qos, DDS_RELIABILITY_RELIABLE, DDS_INFINITY);
+    dds_qset_history (qos, DDS_HISTORY_KEEP_LAST, 1);
+    dds_qset_data_representation (qos, 1, (dds_data_representation_id_t[]) { v ? DDS_DATA_REPRESENTATION_XCDR2 : DDS_DATA_REPRESENTATION_XCDR1 });
+    const dds_entity_t topic = dds_create_topic (g_participant, desc, topic_name, qos, NULL);
+    CU_ASSERT_GT_FATAL (topic, 0);
+    const dds_entity_t reader = dds_create_reader (g_participant, topic, qos, NULL);
+    CU_ASSERT_GT_FATAL (reader, 0);
+    const dds_entity_t writer = dds_create_writer (g_participant, topic, qos, NULL);
+    CU_ASSERT_GT_FATAL (writer, 0);
+    dds_delete_qos (qos);
+    const char *s = samples;
+    dds_instance_handle_t ih[3];
+    for (int i = 0; i < 3; i++)
+    {
+      CU_ASSERT_EQ_FATAL (dds_register_instance (writer, &ih[i], s + (size_t) i * sample_size), DDS_RETCODE_OK);
+      CU_ASSERT_EQ_FATAL (dds_write (writer, s + (size_t) i * sample_size), DDS_RETCODE_OK);
+    }
+    CU_ASSERT_NEQ (ih[0], ih[1]);
+    CU_ASSERT_EQ (ih[0], ih[2]);
+    void *ptrs[4] = { NULL };
+    dds_sample_info_t si[4];
+    const int32_t n = dds_take (reader, ptrs, si, 4, 4);
+    CU_ASSERT_EQ_FATAL (n, 2);
+    for (int32_t i = 0; i < n; i++)
+    {
+      int32_t v_value;
+      memcpy (&v_value, (const char *) ptrs[i] + v_offset, sizeof (v_value));
+      CU_ASSERT_FATAL (v_value == 2 || v_value == 3);
+      CU_ASSERT (memcmp (ptrs[i], s + (size_t) (v_value - 1) * sample_size, key_size) == 0);
+    }
+    CU_ASSERT_EQ (dds_return_loan (reader, ptrs, n), DDS_RETCODE_OK);
+    CU_ASSERT_EQ (dds_delete (topic), DDS_RETCODE_OK);
+  }
+}
+
+CU_Test (ddsc_typebuilder, float128_key, .init = typebuilder_init, .fini = typebuilder_fini)
+{
+  /* Bytes of the keys in little-endian order, with a low half that prints
+     with leading zeros */
+  static const uint8_t keys[3][32] = {
+    { 1,0,0,0,0,0,0,0, 2,0,0,0,0,0,0,0, 0x11,0x12,0x13,0x14,0x15,0x16,0x17,0x18, 0x19,0x1a,0x1b,0x1c,0x1d,0x1e,0x1f,0x20 },
+    { 1,0,0,0,0,0,0,0, 3,0,0,0,0,0,0,0, 0x11,0x12,0x13,0x14,0x15,0x16,0x17,0x18, 0x19,0x1a,0x1b,0x1c,0x1d,0x1e,0x1f,0x21 },
+    { 1,0,0,0,0,0,0,0, 2,0,0,0,0,0,0,0, 0x11,0x12,0x13,0x14,0x15,0x16,0x17,0x18, 0x19,0x1a,0x1b,0x1c,0x1d,0x1e,0x1f,0x20 }
+  };
+  static const char *names[] = { "float128_key", "float128_key_array", "float128_key_nested" };
+  for (enum f128_key_shape shape = F128_KEY_SCALAR; shape <= F128_KEY_NESTED; shape++)
+  {
+    tprintf ("shape %d\n", (int) shape);
+    dds_dynamic_type_t dtype = f128_key_type (shape, names[shape]);
+    dds_typeinfo_t *type_info;
+    CU_ASSERT_EQ_FATAL (dds_dynamic_type_register (&dtype, &type_info), DDS_RETCODE_OK);
+    dds_topic_descriptor_t *desc;
+    CU_ASSERT_EQ_FATAL (dds_create_topic_descriptor (DDS_FIND_SCOPE_LOCAL_DOMAIN, g_participant, type_info, 0, &desc), DDS_RETCODE_OK);
+    f128_key_check_desc (shape, desc);
+
+    struct dds_cdrstream_desc cdesc;
+    CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&cdesc, desc), DDS_RETCODE_OK);
+    // A single float128 fits in the 16 bytes of a key hash, an array of two does not
+    const uint32_t fixed_flags = DDS_TOPIC_FIXED_KEY | DDS_TOPIC_FIXED_KEY_XCDR2 | DDS_TOPIC_FIXED_KEY_XCDR2_KEYHASH;
+    CU_ASSERT_EQ (cdesc.flagset & fixed_flags, (shape == F128_KEY_ARRAY) ? 0u : fixed_flags);
+    if (shape == F128_KEY_ARRAY)
+    {
+      struct f128_key_array samples[3];
+      memset (samples, 0, sizeof (samples));
+      for (int i = 0; i < 3; i++)
+      {
+        f128_set (&samples[i].k[0], keys[i]);
+        f128_set (&samples[i].k[1], keys[i] + 16);
+        samples[i].v = i + 1;
+      }
+      f128_key_check_cdr (shape, &cdesc, &samples[0], keys[0], 2);
+      f128_key_check_instances (desc, samples, sizeof (samples[0]), sizeof (samples[0].k), offsetof (struct f128_key_array, v));
+    }
+    else
+    {
+      struct f128_key samples[3];
+      memset (samples, 0, sizeof (samples));
+      for (int i = 0; i < 3; i++)
+      {
+        f128_set (&samples[i].k, keys[i]);
+        samples[i].v = i + 1;
+      }
+      f128_key_check_cdr (shape, &cdesc, &samples[0], keys[0], 1);
+      f128_key_check_instances (desc, samples, sizeof (samples[0]), sizeof (samples[0].k), offsetof (struct f128_key, v));
+
+      if (shape == F128_KEY_SCALAR)
+      {
+        /* The value prints as 32 hexadecimal digits: the high half followed
+           by the low half, both with leading zeros */
+        dds_ostream_t os;
+        dds_ostream_init (&os, &dds_cdrstream_default_allocator, 0, DDSI_RTPS_CDR_ENC_VERSION_2);
+        CU_ASSERT_FATAL (dds_stream_write_sample (&os, &dds_cdrstream_default_allocator, &samples[0], &cdesc));
+        dds_istream_t is;
+        dds_istream_init_well_formed (&is, os.m_index, os.m_buffer, DDSI_RTPS_CDR_ENC_VERSION_2);
+        char buf[100];
+        (void) dds_stream_print_sample (&is, &cdesc, buf, sizeof (buf));
+        CU_ASSERT_STREQ (buf, "{00000000000000020000000000000001,1}");
+        dds_ostream_fini (&os, &dds_cdrstream_default_allocator);
+      }
+    }
+    dds_cdrstream_desc_fini (&cdesc, &dds_cdrstream_default_allocator);
+    dds_delete_topic_descriptor (desc);
+    dds_free_typeinfo (type_info);
+    dds_dynamic_type_unref (&dtype);
+  }
+}
+
 CU_Test (ddsc_typebuilder, external_array_element_recursion, .init = typebuilder_init, .fini = typebuilder_fini)
 {
   /* A struct that contains itself through an array of external elements is

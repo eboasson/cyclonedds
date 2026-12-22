@@ -33,3 +33,13 @@ xmltype_expect_failure(instance_identity_wrong_same "expected same instance"
   ${cell_seq} A base.xml A tenant.xml)
 xmltype_expect_failure(instance_identity_wrong_distinct "expected distinct instances"
   ${cell_seq} A base.xml B update.xml)
+
+# Keys of float128 values: a change in the scalar, in one element of the
+# array or in the nested struct selects another instance. The bytes are
+# compared, so -0 is not the instance of 0.
+set(f128 -I float128.xml Identity::F128Key)
+xmltype_case(instance_identity_float128 ${f128}
+  A f128-base.xml A f128-update.xml B f128-scalar.xml C f128-element.xml
+  D f128-nested.xml Z f128-zero.xml N f128-negzero.xml A f128-base.xml)
+xmltype_expect_failure(instance_identity_float128_signed_zero "expected same instance"
+  ${f128} Z f128-zero.xml Z f128-negzero.xml)

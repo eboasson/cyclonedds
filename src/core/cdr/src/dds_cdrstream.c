@@ -9686,7 +9686,7 @@ static void dds_stream_extract_key_from_key_prim_op (dds_istream_t *is, restrict
 #if DDSRT_ENDIAN == DDSRT_LITTLE_ENDIAN
 static void dds_stream_swap_copy (void * restrict vdst, const void *vsrc, uint32_t size, uint32_t num)
 {
-  assert (size == 1 || size == 2 || size == 4 || size == 8);
+  assert (size == 1 || size == 2 || size == 4 || size == 8 || size == 16);
   switch (size)
   {
     case 1:
@@ -10548,7 +10548,7 @@ static bool prtf_simple (char **buf, size_t *bufsize, dds_istream_t *is, enum dd
     }
     case DDS_SOP_VAL_16BY: {
       const ddsrt_uint128_t x = dds_is_get16 (is);
-      return prtf (buf, bufsize, "%"PRIx64"%08"PRIx64, x.h, x.l);
+      return prtf (buf, bufsize, "%016"PRIx64"%016"PRIx64, x.h, x.l);
     }
     case DDS_SOP_VAL_WCHAR: {
       const uint16_t x = dds_is_get2 (is);

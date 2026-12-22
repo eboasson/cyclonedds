@@ -1,0 +1,20 @@
+<!--
+  Keys of float128 values, alone, as array elements and in a nested key
+  struct. Keys compare byte-wise, so 0 and -0 are different instances.
+-->
+<dds>
+  <types>
+    <module name="Identity">
+      <struct name="F128Inner" extensibility="final">
+        <member name="x" id="0" type="float128"/>
+      </struct>
+      <struct name="F128Key" extensibility="final">
+        <member name="k" id="0" type="float128" key="true"/>
+        <member name="a" id="1" type="float128" arrayDimensions="2" key="true"/>
+        <member name="n" id="2" type="nonBasic" nonBasicTypeName="F128Inner" key="true"/>
+        <member name="payload" id="3" type="uint8"/>
+        <member name="guard" id="4" type="uint32"/>
+      </struct>
+    </module>
+  </types>
+</dds>
