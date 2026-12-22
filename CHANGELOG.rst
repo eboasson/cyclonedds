@@ -1360,6 +1360,13 @@ Noteworthy bug fixes:
   refuses unknown data. Only ids from 0x3F04 up were skipped, and only
   right before the end of the list, while ``PID_IGNORE`` and ids with the
   implementation-extension flag were read as the case.
+* Validating and reading a sample with a ``dds_cdrstream_desc`` that
+  ``dds_cdrstream_desc_init`` did not initialize, such as one that
+  ``idlc -f cdrstream-desc`` generates, now first compute the metadata that
+  initialization would, without changing the instructions. Validation then
+  also refuses a sample of which reading would construct an infinite default
+  value, which exhausted the stack, and fails for a type that initialization
+  refuses.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------

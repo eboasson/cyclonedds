@@ -2691,6 +2691,7 @@ static void dds_stream_skip_wstring (dds_istream_t *is)
 /* Standalone idlc descriptors contain the immutable program and key offsets.
    A key operation borrows those and prepares its derived metadata once. */
 static bool prepare_standalone_keys (struct dds_cdrstream_desc *tmp, const struct dds_cdrstream_desc *desc, const struct dds_cdrstream_allocator *allocator);
+static bool prepare_standalone_desc (struct dds_cdrstream_desc *tmp, const struct dds_cdrstream_desc *desc, const struct dds_cdrstream_allocator *allocator);
 static void fini_standalone_keys (struct dds_cdrstream_desc *tmp, const struct dds_cdrstream_allocator *allocator);
 
 #ifndef NDEBUG
@@ -6059,7 +6060,14 @@ static bool normalize_charge (struct normalize_state const * const st, const uin
    the type it is constructing, even if the type has finite values. Reading
    never constructs one: normalization refuses data of which reading would.
    Only data have default values that allocate or can be infinite, a key
-   gets null pointers. */
+   gets null pointers.
+
+   Validating and reading with an uninitialized descriptor first compute
+   this (prepare_standalone_desc). Only dds_stream_normalize_xcdr2_data and
+   dds_stream_read, which take just the instructions, have none at all: they
+   then treat every default value as finite and allocating nothing, and so
+   they are for types without infinite default values, such as the XTypes
+   type information, type mapping and type object. */
 static const struct dds_cdrstream_desc_default_storage *desc_default_storage (const struct dds_cdrstream_desc_mid_table *table, enum cdr_data_kind cdr_kind, const uint32_t *op)
 {
   if (cdr_kind != CDR_KIND_DATA || table == NULL || table->default_storage == NULL)
@@ -9149,10 +9157,10 @@ static enum dds_stream_normalize_result stream_normalize_key (struct normalize_s
 
 enum dds_stream_normalize_result dds_stream_normalize_with_flags (void *data, uint32_t size, bool bswap, enum dds_cdr_enc_version xcdr_version, const struct dds_cdrstream_desc *desc, bool just_key, uint32_t flags, uint32_t *actual_size)
 {
-  if (just_key && desc->member_ids.op0 == NULL)
+  if (desc->member_ids.op0 == NULL)
   {
     struct dds_cdrstream_desc tmp;
-    if (!prepare_standalone_keys (&tmp, desc, &dds_cdrstream_default_allocator))
+    if (!(just_key ? prepare_standalone_keys : prepare_standalone_desc) (&tmp, desc, &dds_cdrstream_default_allocator))
       return DDS_STREAM_NORMALIZE_ERROR;
     const enum dds_stream_normalize_result ret = dds_stream_normalize_with_flags (data, size, bswap, xcdr_version, &tmp, just_key, flags, actual_size);
     fini_standalone_keys (&tmp, &dds_cdrstream_default_allocator);
@@ -10030,6 +10038,17 @@ static void dds_stream_skip_data (dds_istream_t *is, const uint32_t *ops, enum c
 
 void dds_stream_read_sample (dds_istream_t *is, void *data, const struct dds_cdrstream_allocator *allocator, const struct dds_cdrstream_desc *desc)
 {
+  if (desc->member_ids.op0 == NULL)
+  {
+    /* With the same metadata as validating, which then succeeded */
+    struct dds_cdrstream_desc tmp;
+    if (prepare_standalone_desc (&tmp, desc, &dds_cdrstream_default_allocator))
+    {
+      dds_stream_read_sample (is, data, allocator, &tmp);
+      fini_standalone_keys (&tmp, &dds_cdrstream_default_allocator);
+      return;
+    }
+  }
   /* Validating refuses data in a version that the type cannot be in */
   assert (desc_supports_xcdr_version (desc, is->m_xcdr_version));
   size_t opt_size = is->m_xcdr_version == DDSI_RTPS_CDR_ENC_VERSION_1 ? desc->opt_size_xcdr1 : desc->opt_size_xcdr2;
@@ -12444,7 +12463,8 @@ struct datafree_state {
   const uint32_t *top; /* ops of the top-level type, not in types */
   enum datafree_default_state top_default_state;
   uint64_t top_default_storage;
-  bool mark;        /* set the flags in the ops */
+  bool mark;        /* compute and record the metadata */
+  bool mark_ops;    /* set the flags in the ops, if marking */
   uint32_t depth;   /* nested types being looked at */
   bool too_many_objects;
   bool too_deep;
@@ -12500,7 +12520,7 @@ static struct datafree_type datafree_type (struct datafree_state *st, const uint
 
 static void datafree_set (struct datafree_state *st, const uint32_t *op, uint32_t flags)
 {
-  if (!st->mark)
+  if (!st->mark || !st->mark_ops)
     return;
   uint32_t *w = st->ops0 + (op - st->ops0);
   *w = (*w & ~DDS_OP_PRIVATE_FLAGS_DATAFREE) | flags;
@@ -13429,11 +13449,12 @@ static void datafree_record_defaults (struct datafree_state *st, const struct da
 }
 
 /* Checks the nesting depth and the storage of values, and if MARK, marks
-   the data-free values, which needs the metadata of the descriptor, checks
-   that every type in it has a finite value and records the storage that
-   constructing default values allocates. Sets *NO_FINITE_VALUE if it
-   refuses the descriptor because some type in it has none. */
-static dds_return_t datafree_values (struct dds_cdrstream_desc *desc, const struct dds_cdrstream_allocator *allocator, bool mark, bool *no_finite_value)
+   the data-free values in the ops if MARK_OPS, which needs the metadata of
+   the descriptor, checks that every type in it has a finite value and
+   records the storage that constructing default values allocates. Sets
+   *NO_FINITE_VALUE if it refuses the descriptor because some type in it has
+   none. */
+static dds_return_t datafree_values (struct dds_cdrstream_desc *desc, const struct dds_cdrstream_allocator *allocator, bool mark, bool mark_ops, bool *no_finite_value)
 {
   struct datafree_state st = {
     .types = NULL,
@@ -13443,6 +13464,7 @@ static dds_return_t datafree_values (struct dds_cdrstream_desc *desc, const stru
     .top_default_state = DATAFREE_DEFAULT_UNKNOWN,
     .top_default_storage = 0,
     .mark = mark,
+    .mark_ops = mark_ops,
     .depth = 0,
     .too_many_objects = false,
     .too_deep = false,
@@ -13514,13 +13536,13 @@ dds_return_t dds_cdrstream_desc_init_with_reason (struct dds_cdrstream_desc *des
      first */
   desc->member_ids = (struct dds_cdrstream_desc_mid_table) { .op0 = desc->ops.ops };
   bool no_finite_value;
-  dds_return_t ret = datafree_values (desc, allocator, false, &no_finite_value);
+  dds_return_t ret = datafree_values (desc, allocator, false, false, &no_finite_value);
   if (ret == DDS_RETCODE_OK)
   {
     if ((ret = prepare_desc_metadata (desc, allocator, counted_ops, flagset, &ops_info)) != DDS_RETCODE_OK)
       *reason = DDS_CDRSTREAM_DESC_REFUSAL_OTHER;
     else
-      ret = datafree_values (desc, allocator, true, &no_finite_value);
+      ret = datafree_values (desc, allocator, true, true, &no_finite_value);
   }
   /* datafree_values refuses types nested too deeply as invalid */
   if (ret == DDS_RETCODE_BAD_PARAMETER && *reason == DDS_CDRSTREAM_DESC_REFUSAL_MALFORMED)
@@ -13619,7 +13641,39 @@ static bool prepare_standalone_keys (struct dds_cdrstream_desc *tmp, const struc
     qsort (tmp->keys.keys_definition_order, tmp->keys.nkeys, sizeof (*tmp->keys.keys), key_cmp_idx);
   }
   const uint32_t counted_ops = (uint32_t) (info.ops_end - tmp->ops.ops);
+  if (tmp->ops.nops < counted_ops)
+    tmp->ops.nops = counted_ops;
   if (prepare_desc_metadata (tmp, allocator, counted_ops, desc->flagset, &info) != DDS_RETCODE_OK)
+  {
+    fini_standalone_keys (tmp, allocator);
+    return false;
+  }
+  return true;
+}
+
+/* As prepare_standalone_keys, for the data: also checks that every type has
+   a finite value and records the storage of default values, as descriptor
+   initialization does, but without marking the data-free values in the
+   instructions, which may well be constant. Validating and reading a
+   sample need the default storage metadata, which an uninitialized
+   descriptor, such as one that idlc -f cdrstream-desc generates, does not
+   have. */
+static bool prepare_standalone_desc (struct dds_cdrstream_desc *tmp, const struct dds_cdrstream_desc *desc, const struct dds_cdrstream_allocator *allocator)
+{
+  struct dds_cdrstream_ops_info info;
+  dds_stream_get_ops_info (desc->ops.ops, &info);
+  if (!info.ops_valid || !info.mutable_member_counts_within_limit)
+    return false;
+  /* The metadata are computed recursively, and so the depth is checked
+     first */
+  bool no_finite_value;
+  struct dds_cdrstream_desc check = *desc;
+  check.member_ids = (struct dds_cdrstream_desc_mid_table) { .op0 = desc->ops.ops };
+  if (datafree_values (&check, allocator, false, false, &no_finite_value) != DDS_RETCODE_OK)
+    return false;
+  if (!prepare_standalone_keys (tmp, desc, allocator))
+    return false;
+  if (datafree_values (tmp, allocator, true, false, &no_finite_value) != DDS_RETCODE_OK)
   {
     fini_standalone_keys (tmp, allocator);
     return false;

@@ -8308,6 +8308,66 @@ CU_Test (ddsc_cdrstream, mutable_union_case_param)
   dds_cdrstream_desc_fini (&rdesc, a);
 }
 
+/* A descriptor that is not initialized, such as one that idlc generates
+   with -f cdrstream-desc, has no metadata, which validating and reading
+   then compute, such as where a default value is infinite. Mutable unions
+   need no member ids. */
+CU_Test (ddsc_cdrstream, uninitialized_descriptor)
+{
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  const uint16_t end = DDS_XCDR1_PL_SHORT_PID_LIST_END;
+  const struct dds_cdrstream_desc desc = {
+    .size = sizeof (CdrStreamUnionCaseId_t), .align = dds_alignof (CdrStreamUnionCaseId_t),
+    .flagset = CdrStreamUnionCaseId_t_desc.m_flagset,
+    .ops = { .nops = CdrStreamUnionCaseId_t_desc.m_nops, .ops = (uint32_t *) CdrStreamUnionCaseId_t_desc.m_ops }
+  };
+  const struct dds_cdrstream_desc rdesc = {
+    .size = sizeof (CdrStreamUnionCaseId_tr), .align = dds_alignof (CdrStreamUnionCaseId_tr),
+    .flagset = CdrStreamUnionCaseId_tr_desc.m_flagset,
+    .ops = { .nops = CdrStreamUnionCaseId_tr_desc.m_nops, .ops = (uint32_t *) CdrStreamUnionCaseId_tr_desc.m_ops }
+  };
+  const enum dds_stream_normalize_result OK = DDS_STREAM_NORMALIZE_SUCCESS, ERR = DDS_STREAM_NORMALIZE_ERROR;
+  const struct {
+    const char *name;
+    const struct dds_cdrstream_desc *desc;
+    enum dds_cdr_enc_version xcdr_version;
+    enum dds_stream_normalize_result normal;
+    int32_t value; /* the case value read, 0 for the default */
+    const char *printed;
+    uint32_t cdrsize;
+    const uint8_t *cdr;
+  } tests[] = {
+    { "case", &desc, XCDR1, OK, 9, "{{1:9}}", CDR (PHDR (0,4), 32,1, PHDR (10,4), 16,9, PAD2, PHDR (end,0)) },
+    { "other-case", &desc, XCDR1, OK, 9, "{{1:9}}", CDR (PHDR (0,4), 32,1, PHDR (20,4), 16,9, PAD2, PHDR (end,0)) },
+    { "ignore", &desc, XCDR1, OK, 0, "{{1:}}", CDR (PHDR (0,4), 32,1, PHDR (0x3F03,4), 16,9, PAD2, PHDR (end,0)) },
+    { "case", &desc, XCDR2, OK, 9, "{{1:9}}", CDR (DHDR (EMH (2,0), 32,1, EMH (1,10), 16,9)) },
+    { "other-case", &desc, XCDR2, OK, 9, "{{1:9}}", CDR (DHDR (EMH (2,0), 32,1, EMH (1,20), 16,9)) },
+    { "no-case-infinite", &rdesc, XCDR1, ERR, 0, "", CDR (PHDR (0,4), 8,0, PAD3, PHDR (end,0)) },
+    { "ignore-infinite", &rdesc, XCDR1, ERR, 0, "", CDR (PHDR (0,4), 8,0, PAD3, PHDR (0x3F03,4), 32,9, PHDR (end,0)) },
+    { "case-finite", &rdesc, XCDR1, OK, 9, "{{1:9}}", CDR (PHDR (0,4), 8,1, PAD3, PHDR (2,4), 32,9, PHDR (end,0)) },
+    { "no-case-infinite", &rdesc, XCDR2, ERR, 0, "", CDR (DHDR (EMH (0,0), 8,0)) },
+    { "case-finite", &rdesc, XCDR2, OK, 9, "{{1:9}}", CDR (DHDR (EMH (0,0), 8,1, PAD3, EMH (2,2), 32,9)) }
+  };
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    union { CdrStreamUnionCaseId_t t; CdrStreamUnionCaseId_tr tr; } s;
+    memset (&s, 0, sizeof (s));
+    char buf[100];
+    const enum dds_stream_normalize_result res = case_id_normalize_read (tests[i].desc, tests[i].xcdr_version, tests[i].cdrsize, tests[i].cdr, DDS_STREAM_NORMALIZE_FLAG_NONE, &s, buf, sizeof (buf));
+    tprintf ("%s xcdr%d: %d %s\n", tests[i].name, tests[i].xcdr_version == XCDR1 ? 1 : 2, (int) res, buf);
+    CU_ASSERT_EQ (res, tests[i].normal);
+    CU_ASSERT_STREQ (buf, tests[i].printed);
+    if (res == DDS_STREAM_NORMALIZE_SUCCESS)
+    {
+      if (tests[i].desc == &desc)
+        CU_ASSERT_EQ (s.t.v._u.a, tests[i].value);
+      else
+        CU_ASSERT_EQ (s.tr.v._u.x, tests[i].value);
+      dds_stream_free_sample (&s, a, tests[i].desc->ops.ops);
+    }
+  }
+}
+
 #undef EMH
 #undef D
 
