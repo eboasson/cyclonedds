@@ -3276,10 +3276,11 @@ CU_Test (ddsc_typebuilder, array_tc_nested)
 
 /* The type library accepts any valid type, also one for which no topic can
    be created because descriptor initialization refuses the descriptor of it,
-   such as a type without a finite default value or one of which a value
-   needs too many external objects or too much storage. The type builder
-   refuses exactly those types, with the same error as creating a topic for
-   the descriptor that idlc generates. */
+   such as a type with no finite value at all or one of which a value needs
+   too many external objects or too much storage. A type of which only the
+   default value is infinite is accepted (RU). The type builder refuses
+   exactly those types, with the same error as creating a topic for the
+   descriptor that idlc generates. */
 CU_Test (ddsc_typebuilder, refuses_what_topic_refuses, .init = typebuilder_init, .fini = typebuilder_fini, .timeout = 60)
 {
   static const struct { const dds_topic_descriptor_t *desc; dds_return_t ret; } tests[] = {

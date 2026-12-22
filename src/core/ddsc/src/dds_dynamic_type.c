@@ -129,8 +129,9 @@ static bool union_disc_valid (dds_dynamic_type_spec_t type_spec)
     case DDS_DYNAMIC_TYPE_KIND_DEFINITION: {
       /* An alias must resolve to a valid kind, which is checked here rather
          than only when registering the union. A primitive type can be given
-         as a type as well. Bitmasks are an extension: XTypes 1.3 7.2.2.4.4.3
-         does not list them. */
+         as a type as well. XTypes 1.3 7.2.2.4.4.3 allows any enumerated
+         type, and enumerated types are enumerations and bitmasks alike
+         (7.2.2.4.1). */
       if (type_spec.type.type.ret != DDS_RETCODE_OK || get_dtype_complete (&type_spec.type.type) == NULL)
         return false;
       const struct ddsi_type *disc_type = ddsi_type_unalias (get_dtype_complete (&type_spec.type.type));
