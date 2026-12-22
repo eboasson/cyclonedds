@@ -23,6 +23,7 @@
 #include "dds/ddsrt/bswap.h"
 #include "dds/ddsrt/heap.h"
 #include "dds/ddsrt/static_assert.h"
+#include "dds/ddsc/dds_float128.h"
 
 #include "float128_io.h"
 
@@ -467,90 +468,18 @@ static void f128_store_nan (dtl_float128_t *out, bool sign)
   });
 }
 
-static unsigned floor_log2_u64 (uint64_t v)
-{
-  unsigned n = 0;
-  assert (v != 0);
-  while ((v >>= 1) != 0)
-    n++;
-  return n;
-}
-
-static void f128_store_from_frac (dtl_float128_t *out, bool sign, uint16_t exp, uint64_t frac, unsigned frac_bits)
-{
-  const unsigned shift = F128_FRAC_BITS - frac_bits;
-  uint64_t frac_hi;
-  uint64_t frac_lo;
-  if (shift >= 64)
-  {
-    frac_hi = frac << (shift - 64);
-    frac_lo = 0;
-  }
-  else if (shift == 0)
-  {
-    frac_hi = 0;
-    frac_lo = frac;
-  }
-  else
-  {
-    frac_hi = frac >> (64 - shift);
-    frac_lo = frac << shift;
-  }
-  f128_store_native (out, (struct f128_bits) {
-    .hi = (sign ? UINT64_C (1) << 63 : 0) | ((uint64_t) exp << 48) |
-        (frac_hi & UINT64_C (0x0000ffffffffffff)),
-    .lo = frac_lo
-  });
-}
-
-static void f128_store_nan_payload (dtl_float128_t *out, bool sign, uint64_t frac, unsigned frac_bits)
-{
-  const uint64_t quiet_frac = frac | (UINT64_C (1) << (frac_bits - 1));
-  f128_store_from_frac (out, sign, F128_EXP_INF_NAN, quiet_frac, frac_bits);
-}
-
-static void f128_from_binary (dtl_float128_t *out, bool sign, uint64_t exp, uint64_t frac,
-    unsigned frac_bits, unsigned exp_inf_nan, int exp_bias)
-{
-  if (exp == exp_inf_nan)
-  {
-    if (frac == 0)
-      f128_store_inf (out, sign);
-    else
-      f128_store_nan_payload (out, sign, frac, frac_bits);
-  }
-  else if (exp == 0)
-  {
-    if (frac == 0)
-      f128_store_zero (out, sign);
-    else
-    {
-      const unsigned k = floor_log2_u64 (frac);
-      const uint64_t leading = UINT64_C (1) << k;
-      const int e2 = 1 - exp_bias - (int) frac_bits + (int) k;
-      f128_store_from_frac (out, sign, (uint16_t) (e2 + F128_EXP_BIAS), frac - leading, k);
-    }
-  }
-  else
-  {
-    f128_store_from_frac (out, sign, (uint16_t) ((int) exp - exp_bias + F128_EXP_BIAS), frac, frac_bits);
-  }
-}
-
 void dtl_float128_from_float32 (dtl_float128_t *out, float v)
 {
-  uint32_t bits;
-  memcpy (&bits, &v, sizeof (bits));
-  f128_from_binary (out, (bits >> 31) != 0, (bits >> 23) & 0xffu, bits & UINT32_C (0x7fffff),
-      23, 0xffu, 127);
+  /* Converting a float to a double is exact, NaNs keep their sign and
+     fraction bits, and converting to binary128 makes them quiet anyway */
+  dtl_float128_from_float64 (out, (double) v);
 }
 
 void dtl_float128_from_float64 (dtl_float128_t *out, double v)
 {
-  uint64_t bits;
-  memcpy (&bits, &v, sizeof (bits));
-  f128_from_binary (out, (bits >> 63) != 0, (bits >> 52) & 0x7ffu, bits & UINT64_C (0x000fffffffffffff),
-      52, 0x7ffu, 1023);
+  const dds_float128_t f = dds_float128_from_double (v);
+  DDSRT_STATIC_ASSERT (sizeof (out->x) == sizeof (f));
+  memcpy (out->x, &f, sizeof (f));
 }
 
 static int ascii_tolower (char c)
