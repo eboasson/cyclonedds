@@ -7523,6 +7523,21 @@ CU_Test (ddsc_cdrstream, xcdr1_reserved_param_id)
     dds_stream_free_sample (&m, a, sdesc.ops.ops);
     CU_ASSERT_EQ (xcdr1_normalize_read (&sdesc, CDR (PHDR (mu | 0x3F04, 4), 32,0x100000, PHDR (end, 0)), &m), DDS_STREAM_NORMALIZE_ERROR);
 
+    /* PID_IGNORE (0x3F03) and a short id with the implementation-extension
+       flag mean nothing special to a reader: they are looked up as member
+       ids, which the type lacks, and so they are skipped without the
+       must-understand flag, and refused with it */
+    static const uint16_t unknown_pids[] = { 0x3F03, DDS_XCDR1_PL_SHORT_FLAG_IMPL_EXT | 1 };
+    for (size_t i = 0; i < sizeof (unknown_pids) / sizeof (unknown_pids[0]); i++)
+    {
+      memset (&m, 0, sizeof (m));
+      CU_ASSERT_EQ (xcdr1_normalize_read (&sdesc, CDR (PHDR (unknown_pids[i], 4), 32,5, PHDR (1, 4), 32,7, PHDR (end, 0)), &m), DDS_STREAM_NORMALIZE_SUCCESS);
+      CU_ASSERT_EQ (m.q._length, 0);
+      CU_ASSERT_EQ (m.x, 7);
+      dds_stream_free_sample (&m, a, sdesc.ops.ops);
+      CU_ASSERT_EQ (xcdr1_normalize_read (&sdesc, CDR (PHDR (mu | unknown_pids[i], 4), 32,5, PHDR (1, 4), 32,7, PHDR (end, 0)), &m), DDS_STREAM_NORMALIZE_ERROR);
+    }
+
     /* with the extended header that writing uses, it is present */
     memset (&m, 0, sizeof (m));
     CU_ASSERT_EQ (xcdr1_normalize_read (&sdesc, CDR (PHDR_EXT (0x3F04, 8), 32,1, 32,5, PHDR (1, 4), 32,7, PHDR (end, 0)), &m), DDS_STREAM_NORMALIZE_SUCCESS);
