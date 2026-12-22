@@ -554,6 +554,10 @@ static int config_warning(const idlc_option_t *opt, const char *arg)
     add_disable_warning(IDL_WARN_NESTED_DATA_REPRESENTATION);
   else if (strcmp(arg, "no-unsupported-data-representation") == 0)
     add_disable_warning(IDL_WARN_UNSUPPORTED_DATA_REPRESENTATION);
+  else if (strcmp(arg, "no-infinite-type") == 0)
+    add_disable_warning(IDL_WARN_INFINITE_TYPE);
+  else if (strcmp(arg, "no-infinite-default") == 0)
+    add_disable_warning(IDL_WARN_INFINITE_DEFAULT);
   else if (strcmp(arg, "error") == 0)
     config.werror = true;
   else
@@ -665,8 +669,8 @@ static const idlc_option_t *compopts[] = {
     "-Wno-extra-token-directive, -Wno-unknown_escape_seq, -Wno-inherit-appendable, "
     "-Wno-unsupported-annotations, -Wno-enum-consecutive, -Wno-union-label-order, "
     "-Wno-hashid-empty, -Wno-trim-typedef-array, -Wno-nested-data-representation, "
-    "-Wno-unsupported-data-representation. Use -Werror to make all warnings "
-    "into errors. " },
+    "-Wno-unsupported-data-representation, -Wno-infinite-type, -Wno-infinite-default. "
+    "Use -Werror to make all warnings into errors. " },
   &(idlc_option_t){
     IDLC_STRING, { .string = &config.output_dir }, 'o', "", "<directory>",
     "Set the output directory for compiled files." },

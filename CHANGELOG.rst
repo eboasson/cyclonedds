@@ -982,6 +982,13 @@ Noteworthy bug fixes:
   ``uint64`` discriminators. Type objects hold labels as 32-bit signed
   integers, and an implementation that sign-extends such a label reads
   another 64-bit value.
+* ``idlc`` warns about a struct or union that has no finite value, such as
+  ``struct S { @external S next; }``, which cannot be used, and, with
+  another message, about one that has finite values but an infinite default
+  value, such as a union of which the default discriminator value selects
+  an external case of the union itself, as samples that need the default
+  value are dropped. ``-Wno-infinite-type`` and ``-Wno-infinite-default``
+  leave the warnings out.
 * Topic descriptors built from type information (XML types, the Dynamic
   Type API, topics built from discovered types) now lay out ``wchar``
   members and elements as ``wchar_t``, as ``idlc`` and the serializer do.

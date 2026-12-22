@@ -27,6 +27,7 @@
 #include "scope.h"
 #include "keylist.h"
 #include "nesting.h"
+#include "finite.h"
 
 #include "parser_impl.h"
 
@@ -611,6 +612,8 @@ idl_retcode_t idl_parse(idl_pstate_t *pstate)
   /* after the key flags are set from the keylists, for @key and #pragma
      keylist alike, reporting every struct */
   if ((ret = idl_validate_derived_keys(pstate, pstate->root)) != IDL_RETCODE_OK)
+    goto err;
+  if ((ret = idl_warn_infinite_types(pstate)) != IDL_RETCODE_OK)
     goto err;
 
 err:

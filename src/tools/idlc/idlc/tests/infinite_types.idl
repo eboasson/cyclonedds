@@ -1,0 +1,40 @@
+// Copyright(c) 2026 ZettaScale Technology and others
+//
+// This program and the accompanying materials are made available under the
+// terms of the Eclipse Public License v. 2.0 which is available at
+// http://www.eclipse.org/legal/epl-2.0, or the Eclipse Distribution License
+// v. 1.0 which is available at
+// http://www.eclipse.org/org/documents/edl-v10.php.
+//
+// SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
+
+// Recursive types without a finite value, with an infinite default value,
+// and with both finite, one case per macro
+
+#if defined(NO_FINITE_STRUCT)
+struct S; @final struct S { @external S next; };
+@final struct T { long x; S s; };
+
+#elif defined(NO_FINITE_UNION)
+union U; @final union U switch (boolean) { case TRUE: case FALSE: @external U v; };
+
+#elif defined(INFINITE_DEFAULT_UNION)
+union U4; @final union U4 switch (boolean) { case FALSE: @external U4 v; case TRUE: long x; };
+@final struct T { long y; U4 u; };
+@final struct D : T { long z; };
+
+#elif defined(INFINITE_DEFAULT_ENUM)
+enum E { E0, @default_literal E1 };
+union U5; @final union U5 switch (E) { case E1: @external U5 v; case E0: long x; };
+
+#elif defined(INFINITE_DEFAULT_DEFAULT_CASE)
+union U7; @final union U7 switch (short) { case 1: long x; default: @external U7 v; };
+
+#elif defined(FINITE)
+union U2; @final union U2 switch (boolean) { case TRUE: @external U2 v; case FALSE: long x; };
+@final struct S2 { long x; @optional S2 n; };
+union U3; @final union U3 switch (long) { case 1: @external U3 v; };
+struct S3; @final struct S3 { long x; @external sequence<S3> s; };
+union U4; @final union U4 switch (boolean) { case FALSE: @external U4 v; case TRUE: long x; };
+@final struct T { @optional U4 u; sequence<U4> s; U2 u2; };
+#endif

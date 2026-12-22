@@ -394,3 +394,45 @@ if(BUILD_TESTING)
     EXPECT "20:26: cannot concatenate a wide string literal and a string literal"
     REJECT "syntax error")
 endif()
+
+if(BUILD_TESTING)
+  # Warnings for types without a finite value, which cannot be used, and for
+  # types of which the default value is infinite, and the options that leave
+  # them out
+  set(_check "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_output.cmake")
+  set(_idl "${CMAKE_CURRENT_SOURCE_DIR}/tests/infinite_types.idl")
+  function(idlc_infinite_types name)
+    cmake_parse_arguments(CHECK "FAIL" "" "ARGS;EXPECT;REJECT" ${ARGN})
+    set(_out "${CMAKE_CURRENT_BINARY_DIR}/tests/infinite_types_${name}")
+    file(MAKE_DIRECTORY "${_out}")
+    add_test(
+      NAME idlc_infinite_types_${name}
+      COMMAND "${CMAKE_COMMAND}" "-Didlc=$<TARGET_FILE:idlc>"
+        "-Dargs=-o;${_out};${CHECK_ARGS};${_idl}" "-Dfail=${CHECK_FAIL}"
+        "-Dexpect=${CHECK_EXPECT}" "-Dreject=${CHECK_REJECT}" -P "${_check}")
+  endfunction()
+  idlc_infinite_types(no_finite_struct ARGS -DNO_FINITE_STRUCT
+    EXPECT "15:[0-9]+: 'S' has no finite value and cannot be used: member 'next' needs a value of 'S', which has none; an @optional member or a sequence ends the recursion"
+           "16:[0-9]+: 'T' has no finite value and cannot be used: member 's' needs a value of 'S', which has none"
+    REJECT "default value")
+  idlc_infinite_types(no_finite_union ARGS -DNO_FINITE_UNION
+    EXPECT "19:[0-9]+: 'U' has no finite value and cannot be used: every discriminator value selects a case"
+    REJECT "default value")
+  idlc_infinite_types(infinite_default_union ARGS -DINFINITE_DEFAULT_UNION
+    EXPECT "22:[0-9]+: the default value of 'U4' is infinite, as the default discriminator value selects case 'v', which needs the default value of 'U4', so samples that need it are dropped"
+           "23:[0-9]+: the default value of 'T' is infinite, as member 'u' needs the default value of 'U4'"
+           "24:[0-9]+: the default value of 'D' is infinite, as that of its base type 'T' is"
+    REJECT "no finite value")
+  idlc_infinite_types(infinite_default_enum ARGS -DINFINITE_DEFAULT_ENUM
+    EXPECT "28:[0-9]+: the default value of 'U5' is infinite, as the default discriminator value selects case 'v'")
+  idlc_infinite_types(infinite_default_default_case ARGS -DINFINITE_DEFAULT_DEFAULT_CASE
+    EXPECT "31:[0-9]+: the default value of 'U7' is infinite, as the default discriminator value selects case 'v'")
+  idlc_infinite_types(finite ARGS -DFINITE
+    REJECT "finite value" "default value of '(U2|S2|U3|S3|T)'")
+  idlc_infinite_types(no_warning_type ARGS -DNO_FINITE_STRUCT -Werror -Wno-infinite-type
+    REJECT "finite")
+  idlc_infinite_types(no_warning_default ARGS -DINFINITE_DEFAULT_UNION -Werror -Wno-infinite-default
+    REJECT "infinite")
+  idlc_infinite_types(werror FAIL ARGS -DINFINITE_DEFAULT_UNION -Werror
+    EXPECT "the default value of 'U4' is infinite")
+endif()

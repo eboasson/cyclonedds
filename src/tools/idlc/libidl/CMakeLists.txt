@@ -52,6 +52,7 @@ set(sources
   src/print.c
   src/keylist.c
   src/nesting.c
+  src/finite.c
   src/hashid.c
   src/heap.c
   src/parser_impl.c

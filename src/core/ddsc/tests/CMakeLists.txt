@@ -49,7 +49,7 @@ idlc_generate(TARGET CdrStreamTryconstruct FILES CdrStreamTryconstruct.idl WARNI
 idlc_generate(TARGET CdrStreamSignedUnion FILES CdrStreamSignedUnion.idl)
 idlc_generate(TARGET CdrStreamUnionCase FILES CdrStreamUnionCase.idl)
 idlc_generate(TARGET CdrStreamNestedArrays FILES CdrStreamNestedArrays.idl)
-idlc_generate(TARGET CdrStreamDataFree FILES CdrStreamDataFree.idl)
+idlc_generate(TARGET CdrStreamDataFree FILES CdrStreamDataFree.idl WARNINGS no-infinite-type no-infinite-default)
 idlc_generate(TARGET CdrStreamStorage FILES CdrStreamStorage.idl)
 idlc_generate(TARGET TypeBuilderLegacyArrays FILES TypeBuilderLegacyArrays.idl FEATURES legacy-flat-typedef-arrays WARNINGS no-trim-typedef-array)
 idlc_generate(TARGET SerdataData FILES SerdataData.idl)
