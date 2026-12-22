@@ -2133,8 +2133,11 @@ static const uint32_t *dds_stream_get_ops_info_uni (const uint32_t *ops, bool to
   if (mutable_union)
     info->data_types |= DDS_DATA_TYPE_DEFAULTS_TO_XCDR2;
   const enum dds_stream_typecode disc_type = DDS_OP_SUBTYPE (*ops);
-  /* The discriminator types of XTypes 1.3 (7.2.2.4.4.3), floating point
-     numbers and strings are not */
+  /* The discriminator types of XTypes 1.3 (7.2.2.4.4.3): booleans, bytes,
+     characters, integers and enumerated types, which in the type system
+     are enumerations and bitmasks alike (7.2.2.4.1, Figure 11; 7.2.4.2).
+     Only the IDL syntax for unions has no bitmask discriminator. Floating
+     point numbers and strings are not discriminator types. */
   switch (disc_type)
   {
     case DDS_SOP_VAL_BLN: case DDS_SOP_VAL_1BY: case DDS_SOP_VAL_2BY: case DDS_SOP_VAL_4BY: case DDS_SOP_VAL_8BY:
@@ -5760,6 +5763,16 @@ static const uint32_t *dds_stream_read_xcdr1_pl (dds_istream_t *is, char * restr
   uint32_t param_mid, param_len;
   while (stream_read_xcdr1_paramheader (is, &param_mid, &param_len))
   {
+    /* A zero-length parameter in sample data is skipped on purpose, also
+       when it is a present optional member whose value has no bytes, such
+       as an empty struct, which normalizing accepted as present: such a
+       member then reads as absent. In XCDR1 a final or appendable struct
+       encodes an absent optional member and a present one without bytes
+       the same way, with a parameter of length 0, so this makes such a
+       member read the same in every kind of struct. Normalizing refuses a
+       zero-length parameter for a member whose value needs bytes, and a
+       non-optional member without bytes has its default value already, so
+       nothing else changes. */
     if (param_len == 0 && cdr_kind == CDR_KIND_DATA)
       continue;
 
@@ -8479,9 +8492,13 @@ static enum dds_stream_normalize_result stream_normalize_xcdr1_pl (struct normal
         break;
       case NPHR1_NOT_PRESENT:
       case NPHR1_PRESENT: {
-        // In a mutable parameter list, a zero-length parameter is still a present
-        // member.  Optional absence is encoded by omitting the member entirely.
-        // see remark on XCDR1 parameter alignment rules above
+        // In a mutable parameter list, a zero-length parameter is validated as
+        // a present member: optional absence is encoded by omitting the member
+        // entirely, and a member whose value needs bytes is refused. Reading
+        // nonetheless skips it, so that an optional member whose value has no
+        // bytes reads as absent, as it does in a final or appendable struct
+        // (see dds_stream_read_xcdr1_pl).
+        // See remark on XCDR1 parameter alignment rules above.
         const uint32_t input_offset = *off;
 
         // reject if fewer than msz bytes remain in declared size of the parameter list
