@@ -963,6 +963,9 @@ Noteworthy bug fixes:
   ``@must_understand`` on a union case now say that they apply only to
   struct members, and the one for ``@key`` on a union case that only the
   discriminator of a union can be a key.
+* ``idlc`` escapes quotes, backslashes, control characters and non-ASCII
+  bytes in the C definitions of ``string`` and ``char`` constants. A
+  constant such as ``"a\"b"`` or ``'\''`` gave C that did not compile.
 * Topic descriptors built from type information (XML types, the Dynamic
   Type API, topics built from discovered types) now lay out ``wchar``
   members and elements as ``wchar_t``, as ``idlc`` and the serializer do.

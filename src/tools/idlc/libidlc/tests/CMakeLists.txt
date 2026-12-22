@@ -13,6 +13,7 @@ include(CUnit)
 
 set(sources
   test_common.c
+  constants.c
   descriptor.c)
 
 if(ENABLE_TYPELIB)
@@ -59,6 +60,11 @@ add_custom_command(
   DEPENDS ${compiled_idls} cunit_idlc_compiled_generate "${CMAKE_CURRENT_SOURCE_DIR}/compiled_descriptors.cmake"
   VERBATIM)
 
+# Constants that the C back end must escape, compiled into the test, which
+# checks their values
+idlc_generate(TARGET cunit_idlc_constants FILES "${CMAKE_CURRENT_SOURCE_DIR}/constants.idl"
+  OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/constants")
+
 add_cunit_executable(cunit_idlc ${sources})
 target_sources(cunit_idlc PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/compiled_descriptors.c")
 
@@ -83,4 +89,4 @@ if(MSVC)
   target_compile_options(cunit_idlc PRIVATE /wd6255 /wd6263)
 endif()
 
-target_link_libraries(cunit_idlc PRIVATE idl libidlc ddsc cunit_idlc_compiled ${CMAKE_DL_LIBS})
+target_link_libraries(cunit_idlc PRIVATE idl libidlc ddsc cunit_idlc_compiled cunit_idlc_constants ${CMAKE_DL_LIBS})

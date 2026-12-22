@@ -689,6 +689,41 @@ emit_bitmask(
   return IDL_VISIT_DONT_RECURSE;
 }
 
+/* Prints the character C as it goes in a C character or string literal, in
+   which it follows the character PREV. Printable ASCII is printed as is,
+   apart from the quotes, the backslash and a question mark following a
+   question mark, which would make a trigraph. Common control characters use
+   their simple escape sequences, and everything else is an octal escape
+   sequence, which, unlike a hexadecimal one, ends after three digits and so
+   cannot swallow a digit that follows it. */
+static int
+print_escaped_char(FILE *fp, unsigned char c, unsigned char prev)
+{
+  static const char controls[] = "\a\b\t\n\v\f\r", names[] = "abtnvfr";
+  const char *control = (c != 0) ? strchr(controls, c) : NULL;
+  if (c == '\\' || c == '\'' || c == '"' || (c == '?' && prev == '?'))
+    return idl_fprintf(fp, "\\%c", c);
+  else if (control)
+    return idl_fprintf(fp, "\\%c", names[control - controls]);
+  else if (c >= 0x20 && c < 0x7f)
+    return idl_fprintf(fp, "%c", c);
+  else
+    return idl_fprintf(fp, "\\%03o", c);
+}
+
+/* Prints the characters CHRS, of which there are LEN, as the contents of a C
+   character or string literal */
+static int
+print_escaped_chars(FILE *fp, const char *chrs, size_t len)
+{
+  for (size_t i = 0; i < len; i++) {
+    const unsigned char prev = (i > 0) ? (unsigned char)chrs[i - 1] : 0;
+    if (print_escaped_char(fp, (unsigned char)chrs[i], prev) < 0)
+      return -1;
+  }
+  return 0;
+}
+
 static int
 print_literal(
   const idl_pstate_t *pstate,
@@ -701,7 +736,9 @@ print_literal(
   (void)pstate;
   switch ((type = idl_type(literal))) {
     case IDL_CHAR:
-      return idl_fprintf(fp, "'%c'", literal->value.chr);
+      if (idl_fprintf(fp, "'") < 0 || print_escaped_chars(fp, &literal->value.chr, 1) < 0)
+        return -1;
+      return idl_fprintf(fp, "'");
     case IDL_WCHAR:
       return idl_fprintf(fp, "L'\\x%04" PRIx16 "'", literal->value.uint16);
     case IDL_BOOL:
@@ -736,7 +773,9 @@ print_literal(
     case IDL_LDOUBLE:
       return idl_fprintf(fp, "%Lf", literal->value.ldbl);
     case IDL_STRING:
-      return idl_fprintf(fp, "\"%s\"", literal->value.str);
+      if (idl_fprintf(fp, "\"") < 0 || print_escaped_chars(fp, literal->value.str, strlen(literal->value.str)) < 0)
+        return -1;
+      return idl_fprintf(fp, "\"");
     default: {
       char *name;
       assert(type == IDL_ENUM);
