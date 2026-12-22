@@ -5674,9 +5674,10 @@ static bool xt_is_assignable_from_enum (struct xt_assignability_context *context
   // Note: extensibility flags not defined, see https://issues.omg.org/issues/DDSXTY14-24
   if (xt_get_extensibility (t1) != xt_get_extensibility (t2))
     return xt_non_assignable (context, DDSI_NONASSIGN_DIFFERENT_EXTENSIBILITY, t1, t2, 0);
-  /* The bit bound selects the serialized width of the value. The reader
-     decodes the writer's data with its own width, so the widths must match
-     even though XTypes defines no such rule. */
+  /* The bit bound selects the serialized width (XTypes 1.3 Table 32), and a
+     reader decodes with its own type (7.2.4.1), so both must have the same
+     holder size. XTypes 1.4 Beta 1 Table 18 (7.2.5.5.8) states this rule;
+     1.3 Table 18 omits it. */
   if (xt_enum_holder_size (t1->_u.enum_type.bit_bound) != xt_enum_holder_size (t2->_u.enum_type.bit_bound))
     return xt_non_assignable (context, DDSI_NONASSIGN_BOUND, t1, t2, 0);
   /* Literals that the two types have in common must have the same name and the
