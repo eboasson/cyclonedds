@@ -19,6 +19,7 @@
 #include "dds/ddsrt/fibheap.h"
 #include "dds/ddsi/ddsi_domaingv.h"
 #include "dds/ddsi/ddsi_topic.h"
+#include "dds/ddsi/ddsi_typewrap.h"
 
 #if defined (__cplusplus)
 extern "C" {
@@ -52,12 +53,16 @@ struct ddsi_proxy_participant
   unsigned lease_expired: 1;
   unsigned deleting: 1;
   unsigned redundant_networking: 1; /* 1 iff requests receiving data on all advertised interfaces */
-  /* Whether a Cyclone participant uses the relaxed interpretation of strong
-     assignability. Set from its first SPDP message before the proxy
-     participant is published and not changed afterwards, so reading it needs
-     no lock. Not a bit-field next to the ones above, which are updated while
-     holding e.lock. */
-  bool relaxed_assignability;
+  /* The interpretation of strong assignability to use with this
+     participant, decided from its vendor, the interpretation it announced
+     or its product version, and the local setting; and its product version,
+     if known. Set from its first SPDP message before the proxy participant
+     is published and not changed afterwards, so reading them needs no lock.
+     Not bit-fields next to the ones above, which are updated while holding
+     e.lock. */
+  enum ddsi_strong_assignability strong_assignability;
+  bool has_product_version;
+  ddsi_version_t product_version;
 #ifdef DDS_HAS_SECURITY
   ddsi_security_info_t security_info;
   struct ddsi_proxy_participant_sec_attributes *sec_attr;

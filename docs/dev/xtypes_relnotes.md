@@ -282,8 +282,8 @@ of earlier versions, for C and C++; the Python binding has the environment
 variable `CYCLONEDDS_PYTHON_LEGACY_UNION_LABEL_ORDER` for this. This
 version matches code generated with and without the option, except where
 minimal identifiers are compared: with `DISALLOW_TYPE_COERCION`, and in a
-strong position with `Compatibility/StrictAssignability` set on either side
-(see strong assignability below).
+strong position with `Compatibility/StrictAssignability` set to `true` on
+either side (see strong assignability below).
 
 ## Nestedness and automatic member ids in minimal type objects
 
@@ -303,8 +303,8 @@ sender.
 IDLC and the library of Cyclone DDS 11.1 and older keep the flags, so such a
 type and every type that contains it have another minimal identifier there.
 Against those versions, and against a participant with
-`Compatibility/StrictAssignability`, a final type with one of these flags
-does not match in a strong position, on either side, and with
+`Compatibility/StrictAssignability` set to `true`, a final type with one of
+these flags does not match in a strong position, on either side, and with
 `DISALLOW_TYPE_COERCION` it does not match anywhere. `idlc -f
 legacy-minimal-type-flags` keeps the flags in the minimal type objects of
 generated C and C++ code, and so the identifiers of earlier versions. This
@@ -371,15 +371,43 @@ differences erased, at every depth:
   topic key, the key members are compared separately, so a final struct
   with other key members still does not match there.
 
-`Compatibility/StrictAssignability` makes Cyclone require equal minimal
-identifiers, as 1.3 says and as Cyclone DDS 11.1 and older do. A
-participant announces in its SPDP message which comparison it uses. Two
-Cyclone participants use the relaxed comparison only if both announce it,
-so that they make the same decision; with Cyclone DDS 11.1 and older,
+`Compatibility/StrictAssignability` set to `true` makes Cyclone require
+equal minimal identifiers, as 1.3 says and as Cyclone DDS 11.1 and older
+do. A participant announces in its SPDP message which comparison it uses.
+Two Cyclone participants use the relaxed comparison only if both announce
+it, so that they make the same decision; with Cyclone DDS 11.1 and older,
 which do not announce it, the comparison is strict. Other vendors do not
-announce it, and for them the local option decides, so a pair that only
-the relaxed comparison accepts may match on the Cyclone side only. A
-reader and a writer in the same domain instance always follow the option.
+announce it. With the setting `default`, Cyclone uses the relaxed
+comparison with RTI Connext 7.0.0 and later, which it recognizes by vendor
+id 1.1 and the product version in the SPDP message, and the strict one
+with every other vendor and version, including RTI Connext without a
+version or older than 7.0.0, RTI Connext Micro, TwinOaks CoreDX, eProsima
+Fast DDS and vendors it does not know. In interoperability tests Connext
+7.7.0 accepted pairs that only the relaxed comparison accepts, and CoreDX
+6.14.1 compares strictly; other Connext versions have not been tested.
+The thresholds are in one small table of vendors and first relaxed
+versions, which so far only lists RTI Connext.
+
+With `false`, Cyclone uses the relaxed comparison with every other vendor.
+If the other side decides differently, a pair that only the relaxed
+comparison accepts matches on one side only. A reader and a writer in the
+same domain instance use the relaxed comparison unless the setting is
+`true`.
+
+The product version of a remote participant is generic: a major, minor and
+patch number, taken from its SPDP message in a way that depends on the
+vendor id in the RTPS header. RTI Connext and eProsima Fast DDS send it as
+vendor-specific parameter 0x8000 with four octets, of which the first
+three are the major, minor and patch numbers; a malformed or repeated copy
+is ignored. Cyclone DDS and OpenSplice put "node/version/host/target" in
+the internals of their participant version info, and the version is taken
+from there if it reads as major.minor or major.minor.patch with an
+optional suffix. OpenSplice puts a date where the patch number goes, as in
+6.9.190705OSS, so a patch number above 255 counts as 0. For Cyclone DDS
+peers the version does not affect the decision, because the relaxed
+comparison depends on their configuration; what they announce decides.
+Other vendors, among which TwinOaks CoreDX, have no known source yet.
+Cyclone does not send its version in this form.
 
 ## Collections of bitmasks and integers
 

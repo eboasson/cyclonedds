@@ -20,7 +20,12 @@
 #include "dds/ddsi/ddsi_domaingv.h"
 #include "ddsi__debmon.h"
 #include "ddsi__ipaddr.h"
+#include "ddsi__plist.h"
+#include "ddsi__vendor.h"
 #include "test_common.h"
+#ifdef DDS_HAS_TYPELIB
+#include "xtypes_common.h"
+#endif
 
 struct bytebuf {
   char *data;
@@ -418,6 +423,53 @@ CU_Test (ddsc_debmon, graceful_close_with_request, .timeout = 10)
   bytebuf_fini (&response);
   CU_ASSERT_EQ (dds_delete (dom), DDS_RETCODE_OK);
 }
+
+#ifdef DDS_HAS_TYPELIB
+/* The monitor shows the vendor of a remote participant, its product version,
+   if known, and the interpretation of strong assignability decided for it */
+CU_Test (ddsc_debmon, proxy_participant_assignability, .timeout = 10)
+{
+  ddsi_locator_t loc;
+  const dds_entity_t dom = create_loopback_domain ("udp", "127.0.0.1", DDSI_LOCATOR_KIND_TCPv4, &loc);
+  const dds_entity_t pp = dds_create_participant (0, NULL, NULL);
+  CU_ASSERT_GT_FATAL (pp, 0);
+  struct ddsi_domaingv *gv = get_domaingv (pp);
+  static const struct {
+    struct test_proxy_pp_info ppinfo;
+    const char *expected;
+  } cases[] = {
+    { { DDSI_VENDORID_INIT (RTI), false, 0, true, { 7, 7, 0 } },
+      "\"vendor\":\"1.1\",\"product_version\":\"7.7.0\",\"strong_assignability\":\"relaxed\"" },
+    { { DDSI_VENDORID_INIT (RTI), false, 0, true, { 6, 1, 2 } },
+      "\"vendor\":\"1.1\",\"product_version\":\"6.1.2\",\"strong_assignability\":\"strict\"" },
+    { { DDSI_VENDORID_INIT (EPROSIMA), false, 0, true, { 3, 2, 1 } },
+      "\"vendor\":\"1.15\",\"product_version\":\"3.2.1\",\"strong_assignability\":\"strict\"" },
+    { { DDSI_VENDORID_INIT (ECLIPSE), true, DDSI_CYCLONE_FL_DISCOVERY_TCE_DISALLOW | DDSI_CYCLONE_FL_RELAXED_ASSIGNABILITY, true, { 255, 255, 255 } },
+      "\"vendor\":\"1.16\",\"product_version\":\"255.255.255\",\"strong_assignability\":\"relaxed\"" },
+    { { DDSI_VENDORID_INIT (TWINOAKS), false, 0, false, { 0, 0, 0 } },
+      "\"vendor\":\"1.6\",\"strong_assignability\":\"strict\"" }
+  };
+  DDS_XTypes_TypeInformation *ti;
+  typeinfo_deser (&ti, &Space_Type1_desc.type_information);
+  for (size_t i = 0; i < sizeof (cases) / sizeof (cases[0]); i++)
+  {
+    struct ddsi_guid pp_guid, wr_guid;
+    gen_test_guid (gv, &pp_guid, DDSI_ENTITYID_PARTICIPANT);
+    gen_test_guid (gv, &wr_guid, DDSI_ENTITYID_KIND_WRITER_NO_KEY);
+    test_proxy_ep_create (gv, "ddsc_debmon_proxy", ti, true, &cases[i].ppinfo, DDS_RETCODE_OK, &pp_guid, &wr_guid);
+    struct bytebuf response = { 0 };
+    const ddsrt_socket_t sock = read_debmon_response (&loc, NULL, &response);
+    CU_ASSERT_EQ_FATAL (ddsrt_close (sock), DDS_RETCODE_OK);
+    check_debmon_response (&response);
+    CU_ASSERT (strstr (response.data, cases[i].expected) != NULL);
+    bytebuf_fini (&response);
+    test_proxy_ep_fini (gv, true, &pp_guid, &wr_guid);
+  }
+  ddsi_typeinfo_fini ((ddsi_typeinfo_t *) ti);
+  ddsrt_free (ti);
+  CU_ASSERT_EQ (dds_delete (dom), DDS_RETCODE_OK);
+}
+#endif
 
 static void check_shutdown_with_open_client (const char *transport, const char *address, int32_t kind)
 {

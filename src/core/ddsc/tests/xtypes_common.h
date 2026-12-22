@@ -25,12 +25,15 @@ void typeinfo_ser (struct dds_type_meta_ser *ser, DDS_XTypes_TypeInformation *ti
 void typeinfo_deser (DDS_XTypes_TypeInformation **ti, const struct dds_type_meta_ser *ser);
 void typemap_ser (struct dds_type_meta_ser *ser, DDS_XTypes_TypeMapping *tmap);
 void typemap_deser (DDS_XTypes_TypeMapping **tmap, const struct dds_type_meta_ser *ser);
-/* The vendor of a proxy participant created by test_proxy_ep_create, and
-   the flags of its version info, if it has any */
+/* The vendor of a proxy participant created by test_proxy_ep_create, the
+   flags of its version info, if it has any, and its product version, if it
+   has one */
 struct test_proxy_pp_info {
   ddsi_vendorid_t vendor;
   bool has_version_info;
   uint32_t version_info_flags;
+  bool has_product_version;
+  ddsi_version_t product_version;
 };
 
 void test_proxy_ep_create (struct ddsi_domaingv *gv, const char *topic_name, DDS_XTypes_TypeInformation *ti, bool writer, const struct test_proxy_pp_info *ppinfo, dds_return_t exp_ret, const ddsi_guid_t *pp_guid, const ddsi_guid_t *ep_guid);

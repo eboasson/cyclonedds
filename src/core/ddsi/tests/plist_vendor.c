@@ -356,6 +356,58 @@ CU_Test (ddsi_plist_vendor, product_version_from_internals, .init = setup, .fini
   }
 }
 
+/* Whether the relaxed interpretation of strong assignability is used towards
+   a remote participant, for each value of Compatibility/StrictAssignability */
+CU_Test (ddsi_plist_vendor, strong_assignability)
+{
+  const bool S = false, R = true;
+  static const ddsi_version_t v7_7 = { 7, 7, 0 }, v7_0 = { 7, 0, 0 }, v7_9 = { 7, 9, 9 }, v8_0 = { 8, 0, 0 }, v255 = { 255, 255, 255 };
+  static const ddsi_version_t v6_1 = { 6, 1, 2 }, v6_max = { 6, 255, 255 }, v0_0 = { 0, 0, 0 }, v11_1 = { 11, 1, 0 };
+  const struct {
+    ddsi_vendorid_t vendor;
+    bool relaxed_flag;
+    const ddsi_version_t *version;
+    bool expect[3]; /* relaxed with default, false, true */
+  } cases[] = {
+    /* Cyclone DDS: as it announces, whatever its version, unless strict */
+    { DDSI_VENDORID_INIT (ECLIPSE), false, NULL, { S, S, S } },
+    { DDSI_VENDORID_INIT (ECLIPSE), true, NULL, { R, R, S } },
+    { DDSI_VENDORID_INIT (ECLIPSE), false, &v11_1, { S, S, S } },
+    { DDSI_VENDORID_INIT (ECLIPSE), true, &v11_1, { R, R, S } },
+    { DDSI_VENDORID_INIT (ECLIPSE), false, &v7_7, { S, S, S } },
+    /* RTI Connext 7.0.0 and later are relaxed, earlier or unknown versions
+       are strict */
+    { DDSI_VENDORID_INIT (RTI), false, &v7_7, { R, R, S } },
+    { DDSI_VENDORID_INIT (RTI), false, &v7_0, { R, R, S } },
+    { DDSI_VENDORID_INIT (RTI), false, &v7_9, { R, R, S } },
+    { DDSI_VENDORID_INIT (RTI), false, &v8_0, { R, R, S } },
+    { DDSI_VENDORID_INIT (RTI), false, &v255, { R, R, S } },
+    { DDSI_VENDORID_INIT (RTI), true, &v7_7, { R, R, S } },
+    { DDSI_VENDORID_INIT (RTI), false, &v6_max, { S, R, S } },
+    { DDSI_VENDORID_INIT (RTI), false, &v6_1, { S, R, S } },
+    { DDSI_VENDORID_INIT (RTI), false, &v0_0, { S, R, S } },
+    { DDSI_VENDORID_INIT (RTI), false, NULL, { S, R, S } },
+    { DDSI_VENDORID_INIT (RTI), true, NULL, { S, R, S } },
+    /* Everyone else is strict by default, whatever the version */
+    { DDSI_VENDORID_INIT (RTI_MICRO), false, &v7_7, { S, R, S } },
+    { DDSI_VENDORID_INIT (TWINOAKS), false, &v7_7, { S, R, S } },
+    { DDSI_VENDORID_INIT (TWINOAKS), true, NULL, { S, R, S } },
+    { DDSI_VENDORID_INIT (EPROSIMA), false, NULL, { S, R, S } },
+    { DDSI_VENDORID_INIT (EPROSIMA), false, &v255, { S, R, S } },
+    { DDSI_VENDORID_INIT (OCI), false, NULL, { S, R, S } },
+    { DDSI_VENDORID_INIT (ADLINK_OSPL), true, NULL, { S, R, S } },
+    { DDSI_VENDORID_INIT (ADLINK_OSPL), true, &v11_1, { S, R, S } },
+    { DDSI_VENDORID_INIT (ADLINK_LITE), true, NULL, { S, R, S } },
+    { DDSI_VENDORID_INIT_UNKNOWN, false, NULL, { S, R, S } },
+    { { { 1, 0x7f } }, false, &v7_7, { S, R, S } },
+    { { { 2, 1 } }, false, &v7_7, { S, R, S } }
+  };
+  const enum ddsi_boolean_default settings[] = { DDSI_BOOLDEF_DEFAULT, DDSI_BOOLDEF_FALSE, DDSI_BOOLDEF_TRUE };
+  for (size_t i = 0; i < sizeof (cases) / sizeof (cases[0]); i++)
+    for (size_t k = 0; k < sizeof (settings) / sizeof (settings[0]); k++)
+      CU_ASSERT_EQ (ddsi_vendor_relaxed_assignability (settings[k], cases[i].vendor, cases[i].relaxed_flag, cases[i].version), cases[i].expect[k]);
+}
+
 #ifdef DDS_HAS_TYPELIB
 CU_TheoryDataPoints (ddsi_plist_vendor, ignore_type_information) = {
   CU_DataPoints (uint8_t, 1, 1, 2, 2, 15, 15, 16, 16, 32, 32),

@@ -1238,24 +1238,35 @@ static struct cfgelem compatibility_cfgelems[] = {
       "with derived keys are accepted and matched whatever the setting, so "
       "nodes may differ in this setting.</p>"
     )),
-  BOOL("StrictAssignability", NULL, 1, "false",
+  ENUM("StrictAssignability", NULL, 1, "default",
     MEMBER(strict_assignability),
-    FUNCTIONS(0, uf_boolean, 0, pf_boolean),
+    FUNCTIONS(0, uf_boolean_default, 0, pf_boolean_default),
     DESCRIPTION(
-      "<p>This option selects the strict interpretation of strong assignability "
-      "in XTypes: where the writer's type is not delimited, for example a final "
+      "<p>This option selects the interpretation of strong assignability in "
+      "XTypes: where the writer's type is not delimited, for example a final "
       "struct used as a member of a final or appendable struct or as the element "
       "of a sequence, it must have the same minimal TypeIdentifier as the reader's "
-      "type. By default, Cyclone DDS ignores differences in nestedness, automatic "
+      "type. The relaxed interpretation ignores differences in nestedness, automatic "
       "member id kind, type aliases, key and must-understand annotations (the topic "
       "key is checked separately) and the way union labels are written, and "
-      "differences in member names if the reader ignores member names.</p>\n"
+      "differences in member names if the reader ignores member names. It is used "
+      "between a reader and a writer in the same domain instance unless this option "
+      "is <i>true</i>.</p>\n"
       "<p>Between two Cyclone DDS participants, the relaxed interpretation is used "
-      "only if neither enables this option, so that both make the same decision. "
-      "Cyclone DDS versions up to 11.1 always use the strict interpretation. Other "
-      "implementations do not indicate which interpretation they use, and for those "
-      "this option alone decides.</p>"
-    )),
+      "only if both announce it, which they do unless this option is <i>true</i>, so "
+      "that both make the same decision. Cyclone DDS versions up to 11.1 always use "
+      "the strict interpretation. Other implementations do not indicate which "
+      "interpretation they use. With <i>default</i>, the relaxed interpretation is "
+      "used with RTI Connext 7.0.0 and later, recognized by the product version in "
+      "their participant discovery data, and the strict one with every other vendor "
+      "and version and with peers of which the version is unknown, as XTypes 1.3 "
+      "requires. With "
+      "<i>false</i>, the relaxed interpretation is used with all other vendors, and "
+      "with <i>true</i> the strict one is used with every peer.</p>\n"
+      "<p>If a peer uses the other interpretation, a pair of a reader and a writer "
+      "that only the relaxed interpretation accepts matches on one side only.</p>"
+    ),
+    VALUES("default","true","false")),
   ENUM("AssignabilityRules", NULL, 1, "xtypes-1.3",
     MEMBER(assignability_rules),
     FUNCTIONS(0, uf_assignability_rules, 0, pf_assignability_rules),

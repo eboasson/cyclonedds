@@ -381,12 +381,27 @@ bool ddsi_new_proxy_participant (struct ddsi_proxy_participant **proxy_participa
     proxypp->redundant_networking = (plist->cyclone_redundant_networking != 0);
   else
     proxypp->redundant_networking = 0;
-  /* Other vendors use the same parameter with flags of their own. A later
-     SPDP message does not update it: a participant's setting does not change,
-     and a restarted participant has a new GUID. */
-  proxypp->relaxed_assignability = ddsi_vendor_is_eclipse (vendor) &&
-    (plist->present & PP_ADLINK_PARTICIPANT_VERSION_INFO) &&
-    (plist->adlink_participant_version_info.flags & DDSI_CYCLONE_FL_RELAXED_ASSIGNABILITY);
+  /* Other vendors may set the same flag with another meaning. A later SPDP
+     message does not update the decision: a participant's setting and
+     version do not change, and a restarted participant has a new GUID. */
+  {
+    const bool relaxed_flag = ddsi_vendor_is_eclipse (vendor) &&
+      (plist->present & PP_ADLINK_PARTICIPANT_VERSION_INFO) &&
+      (plist->adlink_participant_version_info.flags & DDSI_CYCLONE_FL_RELAXED_ASSIGNABILITY);
+    proxypp->has_product_version = (plist->present & PP_PRODUCT_VERSION) != 0;
+    if (proxypp->has_product_version)
+      proxypp->product_version = plist->product_version;
+    else
+      memset (&proxypp->product_version, 0, sizeof (proxypp->product_version));
+    const bool relaxed = ddsi_vendor_relaxed_assignability (gv->config.strict_assignability, vendor, relaxed_flag,
+      proxypp->has_product_version ? &proxypp->product_version : NULL);
+    proxypp->strong_assignability = relaxed ? DDSI_STRONG_ASSIGNABILITY_RELAXED : DDSI_STRONG_ASSIGNABILITY_STRICT;
+    GVLOGDISC ("new_proxy_participant("PGUIDFMT"): vendor %u.%u", PGUID (*ppguid), vendor.id[0], vendor.id[1]);
+    if (proxypp->has_product_version)
+      GVLOGDISC (" product version %u.%u.%u", proxypp->product_version.major, proxypp->product_version.minor,
+                 proxypp->product_version.patch);
+    GVLOGDISC ("%s: %s strong assignability\n", relaxed_flag ? " announces relaxed" : "", relaxed ? "relaxed" : "strict");
+  }
 
   ddsrt_fibheap_init (&ddsi_lease_fhdef_pp, &proxypp->leaseheap_auto);
   ddsrt_fibheap_init (&ddsi_lease_fhdef_pp, &proxypp->leaseheap_man);

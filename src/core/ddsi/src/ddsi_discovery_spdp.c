@@ -158,7 +158,7 @@ void ddsi_get_participant_builtin_topic_data (const struct ddsi_participant *pp,
     dst->adlink_participant_version_info.flags = DDSI_CYCLONE_FL_DISCOVERY_TCE_DISALLOW;
 #ifdef DDS_HAS_TYPELIB
     /* Without type library there is no assignability check */
-    if (!gv->config.strict_assignability)
+    if (gv->config.strict_assignability != DDSI_BOOLDEF_TRUE)
       dst->adlink_participant_version_info.flags |= DDSI_CYCLONE_FL_RELAXED_ASSIGNABILITY;
 #endif
 #if DDSRT_HAVE_GETHOSTNAME

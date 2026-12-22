@@ -578,8 +578,6 @@ static void print_proxy_participant_flags (struct st *st, void *vp)
   struct ddsi_proxy_participant * const p = vp;
   if (p->redundant_networking)
     cpfstr (st, "redundant_networking");
-  if (p->relaxed_assignability)
-    cpfstr (st, "relaxed_assignability");
 }
 
 static void print_proxy_participant (struct st *st, void *vp)
@@ -590,6 +588,19 @@ static void print_proxy_participant (struct st *st, void *vp)
   cpfkguid (st, "guid", &p->e.guid);
   cpfkseq (st, "flags", print_proxy_participant_flags, p);
   ddsrt_mutex_unlock (&p->e.lock);
+  {
+    /* fixed once the proxy participant exists */
+    char vendor[8], version[12];
+    (void) snprintf (vendor, sizeof (vendor), "%u.%u", p->vendor.id[0], p->vendor.id[1]);
+    cpfkstr (st, "vendor", vendor);
+    if (p->has_product_version)
+    {
+      (void) snprintf (version, sizeof (version), "%u.%u.%u", p->product_version.major, p->product_version.minor,
+                       p->product_version.patch);
+      cpfkstr (st, "product_version", version);
+    }
+    cpfkstr (st, "strong_assignability", (p->strong_assignability == DDSI_STRONG_ASSIGNABILITY_RELAXED) ? "relaxed" : "strict");
+  }
   cpfkseq (st, "as_data", print_addrset, p->as_default);
   cpfkseq (st, "as_meta", print_addrset, p->as_meta);
 

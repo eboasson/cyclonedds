@@ -1929,6 +1929,10 @@ CU_Test (ddsc_xtypes_assignability, must_understand_assignability_rules_setting)
    interpretation of strong assignability they say was used */
 struct assignability_trace {
   ddsrt_atomic_uint32_t strict, relaxed;
+  /* decisions traced on discovering a participant, with any product
+     version and with the expected one */
+  ddsrt_atomic_uint32_t pp_strict, pp_relaxed, pp_any_version, pp_version;
+  char version[32]; /* " product version a.b.c", set while no peer is created */
 };
 
 static void assignability_trace_sink (void *varg, const dds_log_data_t *msg)
@@ -1938,6 +1942,17 @@ static void assignability_trace_sink (void *varg, const dds_log_data_t *msg)
     ddsrt_atomic_inc32 (&arg->strict);
   else if (strstr (msg->message, "assignability check failed (relaxed)"))
     ddsrt_atomic_inc32 (&arg->relaxed);
+  else if (strstr (msg->message, "new_proxy_participant("))
+  {
+    if (strstr (msg->message, " product version "))
+      ddsrt_atomic_inc32 (&arg->pp_any_version);
+    if (arg->version[0] && strstr (msg->message, arg->version))
+      ddsrt_atomic_inc32 (&arg->pp_version);
+    if (strstr (msg->message, ": strict strong assignability\n"))
+      ddsrt_atomic_inc32 (&arg->pp_strict);
+    else if (strstr (msg->message, ": relaxed strong assignability\n"))
+      ddsrt_atomic_inc32 (&arg->pp_relaxed);
+  }
 }
 
 /* A reader and a writer in one domain instance: the local option alone
@@ -1956,8 +1971,7 @@ CU_Test (ddsc_xtypes_assignability, strong_assignability_local)
   {
     /* The discovery trace says which interpretation a failed check used */
     struct assignability_trace trace;
-    ddsrt_atomic_st32 (&trace.strict, 0);
-    ddsrt_atomic_st32 (&trace.relaxed, 0);
+    memset (&trace, 0, sizeof (trace));
     dds_set_trace_sink (assignability_trace_sink, &trace);
     dds_entity_t domain;
     const dds_entity_t pp = create_participant_config (DDS_DOMAINID_PUB,
@@ -2136,44 +2150,70 @@ static void check_proxy_writer_match (dds_entity_t pp, const dds_topic_descripto
   CU_ASSERT_EQ (dds_delete (tp_rd), DDS_RETCODE_OK);
 }
 
-/* The interpretation a peer uses follows from its vendor id and from the
-   flags in its version info. A Cyclone peer is relaxed only if it says so;
-   for other vendors the local setting decides, also if they happen to set
-   the same bit. The discovery trace says which interpretation was used. */
+/* The interpretation used with a peer follows from its vendor id, from the
+   flags in its version info for Cyclone and from the product version for
+   other vendors, and from Compatibility/StrictAssignability: with default,
+   Cyclone peers are relaxed only if they say so, RTI Connext 7.0.0 and
+   later are relaxed and everyone else strict; with false, every other
+   vendor is relaxed; with true, every peer is strict. The discovery trace
+   says which interpretation was used, with the product version. */
 CU_Test (ddsc_xtypes_assignability, strong_assignability_by_peer)
 {
+  const uint32_t fl_0_10 = DDSI_ADLINK_FL_PTBES_FIXED_0 | DDSI_ADLINK_FL_DDSI2_PARTICIPANT_FLAG | DDSI_ADLINK_FL_SUPPORTS_STATUSINFOX;
+  const uint32_t fl_relaxed = DDSI_CYCLONE_FL_DISCOVERY_TCE_DISALLOW | DDSI_CYCLONE_FL_RELAXED_ASSIGNABILITY;
   static const struct {
     const char *name;
     struct test_proxy_pp_info ppinfo;
-    bool relaxed;
+    bool relaxed[3]; /* default, false, true */
   } cases[] = {
-    { "Eclipse without version info", { DDSI_VENDORID_INIT (ECLIPSE), false, 0 }, false },
-    { "Eclipse without flags", { DDSI_VENDORID_INIT (ECLIPSE), true, 0 }, false },
-    { "Eclipse with other flags", { DDSI_VENDORID_INIT (ECLIPSE), true, DDSI_ADLINK_FL_PTBES_FIXED_0 | DDSI_ADLINK_FL_DDSI2_PARTICIPANT_FLAG | DDSI_ADLINK_FL_SUPPORTS_STATUSINFOX }, false },
-    { "Eclipse with the TCE flag", { DDSI_VENDORID_INIT (ECLIPSE), true, DDSI_CYCLONE_FL_DISCOVERY_TCE_DISALLOW }, false },
-    { "Eclipse relaxed", { DDSI_VENDORID_INIT (ECLIPSE), true, DDSI_CYCLONE_FL_DISCOVERY_TCE_DISALLOW | DDSI_CYCLONE_FL_RELAXED_ASSIGNABILITY }, true },
-    { "eProsima without version info", { DDSI_VENDORID_INIT (EPROSIMA), false, 0 }, true },
-    { "ADLINK Lite with the relaxed bit", { DDSI_VENDORID_INIT (ADLINK_LITE), true, DDSI_CYCLONE_FL_RELAXED_ASSIGNABILITY }, true }
+    { "Eclipse without version info", { DDSI_VENDORID_INIT (ECLIPSE), false, 0, false, { 0, 0, 0 } }, { false, false, false } },
+    { "Eclipse without flags", { DDSI_VENDORID_INIT (ECLIPSE), true, 0, false, { 0, 0, 0 } }, { false, false, false } },
+    { "Eclipse with other flags", { DDSI_VENDORID_INIT (ECLIPSE), true, fl_0_10, false, { 0, 0, 0 } }, { false, false, false } },
+    { "Eclipse with the TCE flag", { DDSI_VENDORID_INIT (ECLIPSE), true, DDSI_CYCLONE_FL_DISCOVERY_TCE_DISALLOW, false, { 0, 0, 0 } }, { false, false, false } },
+    { "Eclipse 11.1.0 with the TCE flag", { DDSI_VENDORID_INIT (ECLIPSE), true, DDSI_CYCLONE_FL_DISCOVERY_TCE_DISALLOW, true, { 11, 1, 0 } }, { false, false, false } },
+    { "Eclipse relaxed", { DDSI_VENDORID_INIT (ECLIPSE), true, fl_relaxed, false, { 0, 0, 0 } }, { true, true, false } },
+    { "Eclipse 11.1.0 relaxed", { DDSI_VENDORID_INIT (ECLIPSE), true, fl_relaxed, true, { 11, 1, 0 } }, { true, true, false } },
+    { "RTI Connext 7.7.0", { DDSI_VENDORID_INIT (RTI), false, 0, true, { 7, 7, 0 } }, { true, true, false } },
+    { "RTI Connext 7.0.0", { DDSI_VENDORID_INIT (RTI), false, 0, true, { 7, 0, 0 } }, { true, true, false } },
+    { "RTI Connext 8.1.2", { DDSI_VENDORID_INIT (RTI), false, 0, true, { 8, 1, 2 } }, { true, true, false } },
+    { "RTI Connext 6.255.255", { DDSI_VENDORID_INIT (RTI), false, 0, true, { 6, 255, 255 } }, { false, true, false } },
+    { "RTI Connext 6.1.2", { DDSI_VENDORID_INIT (RTI), false, 0, true, { 6, 1, 2 } }, { false, true, false } },
+    { "RTI Connext without version", { DDSI_VENDORID_INIT (RTI), false, 0, false, { 0, 0, 0 } }, { false, true, false } },
+    { "RTI Connext Micro", { DDSI_VENDORID_INIT (RTI_MICRO), false, 0, true, { 7, 7, 0 } }, { false, true, false } },
+    { "TwinOaks CoreDX", { DDSI_VENDORID_INIT (TWINOAKS), false, 0, false, { 0, 0, 0 } }, { false, true, false } },
+    { "eProsima 3.2.1", { DDSI_VENDORID_INIT (EPROSIMA), false, 0, true, { 3, 2, 1 } }, { false, true, false } },
+    { "eProsima without version info", { DDSI_VENDORID_INIT (EPROSIMA), false, 0, false, { 0, 0, 0 } }, { false, true, false } },
+    { "ADLINK Lite with the relaxed bit", { DDSI_VENDORID_INIT (ADLINK_LITE), true, DDSI_CYCLONE_FL_RELAXED_ASSIGNABILITY, false, { 0, 0, 0 } }, { false, true, false } }
   };
+  static const char *settings[] = { "default", "false", "true" };
   const dds_topic_descriptor_t *pairs[][2] = {
     { &MEAlias_AP1_desc, &MEAlias_AP2_desc }, { &MEFlags_ON2_desc, &MEFlagsLegacy_ON1_desc }
   };
   struct assignability_trace trace;
+  memset (&trace, 0, sizeof (trace));
   dds_set_trace_sink (assignability_trace_sink, &trace);
-  for (int strict = 0; strict <= 1; strict++)
+  for (size_t k = 0; k < sizeof (settings) / sizeof (settings[0]); k++)
   {
+    char *config = NULL;
+    (void) ddsrt_asprintf (&config, "<Compatibility><StrictAssignability>%s</StrictAssignability></Compatibility>"
+                           "<Tracing><Category>discovery</Category><OutputFile>stderr</OutputFile></Tracing>", settings[k]);
     dds_entity_t domain;
-    const dds_entity_t pp = create_participant_config (DDS_DOMAINID_PUB,
-      strict ? STRICT_ASSIGNABILITY_CONFIG "<Tracing><Category>discovery</Category><OutputFile>stderr</OutputFile></Tracing>"
-             : "<Tracing><Category>discovery</Category><OutputFile>stderr</OutputFile></Tracing>", &domain);
+    const dds_entity_t pp = create_participant_config (DDS_DOMAINID_PUB, config, &domain);
+    ddsrt_free (config);
     for (size_t i = 0; i < sizeof (cases) / sizeof (cases[0]); i++)
     {
       ddsrt_atomic_st32 (&trace.strict, 0);
       ddsrt_atomic_st32 (&trace.relaxed, 0);
-      const bool match = cases[i].relaxed && !strict;
+      ddsrt_atomic_st32 (&trace.pp_strict, 0);
+      ddsrt_atomic_st32 (&trace.pp_relaxed, 0);
+      ddsrt_atomic_st32 (&trace.pp_any_version, 0);
+      ddsrt_atomic_st32 (&trace.pp_version, 0);
+      const ddsi_version_t * const v = &cases[i].ppinfo.product_version;
+      (void) snprintf (trace.version, sizeof (trace.version), " product version %u.%u.%u", v->major, v->minor, v->patch);
+      const bool match = cases[i].relaxed[k];
       for (size_t j = 0; j < sizeof (pairs) / sizeof (pairs[0]); j++)
       {
-        tprintf ("%s: %s reading %s\n", strict ? "strict" : "relaxed", cases[i].name, pairs[j][0]->m_typename);
+        tprintf ("%s: %s reading %s\n", settings[k], cases[i].name, pairs[j][0]->m_typename);
         check_proxy_writer_match (pp, pairs[j][0], pairs[j][1], &cases[i].ppinfo, false, match ? PM_MATCH : PM_INCOMPATIBLE);
       }
       /* Equal types match regardless */
@@ -2181,6 +2221,13 @@ CU_Test (ddsc_xtypes_assignability, strong_assignability_by_peer)
       /* A peer that is not relaxed makes the local side strict as well */
       CU_ASSERT_EQ (ddsrt_atomic_ld32 (&trace.strict) > 0, !match);
       CU_ASSERT_EQ (ddsrt_atomic_ld32 (&trace.relaxed), 0);
+      /* The decision is traced for each proxy participant, with its product
+         version if it has one */
+      const uint32_t n_pp = (uint32_t) (sizeof (pairs) / sizeof (pairs[0])) + 1;
+      CU_ASSERT_EQ (ddsrt_atomic_ld32 (&trace.pp_strict), match ? 0 : n_pp);
+      CU_ASSERT_EQ (ddsrt_atomic_ld32 (&trace.pp_relaxed), match ? n_pp : 0);
+      CU_ASSERT_EQ (ddsrt_atomic_ld32 (&trace.pp_any_version), cases[i].ppinfo.has_product_version ? n_pp : 0);
+      CU_ASSERT_EQ (ddsrt_atomic_ld32 (&trace.pp_version), cases[i].ppinfo.has_product_version ? n_pp : 0);
     }
     CU_ASSERT_EQ (dds_delete (domain), DDS_RETCODE_OK);
   }

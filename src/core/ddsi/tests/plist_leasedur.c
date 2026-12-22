@@ -289,7 +289,7 @@ static void logger (void *ptr, const dds_log_data_t *data)
     ddsrt_atomic_or32 (&arg->match, 1);
 }
 
-static void setup_and_start_strictness (bool strict_assignability)
+static void setup_and_start_strictness (enum ddsi_boolean_default strict_assignability)
 {
   setup ();
   gv.config.strict_assignability = strict_assignability;
@@ -312,12 +312,17 @@ static void setup_and_start_strictness (bool strict_assignability)
 
 static void setup_and_start (void)
 {
-  setup_and_start_strictness (false);
+  setup_and_start_strictness (DDSI_BOOLDEF_DEFAULT);
 }
 
 static void setup_and_start_strict (void)
 {
-  setup_and_start_strictness (true);
+  setup_and_start_strictness (DDSI_BOOLDEF_TRUE);
+}
+
+static void setup_and_start_nonstrict (void)
+{
+  setup_and_start_strictness (DDSI_BOOLDEF_FALSE);
 }
 
 static void stop_and_teardown (void)
@@ -343,6 +348,9 @@ struct reader_discovery_case {
   int kind; /* -1 omits the reader type consistency policy */
   bool force_type_validation;
   bool expect_allow;
+  const uint8_t *product_version; /* NULL omits parameter 0x8000, RTI's and eProsima's product version */
+  bool product_version_empty; /* sends parameter 0x8000 without its octets */
+  const char *internals; /* internals string of the version info, NULL for an empty one */
 };
 
 static const struct reader_discovery_case legacy_reader = { DDSI_VENDORID_MINOR_ECLIPSE, -1, -1, false, true };
@@ -384,10 +392,22 @@ static void inject_spdp (bool include_lease_duration, bool use_correct_prefix, c
   unsigned char pkt_leasedur[] = {
     HDR (DDSI_PID_PARTICIPANT_LEASE_DURATION, 8),   SER32BE (3), SER32BE (0x12345679),
   };
-  const unsigned char pkt_version_info[] = {
-    HDR (DDSI_PID_ADLINK_PARTICIPANT_VERSION_INFO, 28),
+  const char * const internals = tc->internals ? tc->internals : "";
+  const size_t internals_size = strlen (internals) + 1;
+  const size_t internals_padded = (internals_size + 3) & ~(size_t) 3;
+  CU_ASSERT_FATAL (internals_padded <= 64);
+  unsigned char pkt_version_info[4 + 24 + 64] = {
+    HDR (DDSI_PID_ADLINK_PARTICIPANT_VERSION_INFO, 24 + internals_padded),
     SER32BE (0), SER32BE ((uint32_t) tc->version_flags), SER32BE (0), SER32BE (0), SER32BE (0),
-    SER32BE (1), 0,0,0,0 /* empty internals string */
+    SER32BE (internals_size)
+  };
+  memcpy (pkt_version_info + 4 + 24, internals, internals_size);
+  const uint8_t * const pv = tc->product_version;
+  const unsigned char pkt_product_version[] = {
+    HDR (DDSI_PID_RTI_PRODUCT_VERSION, 4), pv ? pv[0] : 0, pv ? pv[1] : 0, pv ? pv[2] : 0, pv ? pv[3] : 0
+  };
+  const unsigned char pkt_product_version_empty[] = {
+    HDR (DDSI_PID_RTI_PRODUCT_VERSION, 0)
   };
   unsigned char pkt_trailer[] = {
     SENTINEL
@@ -413,8 +433,18 @@ static void inject_spdp (bool include_lease_duration, bool use_correct_prefix, c
   }
   if (tc->version_flags >= 0)
   {
-    memcpy (buf + size, pkt_version_info, sizeof (pkt_version_info));
-    size += sizeof (pkt_version_info);
+    memcpy (buf + size, pkt_version_info, 4 + 24 + internals_padded);
+    size += 4 + 24 + internals_padded;
+  }
+  if (pv && tc->product_version_empty)
+  {
+    memcpy (buf + size, pkt_product_version_empty, sizeof (pkt_product_version_empty));
+    size += sizeof (pkt_product_version_empty);
+  }
+  else if (pv)
+  {
+    memcpy (buf + size, pkt_product_version, sizeof (pkt_product_version));
+    size += sizeof (pkt_product_version);
   }
   memcpy (buf + size, pkt_trailer, sizeof (pkt_trailer));
   size += sizeof (pkt_trailer);
@@ -502,70 +532,131 @@ static ddsi_guid_t create_local_participant (void)
   return ppguid;
 }
 
-/* Whether a remote participant uses relaxed strong assignability is taken
-   from the flags of its first SPDP message, only for Cyclone DDS */
+/* The interpretation of strong assignability to use with a remote
+   participant is decided from its first SPDP message: for Cyclone DDS from
+   the flags it sends, for other vendors from the product version, and from
+   Compatibility/StrictAssignability. The product version is kept with it. */
 CU_Test (ddsi_plist, spdp_relaxed_assignability)
 {
   const int tce = DDSI_CYCLONE_FL_DISCOVERY_TCE_DISALLOW;
   const int relaxed = DDSI_CYCLONE_FL_RELAXED_ASSIGNABILITY;
   /* The flags 0.10 sets */
   const int v0_10 = DDSI_ADLINK_FL_PTBES_FIXED_0 | DDSI_ADLINK_FL_DDSI2_PARTICIPANT_FLAG | DDSI_ADLINK_FL_SUPPORTS_STATUSINFOX;
+  static const uint8_t v7_7[] = { 7, 7, 0, 0 }, v7_0[] = { 7, 0, 0, 0 }, v7_0_1[] = { 7, 0, 1, 9 }, v8_0[] = { 8, 0, 0, 0 };
+  static const uint8_t v6_1[] = { 6, 1, 2, 0 }, v6_max[] = { 6, 255, 255, 255 }, v3_2[] = { 3, 2, 1, 0 };
+  static const uint8_t v11_1[] = { 11, 1, 0 }, v11_1_2[] = { 11, 1, 2 };
+  const enum ddsi_strong_assignability S = DDSI_STRONG_ASSIGNABILITY_STRICT, R = DDSI_STRONG_ASSIGNABILITY_RELAXED;
   const struct {
     uint8_t vendor_minor;
     int version_flags; /* -1 omits the participant version information */
-    bool expect_relaxed;
+    const uint8_t *product_version; /* NULL omits parameter 0x8000 */
+    enum ddsi_strong_assignability expect[3]; /* default, false, true */
+    const uint8_t *expect_version; /* NULL: unknown */
+    bool product_version_empty; /* sends parameter 0x8000 without its octets */
+    const char *internals; /* NULL: empty */
   } cases[] = {
-    { DDSI_VENDORID_MINOR_ECLIPSE, -1, false },
-    { DDSI_VENDORID_MINOR_ECLIPSE, 0, false },
-    { DDSI_VENDORID_MINOR_ECLIPSE, v0_10, false },
-    { DDSI_VENDORID_MINOR_ECLIPSE, tce, false },
-    { DDSI_VENDORID_MINOR_ECLIPSE, tce | relaxed, true },
-    { DDSI_VENDORID_MINOR_ECLIPSE, relaxed, true },
-    { DDSI_VENDORID_MINOR_EPROSIMA, -1, false },
-    { DDSI_VENDORID_MINOR_ADLINK_LITE, relaxed, false },
-    { DDSI_VENDORID_MINOR_ADLINK_OSPL, tce | relaxed, false }
+    { DDSI_VENDORID_MINOR_ECLIPSE, -1, NULL, { S, S, S }, NULL },
+    { DDSI_VENDORID_MINOR_ECLIPSE, 0, NULL, { S, S, S }, NULL },
+    { DDSI_VENDORID_MINOR_ECLIPSE, v0_10, NULL, { S, S, S }, NULL },
+    { DDSI_VENDORID_MINOR_ECLIPSE, tce, NULL, { S, S, S }, NULL },
+    { DDSI_VENDORID_MINOR_ECLIPSE, tce | relaxed, NULL, { R, R, S }, NULL },
+    { DDSI_VENDORID_MINOR_ECLIPSE, relaxed, NULL, { R, R, S }, NULL },
+    /* Cyclone's version from the internals of the version info; the flag
+       still decides */
+    { DDSI_VENDORID_MINOR_ECLIPSE, tce | relaxed, NULL, { R, R, S }, v11_1, false, "node/11.1.0/Darwin/Darwin" },
+    { DDSI_VENDORID_MINOR_ECLIPSE, tce, NULL, { S, S, S }, v11_1_2, false, "node/11.1.2-rc1/Linux/Linux" },
+    { DDSI_VENDORID_MINOR_ECLIPSE, tce | relaxed, NULL, { R, R, S }, NULL, false, "node/garbage/Linux/Linux" },
+    /* With the parameter id of RTI's product version from Cyclone */
+    { DDSI_VENDORID_MINOR_ECLIPSE, tce, v7_7, { S, S, S }, NULL },
+    { DDSI_VENDORID_MINOR_ECLIPSE, tce, v7_7, { S, S, S }, v11_1, false, "node/11.1/h/t" },
+    /* RTI Connext 7.0.0 and later are relaxed */
+    { DDSI_VENDORID_MINOR_RTI, -1, v7_7, { R, R, S }, v7_7 },
+    { DDSI_VENDORID_MINOR_RTI, -1, v7_0, { R, R, S }, v7_0 },
+    { DDSI_VENDORID_MINOR_RTI, -1, v7_0_1, { R, R, S }, v7_0_1 },
+    { DDSI_VENDORID_MINOR_RTI, -1, v8_0, { R, R, S }, v8_0 },
+    { DDSI_VENDORID_MINOR_RTI, -1, v6_max, { S, R, S }, v6_max },
+    { DDSI_VENDORID_MINOR_RTI, -1, v6_1, { S, R, S }, v6_1 },
+    { DDSI_VENDORID_MINOR_RTI, -1, NULL, { S, R, S }, NULL },
+    /* A malformed product version leaves the version unknown */
+    { DDSI_VENDORID_MINOR_RTI, -1, v7_7, { S, R, S }, NULL, true },
+    { DDSI_VENDORID_MINOR_RTI_MICRO, -1, v7_7, { S, R, S }, NULL },
+    { DDSI_VENDORID_MINOR_TWINOAKS, -1, v7_7, { S, R, S }, NULL },
+    { DDSI_VENDORID_MINOR_TWINOAKS, -1, NULL, { S, R, S }, NULL },
+    /* eProsima's version is recorded, but there is no threshold */
+    { DDSI_VENDORID_MINOR_EPROSIMA, -1, v3_2, { S, R, S }, v3_2 },
+    { DDSI_VENDORID_MINOR_EPROSIMA, -1, v8_0, { S, R, S }, v8_0 },
+    { DDSI_VENDORID_MINOR_EPROSIMA, -1, v3_2, { S, R, S }, NULL, true },
+    { DDSI_VENDORID_MINOR_EPROSIMA, -1, NULL, { S, R, S }, NULL },
+    { DDSI_VENDORID_MINOR_ADLINK_LITE, relaxed, NULL, { S, R, S }, NULL, false, "node/11.1.0/h/t" },
+    { DDSI_VENDORID_MINOR_ADLINK_OSPL, tce | relaxed, NULL, { S, R, S }, NULL },
+    { DDSI_VENDORID_MINOR_ADLINK_OSPL, tce | relaxed, NULL, { S, R, S }, v11_1, false, "node/11.1.0/h/t" },
+    { 0x7f, -1, NULL, { S, R, S }, NULL }
   };
+  const enum ddsi_boolean_default settings[] = { DDSI_BOOLDEF_DEFAULT, DDSI_BOOLDEF_FALSE, DDSI_BOOLDEF_TRUE };
   const ddsi_guid_t proxypp_guid = {
     .prefix = ddsi_ntoh_guid_prefix ((ddsi_guid_prefix_t){ .s = { TEST_GUIDPREFIX_BYTES (true) } }),
     .entityid = { .u = DDSI_ENTITYID_PARTICIPANT }
   };
-  for (size_t i = 0; i < sizeof (cases) / sizeof (cases[0]); i++)
+  for (size_t k = 0; k < sizeof (settings) / sizeof (settings[0]); k++)
   {
-    /* Each case uses the same GUIDs and sequence numbers. */
-    setup_and_start ();
-    const struct reader_discovery_case tc = { cases[i].vendor_minor, cases[i].version_flags, -1, false, false };
-    ddsi_plist_leasedur_new_proxypp_impl (false, true, &tc);
-    struct ddsi_thread_state * const thrst = ddsi_lookup_thread_state ();
-    ddsi_thread_state_awake (thrst, &gv);
-    struct ddsi_proxy_participant *proxypp = ddsi_entidx_lookup_proxy_participant_guid (gv.entity_index, &proxypp_guid);
-    CU_ASSERT_NEQ_FATAL (proxypp, NULL);
-    CU_ASSERT_EQ (proxypp->relaxed_assignability, cases[i].expect_relaxed);
-    ddsi_thread_state_asleep (thrst);
-
-    /* A later message with the opposite setting changes nothing */
-    const struct reader_discovery_case tc2 = { cases[i].vendor_minor,
-      cases[i].version_flags < 0 ? relaxed : (cases[i].version_flags ^ relaxed), -1, false, false };
-    inject_spdp (false, true, &tc2, 2);
-    const dds_time_t tend = dds_time () + DDS_SECS (10);
-    bool updated = false;
-    ddsi_thread_state_awake (thrst, &gv);
-    while (!updated && dds_time () < tend)
+    for (size_t i = 0; i < sizeof (cases) / sizeof (cases[0]); i++)
     {
-      ddsrt_mutex_lock (&proxypp->e.lock);
-      updated = (proxypp->seq == 2);
-      ddsrt_mutex_unlock (&proxypp->e.lock);
-      if (!updated)
+      /* Each case uses the same GUIDs and sequence numbers. */
+      setup_and_start_strictness (settings[k]);
+      printf ("setting %d vendor 1.%u flags %d version %s internals \"%s\"\n", (int) settings[k], cases[i].vendor_minor, cases[i].version_flags,
+              cases[i].product_version_empty ? "malformed" : cases[i].product_version ? "present" : "absent",
+              cases[i].internals ? cases[i].internals : "");
+      const struct reader_discovery_case tc = { cases[i].vendor_minor, cases[i].version_flags, -1, false, false,
+        cases[i].product_version, cases[i].product_version_empty, cases[i].internals };
+      ddsi_plist_leasedur_new_proxypp_impl (false, true, &tc);
+      struct ddsi_thread_state * const thrst = ddsi_lookup_thread_state ();
+      ddsi_thread_state_awake (thrst, &gv);
+      struct ddsi_proxy_participant *proxypp = ddsi_entidx_lookup_proxy_participant_guid (gv.entity_index, &proxypp_guid);
+      CU_ASSERT_NEQ_FATAL (proxypp, NULL);
+      CU_ASSERT_EQ (proxypp->strong_assignability, cases[i].expect[k]);
+      CU_ASSERT_EQ (proxypp->has_product_version, cases[i].expect_version != NULL);
+      if (cases[i].expect_version)
       {
-        ddsi_thread_state_asleep (thrst);
-        dds_sleepfor (DDS_MSECS (10));
-        ddsi_thread_state_awake (thrst, &gv);
+        CU_ASSERT_EQ (proxypp->product_version.major, cases[i].expect_version[0]);
+        CU_ASSERT_EQ (proxypp->product_version.minor, cases[i].expect_version[1]);
+        CU_ASSERT_EQ (proxypp->product_version.patch, cases[i].expect_version[2]);
       }
+      ddsi_thread_state_asleep (thrst);
+
+      /* A later message with the opposite setting or another version changes
+         nothing */
+      const struct reader_discovery_case tc2 = { cases[i].vendor_minor,
+        cases[i].version_flags < 0 ? relaxed : (cases[i].version_flags ^ relaxed), -1, false, false,
+        cases[i].product_version == v7_7 ? v6_1 : v7_7, false, "node/6.1.0/h/t" };
+      inject_spdp (false, true, &tc2, 2);
+      const dds_time_t tend = dds_time () + DDS_SECS (10);
+      bool updated = false;
+      ddsi_thread_state_awake (thrst, &gv);
+      while (!updated && dds_time () < tend)
+      {
+        ddsrt_mutex_lock (&proxypp->e.lock);
+        updated = (proxypp->seq == 2);
+        ddsrt_mutex_unlock (&proxypp->e.lock);
+        if (!updated)
+        {
+          ddsi_thread_state_asleep (thrst);
+          dds_sleepfor (DDS_MSECS (10));
+          ddsi_thread_state_awake (thrst, &gv);
+        }
+      }
+      CU_ASSERT (updated);
+      CU_ASSERT_EQ (ddsi_entidx_lookup_proxy_participant_guid (gv.entity_index, &proxypp_guid), proxypp);
+      CU_ASSERT_EQ (proxypp->strong_assignability, cases[i].expect[k]);
+      CU_ASSERT_EQ (proxypp->has_product_version, cases[i].expect_version != NULL);
+      if (cases[i].expect_version)
+      {
+        CU_ASSERT_EQ (proxypp->product_version.major, cases[i].expect_version[0]);
+        CU_ASSERT_EQ (proxypp->product_version.minor, cases[i].expect_version[1]);
+        CU_ASSERT_EQ (proxypp->product_version.patch, cases[i].expect_version[2]);
+      }
+      ddsi_thread_state_asleep (thrst);
+      stop_and_teardown ();
     }
-    CU_ASSERT (updated);
-    CU_ASSERT_EQ (ddsi_entidx_lookup_proxy_participant_guid (gv.entity_index, &proxypp_guid), proxypp);
-    CU_ASSERT_EQ (proxypp->relaxed_assignability, cases[i].expect_relaxed);
-    ddsi_thread_state_asleep (thrst);
-    stop_and_teardown ();
   }
 }
 
@@ -607,6 +698,18 @@ CU_Test (ddsi_plist, spdp_strict_assignability, .init = setup_and_start_strict, 
   const uint32_t flags = local_participant_version_info_flags ();
   CU_ASSERT (flags & DDSI_CYCLONE_FL_DISCOVERY_TCE_DISALLOW);
   CU_ASSERT (!(flags & DDSI_CYCLONE_FL_RELAXED_ASSIGNABILITY));
+}
+
+/* Being relaxed towards all other vendors still announces it, as by default */
+CU_Test (ddsi_plist, spdp_nonstrict_assignability, .init = setup_and_start_nonstrict, .fini = stop_and_teardown)
+{
+  const uint32_t flags = local_participant_version_info_flags ();
+  CU_ASSERT (flags & DDSI_CYCLONE_FL_DISCOVERY_TCE_DISALLOW);
+#ifdef DDS_HAS_TYPELIB
+  CU_ASSERT (flags & DDSI_CYCLONE_FL_RELAXED_ASSIGNABILITY);
+#else
+  CU_ASSERT (!(flags & DDSI_CYCLONE_FL_RELAXED_ASSIGNABILITY));
+#endif
 }
 
 static void ddsi_plist_leasedur_new_proxyrd_impl (bool include_lease_duration, bool use_correct_prefix, const struct reader_discovery_case *tc)

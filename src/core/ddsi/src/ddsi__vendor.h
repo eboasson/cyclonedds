@@ -16,6 +16,7 @@
 
 #include "dds/export.h"
 #include "dds/ddsi/ddsi_protocol.h"
+#include "dds/ddsi/ddsi_config.h"
 
 /* All existing vendor codes have the major part equal to 1 (and this will probably be true for a long, long time) */
 #define DDSI_VENDORID_MINOR_RTI                0x01
@@ -144,6 +145,27 @@ inline uint32_t ddsi_vendor_mask_bit (ddsi_vendorid_t vendor) {
 inline bool ddsi_vendor_in_mask (ddsi_vendorid_t vendor, uint32_t mask) {
   return (ddsi_vendor_mask_bit (vendor) & mask) != 0;
 }
+
+struct ddsi_version;
+
+/** @brief Whether to use the relaxed interpretation of strong assignability with a remote participant
+ * @component vendor_codes
+ *
+ * The other side must reach the same decision, or a pair that only one
+ * interpretation accepts matches on one side only. Cyclone DDS participants
+ * announce the relaxed interpretation; other vendors are assumed to be
+ * strict, except from the versions on that are known to be relaxed.
+ *
+ * @param[in] setting Compatibility/StrictAssignability: true is strict
+ *   towards every peer, false relaxed towards every other vendor, default
+ *   according to the vendor and version
+ * @param[in] vendor vendor id of the peer, from the RTPS header of its SPDP message
+ * @param[in] relaxed_flag whether the peer announced the relaxed
+ *   interpretation in its SPDP message, only meaningful for Cyclone DDS
+ * @param[in] product_version product version of the peer from its SPDP
+ *   message, or NULL if unknown
+ * @returns true for relaxed, false for strict */
+bool ddsi_vendor_relaxed_assignability (enum ddsi_boolean_default setting, ddsi_vendorid_t vendor, bool relaxed_flag, const struct ddsi_version *product_version);
 
 #if defined (__cplusplus)
 }

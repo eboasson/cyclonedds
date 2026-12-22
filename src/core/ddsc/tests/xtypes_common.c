@@ -71,6 +71,11 @@ void test_proxy_ep_create (struct ddsi_domaingv *gv, const char *topic_name, DDS
     plist->present |= PP_ADLINK_PARTICIPANT_VERSION_INFO;
     plist->adlink_participant_version_info.flags = ppinfo->version_info_flags;
   }
+  if (ppinfo->has_product_version)
+  {
+    plist->present |= PP_PRODUCT_VERSION;
+    plist->product_version = ppinfo->product_version;
+  }
 
   struct ddsi_thread_state * const thrst = ddsi_lookup_thread_state ();
   ddsi_thread_state_awake (thrst, gv);

@@ -466,7 +466,7 @@ struct ddsi_config
   int allow_mismatching_typeid;
   int allow_recursive_types;
   int allow_derived_keys;
-  int strict_assignability;
+  enum ddsi_boolean_default strict_assignability;
   enum ddsi_assignability_rules assignability_rules;
   uint32_t ignore_type_information; // bitmask, vendor id 1.N maps to 1<<(N-1)
 

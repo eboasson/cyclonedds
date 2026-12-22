@@ -294,13 +294,15 @@ The default value is: ``lax``
 //CycloneDDS/Domain/Compatibility/StrictAssignability
 -----------------------------------------------------
 
-Boolean
+One of: default, true, false
 
-This option selects the strict interpretation of strong assignability in XTypes: where the writer's type is not delimited, for example a final struct used as a member of a final or appendable struct or as the element of a sequence, it must have the same minimal TypeIdentifier as the reader's type. By default, Cyclone DDS ignores differences in nestedness, automatic member id kind, type aliases, key and must-understand annotations (the topic key is checked separately) and the way union labels are written, and differences in member names if the reader ignores member names.
+This option selects the interpretation of strong assignability in XTypes: where the writer's type is not delimited, for example a final struct used as a member of a final or appendable struct or as the element of a sequence, it must have the same minimal TypeIdentifier as the reader's type. The relaxed interpretation ignores differences in nestedness, automatic member id kind, type aliases, key and must-understand annotations (the topic key is checked separately) and the way union labels are written, and differences in member names if the reader ignores member names. It is used between a reader and a writer in the same domain instance unless this option is true.
 
-Between two Cyclone DDS participants, the relaxed interpretation is used only if neither enables this option, so that both make the same decision. Cyclone DDS versions up to 11.1 always use the strict interpretation. Other implementations do not indicate which interpretation they use, and for those this option alone decides.
+Between two Cyclone DDS participants, the relaxed interpretation is used only if both announce it, which they do unless this option is true, so that both make the same decision. Cyclone DDS versions up to 11.1 always use the strict interpretation. Other implementations do not indicate which interpretation they use. With default, the relaxed interpretation is used with RTI Connext 7.0.0 and later, recognized by the product version in their participant discovery data, and the strict one with every other vendor and version and with peers of which the version is unknown, as XTypes 1.3 requires. With false, the relaxed interpretation is used with all other vendors, and with true the strict one is used with every peer.
 
-The default value is: ``false``
+If a peer uses the other interpretation, a pair of a reader and a writer that only the relaxed interpretation accepts matches on one side only.
+
+The default value is: ``default``
 
 
 .. _`//CycloneDDS/Domain/Discovery`:
@@ -3160,9 +3162,9 @@ The categorisation of tracing output is incomplete and hence most of the verbosi
 The default value is: ``none``
 
 ..
-   generated from ddsi_config.h[9366bedbc147fc4413bef40ea9079c1a18a9ecf8]
+   generated from ddsi_config.h[91d58252a58ace38333f43630e1a47bf832866fb]
    generated from ddsi_config.c[561f28a72b35f808c3c40c4474ad25d0cf06d532]
-   generated from ddsi__cfgelems.h[846ed804c3ef75addf6eeeca1afa35e930fb46cf]
+   generated from ddsi__cfgelems.h[0fefba5fd36a090bde0056441f1bc992ab22b405]
    generated from cfgunits.h[05f093223fce107d24dd157ebaafa351dc9df752]
    generated from _confgen.h[0d0c4ad56ed540c14cf95528b997a82c698df662]
    generated from _confgen.c[f0cb14b75abca03c52b29273a2ef42ec1cf6f46d]

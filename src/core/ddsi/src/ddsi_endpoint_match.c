@@ -167,21 +167,18 @@ static void reader_qos_mismatch (struct ddsi_reader * rd, dds_qos_policy_id_t re
 
 #ifdef DDS_HAS_TYPELIB
 /* The interpretation of strong assignability for a pair of a reader and a
-   writer, at most one of which is a proxy. Both sides of a pair of Cyclone
-   participants use the relaxed one only if both are relaxed, so they decide
-   the same. Cyclone participants that do not send the flag, including all
-   versions up to 11.1, are strict. Other vendors do not say, so for them the
-   local setting decides. */
+   writer, at most one of which is a proxy. With a proxy, it was decided when
+   its participant was discovered (see ddsi_vendor_relaxed_assignability), so
+   that both sides decide the same where that is known. */
 static enum ddsi_strong_assignability get_strong_assignability (const struct ddsi_domaingv *gv, const struct ddsi_entity_common *rd, const struct ddsi_entity_common *wr)
 {
-  if (gv->config.strict_assignability)
+  if (gv->config.strict_assignability == DDSI_BOOLDEF_TRUE)
     return DDSI_STRONG_ASSIGNABILITY_STRICT;
   const struct ddsi_entity_common * const ep = ddsi_is_proxy_endpoint (rd) ? rd : ddsi_is_proxy_endpoint (wr) ? wr : NULL;
   if (ep == NULL)
     return DDSI_STRONG_ASSIGNABILITY_RELAXED;
   const struct ddsi_proxy_participant *proxypp = ((const struct ddsi_generic_proxy_endpoint *) ep)->c.proxypp;
-  return (ddsi_vendor_is_eclipse (proxypp->vendor) && !proxypp->relaxed_assignability)
-    ? DDSI_STRONG_ASSIGNABILITY_STRICT : DDSI_STRONG_ASSIGNABILITY_RELAXED;
+  return proxypp->strong_assignability;
 }
 #endif
 

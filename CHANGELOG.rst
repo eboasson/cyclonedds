@@ -407,9 +407,9 @@ Limitations on backwards compatibility:
   identifiers until all peers are upgraded. Code generated with and
   without it matches in this version, except under
   ``DISALLOW_TYPE_COERCION`` and, in a final or appendable struct or a
-  collection, with ``Compatibility/StrictAssignability``. The Python
-  binding sorts the labels as well, unless the environment variable
-  ``CYCLONEDDS_PYTHON_LEGACY_UNION_LABEL_ORDER`` is set.
+  collection, with ``Compatibility/StrictAssignability`` set to ``true``.
+  The Python binding sorts the labels as well, unless the environment
+  variable ``CYCLONEDDS_PYTHON_LEGACY_UNION_LABEL_ORDER`` is set.
 * A member with ``@hashid("")`` now gets the hash of its name as member id,
   as with ``@hashid`` without a parameter, which is what XTypes 1.3
   7.3.1.2.1.1 specifies and what the Python binding does. ``idlc`` used the
@@ -438,16 +438,17 @@ Limitations on backwards compatibility:
   is the identifier of the same type without these flags, so that such types
   now also match where minimal identifiers must be equal. Against Cyclone
   DDS 11.1 and older, and against a participant with
-  ``Compatibility/StrictAssignability``, a final type with such a flag no
-  longer matches as a member of a final or appendable struct or as the
-  element of a collection, on either side, with an incompatible QoS status;
-  with ``DISALLOW_TYPE_COERCION`` this holds wherever the type occurs. The
-  new option ``idlc -f legacy-minimal-type-flags`` keeps the flags, and the
-  old identifiers, in generated code until all peers are upgraded. This
-  version matches code generated with and without it, except under
-  ``DISALLOW_TYPE_COERCION`` and, for such a type in a final or appendable
-  struct or a collection, with ``Compatibility/StrictAssignability``. The
-  other kinds of types have no such option. Minimal type objects from
+  ``Compatibility/StrictAssignability`` set to ``true``, a final type with
+  such a flag no longer matches as a member of a final or appendable struct
+  or as the element of a collection, on either side, with an incompatible
+  QoS status; with ``DISALLOW_TYPE_COERCION`` this holds wherever the type
+  occurs. The new option ``idlc -f legacy-minimal-type-flags`` keeps the
+  flags, and the old identifiers, in generated code until all peers are
+  upgraded. This version matches code generated with and without it, except
+  under ``DISALLOW_TYPE_COERCION`` and, for such a type in a final or
+  appendable struct or a collection, with
+  ``Compatibility/StrictAssignability`` set to ``true``. The other kinds of
+  types have no such option. Minimal type objects from
   discovery keep their flags, but a minimal identifier that the library
   derives from a complete type object of an older peer leaves them out: a
   dependency with the peer's identifier is then not found among the local
@@ -803,38 +804,55 @@ Noteworthy bug fixes:
   differences in it that do not change the type: the nested and automatic
   member id flags (``@nested``, ``@autoid(HASH)``) and the order of the
   labels of a union case, also labels on the default case. Such types
-  failed to match before. ``Compatibility/StrictAssignability`` keeps the
-  strict comparison. Which comparison applies to a remote peer is
-  described below.
+  failed to match before. ``Compatibility/StrictAssignability`` set to
+  ``true`` keeps the strict comparison. Which comparison applies to a
+  remote peer is described below.
 * In the same positions, aliases are now ignored at every depth, as they are
   where XTypes 1.3 does not require equal minimal TypeIdentifiers. A final
   struct with a member of type ``L``, a typedef of ``long``, used to match
   the same struct with a ``long`` member only as the topic type itself, not
   as a member or a collection element. ``Compatibility/StrictAssignability``
-  keeps the strict comparison, and the same rules apply as above.
+  set to ``true`` keeps the strict comparison, and the same rules apply as
+  above.
 * If a reader ignores member names, that now also holds for the members of
   final structs and unions in the positions above, which used to have to
   have the same names as the writer's. Enum literals and bitmask flags
-  still need the same names. ``Compatibility/StrictAssignability`` keeps
-  the strict comparison, and the same rules apply as above.
+  still need the same names. ``Compatibility/StrictAssignability`` set to
+  ``true`` keeps the strict comparison, and the same rules apply as above.
 * Key and must-understand annotations on members of final structs, and key
   annotations on discriminators of final unions, are now ignored in the
   same positions, so that for example ``{@key long a; long b;}`` matches
   ``{long a; long b;}`` there. Outside the topic key a key identifies
   nothing, and with otherwise equal types nothing is left that must be
   understood. In the topic key, the key members of such a struct still
-  have to be the same. ``Compatibility/StrictAssignability`` keeps the
-  strict comparison, and the same rules apply as above.
+  have to be the same. ``Compatibility/StrictAssignability`` set to
+  ``true`` keeps the strict comparison, and the same rules apply as above.
 * Participants now announce in SPDP whether they use the relaxed
   comparison of the previous items, which is the default, or the strict
-  one, selected with ``Compatibility/StrictAssignability``. Between two
-  Cyclone DDS participants the relaxed comparison applies only if both use
-  it, so that both sides reach the same decision. Cyclone DDS 11.1 and
-  older do not announce it and compare strictly, so with them the strict
-  comparison applies on both sides. Other vendors do not announce which
-  comparison they use; for those the local option decides, so a pair that
-  only the relaxed comparison accepts may match on one side only. A
-  reader and a writer in one domain instance always follow the option.
+  one, selected by setting ``Compatibility/StrictAssignability`` to
+  ``true``. Between two Cyclone DDS participants the relaxed comparison
+  applies only if both use it, so that both sides reach the same decision.
+  Cyclone DDS 11.1 and older do not announce it and compare strictly, so
+  with them the strict comparison applies on both sides. Other vendors do
+  not announce which comparison they use (see the next item). A reader and
+  a writer in one domain instance use the relaxed comparison unless the
+  option is set to ``true``.
+* ``Compatibility/StrictAssignability`` now takes ``default``, ``true`` or
+  ``false``, and ``default`` is the default. With ``default``, Cyclone uses
+  the relaxed comparison with RTI Connext 7.0.0 and later, which it
+  recognizes by the product version in the SPDP message, and the strict
+  one with every other vendor and version, including TwinOaks CoreDX,
+  eProsima Fast DDS, RTI Connext Micro, peers without a known version and
+  vendors it does not know: XTypes 1.3 requires the strict one, and CoreDX
+  uses it. Before, Cyclone used the relaxed comparison with every other
+  vendor, which is what ``false`` now does: pairs that only the relaxed
+  comparison accepts, for example a final struct with an alias in a member
+  used in a sequence, no longer match those peers unless ``false`` is set.
+  ``true`` keeps the strict comparison with every peer. Between Cyclone
+  participants, what they announce still decides. The decision is made
+  once per remote participant and traced on its discovery with the peer's
+  product version (from RTI Connext, eProsima Fast DDS, Cyclone DDS and
+  OpenSplice), and the debug monitor shows both.
 * Registering a dynamic type, also from an XML type library, that contains
   a collection of a recursive type, where that recursive type contains a
   collection of the same type, as in a struct with a ``sequence<Node>``
