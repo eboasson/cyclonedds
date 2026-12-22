@@ -227,8 +227,28 @@ struct dds_cdrstream_desc_mid_table {
      such as one that idlc -f cdrstream-desc generates, the instructions are
      looked at each time instead. */
   uint32_t xcdr1_unsupported : 1;
-  uint32_t *default_storage; /* per instruction: bytes that constructing default values allocates, or NULL if nothing does */
+  /* Per instruction: bytes that constructing default values allocates, or
+     whether that does not end, or NULL if nothing allocates and everything
+     ends */
+  struct dds_cdrstream_desc_default_storage *default_storage;
 };
+
+/* What constructing default values for an instruction allocates (see
+   DDS_CDRSTREAM_DEFAULT_STORAGE_INFINITE), for the member of an ADR or JSR,
+   the case of a JEQ or JEQ4 and the type of a PLC:
+   - value: that member, case or type;
+   - tail: that member and those that follow it in its member list, or for
+     a PLC of a mutable struct the members of which the default value is
+     finite. */
+struct dds_cdrstream_desc_default_storage {
+  uint32_t value;
+  uint32_t tail;
+};
+
+/* The value in struct dds_cdrstream_desc_default_storage for a default value
+   that has no end, such as that of a union of which the default case is the
+   union itself */
+#define DDS_CDRSTREAM_DEFAULT_STORAGE_INFINITE UINT32_MAX
 
 struct dds_cdrstream_desc_enum_value_set {
   uint32_t setid;

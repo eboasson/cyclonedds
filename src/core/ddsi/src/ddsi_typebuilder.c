@@ -2972,8 +2972,8 @@ static dds_return_t get_topic_descriptor (dds_topic_descriptor_t *desc, struct t
 
   /* A descriptor is only of use if creating a topic accepts it, and that
      initializes it for the serializer, which refuses types of which it
-     cannot handle the values, such as a type with an infinite default
-     value or one of which a value needs too much storage. Doing the same
+     cannot handle the values, such as a type that has no finite value or
+     one of which a value needs too much storage. Doing the same
      here refuses exactly those types, with the same error. */
   struct dds_cdrstream_desc cdrdesc;
   memset (&cdrdesc, 0, sizeof (cdrdesc));

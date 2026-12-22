@@ -950,46 +950,61 @@ CU_Test (ddsc_cdrstream_datafree, external_storage)
   dds_delete (pp);
 }
 
-/* Constructing the default value of a member that is missing from the data
-   follows external members and the case of a union that the default value
-   of the discriminator selects (0, or the default literal of an enum),
-   which is not the default case if a label is 0, so a type that contains
-   itself in that way is refused, while one that contains itself through an
-   optional member or another case works. A
-   type that uses one that is refused is refused as well, also through a
-   sequence, an optional member or a case that is not the default, as a
-   sample can have a value of it with a member missing. */
+/* A type that contains itself through its members that are not optional,
+   such as external ones, or through every case of a union that its
+   discriminator can select, has no finite value, and is refused, as is a
+   type that uses it anywhere, also in a sequence, an optional member or a
+   case of a union that is not the default. A type that only has an
+   infinite default value is accepted: constructing the default value of a
+   member that is missing from the data follows external members and the
+   case of a union that the default value of the discriminator selects (0,
+   or the default literal of an enum), which is not the default case if a
+   label is 0, and data in which such a member is missing is invalid, also
+   in a sequence element. A type that contains itself through an optional
+   member or another case has a finite default value. */
 CU_Test (ddsc_cdrstream_datafree, infinite_default)
 {
   const dds_entity_t pp = dds_create_participant (DDS_DOMAIN_DEFAULT, NULL, NULL);
   CU_ASSERT_GT_FATAL (pp, 0);
-  const struct { const dds_topic_descriptor_t *desc; bool valid; } tests[] = {
-    { &CdrStreamDataFree_RX_desc, false }, { &CdrStreamDataFree_RM_desc, false }, { &CdrStreamDataFree_RU_desc, false }, { &CdrStreamDataFree_RO_desc, true }, { &CdrStreamDataFree_RV_desc, true },
-    { &CdrStreamDataFree_RXS_desc, false }, { &CdrStreamDataFree_RXO_desc, false }, { &CdrStreamDataFree_RXU_desc, false }, { &CdrStreamDataFree_RUS_desc, false },
-    { &CdrStreamDataFree_ROS_desc, true },
-    { &CdrStreamDataFree_RD_desc, false }, { &CdrStreamDataFree_RE_desc, true }, { &CdrStreamDataFree_RW_desc, false }, { &CdrStreamDataFree_RL_desc, true }
+  enum outcome { REFUSED, TAIL_OK, TAIL_INVALID };
+  const struct { const dds_topic_descriptor_t *desc; enum outcome outcome; } tests[] = {
+    { &CdrStreamDataFree_RF_desc, REFUSED }, { &CdrStreamDataFree_RX_desc, REFUSED }, { &CdrStreamDataFree_RM_desc, REFUSED },
+    { &CdrStreamDataFree_UA_desc, REFUSED }, { &CdrStreamDataFree_TUA_desc, REFUSED },
+    { &CdrStreamDataFree_RXS_desc, REFUSED }, { &CdrStreamDataFree_RXO_desc, REFUSED }, { &CdrStreamDataFree_RXU_desc, REFUSED },
+    { &CdrStreamDataFree_RU_desc, TAIL_INVALID }, { &CdrStreamDataFree_RD_desc, TAIL_INVALID }, { &CdrStreamDataFree_RW_desc, TAIL_INVALID },
+    { &CdrStreamDataFree_AU4_desc, TAIL_INVALID }, { &CdrStreamDataFree_AU5_desc, TAIL_INVALID }, { &CdrStreamDataFree_RUS_desc, TAIL_INVALID },
+    { &CdrStreamDataFree_RO_desc, TAIL_OK }, { &CdrStreamDataFree_RV_desc, TAIL_OK }, { &CdrStreamDataFree_RE_desc, TAIL_OK },
+    { &CdrStreamDataFree_RL_desc, TAIL_OK }, { &CdrStreamDataFree_ROS_desc, TAIL_OK }
   };
   for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
   {
     tprintf ("%s\n", tests[i].desc->m_typename);
     struct dds_cdrstream_desc desc;
     const dds_return_t ret = dds_cdrstream_desc_from_topic_desc (&desc, tests[i].desc);
-    CU_ASSERT_EQ (ret, tests[i].valid ? DDS_RETCODE_OK : DDS_RETCODE_UNSUPPORTED);
+    CU_ASSERT_EQ (ret, (tests[i].outcome != REFUSED) ? DDS_RETCODE_OK : DDS_RETCODE_UNSUPPORTED);
     char name[100];
     create_unique_topic_name ("ddsc_cdrstream_datafree", name, sizeof (name));
     const dds_entity_t tp = dds_create_topic (pp, tests[i].desc, name, NULL, NULL);
-    CU_ASSERT_EQ (tp > 0, tests[i].valid);
+    CU_ASSERT_EQ (tp > 0, tests[i].outcome != REFUSED);
     if (ret != DDS_RETCODE_OK)
       continue;
-    /* all but v missing: DHEADER, v; for ROS that in a sequence element:
-       DHEADER, DHEADER, length, DHEADER, v */
-    const bool in_seq = (tests[i].desc == &CdrStreamDataFree_ROS_desc);
+    /* all but v missing: DHEADER, v; for RUS and ROS that in a sequence
+       element: DHEADER, DHEADER, length, DHEADER, v */
+    const bool in_seq = (tests[i].desc == &CdrStreamDataFree_ROS_desc || tests[i].desc == &CdrStreamDataFree_RUS_desc);
     const uint32_t data_top[] = { 4, 1234 }, data_seq[] = { 16, 12, 1, 4, 1234 };
     const uint32_t *data = in_seq ? data_seq : data_top;
     const uint32_t size = in_seq ? (uint32_t) sizeof (data_seq) : (uint32_t) sizeof (data_top);
     unsigned char *copy = df_copy (data, size);
     uint32_t actsize;
-    CU_ASSERT_EQ_FATAL (dds_stream_normalize (copy, size, false, DDSI_RTPS_CDR_ENC_VERSION_2, &desc, false, &actsize), DDS_STREAM_NORMALIZE_SUCCESS);
+    const enum dds_stream_normalize_result nres = dds_stream_normalize (copy, size, false, DDSI_RTPS_CDR_ENC_VERSION_2, &desc, false, &actsize);
+    if (tests[i].outcome == TAIL_INVALID)
+    {
+      CU_ASSERT_EQ (nres, DDS_STREAM_NORMALIZE_ERROR);
+      ddsrt_free (copy);
+      dds_cdrstream_desc_fini (&desc, alloc);
+      continue;
+    }
+    CU_ASSERT_EQ_FATAL (nres, DDS_STREAM_NORMALIZE_SUCCESS);
     dds_istream_t is;
     dds_istream_init_well_formed (&is, size, copy, DDSI_RTPS_CDR_ENC_VERSION_2);
     void *rd = ddsrt_calloc (1, desc.size);
@@ -1011,6 +1026,233 @@ CU_Test (ddsc_cdrstream_datafree, infinite_default)
     dds_cdrstream_desc_fini (&desc, alloc);
   }
   dds_delete (pp);
+}
+
+/* A union of which only the default value is infinite works as a topic, in
+   XCDR1 and in XCDR2, with a value that does not contain itself and with
+   one that contains such a value */
+CU_Test (ddsc_cdrstream_datafree, infinite_default_union_topic, .timeout = 30)
+{
+  const dds_entity_t pp = dds_create_participant (DDS_DOMAIN_DEFAULT, NULL, NULL);
+  CU_ASSERT_GT_FATAL (pp, 0);
+  const dds_data_representation_id_t reps[] = { DDS_DATA_REPRESENTATION_XCDR1, DDS_DATA_REPRESENTATION_XCDR2 };
+  for (size_t r = 0; r < sizeof (reps) / sizeof (reps[0]); r++)
+  {
+    tprintf ("data representation %d\n", (int) reps[r]);
+    char name[100];
+    create_unique_topic_name ("ddsc_cdrstream_datafree", name, sizeof (name));
+    dds_qos_t *qos = dds_create_qos ();
+    dds_qset_reliability (qos, DDS_RELIABILITY_RELIABLE, DDS_INFINITY);
+    dds_qset_history (qos, DDS_HISTORY_KEEP_ALL, 0);
+    dds_qset_data_representation (qos, 1, &reps[r]);
+    const dds_entity_t tp = dds_create_topic (pp, &CdrStreamDataFree_U4_desc, name, qos, NULL);
+    CU_ASSERT_GT_FATAL (tp, 0);
+    const dds_entity_t rd = dds_create_reader (pp, tp, qos, NULL);
+    CU_ASSERT_GT_FATAL (rd, 0);
+    const dds_entity_t wr = dds_create_writer (pp, tp, qos, NULL);
+    CU_ASSERT_GT_FATAL (wr, 0);
+    dds_delete_qos (qos);
+
+    CdrStreamDataFree_U4 inner = { ._d = true, ._u = { .x = 6 } };
+    const CdrStreamDataFree_U4 samples[] = {
+      { ._d = true, ._u = { .x = 5 } },
+      { ._d = false, ._u = { .v = &inner } }
+    };
+    for (size_t i = 0; i < sizeof (samples) / sizeof (samples[0]); i++)
+      CU_ASSERT_EQ_FATAL (dds_write (wr, &samples[i]), DDS_RETCODE_OK);
+
+    void *ptrs[2] = { NULL, NULL };
+    dds_sample_info_t si[2];
+    int32_t n = 0;
+    for (int retry = 0; retry < 100 && n < 2; retry++)
+    {
+      /* local delivery is synchronous, but be lenient */
+      n = dds_read (rd, ptrs, si, 2, 2);
+      if (n < 2)
+      {
+        if (n > 0)
+          (void) dds_return_loan (rd, ptrs, n);
+        n = 0;
+        dds_sleepfor (DDS_MSECS (10));
+      }
+    }
+    CU_ASSERT_EQ_FATAL (n, 2);
+    const CdrStreamDataFree_U4 *s0 = ptrs[0], *s1 = ptrs[1];
+    CU_ASSERT (s0->_d);
+    CU_ASSERT_EQ (s0->_u.x, 5);
+    CU_ASSERT (!s1->_d);
+    CU_ASSERT_NEQ_FATAL (s1->_u.v, NULL);
+    CU_ASSERT (s1->_u.v->_d);
+    CU_ASSERT_EQ (s1->_u.v->_u.x, 6);
+    CU_ASSERT_EQ (dds_return_loan (rd, ptrs, n), DDS_RETCODE_OK);
+    CU_ASSERT_EQ (dds_delete (tp), DDS_RETCODE_OK);
+  }
+  dds_delete (pp);
+}
+
+/* Normalizes the little-endian DATA of SIZE bytes, returning the result and
+   the normalized copy in *COPY if it succeeds */
+static enum dds_stream_normalize_result df_normalize_le (const unsigned char *data, uint32_t size, enum dds_cdr_enc_version xv, const struct dds_cdrstream_desc *desc, unsigned char **copy)
+{
+  *copy = df_copy (data, size);
+  uint32_t actsize;
+  const enum dds_stream_normalize_result res = dds_stream_normalize (*copy, size, df_native_be (), xv, desc, false, &actsize);
+  if (res != DDS_STREAM_NORMALIZE_SUCCESS)
+  {
+    ddsrt_free (*copy);
+    *copy = NULL;
+  }
+  return res;
+}
+
+/* Reads normalized data into a new sample, which the caller frees */
+static void *df_read_new (const unsigned char *data, uint32_t size, enum dds_cdr_enc_version xv, const struct dds_cdrstream_desc *desc)
+{
+  dds_istream_t is;
+  dds_istream_init_well_formed (&is, size, data, xv);
+  void *sample = ddsrt_calloc (1, desc->size);
+  dds_stream_read_sample (&is, sample, alloc, desc);
+  return sample;
+}
+
+/* Reading a mutable struct of which the data lack a member with an infinite
+   default value would construct it, so the data are invalid, in XCDR1 and
+   in XCDR2; without a member with a finite default value they are fine, and
+   reading gives the member that is there */
+CU_Test (ddsc_cdrstream_datafree, infinite_default_mutable_member)
+{
+  struct dds_cdrstream_desc desc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, &CdrStreamDataFree_MU4_desc), DDS_RETCODE_OK);
+  static const struct {
+    enum dds_cdr_enc_version xv;
+    const char *what;
+    uint32_t size;
+    unsigned char data[16];
+    bool valid;
+  } tests[] = {
+    /* v = 1234 (id 0), u missing */
+    { DDSI_RTPS_CDR_ENC_VERSION_1, "xcdr1 without u", 12, {
+      0x00,0x00,0x04,0x00, 0xd2,0x04,0x00,0x00, 0x02,0x3f,0x00,0x00 }, false },
+    { DDSI_RTPS_CDR_ENC_VERSION_2, "xcdr2 without u", 12, {
+      0x08,0x00,0x00,0x00, 0x00,0x00,0x00,0x20, 0xd2,0x04,0x00,0x00 }, false },
+    /* v missing, u = { TRUE, x = 7 } (id 1) */
+    { DDSI_RTPS_CDR_ENC_VERSION_1, "xcdr1 without v", 16, {
+      0x01,0x00,0x08,0x00, 0x01,0x00,0x00,0x00, 0x07,0x00,0x00,0x00, 0x02,0x3f,0x00,0x00 }, true },
+    { DDSI_RTPS_CDR_ENC_VERSION_2, "xcdr2 without v", 16, {
+      0x0c,0x00,0x00,0x00, 0x01,0x00,0x00,0x30, 0x01,0x00,0x00,0x00, 0x07,0x00,0x00,0x00 }, true },
+    /* u = { FALSE, v -> { TRUE, x = 7 } }, v missing: the discriminator
+       of the inner union follows that of the outer one */
+    { DDSI_RTPS_CDR_ENC_VERSION_1, "xcdr1 nested u", 16, {
+      0x01,0x00,0x08,0x00, 0x00,0x01,0x00,0x00, 0x07,0x00,0x00,0x00, 0x02,0x3f,0x00,0x00 }, true },
+    { DDSI_RTPS_CDR_ENC_VERSION_2, "xcdr2 nested u", 16, {
+      0x0c,0x00,0x00,0x00, 0x01,0x00,0x00,0x30, 0x00,0x01,0x00,0x00, 0x07,0x00,0x00,0x00 }, true }
+  };
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    tprintf ("%s\n", tests[i].what);
+    unsigned char *copy;
+    const enum dds_stream_normalize_result res = df_normalize_le (tests[i].data, tests[i].size, tests[i].xv, &desc, &copy);
+    CU_ASSERT_EQ (res, tests[i].valid ? DDS_STREAM_NORMALIZE_SUCCESS : DDS_STREAM_NORMALIZE_ERROR);
+    if (res != DDS_STREAM_NORMALIZE_SUCCESS)
+      continue;
+    CdrStreamDataFree_MU4 *s = df_read_new (copy, tests[i].size, tests[i].xv, &desc);
+    CU_ASSERT_EQ (s->v, 0);
+    if (s->u._d)
+      CU_ASSERT_EQ (s->u._u.x, 7);
+    else
+    {
+      CU_ASSERT_NEQ_FATAL (s->u._u.v, NULL);
+      CU_ASSERT (s->u._u.v->_d);
+      CU_ASSERT_EQ (s->u._u.v->_u.x, 7);
+    }
+    dds_stream_free_sample (s, alloc, desc.ops.ops);
+    ddsrt_free (s);
+    ddsrt_free (copy);
+  }
+  dds_cdrstream_desc_fini (&desc, alloc);
+}
+
+/* An appendable struct that ends before a member with an infinite default
+   value is invalid, also if the members before it are all there; with the
+   member it is fine */
+CU_Test (ddsc_cdrstream_datafree, infinite_default_appendable_tail)
+{
+  struct dds_cdrstream_desc desc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, &CdrStreamDataFree_AU4_desc), DDS_RETCODE_OK);
+  const unsigned char shortdata[] = { 0x04,0x00,0x00,0x00, 0xd2,0x04,0x00,0x00 };
+  const unsigned char fulldata[] = { 0x0c,0x00,0x00,0x00, 0xd2,0x04,0x00,0x00, 0x01,0x00,0x00,0x00, 0x07,0x00,0x00,0x00 };
+  unsigned char *copy;
+  CU_ASSERT_EQ (df_normalize_le (shortdata, (uint32_t) sizeof (shortdata), DDSI_RTPS_CDR_ENC_VERSION_2, &desc, &copy), DDS_STREAM_NORMALIZE_ERROR);
+  CU_ASSERT_EQ_FATAL (df_normalize_le (fulldata, (uint32_t) sizeof (fulldata), DDSI_RTPS_CDR_ENC_VERSION_2, &desc, &copy), DDS_STREAM_NORMALIZE_SUCCESS);
+  CdrStreamDataFree_AU4 *s = df_read_new (copy, (uint32_t) sizeof (fulldata), DDSI_RTPS_CDR_ENC_VERSION_2, &desc);
+  CU_ASSERT_EQ (s->v, 1234);
+  CU_ASSERT (s->u._d);
+  CU_ASSERT_EQ (s->u._u.x, 7);
+  dds_stream_free_sample (s, alloc, desc.ops.ops);
+  ddsrt_free (s);
+  ddsrt_free (copy);
+  dds_cdrstream_desc_fini (&desc, alloc);
+}
+
+/* An appendable union of which the data have the discriminator but not the
+   case is invalid if the case has an infinite default value, and else gets
+   the default value of the case */
+CU_Test (ddsc_cdrstream_datafree, infinite_default_absent_case)
+{
+  struct dds_cdrstream_desc desc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, &CdrStreamDataFree_UP_desc), DDS_RETCODE_OK);
+  const unsigned char data_false[] = { 0x01,0x00,0x00,0x00, 0x00 };
+  const unsigned char data_true[] = { 0x01,0x00,0x00,0x00, 0x01 };
+  unsigned char *copy;
+  CU_ASSERT_EQ (df_normalize_le (data_false, (uint32_t) sizeof (data_false), DDSI_RTPS_CDR_ENC_VERSION_2, &desc, &copy), DDS_STREAM_NORMALIZE_ERROR);
+  CU_ASSERT_EQ_FATAL (df_normalize_le (data_true, (uint32_t) sizeof (data_true), DDSI_RTPS_CDR_ENC_VERSION_2, &desc, &copy), DDS_STREAM_NORMALIZE_SUCCESS);
+  CdrStreamDataFree_UP *s = df_read_new (copy, (uint32_t) sizeof (data_true), DDSI_RTPS_CDR_ENC_VERSION_2, &desc);
+  CU_ASSERT (s->_d);
+  CU_ASSERT_EQ (s->_u.x, 0);
+  dds_stream_free_sample (s, alloc, desc.ops.ops);
+  ddsrt_free (s);
+  ddsrt_free (copy);
+  dds_cdrstream_desc_fini (&desc, alloc);
+}
+
+/* A try-construct USE_DEFAULT for a member of which the default value is
+   infinite discards the sample instead, as DISCARD does, while a TRIM of a
+   string in the member works as it always does */
+CU_Test (ddsc_cdrstream_datafree, infinite_default_use_default)
+{
+  /* DHEADER, v = 1234, u = { TRUE, "abc" } */
+  const unsigned char data[] = {
+    0x10,0x00,0x00,0x00, 0xd2,0x04,0x00,0x00, 0x01,0x00,0x00,0x00, 0x04,0x00,0x00,0x00, 'a','b','c',0
+  };
+  const unsigned char data_ok[] = {
+    0x0f,0x00,0x00,0x00, 0xd2,0x04,0x00,0x00, 0x01,0x00,0x00,0x00, 0x03,0x00,0x00,0x00, 'a','b',0
+  };
+  struct dds_cdrstream_desc desc6, desc7;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc6, &CdrStreamDataFree_DU6_desc), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc7, &CdrStreamDataFree_DU7_desc), DDS_RETCODE_OK);
+  unsigned char *copy;
+  CU_ASSERT_EQ (df_normalize_le (data, (uint32_t) sizeof (data), DDSI_RTPS_CDR_ENC_VERSION_2, &desc6, &copy), DDS_STREAM_NORMALIZE_DISCARD);
+
+  CU_ASSERT_EQ_FATAL (df_normalize_le (data_ok, (uint32_t) sizeof (data_ok), DDSI_RTPS_CDR_ENC_VERSION_2, &desc6, &copy), DDS_STREAM_NORMALIZE_SUCCESS);
+  CdrStreamDataFree_DU6 *s6 = df_read_new (copy, (uint32_t) sizeof (data_ok), DDSI_RTPS_CDR_ENC_VERSION_2, &desc6);
+  CU_ASSERT_EQ (s6->v, 1234);
+  CU_ASSERT (s6->u._d);
+  CU_ASSERT_STREQ (s6->u._u.s, "ab");
+  dds_stream_free_sample (s6, alloc, desc6.ops.ops);
+  ddsrt_free (s6);
+  ddsrt_free (copy);
+
+  CU_ASSERT_EQ_FATAL (df_normalize_le (data, (uint32_t) sizeof (data), DDSI_RTPS_CDR_ENC_VERSION_2, &desc7, &copy), DDS_STREAM_NORMALIZE_SUCCESS);
+  CdrStreamDataFree_DU7 *s7 = df_read_new (copy, (uint32_t) sizeof (data), DDSI_RTPS_CDR_ENC_VERSION_2, &desc7);
+  CU_ASSERT_EQ (s7->v, 1234);
+  CU_ASSERT (s7->u._d);
+  CU_ASSERT_STREQ (s7->u._u.s, "ab");
+  dds_stream_free_sample (s7, alloc, desc7.ops.ops);
+  ddsrt_free (s7);
+  ddsrt_free (copy);
+
+  dds_cdrstream_desc_fini (&desc6, alloc);
+  dds_cdrstream_desc_fini (&desc7, alloc);
 }
 
 /* A sequence of structs in a key has a key holder layout for the elements,

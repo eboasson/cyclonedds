@@ -108,6 +108,23 @@ DDSRT_STATIC_ASSERT (((DDS_STREAM_NORMALIZE_PRIVATE_FLAG_EXACT_TYPE | DDS_STREAM
 DDSRT_STATIC_ASSERT ((DDS_OP_PRIVATE_FLAG_DATAFREE_KEY & (DDS_OP_MASK | DDS_OP_TYPE_FLAGS_MASK | DDS_OP_TYPE_MASK | DDS_OP_SUBTYPE_MASK |
                                                           DDS_OP_FLAG_SUBTYPE_TC_DEF | DDS_OP_FLAG_SUBTYPE_TC_TRIM | DDS_OP_FLAGS_MASK)) == 0);
 
+/* Why dds_cdrstream_desc_init_with_reason refused a descriptor */
+enum dds_cdrstream_desc_refusal {
+  DDS_CDRSTREAM_DESC_REFUSAL_NONE,
+  DDS_CDRSTREAM_DESC_REFUSAL_MALFORMED,     /* invalid instructions or keys */
+  DDS_CDRSTREAM_DESC_REFUSAL_TOO_DEEP,      /* types nested too deeply */
+  DDS_CDRSTREAM_DESC_REFUSAL_TOO_LARGE,     /* a value needs too much storage */
+  DDS_CDRSTREAM_DESC_REFUSAL_NO_FINITE_VALUE, /* some type in it has no finite value */
+  DDS_CDRSTREAM_DESC_REFUSAL_OTHER
+};
+
+/* As dds_cdrstream_desc_init_with_nops, setting *REASON to why it fails, so
+   that the caller can say so */
+dds_return_t dds_cdrstream_desc_init_with_reason (struct dds_cdrstream_desc *desc, const struct dds_cdrstream_allocator *allocator,
+    uint32_t size, uint32_t align, uint32_t flagset, const uint32_t *ops, uint32_t nops, const dds_key_descriptor_t *keys, uint32_t nkeys,
+    enum dds_cdrstream_desc_refusal *reason)
+  ddsrt_nonnull ((1, 2, 10)) ddsrt_attribute_warn_unused_result;
+
 /* Serializes the key of SAMPLE in native byte order like
    dds_stream_write_key with DDS_CDR_KEY_SERIALIZATION_SAMPLE, but accepts a
    key of which reading allocates more storage than the storage budget of a

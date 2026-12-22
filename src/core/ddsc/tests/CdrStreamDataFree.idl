@@ -99,8 +99,8 @@ module CdrStreamDataFree {
   @final struct XP16 { @external XP15 a; @external XP15 b; };
   @final struct TXP15 { int32 v; XP15 m; };
   @final struct TXP16 { int32 v; XP16 m; };
-  // Types containing themselves: RF, RX, RM and RU in their default values,
-  // RO and RV not
+  // Types containing themselves: RF, RX and RM in every value, RU in its
+  // default value only, RO and RV not
   struct RF;
   @final struct RF { int32 v; @external RF next; };
   struct RX;
@@ -118,7 +118,7 @@ module CdrStreamDataFree {
   // The default value of a union has the case that the default value of
   // the discriminator selects, which is the default case only if no label
   // is 0, or for an enum, the default literal: RD and RW in their default
-  // values, RE and RL not
+  // values only, RE and RL not
   struct RD;
   @final union UD switch (int32) { default: @external RD r; case 1: int32 i; };
   @appendable struct RD { int32 v; UD u; };
@@ -140,4 +140,28 @@ module CdrStreamDataFree {
   @appendable struct RXU { int32 v; URX u; };
   @appendable struct RUS { sequence<RU> s; };
   @appendable struct ROS { sequence<RO> s; };
+  // A union of which every case contains the union has no finite value, as
+  // has a type that uses it; one of which only the default value does has
+  // other values, as does one of which a discriminator value selects no
+  // case
+  union UA;
+  @final union UA switch (boolean) { case FALSE: @external UA f; case TRUE: @external UA t; };
+  @appendable struct TUA { int32 v; @optional UA u; };
+  union U4;
+  @final union U4 switch (boolean) { case FALSE: @external U4 v; case TRUE: int32 x; };
+  union U5;
+  @final union U5 switch (boolean) { case FALSE: @external U5 v; };
+  @appendable struct AU4 { int32 v; U4 u; };
+  @mutable struct MU4 { int32 v; U4 u; };
+  union UP;
+  @appendable union UP switch (boolean) { case FALSE: @external UP v; case TRUE: int32 x; };
+  @appendable struct AU5 { int32 v; U5 u; };
+  // A try-construct USE_DEFAULT that would construct an infinite default
+  // value acts as DISCARD; a TRIM within it works
+  union U6;
+  @final union U6 switch (boolean) { case FALSE: @external U6 v; case TRUE: string<2> s; };
+  @appendable struct DU6 { int32 v; @try_construct(USE_DEFAULT) U6 u; };
+  union U7;
+  @final union U7 switch (boolean) { case FALSE: @external U7 v; case TRUE: @try_construct(TRIM) string<2> s; };
+  @appendable struct DU7 { int32 v; @try_construct(USE_DEFAULT) U7 u; };
 };

@@ -1043,7 +1043,7 @@ Noteworthy bug fixes:
   compiler refused the generated code.
 * The type builder, and so ``dds_create_topic_descriptor``, refuses the
   types that creating a topic refuses for any descriptor, with the same
-  error: types without a finite default value and types of which a value
+  error: types without a finite value and types of which a value
   needs too many external objects or too much storage. It made
   descriptors that ``dds_create_topic`` then refused. The type library
   still accepts such types, from a peer or from the Dynamic Type API, as
@@ -1117,16 +1117,21 @@ Noteworthy bug fixes:
   registering the type then failed an assertion in a debug build and
   crashed in a release build, while releasing a recursive type under
   construction could look at it with the lock of the wrong domain.
-* Descriptor initialization, and so creating a topic, refuses a type of
-  which constructing the default value does not end, as for a struct with an
-  external member of its own type that is not optional, or a union of which
-  the case that the default discriminator value selects (0, or the default
-  literal of an enum) leads back to the type, and a type that uses such a
-  type anywhere, also in a sequence, an optional member or another union
-  case. Reading a sample in which such a member is missing exhausted the
-  stack. It also refuses a type of which a value needs more than 4 GiB of
-  storage whatever the data: the bytes of its external members that are not
-  optional, and an allocation for each string and each such member, as
+* Descriptor initialization, and so creating a topic, refuses a type that
+  has no finite value, as a struct with an external member of its own type
+  that is not optional, or a union of which every case that a discriminator
+  value selects leads back to the union, and a type that uses such a type
+  anywhere, also in a sequence, an optional member or another union case. A
+  type of which only the default value is infinite, as a union of which the
+  case that the default discriminator value selects (0, or the default
+  literal of an enum) leads back to the type and another case does not, is
+  accepted, but validation rejects a sample of which reading would construct
+  that default value, as for a member of such a type missing from the data,
+  and a try-construct ``USE_DEFAULT`` of such a value discards the sample.
+  Reading a sample in which a member of such a type was missing exhausted
+  the stack. It also refuses a type of which a value needs more than 4 GiB
+  of storage whatever the data: the bytes of its external members that are
+  not optional, and an allocation for each string and each such member, as
   constructing the value allocates them also when they have no bytes in the
   serialized form. A type with pairs of external members of a 1 MiB struct
   at 15 levels of nesting was accepted, so that 8 bytes from a peer could
@@ -1137,11 +1142,10 @@ Noteworthy bug fixes:
   struct that the sample does not have, and of the case of a union that it
   does not have. A sequence of mutable structs of 4 bytes each, without
   their external member of 32 KiB, made a reader allocate 256 MiB for a
-  sample of 32 KiB. Descriptor initialization records this storage in a
-  new member of ``struct dds_cdrstream_desc_mid_table``, which is part of
-  ``struct dds_cdrstream_desc``, breaking binary compatibility for code
-  that embeds the latter, such as the Python binding, which must be
-  rebuilt.
+  sample of 32 KiB. Descriptor initialization records this storage in a new
+  member of ``struct dds_cdrstream_desc_mid_table``, which is part of
+  ``struct dds_cdrstream_desc``, breaking binary compatibility for code that
+  embeds the latter, such as the Python binding, which must be rebuilt.
 * Samples may nest at most 200 deep, ``DDS_MAX_SAMPLE_NESTING_DEPTH``,
   counting every nested struct, union, collection element and base type.
   Validation counted only the steps back to a type that contains the
