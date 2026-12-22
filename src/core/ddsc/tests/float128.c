@@ -703,6 +703,35 @@ CU_Test (ddsc_float128, key_hash)
   dds_cdrstream_desc_fini (&cdesc, allocator);
 }
 
+/* Printing a sample gives all 32 hex digits of the bits of a long double */
+CU_Test (ddsc_float128, print_sample)
+{
+  const struct dds_cdrstream_allocator *allocator = &dds_cdrstream_default_allocator;
+  struct dds_cdrstream_desc cdesc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&cdesc, &Float128Types_key_array_desc), DDS_RETCODE_OK);
+  const Float128Types_key_array sample = { .v = 7, .k = { F_TINY, F_ONE } };
+  for (uint32_t xcdrv = DDSI_RTPS_CDR_ENC_VERSION_1; xcdrv <= DDSI_RTPS_CDR_ENC_VERSION_2; xcdrv++)
+  {
+    dds_ostream_t os;
+    dds_ostream_init (&os, allocator, 0, xcdrv);
+    CU_ASSERT_FATAL (dds_stream_write_sample (&os, allocator, &sample, &cdesc));
+    char buf[200];
+    dds_istream_t is;
+    dds_istream_init_well_formed (&is, os.m_index, os.m_buffer, xcdrv);
+    (void) dds_stream_print_sample (&is, &cdesc, buf, sizeof (buf));
+    CU_ASSERT_STREQ (buf, "{7,{00000000000000000000000000000001,3fff0000000000000000000000000000}}");
+    dds_ostream_t oskey;
+    dds_ostream_init (&oskey, allocator, 0, xcdrv);
+    CU_ASSERT_FATAL (dds_stream_write_key (&oskey, DDS_CDR_KEY_SERIALIZATION_SAMPLE, allocator, (const char *) &sample, &cdesc));
+    dds_istream_init_well_formed (&is, oskey.m_index, oskey.m_buffer, xcdrv);
+    (void) dds_stream_print_key (&is, &cdesc, buf, sizeof (buf));
+    CU_ASSERT (strstr (buf, "{00000000000000000000000000000001,3fff0000000000000000000000000000}") != NULL);
+    dds_ostream_fini (&oskey, allocator);
+    dds_ostream_fini (&os, allocator);
+  }
+  dds_cdrstream_desc_fini (&cdesc, allocator);
+}
+
 typedef void (*make_key_sample_fn) (void *sample, dds_float128_t k, int32_t v);
 
 static void make_key_scalar (void *vs, dds_float128_t k, int32_t v)
