@@ -368,9 +368,30 @@ dds_return_t dds_sertype_default_init (const struct dds_domain *domain, struct d
     return DDS_RETCODE_UNSUPPORTED;
   }
 
-  dds_return_t ret = dds_cdrstream_desc_init_with_nops (&st->type, &dds_cdrstream_default_allocator, desc->m_size, desc->m_align, desc->m_flagset, desc->m_ops, desc->m_nops, desc->m_keys, desc->m_nkeys);
+  enum dds_cdrstream_desc_refusal refusal;
+  dds_return_t ret = dds_cdrstream_desc_init_with_reason (&st->type, &dds_cdrstream_default_allocator, desc->m_size, desc->m_align, desc->m_flagset, desc->m_ops, desc->m_nops, desc->m_keys, desc->m_nkeys, &refusal);
   if (ret != DDS_RETCODE_OK)
+  {
+    switch (refusal)
+    {
+      case DDS_CDRSTREAM_DESC_REFUSAL_NO_FINITE_VALUE:
+        GVERROR ("type %s: not supported: it uses a type without finite values, of which each value contains another value of the same type\n", desc->m_typename);
+        break;
+      case DDS_CDRSTREAM_DESC_REFUSAL_TOO_LARGE:
+        GVERROR ("type %s: not supported: a value of it can need more storage than the serializer supports\n", desc->m_typename);
+        break;
+      case DDS_CDRSTREAM_DESC_REFUSAL_TOO_DEEP:
+        GVERROR ("type %s: not supported: its types nest too deeply\n", desc->m_typename);
+        break;
+      case DDS_CDRSTREAM_DESC_REFUSAL_MALFORMED:
+        GVERROR ("type %s: invalid descriptor\n", desc->m_typename);
+        break;
+      case DDS_CDRSTREAM_DESC_REFUSAL_NONE: case DDS_CDRSTREAM_DESC_REFUSAL_OTHER:
+        GVERROR ("type %s: initializing the serializer failed: %s\n", desc->m_typename, dds_strretcode (ret));
+        break;
+    }
     return ret;
+  }
 
   const dds_data_type_properties_t props = dds_stream_data_types (desc->m_ops);
   const struct ddsi_serdata_ops *serdata_ops = default_serdata_ops (data_representation, (props & DDS_DATA_TYPE_CONTAINS_KEY) != 0);

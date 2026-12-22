@@ -1146,6 +1146,11 @@ Noteworthy bug fixes:
   member of ``struct dds_cdrstream_desc_mid_table``, which is part of
   ``struct dds_cdrstream_desc``, breaking binary compatibility for code that
   embeds the latter, such as the Python binding, which must be rebuilt.
+* Creating a topic of a type that the serializer cannot handle logs an
+  error naming the type and why: a type in it has no finite value, a value
+  of it can need more storage than the serializer supports, or its types
+  nest too deeply. It failed with ``DDS_RETCODE_UNSUPPORTED`` or
+  ``DDS_RETCODE_BAD_PARAMETER`` without saying why, as it still does.
 * Samples may nest at most 200 deep, ``DDS_MAX_SAMPLE_NESTING_DEPTH``,
   counting every nested struct, union, collection element and base type.
   Validation counted only the steps back to a type that contains the

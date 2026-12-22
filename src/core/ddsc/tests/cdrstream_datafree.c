@@ -14,6 +14,7 @@
 #include "dds/ddsc/dds_public_dynamic_type.h"
 #include "dds/cdr/dds_cdrstream.h"
 #include "dds/ddsrt/heap.h"
+#include "dds/ddsrt/atomics.h"
 #include "dds__cdrstream.h"
 #include "test_common.h"
 #include "CdrStreamDataFree.h"
@@ -1253,6 +1254,46 @@ CU_Test (ddsc_cdrstream_datafree, infinite_default_use_default)
 
   dds_cdrstream_desc_fini (&desc6, alloc);
   dds_cdrstream_desc_fini (&desc7, alloc);
+}
+
+struct df_refusal_log {
+  const char *type_name;
+  const char *reason;
+  ddsrt_atomic_uint32_t count;
+};
+
+static void df_refusal_logsink (void *varg, const dds_log_data_t *msg)
+{
+  struct df_refusal_log *arg = varg;
+  if ((msg->priority & DDS_LC_ERROR) && strstr (msg->message, arg->type_name) && strstr (msg->message, arg->reason))
+    ddsrt_atomic_inc32 (&arg->count);
+}
+
+/* Creating a topic of a type that the serializer cannot handle fails with
+   DDS_RETCODE_UNSUPPORTED and logs an error naming the type and why */
+CU_Test (ddsc_cdrstream_datafree, refusal_logged)
+{
+  const dds_entity_t pp = dds_create_participant (DDS_DOMAIN_DEFAULT, NULL, NULL);
+  CU_ASSERT_GT_FATAL (pp, 0);
+  const struct { const dds_topic_descriptor_t *desc; const char *reason; } tests[] = {
+    { &CdrStreamDataFree_UA_desc, "without finite values" },
+    { &CdrStreamDataFree_RF_desc, "without finite values" },
+    { &CdrStreamDataFree_TBG12_desc, "more storage" }
+  };
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    tprintf ("%s\n", tests[i].desc->m_typename);
+    struct df_refusal_log log = { .type_name = tests[i].desc->m_typename, .reason = tests[i].reason };
+    ddsrt_atomic_st32 (&log.count, 0);
+    dds_set_log_sink (df_refusal_logsink, &log);
+    char name[100];
+    create_unique_topic_name ("ddsc_cdrstream_datafree", name, sizeof (name));
+    const dds_entity_t tp = dds_create_topic (pp, tests[i].desc, name, NULL, NULL);
+    dds_set_log_sink (NULL, NULL);
+    CU_ASSERT_EQ (tp, DDS_RETCODE_UNSUPPORTED);
+    CU_ASSERT_EQ (ddsrt_atomic_ld32 (&log.count), 1);
+  }
+  dds_delete (pp);
 }
 
 /* A sequence of structs in a key has a key holder layout for the elements,
