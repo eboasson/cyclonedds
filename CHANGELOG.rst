@@ -974,6 +974,9 @@ Noteworthy bug fixes:
   member is a ``wchar_t`` pointer. ``@default("...")`` on a ``wstring``
   member was accepted but gave a default without a value. Wide character
   literals accept ``\U`` escapes too.
+* ``idlc`` refuses a constant or a ``@default`` value of a bounded string
+  or wide string type that exceeds the bound, such as ``const string<2> S =
+  "abc"``. The bound of a wide string counts UTF-16 code units.
 * Topic descriptors built from type information (XML types, the Dynamic
   Type API, topics built from discovered types) now lay out ``wchar``
   members and elements as ``wchar_t``, as ``idlc`` and the serializer do.

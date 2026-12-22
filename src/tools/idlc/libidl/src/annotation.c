@@ -453,8 +453,8 @@ annotate_default(
 
   /*check whether type of literal matches and falls inside spec of member*/
   idl_type_t mem_type = idl_type(mem_spec);
+  idl_retcode_t ret = IDL_RETCODE_OK;
   if (mem_type != idl_type(value)) {
-    idl_retcode_t ret = IDL_RETCODE_OK;
     idl_literal_t *literal = NULL;
     if ((ret = idl_evaluate(pstate, value, mem_type, &literal)))
       return ret;
@@ -463,6 +463,8 @@ annotate_default(
     annotation_appl->parameters->const_expr = literal;
     literal->node.parent = (idl_node_t*)annotation_appl->parameters;
   }
+  if ((ret = idl_check_string_bound(pstate, mem_spec, annotation_appl->parameters->const_expr)))
+    return ret;
 
   ((idl_member_t *)node)->value.annotation = annotation_appl;
   ((idl_member_t *)node)->value.value = annotation_appl->parameters->const_expr;

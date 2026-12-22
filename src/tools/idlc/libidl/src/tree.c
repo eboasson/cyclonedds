@@ -716,7 +716,10 @@ idl_create_const(
   node->type_spec = alias;
   if (!idl_scope(alias))
     ((idl_node_t *)alias)->parent = (idl_node_t*)node;
-  /* evaluate constant expression */
+  /* evaluate constant expression, which releases it, so check that a
+     string fits first */
+  if ((ret = idl_check_string_bound(pstate, type_spec, const_expr)))
+    goto err_evaluate;
   if ((ret = idl_evaluate(pstate, const_expr, idl_type(type_spec), &literal)))
     goto err_evaluate;
   node->const_expr = literal;

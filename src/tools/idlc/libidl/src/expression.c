@@ -870,6 +870,45 @@ done:
   return IDL_RETCODE_OK;
 }
 
+idl_retcode_t
+idl_check_string_bound(
+  idl_pstate_t *pstate,
+  const void *type_spec,
+  const idl_const_expr_t *const_expr)
+{
+  const idl_literal_t *literal;
+  const idl_type_t type = idl_type(type_spec = idl_unalias(type_spec));
+  size_t length = 0;
+
+  if ((type != IDL_STRING && type != IDL_WSTRING) || !idl_is_bounded(type_spec))
+    return IDL_RETCODE_OK;
+  if (idl_mask(const_expr) & IDL_CONST)
+    const_expr = ((const idl_const_t *)const_expr)->const_expr;
+  /* evaluating the expression for the type reports anything else */
+  if (!(idl_mask(const_expr) & IDL_LITERAL))
+    return IDL_RETCODE_OK;
+  literal = const_expr;
+  if (idl_type(literal) != IDL_STRING && !(type == IDL_WSTRING && idl_type(literal) == IDL_WSTRING))
+    return IDL_RETCODE_OK;
+  if (type == IDL_STRING) {
+    length = strlen(literal->value.str);
+  } else {
+    /* code points beyond U+FFFF, of which the UTF-8 sequence starts with
+       0xf0 to 0xf4, take two UTF-16 code units, continuation bytes none */
+    for (const unsigned char *c = (const unsigned char *)literal->value.str; *c; c++)
+      length += ((*c & 0xc0) == 0x80) ? 0 : ((*c >= 0xf0) ? 2 : 1);
+  }
+  if (length > idl_bound(type_spec)) {
+    idl_error(pstate, idl_location(const_expr),
+      (type == IDL_STRING)
+        ? "String of %zu bytes exceeds the bound of %"PRIu32
+        : "Wide string of %zu UTF-16 code units exceeds the bound of %"PRIu32,
+      length, idl_bound(type_spec));
+    return IDL_RETCODE_OUT_OF_RANGE;
+  }
+  return IDL_RETCODE_OK;
+}
+
 static uint64_t uintmax(idl_type_t type)
 {
   switch (type) {

@@ -209,6 +209,8 @@ CU_Test(idl_annotation, idl_default)
     {"struct s { @default(\"abc\") wstring w; };",         IDL_RETCODE_OK,                  true,  IDL_WSTRING, &t9},  //default wstring from ASCII string literal
     {"struct s { @default(L\"\\u20ac\") wstring w; };",    IDL_RETCODE_OK,                  true,  IDL_WSTRING, &t10}, //default wstring
     {"struct s { @default(\"\\xe9\") wstring w; };",        IDL_RETCODE_ILLEGAL_EXPRESSION,  false, IDL_NULL,    NULL}, //non-ASCII string literal for wstring
+    {"struct s { @default(\"abc\") string<2> str; };",      IDL_RETCODE_OUT_OF_RANGE,        false, IDL_NULL,    NULL}, //string longer than its bound
+    {"struct s { @default(L\"\\U0001F600\") wstring<1> w; };", IDL_RETCODE_OUT_OF_RANGE,   false, IDL_NULL,    NULL}, //wide string longer than its bound
     {"struct s { @default(L\"abc\") string str; };",        IDL_RETCODE_ILLEGAL_EXPRESSION,  false, IDL_NULL,    NULL}, //wide string literal for string
     {"struct s { @default(8364) wchar w; };",                IDL_RETCODE_ILLEGAL_EXPRESSION,  false, IDL_NULL,    NULL}, //parameter type mismatch (int vs wchar)
     {"struct s { @default(123) @optional long l; };",        IDL_RETCODE_SEMANTIC_ERROR,      false, IDL_NULL,    NULL}, //mixing default and optional

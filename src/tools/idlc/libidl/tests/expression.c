@@ -236,6 +236,31 @@ static struct expr wstr_exprs[] = {
 };
 #undef x
 
+/* A string or wide string constant must fit in a bounded type, of which
+   the bound counts UTF-16 code units for a wide string */
+static struct expr bounded_str_exprs[] = {
+  {  "const string<2> x = \"ab\";",                       ok,           &STRING("ab") },
+  {  "const string<2> x = \"abc\";",                      out_of_range, NULL },
+  {  "const string<2> x = \"\xc3\xa9\xc3\xa9\";",         out_of_range, NULL },
+  {  "typedef string<2> s2; const s2 x = \"abc\";",       out_of_range, NULL },
+  {  "const string<3> y = \"abc\"; const string<2> x = y;", out_of_range, NULL },
+  {  "const wstring<2> x = L\"\xc3\xa9\xe2\x82\xac\";",   ok,           &WSTRING("\xc3\xa9\xe2\x82\xac") },
+  {  "const wstring<2> x = L\"\\U0001F600\";",            ok,           &WSTRING("\xf0\x9f\x98\x80") },
+  {  "const wstring<1> x = L\"\\U0001F600\";",            out_of_range, NULL },
+  {  "const wstring<2> x = L\"abc\";",                    out_of_range, NULL },
+  {  "const wstring<2> x = \"abc\";",                     out_of_range, NULL },
+  {  "typedef wstring<1> w1; const w1 x = L\"ab\";",      out_of_range, NULL }
+};
+
+CU_Test(idl_expression, bounded_string)
+{
+  const size_t n = (sizeof(bounded_str_exprs)/sizeof(bounded_str_exprs[0]));
+  for (size_t i=0; i < n; i++) {
+    printf("%s\n", bounded_str_exprs[i].str);
+    test_expr(bounded_str_exprs[i].str, bounded_str_exprs[i].ret, bounded_str_exprs[i].val);
+  }
+}
+
 CU_Test(idl_expression, wide_string)
 {
   const size_t n = (sizeof(wstr_exprs)/sizeof(wstr_exprs[0]));

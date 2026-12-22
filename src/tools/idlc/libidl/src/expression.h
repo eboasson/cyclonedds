@@ -63,4 +63,14 @@ idl_evaluate(
   idl_type_t type,
   void *nodep);
 
+/* Checks that the value of CONST_EXPR, if it is a string or wide string
+   literal or a constant of one, fits in TYPE_SPEC if that is a bounded
+   string or wide string. The bound of a wide string counts UTF-16 code
+   units. */
+idl_retcode_t
+idl_check_string_bound(
+  idl_pstate_t *pstate,
+  const void *type_spec,
+  const idl_const_expr_t *const_expr);
+
 #endif /* EXPRESSION_H */
