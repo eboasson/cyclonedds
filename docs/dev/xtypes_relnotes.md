@@ -35,7 +35,9 @@ libraries with `xmltype -x appendable`.
   sample members.
 - XML type import covers a subset of the XML representation. For example,
   `xmltype` requires an explicit decimal integer value for each enumerator.
-  XTypes also permits an expression or an omitted value. XSD type import is
+  XTypes also permits an expression or an omitted value. It refuses maps
+  (members or typedefs with the `mapKeyType` or `mapMaxLength` attributes)
+  and bitsets with `bitfield` children as unsupported. XSD type import is
   unsupported. [DDS-XTypes 1.3, §7.3.2.7.1](https://www.omg.org/spec/DDS-XTypes/1.3/PDF#page=118)
 
 ## Try-construct of sequence elements

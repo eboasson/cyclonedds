@@ -682,6 +682,10 @@ Noteworthy bug fixes:
   RTI extension in Connext's XML type schema with the same ``flag``
   children. A ``bitset`` with ``bitfield`` children, an IDL bitset, is
   refused as not supported.
+* XML type libraries refuse a member or typedef with any of the map
+  attributes (``mapKeyType``, ``mapMaxLength`` and the others of XTypes 1.3
+  7.3.2.4.3) as not supported. They used to ignore these attributes and
+  build a member or typedef of the map's value type.
 * Remote endpoints are no longer ignored if their type information lists
   dependencies without giving their number (a count of -1).
 * ``Compatibility/IgnoreTypeInformation`` is a string (a list of vendor

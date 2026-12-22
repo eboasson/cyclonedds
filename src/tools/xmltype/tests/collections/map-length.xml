@@ -1,0 +1,14 @@
+<!--
+  A map member with only a bound, for an unbounded map. Maps are not
+  supported, so this type is refused rather than read as a member of the
+  value type (XTypes 1.3 7.3.2.4.3).
+-->
+<dds>
+  <types>
+    <module name="CollectionsMap">
+      <struct name="S" extensibility="final">
+        <member name="m" type="int32" mapMaxLength="-1"/>
+      </struct>
+    </module>
+  </types>
+</dds>

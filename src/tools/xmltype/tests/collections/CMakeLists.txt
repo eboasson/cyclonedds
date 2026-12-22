@@ -71,3 +71,11 @@ collection_appendable(seq_appendable_added Collections::SeqAdded/Collections::Se
 collection_appendable(nested_appendable_added Collections::NestedAdded/Collections::NestedBase nested.xml nested-added.xml)
 collection_appendable(array_appendable_control Collections::ArrayBase flat.xml flat.xml)
 collection_appendable(array_appendable_added Collections::ArrayAdded/Collections::ArrayBase flat.xml flat-added.xml)
+
+# Maps are not supported. The map attributes of a member or typedef are
+# refused, rather than ignored, which would give a member of the value type.
+foreach(form key-length key length nonbasic-key typedef)
+  string(REPLACE "-" "_" name ${form})
+  xmltype_expect_failure(collection_map_${name} "maps are not supported"
+    map-${form}.xml CollectionsMap::S)
+endforeach()

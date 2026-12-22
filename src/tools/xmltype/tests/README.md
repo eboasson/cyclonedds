@@ -129,8 +129,12 @@ the next one. Topic creation refuses XCDR1 for these types, including an
 identical-type control, and the XCDR1 tests check that xmltype reports the
 representation as unavailable.
 
+Maps are not supported. The [map cases](collections/map-key-length.xml)
+check that a member or typedef with any of the map attributes of XTypes 1.3
+7.3.2.4.3 is refused, rather than read as a member of the map's value type.
+
 Run this experiment with
-`ctest --test-dir build -R '^xmltype_collection_' --output-on-failure`.
+`ctest --test-dir build -R '^xmltype_(check_)?collection_' --output-on-failure`.
 
 ## Omissions and construction policies
 

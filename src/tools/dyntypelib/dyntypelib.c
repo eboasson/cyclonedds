@@ -218,6 +218,12 @@ static dds_return_t get_typespec (const struct make_context *ctxt, const struct 
   const char *type = getattr (m, "type");
   if (type == NULL)
     return dtl_set_error (err, m, "type missing\n");
+  // XTypes 1.3 7.3.2.4.3: the map attributes make the member (or typedef) a
+  // map with "type" as the type of its values. Ignoring them would silently
+  // give a member of the value type instead.
+  if (getattr (m, "mapKeyType") || getattr (m, "mapMaxLength") ||
+      getattr (m, "mapKeyNonBasicTypeName") || getattr (m, "mapKeyStringMaxLength"))
+    return dtl_set_error (err, m, "maps are not supported\n");
 
   dds_dynamic_type_spec_t mtspec;
   if (strcmp (type, "int8") == 0)

@@ -1,0 +1,17 @@
+<!--
+  A map member with a struct as its key type. Maps are not supported, so
+  this type is refused rather than read as a member of the value type
+  (XTypes 1.3 7.3.2.4.3).
+-->
+<dds>
+  <types>
+    <module name="CollectionsMap">
+      <struct name="K" extensibility="final">
+        <member name="v" type="uint32"/>
+      </struct>
+      <struct name="S" extensibility="final">
+        <member name="m" type="float32" mapKeyType="nonBasic" mapKeyNonBasicTypeName="K" mapMaxLength="-1"/>
+      </struct>
+    </module>
+  </types>
+</dds>
