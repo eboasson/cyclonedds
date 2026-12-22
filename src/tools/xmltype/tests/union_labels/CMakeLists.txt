@@ -115,7 +115,8 @@ xmltype_case(union_rules_reuse_id_1_3 ${any_ext}
 
 # A case renamed with a new id under the same label, and labels swapped
 # between cases: the 1.3 rules accept them, and the reader reads the value
-# as the member that the label selects in its own type.
+# as the member that the label selects in its own type, also in a mutable
+# union, where the member id in the data plays no part.
 foreach(ext appendable mutable)
   xmltype_case(union_rules_renamed_case_${ext} XTYPES_1_4_BETA1 -E RULES_EXT=${ext}
     -q type-consistency rules.xml UnionRules::RenamedBS/UnionRules::RenamedAS)

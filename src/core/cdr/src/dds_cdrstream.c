@@ -4632,16 +4632,38 @@ static inline bool xcdr1_pl_short_pid_reserved (uint32_t pid)
    one that no member has, as member ids have 28 bits */
 #define XCDR1_PL_RESERVED_MID UINT32_MAX
 
+/* Short parameter ids from PID_IGNORE (0x3F03) up are well-known or
+   reserved ids (XTypes 1.3, 7.4.1.2.1, Table 34), and an id with the
+   implementation-extension flag has an implementation-specific meaning, in
+   the short and in the extended parameter header. Such a parameter cannot
+   carry a member of a type, whatever the member ids of the type. It matters
+   only for the case of a mutable union, which a reader identifies by the
+   discriminator rather than by its member id, and which is the first
+   parameter after the discriminator that can carry a member. A mutable
+   struct looks up the member id instead, which such an id fails unless a
+   member has the same id. */
+static inline bool xcdr1_pl_short_pid_can_be_member (uint32_t pid)
+{
+  return !(pid & DDS_XCDR1_PL_SHORT_FLAG_IMPL_EXT) && pid < 0x3F03;
+}
+
+static inline bool xcdr1_pl_long_pid_can_be_member (uint32_t pid)
+{
+  return !(pid & DDS_XCDR1_PL_LONG_FLAG_IMPL_EXT);
+}
+
 /**
  * @param[in,out] is                  input stream
  * @param[out]    param_mid  parameter id if return is true, else left unchanged;
  *                           XCDR1_PL_RESERVED_MID for a reserved parameter id
  * @param[out]    param_len  parameter length if return is true, else left unchanged
+ * @param[out]    can_be_member  whether the parameter id can be that of a member
+ *                           (see xcdr1_pl_short_pid_can_be_member) if return is
+ *                           true, else left unchanged
  * @return true if a parameter was read, false if parameter list end marker was read */
-ddsrt_attribute_warn_unused_result ddsrt_nonnull ((1))
-static bool stream_read_xcdr1_paramheader (dds_istream_t *is, uint32_t *param_mid, uint32_t *param_len)
+ddsrt_attribute_warn_unused_result ddsrt_nonnull ((1, 3, 4))
+static bool stream_read_xcdr1_paramheader_kind (dds_istream_t *is, uint32_t *param_mid, uint32_t *param_len, bool *can_be_member)
 {
-  assert (param_len);
   dds_cdr_alignto (is, dds_cdr_get_align (is->m_xcdr_version, 4));
   uint16_t phdr = dds_is_get2 (is);
   uint16_t slen = dds_is_get2 (is);
@@ -4653,18 +4675,32 @@ static bool stream_read_xcdr1_paramheader (dds_istream_t *is, uint32_t *param_mi
     if (param_mid)
       *param_mid = ehdr & DDS_XCDR1_PL_LONG_MID_MASK;
     *param_len = dds_is_get4 (is);
+    *can_be_member = xcdr1_pl_long_pid_can_be_member (ehdr);
     return true;
   }
   else
   {
+    const uint32_t pid = (phdr & DDS_XCDR1_PL_SHORT_PID_MASK);
     if (param_mid)
-    {
-      const uint32_t pid = (phdr & DDS_XCDR1_PL_SHORT_PID_MASK);
       *param_mid = xcdr1_pl_short_pid_reserved (pid) ? XCDR1_PL_RESERVED_MID : pid;
-    }
     *param_len = (uint32_t) slen;
+    *can_be_member = xcdr1_pl_short_pid_can_be_member (pid);
     return true;
   }
+}
+
+/**
+ * @param[in,out] is                  input stream
+ * @param[out]    param_mid  parameter id if return is true, else left unchanged;
+ *                           XCDR1_PL_RESERVED_MID for a reserved parameter id
+ * @param[out]    param_len  parameter length if return is true, else left unchanged
+ * @return true if a parameter was read, false if parameter list end marker was read */
+ddsrt_attribute_warn_unused_result ddsrt_nonnull ((1))
+static bool stream_read_xcdr1_paramheader (dds_istream_t *is, uint32_t *param_mid, uint32_t *param_len)
+{
+  assert (param_len);
+  bool can_be_member;
+  return stream_read_xcdr1_paramheader_kind (is, param_mid, param_len, &can_be_member);
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
@@ -5271,29 +5307,28 @@ static const uint32_t *dds_stream_read_mutable_uni_xcdr1 (dds_istream_t *is, cha
   is->m_index += param_len;
   ops += DDS_OP_ADR_JMP (ops[3]);
 
-  bool have_case = stream_read_xcdr1_paramheader (is, &param_mid, &param_len);
-  if (have_case && param_mid == XCDR1_PL_RESERVED_MID)
+  /* The case is the first parameter that can carry a member, whatever its
+     member id. Validation refuses a second one and skips the others, see
+     xcdr1_pl_short_pid_can_be_member. */
+  bool have_case = false, can_be_member;
+  while (stream_read_xcdr1_paramheader_kind (is, &param_mid, &param_len, &can_be_member))
   {
-    /* Validation skips it and requires the end of the list to follow, so
-       the union has no case */
+    if (can_be_member)
+    {
+      assert (!have_case);
+      have_case = true;
+      if (union_has_serialized_case (insn, cdr_kind) && jeq_op)
+      {
+        dds_istream_t member_is = *is;
+        member_is.m_buffer += member_is.m_index;
+        member_is.m_index = 0;
+        member_is.m_size = param_len;
+        dds_stream_read_union_case_value (&member_is, baseaddr, allocator, mid_table, jeq_op, cdr_kind, sample_state, construct_ctx_enter_arm (ctx, cdr_kind, insn));
+      }
+    }
     is->m_index += param_len;
-    have_case = stream_read_xcdr1_paramheader (is, &param_mid, &param_len);
-    assert (!have_case);
   }
-  if (have_case)
-  {
-    dds_istream_t member_is = *is;
-    member_is.m_buffer += member_is.m_index;
-    member_is.m_index = 0;
-    member_is.m_size = param_len;
-    if (union_has_serialized_case (insn, cdr_kind) && jeq_op)
-      dds_stream_read_union_case_value (&member_is, baseaddr, allocator, mid_table, jeq_op, cdr_kind, sample_state, construct_ctx_enter_arm (ctx, cdr_kind, insn));
-    is->m_index += param_len;
-    const bool have_extra_member = stream_read_xcdr1_paramheader (is, &param_mid, &param_len);
-    assert (!have_extra_member);
-    (void) have_extra_member;
-  }
-  else if (union_has_serialized_case (insn, cdr_kind) && jeq_op)
+  if (!have_case && union_has_serialized_case (insn, cdr_kind) && jeq_op)
     dds_stream_default_union_case (baseaddr, allocator, mid_table, jeq_op, sample_state);
   return ops;
 }
@@ -7764,8 +7799,11 @@ enum normalize_xcdr1_paramheader_result {
   NPHR1_ERROR        // normalization failed; param_length and must_understand undefined
 };
 
+/* As stream_read_normalize_xcdr1_paramheader, also setting *CAN_BE_MEMBER
+   to whether the parameter id can be that of a member, see
+   xcdr1_pl_short_pid_can_be_member, unless the list ends or it fails */
 ddsrt_nonnull_all
-static enum normalize_xcdr1_paramheader_result stream_read_normalize_xcdr1_paramheader (struct normalize_state const * const st, uint32_t * restrict const off, uint32_t * const param_length, bool * const must_understand, uint32_t * const phdr_mid)
+static enum normalize_xcdr1_paramheader_result stream_read_normalize_xcdr1_paramheader_kind (struct normalize_state const * const st, uint32_t * restrict const off, uint32_t * const param_length, bool * const must_understand, uint32_t * const phdr_mid, bool * const can_be_member)
 {
   uint16_t phdr, slen;
   uint32_t plen;
@@ -7800,6 +7838,7 @@ static enum normalize_xcdr1_paramheader_result stream_read_normalize_xcdr1_param
       return NPHR1_ERROR;
     *phdr_mid = pid & DDS_XCDR1_PL_LONG_MID_MASK;
     *must_understand = (pid & DDS_XCDR1_PL_LONG_FLAG_MU);
+    *can_be_member = xcdr1_pl_long_pid_can_be_member (pid);
 
     // Read the extended parameter length
     if (!read_and_normalize_uint32 (st, off, &plen))
@@ -7828,12 +7867,20 @@ static enum normalize_xcdr1_paramheader_result stream_read_normalize_xcdr1_param
     uint32_t pid = (phdr & DDS_XCDR1_PL_SHORT_PID_MASK);
     if (pid == DDS_XCDR1_PL_SHORT_PID_LIST_END)
       return NPHR1_LIST_END;
+    *can_be_member = xcdr1_pl_short_pid_can_be_member (pid);
     if (xcdr1_pl_short_pid_reserved (pid))
       return NPHR1_NOT_FOUND;
     *phdr_mid = pid;
   }
 
   return plen > 0 ? NPHR1_PRESENT : NPHR1_NOT_PRESENT;
+}
+
+ddsrt_nonnull_all
+static enum normalize_xcdr1_paramheader_result stream_read_normalize_xcdr1_paramheader (struct normalize_state const * const st, uint32_t * restrict const off, uint32_t * const param_length, bool * const must_understand, uint32_t * const phdr_mid)
+{
+  bool can_be_member;
+  return stream_read_normalize_xcdr1_paramheader_kind (st, off, param_length, must_understand, phdr_mid, &can_be_member);
 }
 
 ddsrt_nonnull_all
@@ -7948,8 +7995,9 @@ static enum dds_stream_normalize_result normalize_mutable_uni_xcdr2 (struct norm
   const struct normalize_state member_st = shorten_normalize_state (&st1, next_off);
   if (jeq_op)
   {
-    /* The discriminator selects the local branch.  Until the writer type is
-       available here, the selected member id is treated as writer metadata. */
+    /* The discriminator identifies the case, as XCDR2 reserves no member
+       ids: the member that follows it is the case, whatever its member id
+       and must-understand flag */
     res = normalize_union_case_value (&member_st, off, jeq_op);
     if (res != DDS_STREAM_NORMALIZE_SUCCESS)
       return res;
@@ -8002,36 +8050,49 @@ static enum dds_stream_normalize_result normalize_mutable_uni_xcdr1 (struct norm
   if (!union_has_serialized_case (*union_ops, st->cdr_kind))
     jeq_op = NULL;
 
-  param_length = phdr_mid = 0;
-  must_understand = false;
-  switch (stream_read_normalize_xcdr1_paramheader (st, off, &param_length, &must_understand, &phdr_mid))
+  /* The case is the first parameter whose id can be a member id, whatever
+     member id it is: the discriminator identifies the case. A parameter
+     whose id cannot be a member id, such as PID_IGNORE, is that of an
+     unknown member, which is skipped, as is the case if the reader's type
+     has none for the discriminator. Reading constructs the default value of
+     an absent case. Any parameter that can be a member after the case is
+     an error. */
+  bool have_case = false;
+  for (;;)
   {
-    case NPHR1_LIST_END:
-      /* Reading constructs the default value of an absent case */
-      if (jeq_op && !normalize_charge_missing_case (st, jeq_op))
+    bool can_be_member = false;
+    param_length = phdr_mid = 0;
+    must_understand = false;
+    switch (stream_read_normalize_xcdr1_paramheader_kind (st, off, &param_length, &must_understand, &phdr_mid, &can_be_member))
+    {
+      case NPHR1_LIST_END:
+        if (!have_case && jeq_op && !normalize_charge_missing_case (st, jeq_op))
+          return normalize_error ();
+        *ops = jeq_next_ops;
+        return normalize_success ();
+      case NPHR1_ERROR:
         return normalize_error ();
-      *ops = jeq_next_ops;
-      return normalize_success ();
-    case NPHR1_ERROR:
-      return normalize_error ();
-    case NPHR1_NOT_FOUND:
+      case NPHR1_NOT_FOUND:
+      case NPHR1_PRESENT:
+      case NPHR1_NOT_PRESENT:
+        break;
+    }
+    if (!can_be_member)
+    {
       if (must_understand || normalize_refuse_unknown (st))
         return normalize_error ();
-      /* Reading skips a parameter with a reserved id, and then constructs
-         the default value of the case, as the end of the list must follow */
-      if (jeq_op && !normalize_charge_missing_case (st, jeq_op))
-        return normalize_error ();
-      *off += param_length;
-      break;
-    case NPHR1_PRESENT:
-    case NPHR1_NOT_PRESENT:
-      if (phdr_mid == 0)
-        return normalize_error ();
-      input_offset = *off;
+    }
+    else if (have_case || phdr_mid == 0)
+    {
+      return normalize_error ();
+    }
+    else
+    {
+      have_case = true;
       if (jeq_op)
       {
         off1 = 0;
-        const struct normalize_state member_st = xcdr1_param_normalize_state (st, input_offset, param_length);
+        const struct normalize_state member_st = xcdr1_param_normalize_state (st, *off, param_length);
         res = normalize_union_case_value (&member_st, &off1, jeq_op);
         if (res != DDS_STREAM_NORMALIZE_SUCCESS)
           return res;
@@ -8039,17 +8100,13 @@ static enum dds_stream_normalize_result normalize_mutable_uni_xcdr1 (struct norm
           return normalize_error ();
       }
       else if (must_understand || normalize_refuse_unknown (st))
+      {
+        /* The reader's type has no case for the discriminator */
         return normalize_error ();
-      *off += param_length;
-      break;
+      }
+    }
+    *off += param_length;
   }
-
-  param_length = phdr_mid = 0;
-  must_understand = false;
-  if (stream_read_normalize_xcdr1_paramheader (st, off, &param_length, &must_understand, &phdr_mid) != NPHR1_LIST_END)
-    return normalize_error ();
-  *ops = jeq_next_ops;
-  return normalize_success ();
 }
 
 ddsrt_attribute_warn_unused_result ddsrt_nonnull_all
@@ -10736,26 +10793,22 @@ static const uint32_t *prtf_mutable_uni_xcdr1 (char **buf, size_t *bufsize, dds_
   is->m_index += param_len;
   ops += DDS_OP_ADR_JMP (ops[3]);
 
-  bool have_case = stream_read_xcdr1_paramheader (is, &param_mid, &param_len);
-  if (have_case && param_mid == XCDR1_PL_RESERVED_MID)
+  /* the case is the first parameter that can carry a member, see
+     dds_stream_read_mutable_uni_xcdr1 */
+  bool have_case = false, can_be_member;
+  while (stream_read_xcdr1_paramheader_kind (is, &param_mid, &param_len, &can_be_member))
   {
-    /* skipped by validation and reading, see dds_stream_read_mutable_uni_xcdr1 */
+    if (can_be_member && !have_case)
+    {
+      have_case = true;
+      dds_istream_t member_is = *is;
+      member_is.m_buffer += member_is.m_index;
+      member_is.m_index = 0;
+      member_is.m_size = param_len;
+      if (union_has_serialized_case (insn, cdr_kind) && jeq_op && !prtf_union_case_value (buf, bufsize, &member_is, jeq_op, cdr_kind))
+        return NULL;
+    }
     is->m_index += param_len;
-    have_case = stream_read_xcdr1_paramheader (is, &param_mid, &param_len);
-    assert (!have_case);
-  }
-  if (have_case)
-  {
-    dds_istream_t member_is = *is;
-    member_is.m_buffer += member_is.m_index;
-    member_is.m_index = 0;
-    member_is.m_size = param_len;
-    if (union_has_serialized_case (insn, cdr_kind) && jeq_op && !prtf_union_case_value (buf, bufsize, &member_is, jeq_op, cdr_kind))
-      return NULL;
-    is->m_index += param_len;
-    const bool have_extra_member = stream_read_xcdr1_paramheader (is, &param_mid, &param_len);
-    assert (!have_extra_member);
-    (void) have_extra_member;
   }
   return ops;
 }

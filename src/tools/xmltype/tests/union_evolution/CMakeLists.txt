@@ -107,5 +107,11 @@ xmltype_case(union_evolution_default_label ${default_vars}
   -e default-labelled.xml default-labels.xml ${labelled} default-labelled.xml)
 xmltype_case(union_evolution_default_reached_incompatible ${default_vars} D_TYPE=int32
   -q type-consistency default-labels.xml ${reached})
+# The writer's default member has another member id than the reader's
+# member that label 4 selects. The reader reads the value as that member,
+# in a mutable union as in an appendable one: the member id in the data
+# plays no part.
+xmltype_case(union_evolution_default_reached_appendable ${default_vars} REACHED_EXT=appendable
+  -e default-reached-rd.xml default-labels.xml ${reached} default-reached.xml)
 xmltype_case(union_evolution_default_reached ${default_vars}
   -e default-reached-rd.xml default-labels.xml ${reached} default-reached.xml)

@@ -224,6 +224,16 @@ The 1.3 rules accept unions in which the labels of two members were
 swapped, or a case was renamed and given another id under the same label,
 so that a value written as one member is read as another.
 
+In a mutable union too, a reader reads the case that the discriminator
+selects in its own type, whatever the member id in the data, as both
+versions construct the reader's case from the writer's case by the
+discriminator value. In XCDR1, the case is the first parameter after the
+discriminator whose id can be a member id: a parameter with `PID_IGNORE`,
+another short id from 0x3F03 up or the implementation-extension flag is an
+unknown member, which is skipped, or refused if it is must-understand or
+the reader refuses unknown data. XCDR2 has no such ids.
+[DDS-XTypes 1.3, §7.2.4.4.8, §7.4.1.2.1](https://www.omg.org/spec/DDS-XTypes/1.3/PDF#page=82)
+
 The setting applies to every reader and writer of a domain instance and is
 not sent in discovery, so two nodes with the same setting decide alike.
 Cyclone DDS 11.1 and older, and the other implementations that are known,

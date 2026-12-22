@@ -148,6 +148,8 @@ enum dds_stream_normalize_flags {
    *   lacks, or the case of a mutable union with a discriminator value for
    *   which the reader's type has no case, whether it is must-understand or
    *   not;
+   * - in XCDR1, a parameter of a mutable union with an id that cannot be a
+   *   member id, such as PID_IGNORE;
    * - data after the end of the value of the top-level type.
    * Up to 3 octets of padding to a multiple of 4 at the end of an XCDR1
    * parameter, as XTypes 1.1 and other implementations write, are still

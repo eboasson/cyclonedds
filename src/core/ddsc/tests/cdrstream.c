@@ -7503,11 +7503,18 @@ CU_Test (ddsc_cdrstream, xcdr1_reserved_param_id)
     CU_ASSERT_EQ (u.v._d, 1);
     CU_ASSERT_EQ (u.v._u.q._length, 0);
     dds_stream_free_sample (&u, a, udesc.ops.ops);
-    /* with must-understand, it is refused, and so is a case following it */
+    /* with must-understand, it is refused */
     CU_ASSERT_EQ (xcdr1_normalize_read (&udesc, CDR (PHDR (0, 4), 32,1, PHDR (mu | 0x3F04, 4), 32,0x100000, PHDR (end, 0)), &u), DDS_STREAM_NORMALIZE_ERROR);
-    CU_ASSERT_EQ (xcdr1_normalize_read (&udesc, CDR (PHDR (0, 4), 32,1, PHDR (0x3F04, 0), PHDR (1, 4), 32,0, PHDR (end, 0)), &u), DDS_STREAM_NORMALIZE_ERROR);
+    /* a case following it is read */
+    memset (&u, 0, sizeof (u));
+    CU_ASSERT_EQ (xcdr1_normalize_read (&udesc, CDR (PHDR (0, 4), 32,1, PHDR (0x3F04, 4), 32,0x100000, PHDR (1, 8), 32,1, 32,5, PHDR (end, 0)), &u), DDS_STREAM_NORMALIZE_SUCCESS);
+    CU_ASSERT_EQ (u.v._d, 1);
+    CU_ASSERT_EQ_FATAL (u.v._u.q._length, 1);
+    CU_ASSERT_EQ (u.v._u.q._buffer[0], 5);
+    dds_stream_free_sample (&u, a, udesc.ops.ops);
     /* an ordinary case is still read */
-    CU_ASSERT_EQ (xcdr1_normalize_read (&udesc, CDR (PHDR (0, 4), 32,2, PHDR (1, 4), 32,7, PHDR (end, 0)), &u), DDS_STREAM_NORMALIZE_SUCCESS);
+    memset (&u, 0, sizeof (u));
+    CU_ASSERT_EQ (xcdr1_normalize_read (&udesc, CDR (PHDR (0, 4), 32,2, PHDR (2, 4), 32,7, PHDR (end, 0)), &u), DDS_STREAM_NORMALIZE_SUCCESS);
     CU_ASSERT_EQ (u.v._d, 2);
     CU_ASSERT_EQ (u.v._u.i, 7);
     dds_stream_free_sample (&u, a, udesc.ops.ops);
@@ -8099,6 +8106,208 @@ CU_Test (ddsc_cdrstream, check_refuse_unknown_normalize)
       CU_ASSERT_EQ (act_size, tests[i].cdrsize);
   }
 }
+
+/* Validates CDR with FLAGS and, if valid, reads it into SAMPLE and prints
+   it into BUF */
+static enum dds_stream_normalize_result case_id_normalize_read (const struct dds_cdrstream_desc *desc, enum dds_cdr_enc_version xcdr_version, uint32_t cdrsize, const uint8_t *cdr, uint32_t flags, void *sample, char *buf, size_t bufsize)
+{
+  void *cdr_copy = ddsrt_memdup (cdr, cdrsize);
+  uint32_t act_size;
+  const enum dds_stream_normalize_result res = dds_stream_normalize_with_flags (cdr_copy, cdrsize, false, xcdr_version, desc, false, flags, &act_size);
+  buf[0] = 0;
+  if (res == DDS_STREAM_NORMALIZE_SUCCESS)
+  {
+    CU_ASSERT_EQ (act_size, cdrsize);
+    dds_istream_t is;
+    dds_istream_init_well_formed (&is, act_size, cdr_copy, xcdr_version);
+    dds_stream_read_sample (&is, sample, &dds_cdrstream_default_allocator, desc);
+    CU_ASSERT_EQ (is.m_index, act_size);
+    dds_istream_init_well_formed (&is, act_size, cdr_copy, xcdr_version);
+    (void) dds_stream_print_sample (&is, desc, buf, bufsize);
+    CU_ASSERT_EQ (is.m_index, act_size);
+  }
+  ddsrt_free (cdr_copy);
+  return res;
+}
+
+/* The discriminator of a mutable union identifies its case, whatever the
+   member id of the case in the data. In XCDR1, the case is the first
+   parameter after the discriminator whose id can be a member id. Short ids
+   from PID_IGNORE (0x3F03) up and ids with the implementation-extension
+   flag cannot be: such a parameter is that of an unknown member, which the
+   reader skips, or refuses with the must-understand flag or when it refuses
+   unknown data, and if no parameter that can be a member follows, the case
+   is absent, and reading constructs its default value. XCDR2 has no such
+   ids: the member after the discriminator is the case. A second case is an
+   error, and so is a case of which the reader's type has none for the
+   discriminator, with the must-understand flag or for a reader that
+   refuses unknown data. Printing shows what reading reads. */
+CU_Test (ddsc_cdrstream, mutable_union_case_param)
+{
+  const struct dds_cdrstream_allocator *a = &dds_cdrstream_default_allocator;
+  struct dds_cdrstream_desc desc, rdesc;
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&desc, &CdrStreamUnionCaseId_t_desc), DDS_RETCODE_OK);
+  CU_ASSERT_EQ_FATAL (dds_cdrstream_desc_from_topic_desc (&rdesc, &CdrStreamUnionCaseId_tr_desc), DDS_RETCODE_OK);
+  const uint16_t end = DDS_XCDR1_PL_SHORT_PID_LIST_END;
+  const uint16_t mu = DDS_XCDR1_PL_SHORT_FLAG_MU;
+  const uint16_t ie = DDS_XCDR1_PL_SHORT_FLAG_IMPL_EXT;
+  const uint32_t lmu = DDS_XCDR1_PL_LONG_FLAG_MU;
+  const uint32_t lie = DDS_XCDR1_PL_LONG_FLAG_IMPL_EXT;
+  const uint32_t emu = 0x80000000u;
+  const enum dds_stream_normalize_result OK = DDS_STREAM_NORMALIZE_SUCCESS, ERR = DDS_STREAM_NORMALIZE_ERROR;
+  /* Discriminator value 1 selects case a, with id 10, 2 selects case b,
+     with id 20, and the reader's type has no case for 3 */
+  const struct {
+    const char *name;
+    enum dds_cdr_enc_version xcdr_version;
+    enum dds_stream_normalize_result normal, refuse_unknown;
+    int32_t d;
+    int16_t a; /* the case value read, 0 for the default */
+    uint32_t cdrsize;
+    const uint8_t *cdr;
+  } tests[] = {
+    /* ids that can be member ids: the case */
+    { "case", XCDR1, OK, OK, 1, 9, CDR (PHDR (0,4), 32,1, PHDR (10,4), 16,9, PAD2, PHDR (end,0)) },
+    { "case-mu", XCDR1, OK, OK, 1, 9, CDR (PHDR (0,4), 32,1, PHDR (mu | 10,4), 16,9, PAD2, PHDR (end,0)) },
+    { "case-ext", XCDR1, OK, OK, 1, 9, CDR (PHDR (0,4), 32,1, PHDR_EXT (10,4), 16,9, PAD2, PHDR (end,0)) },
+    { "case-ext-mu", XCDR1, OK, OK, 1, 9, CDR (PHDR (0,4), 32,1, PHDR_EXT (lmu | 10,4), 16,9, PAD2, PHDR (end,0)) },
+    { "other-case", XCDR1, OK, OK, 1, 9, CDR (PHDR (0,4), 32,1, PHDR (20,4), 16,9, PAD2, PHDR (end,0)) },
+    { "other-case-mu", XCDR1, OK, OK, 1, 9, CDR (PHDR (0,4), 32,1, PHDR (mu | 20,4), 16,9, PAD2, PHDR (end,0)) },
+    { "unknown", XCDR1, OK, OK, 1, 9, CDR (PHDR (0,4), 32,1, PHDR (99,4), 16,9, PAD2, PHDR (end,0)) },
+    { "unknown-mu", XCDR1, OK, OK, 1, 9, CDR (PHDR (0,4), 32,1, PHDR (mu | 99,4), 16,9, PAD2, PHDR (end,0)) },
+    { "unknown-ext", XCDR1, OK, OK, 1, 9, CDR (PHDR (0,4), 32,1, PHDR_EXT (0x10000,4), 16,9, PAD2, PHDR (end,0)) },
+    { "unknown-ext-mu", XCDR1, OK, OK, 1, 9, CDR (PHDR (0,4), 32,1, PHDR_EXT (lmu | 0x10000,4), 16,9, PAD2, PHDR (end,0)) },
+    /* only the short form reserves 0x3F03 and up */
+    { "ignore-ext", XCDR1, OK, OK, 1, 9, CDR (PHDR (0,4), 32,1, PHDR_EXT (0x3F03,4), 16,9, PAD2, PHDR (end,0)) },
+    { "reserved-ext", XCDR1, OK, OK, 1, 9, CDR (PHDR (0,4), 32,1, PHDR_EXT (0x3F04,4), 16,9, PAD2, PHDR (end,0)) },
+    /* ids that cannot be member ids: skipped, and the case is absent */
+    { "no-case", XCDR1, OK, OK, 1, 0, CDR (PHDR (0,4), 32,1, PHDR (end,0)) },
+    { "ignore", XCDR1, OK, ERR, 1, 0, CDR (PHDR (0,4), 32,1, PHDR (0x3F03,4), 16,9, PAD2, PHDR (end,0)) },
+    { "ignore-mu", XCDR1, ERR, ERR, 0, 0, CDR (PHDR (0,4), 32,1, PHDR (mu | 0x3F03,4), 16,9, PAD2, PHDR (end,0)) },
+    { "reserved", XCDR1, OK, ERR, 1, 0, CDR (PHDR (0,4), 32,1, PHDR (0x3F04,4), 16,9, PAD2, PHDR (end,0)) },
+    { "reserved-mu", XCDR1, ERR, ERR, 0, 0, CDR (PHDR (0,4), 32,1, PHDR (mu | 0x3F04,4), 16,9, PAD2, PHDR (end,0)) },
+    { "reserved-last", XCDR1, OK, ERR, 1, 0, CDR (PHDR (0,4), 32,1, PHDR (0x3FFF,4), 16,9, PAD2, PHDR (end,0)) },
+    { "reserved-last-mu", XCDR1, ERR, ERR, 0, 0, CDR (PHDR (0,4), 32,1, PHDR (mu | 0x3FFF,4), 16,9, PAD2, PHDR (end,0)) },
+    { "impl-ext", XCDR1, OK, ERR, 1, 0, CDR (PHDR (0,4), 32,1, PHDR (ie | 10,4), 16,9, PAD2, PHDR (end,0)) },
+    { "impl-ext-mu", XCDR1, ERR, ERR, 0, 0, CDR (PHDR (0,4), 32,1, PHDR (ie | mu | 10,4), 16,9, PAD2, PHDR (end,0)) },
+    { "impl-ext-long", XCDR1, OK, ERR, 1, 0, CDR (PHDR (0,4), 32,1, PHDR_EXT (lie | 10,4), 16,9, PAD2, PHDR (end,0)) },
+    { "impl-ext-long-mu", XCDR1, ERR, ERR, 0, 0, CDR (PHDR (0,4), 32,1, PHDR_EXT (lie | lmu | 10,4), 16,9, PAD2, PHDR (end,0)) },
+    { "skipped-then-end", XCDR1, OK, ERR, 1, 0, CDR (PHDR (0,4), 32,1, PHDR (0x3F03,0), PHDR (0x3F04,4), 32,9, PHDR (ie | 10,4), 16,9, PAD2, PHDR_EXT (lie | 10,0), PHDR (end,0)) },
+    /* a parameter that cannot carry a member before or after the case */
+    { "ignore-then-case", XCDR1, OK, ERR, 1, 9, CDR (PHDR (0,4), 32,1, PHDR (0x3F03,4), 16,7, PAD2, PHDR (10,4), 16,9, PAD2, PHDR (end,0)) },
+    { "ignore-mu-then-case", XCDR1, ERR, ERR, 0, 0, CDR (PHDR (0,4), 32,1, PHDR (mu | 0x3F03,4), 16,7, PAD2, PHDR (10,4), 16,9, PAD2, PHDR (end,0)) },
+    { "skipped-then-case", XCDR1, OK, ERR, 1, 9, CDR (PHDR (0,4), 32,1, PHDR (0x3F04,0), PHDR (ie | 10,4), 16,7, PAD2, PHDR_EXT (lie | 10,4), 16,7, PAD2, PHDR (20,4), 16,9, PAD2, PHDR (end,0)) },
+    { "case-then-ignore", XCDR1, OK, ERR, 1, 9, CDR (PHDR (0,4), 32,1, PHDR (10,4), 16,9, PAD2, PHDR (0x3F03,4), 16,7, PAD2, PHDR (end,0)) },
+    { "case-then-ignore-mu", XCDR1, ERR, ERR, 0, 0, CDR (PHDR (0,4), 32,1, PHDR (10,4), 16,9, PAD2, PHDR (mu | 0x3F03,4), 16,7, PAD2, PHDR (end,0)) },
+    /* a second case, or a case with the id of the discriminator */
+    { "two-cases", XCDR1, ERR, ERR, 0, 0, CDR (PHDR (0,4), 32,1, PHDR (10,4), 16,9, PAD2, PHDR (20,4), 16,7, PAD2, PHDR (end,0)) },
+    { "two-cases-same-id", XCDR1, ERR, ERR, 0, 0, CDR (PHDR (0,4), 32,1, PHDR (10,4), 16,9, PAD2, PHDR (10,4), 16,7, PAD2, PHDR (end,0)) },
+    { "case-id-0", XCDR1, ERR, ERR, 0, 0, CDR (PHDR (0,4), 32,1, PHDR (0,4), 16,9, PAD2, PHDR (end,0)) },
+    /* the discriminator must come first */
+    { "ignore-then-disc", XCDR1, ERR, ERR, 0, 0, CDR (PHDR (0x3F03,4), 32,1, PHDR (0,4), 32,1, PHDR (10,4), 16,9, PAD2, PHDR (end,0)) },
+    /* without a case for the discriminator, the case is an unknown member */
+    { "no-reader-case", XCDR1, OK, ERR, 3, 0, CDR (PHDR (0,4), 32,3, PHDR (10,4), 16,9, PAD2, PHDR (end,0)) },
+    { "no-reader-case-mu", XCDR1, ERR, ERR, 0, 0, CDR (PHDR (0,4), 32,3, PHDR (mu | 10,4), 16,9, PAD2, PHDR (end,0)) },
+    { "no-reader-case-ignore", XCDR1, OK, ERR, 3, 0, CDR (PHDR (0,4), 32,3, PHDR (0x3F03,4), 16,9, PAD2, PHDR (end,0)) },
+    { "no-reader-case-none", XCDR1, OK, OK, 3, 0, CDR (PHDR (0,4), 32,3, PHDR (end,0)) },
+    { "no-reader-case-two", XCDR1, ERR, ERR, 0, 0, CDR (PHDR (0,4), 32,3, PHDR (10,4), 16,9, PAD2, PHDR (20,4), 16,7, PAD2, PHDR (end,0)) },
+
+    { "case", XCDR2, OK, OK, 1, 9, CDR (DHDR (EMH (2,0), 32,1, EMH (1,10), 16,9)) },
+    { "case-mu", XCDR2, OK, OK, 1, 9, CDR (DHDR (EMH (2,0), 32,1, EMH (1,emu | 10), 16,9)) },
+    { "other-case", XCDR2, OK, OK, 1, 9, CDR (DHDR (EMH (2,0), 32,1, EMH (1,20), 16,9)) },
+    { "other-case-mu", XCDR2, OK, OK, 1, 9, CDR (DHDR (EMH (2,0), 32,1, EMH (1,emu | 20), 16,9)) },
+    { "unknown", XCDR2, OK, OK, 1, 9, CDR (DHDR (EMH (2,0), 32,1, EMH (1,99), 16,9)) },
+    { "unknown-mu", XCDR2, OK, OK, 1, 9, CDR (DHDR (EMH (2,0), 32,1, EMH (1,emu | 99), 16,9)) },
+    { "ignore", XCDR2, OK, OK, 1, 9, CDR (DHDR (EMH (2,0), 32,1, EMH (1,0x3F03), 16,9)) },
+    { "ignore-mu", XCDR2, OK, OK, 1, 9, CDR (DHDR (EMH (2,0), 32,1, EMH (1,emu | 0x3F03), 16,9)) },
+    { "reserved", XCDR2, OK, OK, 1, 9, CDR (DHDR (EMH (2,0), 32,1, EMH (1,0x3F04), 16,9)) },
+    { "high-id", XCDR2, OK, OK, 1, 9, CDR (DHDR (EMH (2,0), 32,1, EMH (1,0x0FFFFFFF), 16,9)) },
+    { "no-case", XCDR2, OK, OK, 1, 0, CDR (DHDR (EMH (2,0), 32,1)) },
+    { "two-cases", XCDR2, ERR, ERR, 0, 0, CDR (DHDR (EMH (2,0), 32,1, EMH (1,99), 16,7, PAD2, EMH (1,10), 16,9)) },
+    { "case-id-0", XCDR2, ERR, ERR, 0, 0, CDR (DHDR (EMH (2,0), 32,1, EMH (1,0), 16,9)) },
+    { "no-reader-case", XCDR2, OK, ERR, 3, 0, CDR (DHDR (EMH (2,0), 32,3, EMH (1,10), 16,9)) },
+    { "no-reader-case-mu", XCDR2, ERR, ERR, 0, 0, CDR (DHDR (EMH (2,0), 32,3, EMH (1,emu | 10), 16,9)) },
+    { "no-reader-case-none", XCDR2, OK, OK, 3, 0, CDR (DHDR (EMH (2,0), 32,3)) }
+  };
+  for (size_t i = 0; i < sizeof (tests) / sizeof (tests[0]); i++)
+  {
+    const uint32_t flags[] = { DDS_STREAM_NORMALIZE_FLAG_NONE, DDS_STREAM_NORMALIZE_FLAG_REFUSE_MISSING, DDS_STREAM_NORMALIZE_FLAG_REFUSE_UNKNOWN };
+    for (size_t k = 0; k < sizeof (flags) / sizeof (flags[0]); k++)
+    {
+      const enum dds_stream_normalize_result exp = (k < 2) ? tests[i].normal : tests[i].refuse_unknown;
+      CdrStreamUnionCaseId_t s;
+      memset (&s, 0, sizeof (s));
+      char buf[100];
+      const enum dds_stream_normalize_result res = case_id_normalize_read (&desc, tests[i].xcdr_version, tests[i].cdrsize, tests[i].cdr, flags[k], &s, buf, sizeof (buf));
+      tprintf ("%s xcdr%d flags %"PRIx32": %d %s\n", tests[i].name, tests[i].xcdr_version == XCDR1 ? 1 : 2, flags[k], (int) res, buf);
+      CU_ASSERT_EQ (res, exp);
+      if (res == DDS_STREAM_NORMALIZE_SUCCESS)
+      {
+        CU_ASSERT_EQ (s.v._d, tests[i].d);
+        if (tests[i].d == 1)
+          CU_ASSERT_EQ (s.v._u.a, tests[i].a);
+        /* printing shows the case only if the data have it */
+        char exp_buf[100];
+        if (tests[i].a != 0)
+          (void) snprintf (exp_buf, sizeof (exp_buf), "{{%"PRId32":%"PRId16"}}", tests[i].d, tests[i].a);
+        else
+          (void) snprintf (exp_buf, sizeof (exp_buf), "{{%"PRId32":}}", tests[i].d);
+        CU_ASSERT_STREQ (buf, exp_buf);
+        dds_stream_free_sample (&s, a, desc.ops.ops);
+      }
+    }
+  }
+
+  /* A skipped parameter leaves the case absent, and so data in which the
+     discriminator selects a case with an infinite default value are
+     refused, while the other case gets its default value. The id of the
+     case in the data does not matter. */
+  const struct {
+    const char *name;
+    enum dds_cdr_enc_version xcdr_version;
+    enum dds_stream_normalize_result normal;
+    int32_t x; /* the case value read, 0 for the default */
+    uint32_t cdrsize;
+    const uint8_t *cdr;
+  } rtests[] = {
+    { "no-case-infinite", XCDR1, ERR, 0, CDR (PHDR (0,4), 8,0, PAD3, PHDR (end,0)) },
+    { "ignore-infinite", XCDR1, ERR, 0, CDR (PHDR (0,4), 8,0, PAD3, PHDR (0x3F03,4), 32,9, PHDR (end,0)) },
+    { "reserved-infinite", XCDR1, ERR, 0, CDR (PHDR (0,4), 8,0, PAD3, PHDR (0x3F04,4), 32,9, PHDR (end,0)) },
+    { "impl-ext-infinite", XCDR1, ERR, 0, CDR (PHDR (0,4), 8,0, PAD3, PHDR (ie | 1,4), 32,9, PHDR (end,0)) },
+    { "impl-ext-long-infinite", XCDR1, ERR, 0, CDR (PHDR (0,4), 8,0, PAD3, PHDR_EXT (lie | 1,4), 32,9, PHDR (end,0)) },
+    { "no-case-finite", XCDR1, OK, 0, CDR (PHDR (0,4), 8,1, PAD3, PHDR (end,0)) },
+    { "ignore-finite", XCDR1, OK, 0, CDR (PHDR (0,4), 8,1, PAD3, PHDR (0x3F03,4), 32,9, PHDR (end,0)) },
+    { "case-finite", XCDR1, OK, 9, CDR (PHDR (0,4), 8,1, PAD3, PHDR (2,4), 32,9, PHDR (end,0)) },
+    { "other-case-finite", XCDR1, OK, 9, CDR (PHDR (0,4), 8,1, PAD3, PHDR (1,4), 32,9, PHDR (end,0)) },
+    { "unknown-finite", XCDR1, OK, 9, CDR (PHDR (0,4), 8,1, PAD3, PHDR (99,4), 32,9, PHDR (end,0)) },
+    { "ignore-then-case-finite", XCDR1, OK, 9, CDR (PHDR (0,4), 8,1, PAD3, PHDR (0x3F03,4), 32,7, PHDR (2,4), 32,9, PHDR (end,0)) },
+    { "no-case-infinite", XCDR2, ERR, 0, CDR (DHDR (EMH (0,0), 8,0)) },
+    { "no-case-finite", XCDR2, OK, 0, CDR (DHDR (EMH (0,0), 8,1)) },
+    { "case-finite", XCDR2, OK, 9, CDR (DHDR (EMH (0,0), 8,1, PAD3, EMH (2,2), 32,9)) },
+    { "other-case-finite", XCDR2, OK, 9, CDR (DHDR (EMH (0,0), 8,1, PAD3, EMH (2,1), 32,9)) },
+    { "unknown-finite", XCDR2, OK, 9, CDR (DHDR (EMH (0,0), 8,1, PAD3, EMH (2,99), 32,9)) }
+  };
+  for (size_t i = 0; i < sizeof (rtests) / sizeof (rtests[0]); i++)
+  {
+    CdrStreamUnionCaseId_tr s;
+    memset (&s, 0, sizeof (s));
+    char buf[100];
+    const enum dds_stream_normalize_result res = case_id_normalize_read (&rdesc, rtests[i].xcdr_version, rtests[i].cdrsize, rtests[i].cdr, DDS_STREAM_NORMALIZE_FLAG_NONE, &s, buf, sizeof (buf));
+    tprintf ("%s xcdr%d: %d %s\n", rtests[i].name, rtests[i].xcdr_version == XCDR1 ? 1 : 2, (int) res, buf);
+    CU_ASSERT_EQ (res, rtests[i].normal);
+    if (res == DDS_STREAM_NORMALIZE_SUCCESS)
+    {
+      CU_ASSERT (s.v._d);
+      CU_ASSERT_EQ (s.v._u.x, rtests[i].x);
+      CU_ASSERT_STREQ (buf, rtests[i].x ? "{{1:9}}" : "{{1:}}");
+      dds_stream_free_sample (&s, a, rdesc.ops.ops);
+    }
+  }
+
+  dds_cdrstream_desc_fini (&desc, a);
+  dds_cdrstream_desc_fini (&rdesc, a);
+}
+
 #undef EMH
 #undef D
 

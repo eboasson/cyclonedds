@@ -219,6 +219,16 @@ module CdrStreamMutable {
   };
 };
 
+// The parameter that carries the case of a mutable union
+module CdrStreamUnionCaseId {
+  @mutable union u switch (long) { case 1: @id(10) short a; case 2: @id(20) long b; };
+  @final struct t { u v; };
+  // the default value of case FALSE is infinite, that of case TRUE is not
+  union r;
+  @mutable union r switch (boolean) { case FALSE: @id(1) @external r v; case TRUE: @id(2) long x; };
+  @final struct tr { r v; };
+};
+
 // Data that a reader's type has no place for
 module CdrStreamRefuseUnknown {
   @appendable struct a { long m1; long m2; };

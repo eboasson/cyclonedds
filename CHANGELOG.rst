@@ -1351,6 +1351,15 @@ Noteworthy bug fixes:
   ``prevent_type_widening`` no longer checks. The normalization flags
   ``PREVENT_TYPE_WIDENING`` and ``REQUIRE_FULL_CONSUMPTION`` are now called
   ``REFUSE_MISSING`` and ``REFUSE_UNKNOWN``; the old names remain.
+* In XCDR1, a reader takes as the case of a mutable union the first
+  parameter after the discriminator whose id can be a member id, whatever
+  member id it is, as the discriminator identifies the case. Parameters
+  with ``PID_IGNORE``, another short id from 0x3F03 up or the
+  implementation-extension flag are skipped as unknown members, and the
+  sample is dropped if such a parameter is must-understand or the reader
+  refuses unknown data. Only ids from 0x3F04 up were skipped, and only
+  right before the end of the list, while ``PID_IGNORE`` and ids with the
+  implementation-extension flag were read as the case.
 
 `V0.7.0 (2020-08-06) <https://github.com/eclipse-cyclonedds/cyclonedds/compare/V0.6.0...0.7.0>`_
 -----------------------------------------------------------------------------------------------
