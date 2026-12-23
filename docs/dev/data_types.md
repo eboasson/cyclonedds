@@ -2250,11 +2250,11 @@ Every known place where Cyclone departs from a passage of XTypes 1.3, chooses
 between readings of it, or repairs it. XTypes 1.3 is the current standard; 1.4
 Beta 1 was never ratified. It is mentioned where it settles the point or where
 Cyclone offers its rule. Ids in parentheses refer to the maintainer’s deviation
-report, `xtypes-1.3-assignability-deviations.md` (not in the repository);
-decisions refer to `xtypes-assignability-fix-design.md` §3.5. Unless marked
-*left*, *limitation* or *postponed*, the behaviour shown is current. Section,
-table and figure numbers are those of XTypes 1.3 (formal/20-02-04) unless
-marked, and were checked against its text.
+report, `docs/dev/xtypes-1.3-assignability-deviations.md`; decisions refer to
+`docs/dev/xtypes-assignability-fix-design.md` §3.5. Unless marked *left*,
+*limitation* or *postponed*, the behaviour shown is current. Section, table and
+figure numbers are those of XTypes 1.3 (formal/20-02-04) unless marked, and
+were checked against its text.
 
 The “Why” column uses three terms: **spec defect** (the passage contradicts the
 spec as a whole, and Cyclone follows the whole), **repair** (Cyclone fixes an
@@ -2791,7 +2791,7 @@ releases refuse M on key members.
 | --- | --- |
 | `docs/dev/xtypes_relnotes.md` | User-facing release notes for the XTypes work: wire representation, union members, strong assignability, keys outside the topic key, type discovery |
 | `CHANGELOG.rst` (Unreleased) | One entry per behaviour change, with what to regenerate and which options keep old behaviour |
-| `xtypes-assignability-fix-design.md` | Design record of the assignability work: decisions (§3.5), interop notes, landing notes, follow-ups |
+| `docs/dev/xtypes-assignability-fix-design.md` | Design record of the assignability work: decisions (§3.5), interop notes, landing notes, follow-ups |
 | `docs/dev/typesupport.md`, `docs/dev/gen_C99_ops.md` | Background on type support and the serializer instructions |
 | `docs/dev/topic_discovery.md` | Topic discovery and `dds_find_topic` |
 | `docs/manual/` | The user manual; its IDL page lists the IDL constructs idlc does not support |
@@ -2800,9 +2800,8 @@ releases refuse M on key members.
 | `src/tools/xmltype/README.md` | The xmltype evolution-testing tool |
 | `examples/dyntype`, `examples/dynsub` | Building a type at run time, and subscribing to a type discovered from a peer |
 
-The maintainer’s deviation report, `xtypes-1.3-assignability-deviations.md`, is
-not in the repository; the ids in *Deviations from the specification* refer to
-it.
+The ids in *Deviations from the specification* refer to the maintainer’s
+deviation report, `docs/dev/xtypes-1.3-assignability-deviations.md`.
 
 ### Bindings
 
